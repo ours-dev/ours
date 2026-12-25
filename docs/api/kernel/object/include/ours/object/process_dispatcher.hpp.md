@@ -133,7 +133,7 @@ reason it is dying for.
 ## ours::object::ProcessDispatcher::on_zero_handles
 
 ```cpp
-auto on_zero_handles() -> void override;
+auto on_zero_handles() -> void;
 ```
 
 The last handle to this process is gone. A process that was never started can
@@ -232,7 +232,7 @@ its last reference; nothing is dropped under it.
 
 ```cpp
 [[nodiscard]]
-auto related_koid() const -> KoId override;
+auto related_koid() const -> KoId;
 ```
 
 The job's koid: a process is bound to the job it was created in for its whole

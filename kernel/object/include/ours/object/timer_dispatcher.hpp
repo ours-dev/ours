@@ -33,8 +33,6 @@ class TimerDispatcher final: public TimerDispatcherBase {
     using Self = TimerDispatcher;
 
   public:
-    static constexpr auto TYPE_TAG = type_tag(ObjectType::Timer);
-
     /// Opaque EventRing delivery target armed on this timer.
     /// `deliver` runs in interrupt context upon expiration after releasing `m_state_lock`, taking
     /// ownership of the ring's reserved completion slot; `release` returns that slot when the
@@ -84,11 +82,13 @@ class TimerDispatcher final: public TimerDispatcherBase {
 
     /// Marks the timer closed, cancels any armed timer, and releases any unconsumed `RingSink`
     /// credit when the last user handle closes.
-    auto on_zero_handles() -> void override;
+    auto on_zero_handles() -> void;
 
   private:
+    friend class Dispatcher;
+
     TimerDispatcher() = default;
-    ~TimerDispatcher() override;
+    ~TimerDispatcher();
 
     static auto on_timer_expired(Self *self, time::Timer *timer) -> time::Timer::HandlerResult;
 

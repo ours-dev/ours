@@ -31,8 +31,6 @@ class PmtDispatcher final: public PmtDispatcherBase {
     using Base = PmtDispatcherBase;
 
   public:
-    static constexpr auto TYPE_TAG = type_tag(ObjectType::Pmt);
-
     /// Where a stretch of the pinned memory is for the device.
     struct Address {
         /// What to give the device: with no IOMMU to translate, the physical
@@ -79,13 +77,14 @@ class PmtDispatcher final: public PmtDispatcherBase {
 
     /// The last handle is gone. A pin still held is not let go -- the device
     /// may still be writing -- but quarantined by the BTI.
-    auto on_zero_handles() -> void override;
+    auto on_zero_handles() -> void;
 
   private:
     friend class BtiDispatcher;
+    friend class Dispatcher;
 
     explicit PmtDispatcher(ustl::Arc<BtiDispatcher> bti);
-    ~PmtDispatcher() override = default;
+    ~PmtDispatcher() = default;
 
     /// Where [offset, offset + size) of |pin| is, as query_address() answers.
     /// The caller has checked that the range lies inside the pin and holds the

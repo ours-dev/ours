@@ -206,6 +206,7 @@
         "system/public/"
       ],
       "suites": [
+        "Dispatcher",
         "EventRing",
         "HandleRevoke",
         "Ioport",

@@ -27,5 +27,5 @@ kernel_package("physboot") {
   # carry the strip step that produces the packaged artifact. Depending on
   # `.module` directly yielded an empty manifest and the module silently
   # never reached the BootFS.
-  deps = [ "//kernel/phys:physboot(//build/switch/set/phys.dbg_0:kernel.phys_$current_cpu.phys.dbg_0)" ]
+  deps = [ "//kernel/phys:physboot($phys_toolchain)" ]
 }

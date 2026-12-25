@@ -39,8 +39,6 @@ class ChannelDispatcher final: public ChannelDispatcherBase {
     using Self = ChannelDispatcher;
 
   public:
-    static constexpr auto TYPE_TAG = type_tag(ObjectType::Channel);
-
     /// Makes the two ends of a new channel, both Writable. |rights| receives the rights each end's
     /// first handle should carry.
     static auto create(KernelHandle<Self> *handle0, KernelHandle<Self> *handle1, Rights *rights)
@@ -69,7 +67,7 @@ class ChannelDispatcher final: public ChannelDispatcherBase {
     auto on_zero_handles_locked() -> void;
     auto on_peer_zero_handles_locked() -> void;
 
-    ~ChannelDispatcher() override;
+    ~ChannelDispatcher();
 
   private:
     template <typename, Rights, Signals>

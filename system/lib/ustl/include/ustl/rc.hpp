@@ -32,19 +32,12 @@ namespace detail {
     template <typename Policy>
     struct IsThreadSafe: std::bool_constant<std::is_same_v<Policy, sync::ThreadSafePolicy>> {};
 
-    /// Per-type runtime tag used by the checked `downcast`. A class opts in by
-    /// defining `static constexpr std::uintptr_t TYPE_TAG` and overriding
-    /// `RefCounted::rc_type_tag()` to return it.
-    template <typename U, typename = void>
-    struct RcTypeTag {
-        static constexpr auto VALUE = std::uintptr_t{0};
+    /// Whether T takes over payload destruction on its last strong release: it
+    /// declares a public `static auto rc_destroy(T *) noexcept -> void`.
+    template <typename T>
+    concept HasRcDestroy = requires(T *object) {
+        { T::rc_destroy(object) } noexcept;
     };
-    template <typename U>
-    struct RcTypeTag<U, std::void_t<decltype(U::TYPE_TAG)>> {
-        static constexpr auto VALUE = U::TYPE_TAG;
-    };
-    template <typename U>
-    concept HasRcTypeTag = RcTypeTag<U>::VALUE != 0;
 
     /// Whether T takes over the end of its own last release: it declares a
     /// public `static auto rc_recycle(T *) noexcept -> void`. See
@@ -79,7 +72,7 @@ class Rc;
 /// reclamation are decoupled:
 ///
 ///   1. when the last strong reference is released, the payload is destroyed
-///      (`~T()`, dispatched virtually to the most-derived type);
+///      (`~T()`, or `T::rc_destroy(this)` when `HasRcDestroy<T>` holds);
 ///   2. only when the last weak reference is also released is the storage
 ///      reclaimed through the deallocator (default: nested `T::Disposer` or
 ///      `operator delete`).
@@ -90,24 +83,29 @@ class Rc;
 ///
 /// Counters are selected by the threading policy via compile-time tag dispatch
 /// (`if constexpr` on `detail::IsThreadSafe<Policy>::value`): `ThreadSafePolicy`
-/// counts with `std::atomic<std::size_t>`, `SingleThreadedPolicy` counts with
-/// a plain `std::size_t` and performs no atomic operations at all. With
-/// `ThreadSafePolicy`: increments use `std::memory_order_relaxed` (the caller
-/// already holds a reference that keeps the object alive); decrements that may
-/// reach zero use `acq_rel` (release the object's state, then acquire before
-/// destruction or reclamation); `lock_strong()` uses an acquire CAS so a
+/// counts with `std::atomic<std::uint32_t>`, `SingleThreadedPolicy` counts with
+/// a plain `std::uint32_t` and performs no atomic operations at all. All strong
+/// owners share one collective implicit weak reference (acquired on 0 -> 1 and
+/// released by `rc_finish()` after payload destruction), so cloning and
+/// non-final dropping of `Rc`/`Arc` touch only `m_strong` (one atomic RMW).
+///
+/// With `ThreadSafePolicy`: increments use `std::memory_order_relaxed` (the
+/// caller already holds a reference that keeps the object alive); decrements
+/// that may reach zero use `acq_rel` (release the object's state, then acquire
+/// before destruction or reclamation); `lock_strong()` uses an acquire CAS so a
 /// successful upgrade sees the object's state published by the previous owner's
 /// release. With `SingleThreadedPolicy` a single thread is naturally ordered.
 ///
-/// Note: after the payload is destroyed, the counters and the deallocator are
-/// accessed through the still-allocated storage. This is the standard
-/// "reference counting with deferred reclamation" idiom: the counter fields are
-/// trivially destructible and the storage is guaranteed to be alive by the
-/// invariant `weak_count == 0 ⟹ no Rc and no Weak`.
+/// Note: after the payload is destroyed, the counters are accessed through the
+/// still-allocated storage. This is the standard "reference counting with
+/// deferred reclamation" idiom: the counter fields are trivially destructible
+/// and the storage is guaranteed to be alive by the invariant
+/// `weak_count == 0 ⟹ no Rc and no Weak`.
 template <typename T, typename Policy = sync::SingleThreadedPolicy>
 class RefCounted {
-    using Count = std::conditional_t<detail::IsThreadSafe<Policy>::value, std::atomic<std::size_t>,
-                                     std::size_t>;
+    using Count = std::conditional_t<detail::IsThreadSafe<Policy>::value,
+                                     std::atomic<std::uint32_t>, std::uint32_t>;
+    static constexpr std::uint32_t MAX_REFCOUNT = 0x7FFF'FFFFU;
 
   public:
     using ThreadPolicy = Policy;
@@ -116,31 +114,23 @@ class RefCounted {
     RefCounted(RefCounted const &) = delete;
     auto operator=(RefCounted const &) -> RefCounted & = delete;
 
-    /// Take one strong reference. Every strong reference also holds one weak
-    /// reference, so the storage stays alive as long as the object is owned.
+    /// Takes one strong reference.
     ///
-    /// A strong count of zero is the state of an object nobody owns yet, where
-    /// the first retain() is how it gets an owner, and also the state of one
-    /// whose last owner has let go and whose destructor has not finished. Only
-    /// the first is somewhere to take a reference. Taking one in the second
-    /// brings back to life an object that is being destroyed, and it is then
-    /// destroyed a second time, when the reference is let go or when the
-    /// destructor already running finishes. So that stops the program instead,
-    /// at the retain that did it and in every build. The two are told apart
-    /// by the weak count: the owners held one weak reference alongside each
-    /// strong one, and the last of those is not dropped until the payload is
-    /// gone (rc_finish()), so a strong count of zero with a weak reference
-    /// outstanding is an object being destroyed, and a fresh one has none.
-    ///
-    /// A caller that holds only a pointer, and cannot know whether the object
-    /// has an owner left, asks lock_strong(), or Rc::try_adopt(), which refuse
-    /// instead. The check costs nothing on the way that matters: it looks at
-    /// the weak count only when the strong count was zero.
+    /// Behavior: all strong references share one implicit weak reference acquired on 0 -> 1 and
+    /// released in `rc_finish()`, so subsequent retains touch only `m_strong`; traps if invoked on
+    /// a dying object (`strong == 0 && weak != 0`) or on refcount overflow.
     auto retain() noexcept -> void {
-        if (strong_add() == 0 && is_dying()) {
+        auto const prev = strong_add();
+        if (prev == 0) {
+            if (weak_count() != 0) {
+                __builtin_trap();
+            }
+            auto _ = weak_add();
+            return;
+        }
+        if (prev >= MAX_REFCOUNT) {
             __builtin_trap();
         }
-        weak_add();
     }
 
     /// Whether the last owner has let go and the destructor has not finished:
@@ -172,13 +162,13 @@ class RefCounted {
             } else {
                 rc_finish();
             }
-        } else {
-            auto _ = weak_sub();
         }
     }
 
     auto retain_weak() noexcept -> void {
-        weak_add();
+        if (weak_add() >= MAX_REFCOUNT) {
+            __builtin_trap();
+        }
     }
 
     /// Drop one weak reference. Reclaims the storage when both counts are zero.
@@ -201,20 +191,23 @@ class RefCounted {
                 if (expected == 0) {
                     return false;
                 }
+                if (expected >= MAX_REFCOUNT) {
+                    __builtin_trap();
+                }
                 if (m_strong.compare_exchange_weak(expected, expected + 1,
                                                    std::memory_order_acquire,
                                                    std::memory_order_relaxed)) {
-                    break;
+                    return true;
                 }
             }
-            weak_add();
-            return true;
         } else {
             if (m_strong == 0) {
                 return false;
             }
+            if (m_strong >= MAX_REFCOUNT) {
+                __builtin_trap();
+            }
             ++m_strong;
-            ++m_weak;
             return true;
         }
     }
@@ -235,14 +228,6 @@ class RefCounted {
         return m_weak;
     }
 
-    /// Runtime type tag used by the checked `downcast`. Returns 0 unless a
-    /// class opts in by defining `static constexpr std::uintptr_t TYPE_TAG`
-    /// and overriding this function to return it.
-    [[nodiscard]]
-    virtual auto rc_type_tag() const noexcept -> std::uintptr_t {
-        return 0;
-    }
-
   protected:
     /// The rest of a last release: destroys the payload, then drops the weak
     /// reference the strong owners held, reclaiming the storage if that was
@@ -256,22 +241,15 @@ class RefCounted {
         }
     }
 
-    /// Virtual destructor: makes payload destruction polymorphic (a derived
-    /// object held through a base `Rc` is destroyed as its most-derived type)
-    /// and keeps plain `delete` on `T*` safe. The counting machinery never
-    /// calls `delete`; storage is reclaimed via the deallocator.
-    virtual ~RefCounted() noexcept = default;
-
-    /// Replace the storage-reclaim strategy. Useful for per-instance reclaim
-    /// (e.g. objects served from an object cache, or boot singletons that must
-    /// never be freed). Must be called before the object escapes into `Rc`.
-    auto set_deallocate(void (*fn)(void *) noexcept) noexcept -> void {
-        m_deallocate = fn;
-    }
+    /// Non-virtual destructor: non-polymorphic `RefCounted` types pay no vtable
+    /// overhead. A polymorphic hierarchy declares `virtual ~Base()` on its own
+    /// base class (so `destroy()`'s `static_cast<T *>(this)->~T()` dispatches
+    /// virtually), or supplies a static `rc_destroy(T *)` hook.
+    ~RefCounted() noexcept = default;
 
   private:
     /// The count before the addition.
-    auto strong_add() noexcept -> std::size_t {
+    auto strong_add() noexcept -> std::uint32_t {
         if constexpr (detail::IsThreadSafe<Policy>::value) {
             return m_strong.fetch_add(1, std::memory_order_relaxed);
         } else {
@@ -287,11 +265,11 @@ class RefCounted {
         return --m_strong == 0;
     }
 
-    auto weak_add() noexcept -> void {
+    auto weak_add() noexcept -> std::uint32_t {
         if constexpr (detail::IsThreadSafe<Policy>::value) {
-            m_weak.fetch_add(1, std::memory_order_relaxed);
+            return m_weak.fetch_add(1, std::memory_order_relaxed);
         } else {
-            ++m_weak;
+            return m_weak++;
         }
     }
 
@@ -304,16 +282,21 @@ class RefCounted {
     }
 
     auto destroy() noexcept -> void {
-        static_cast<T *>(this)->~T();
+        if constexpr (detail::HasRcDestroy<T>) {
+            T::rc_destroy(static_cast<T *>(this));
+        } else {
+            static_cast<T *>(this)->~T();
+        }
     }
 
     auto reclaim() noexcept -> void {
-        m_deallocate(this);
+        // Adjust back to the complete T object: under multiple inheritance
+        // RefCounted<T> may sit at a non-zero offset inside T.
+        detail::default_deallocate<T>(static_cast<T *>(this));
     }
 
     Count m_strong{};
     Count m_weak{};
-    void (*m_deallocate)(void *) noexcept = &detail::default_deallocate<T>;
 };
 
 /// Intrusive reference-counted smart pointer (strong ownership).
@@ -351,6 +334,22 @@ class Rc final {
     /// Named form of the adopting constructor.
     static auto adopt(T *pointer) noexcept -> Rc {
         return Rc(pointer);
+    }
+
+    /// Re-wraps a pointer returned by `into_raw()` without incrementing the
+    /// strong count.
+    ///
+    /// Behavior: returns an empty `Rc` when |pointer| is null.
+    ///
+    /// Pre:
+    ///   - |pointer|, if non-null, carries one strong reference previously
+    ///     released by `into_raw()`.
+    [[nodiscard]]
+    static auto from_raw(T *pointer) noexcept -> Rc {
+        static_assert(std::is_same_v<typename detail::ThreadPolicyOf<T>::Type, Policy>,
+                      "policy mismatch: single-threaded objects use Rc<T>, "
+                      "thread-safe (cross-CPU) objects use Arc<T> (= Rc<T, ThreadSafePolicy>)");
+        return from_locked(pointer);
     }
 
     /// A strong reference to an object that may already have lost its last
@@ -466,7 +465,7 @@ class Rc final {
 
     /// Transfer the strong reference to a raw pointer without touching the
     /// counter: the object stays alive until the transferred reference is
-    /// re-wrapped (with `adopt`, which increments) or deliberately leaked.
+    /// re-wrapped (with `from_raw`) or deliberately leaked.
     [[nodiscard]]
     auto into_raw() noexcept -> T * {
         return std::exchange(m_pointer, nullptr);
@@ -536,19 +535,6 @@ class Rc final {
 
     explicit constexpr operator bool() const noexcept {
         return m_pointer != nullptr;
-    }
-
-    /// Checked downcast to a derived type. Only available when the derived type
-    /// opts in with a `TYPE_TAG`; returns an empty `Rc` on type mismatch
-    /// instead of undefined behavior.
-    template <typename U>
-        requires(std::is_base_of_v<T, U> && detail::HasRcTypeTag<U>)
-    [[nodiscard]]
-    auto downcast() const noexcept -> Rc<U, Policy> {
-        if (m_pointer && m_pointer->rc_type_tag() == U::TYPE_TAG) {
-            return Rc<U, Policy>(static_cast<U *>(m_pointer));
-        }
-        return {};
     }
 
     friend auto operator==(Rc const &left, Rc const &right) noexcept -> bool {
@@ -763,14 +749,6 @@ template <typename T, typename U, typename Policy>
 [[nodiscard]]
 auto upcast(Rc<U, Policy> &&pointer) noexcept -> Rc<T, Policy> {
     return Rc<T, Policy>(std::move(pointer));
-}
-
-/// Checked downcast: empty `Rc` on type mismatch, undefined behavior-free.
-template <typename T, typename U, typename Policy>
-    requires(std::is_base_of_v<U, T> && detail::HasRcTypeTag<T>)
-[[nodiscard]]
-auto downcast(Rc<U, Policy> const &pointer) noexcept -> Rc<T, Policy> {
-    return pointer.template downcast<T>();
 }
 
 template <typename T, typename Policy>

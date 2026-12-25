@@ -12,6 +12,7 @@
 #
 # 产物：$root_out_dir/kernel.dev.obi（默认扁平输出在 out 根）。
 
+import("//build/config/ours/variants.gni")
 import("//build/obi/kernel_cmdline.gni")
 import("//build/product/ours_args.gni")
 import("//kernel/kernel_image.gni")
@@ -630,7 +631,7 @@ kernel_package("ours") {
   prefix = ""
   deps = [
     "..:common_package_items",
-    "//kernel/products/bin:vmours(//build/switch/set/dbg.0:kernel_${target_cpu}.dbg.0)",
+    "//kernel/products/bin:vmours(//build/switch/set/dbg.0:kernel_${target_cpu}.dbg.0${ours_variant_suffix})",
   ]
 }
 
@@ -644,18 +645,18 @@ user_bootfs("bootfs") {
   testonly = true
   deps = [
     ":root.cm",
-    "//kernel/lib/userabi/vdso(//build/toolchain/ours:user-${target_cpu})",
+    "//kernel/lib/userabi/vdso($user_toolchain)",
   ]
 
   # The toolchain suffix is added here, once: without it a program would be
-  # built in the kernel toolchain as a -mcmodel=kernel "user program". So the
+  # built in the default meta toolchain instead of the user toolchain. So the
   # list above takes plain labels, and a label that already names a toolchain
   # is rejected rather than suffixed a second time into something GN cannot
   # parse.
   foreach(program, _user_programs) {
     assert(get_label_info(program, "toolchain") == current_toolchain,
            "ours.with takes plain labels without a toolchain suffix: $program")
-    deps += [ "$program(//build/toolchain/ours:user-${target_cpu})" ]
+    deps += [ "$program($user_toolchain)" ]
   }
 }
 
@@ -739,7 +740,7 @@ kernel_image("dev") {
     ":bootfs",
     ":cmdline",
     ":ours",
-    "//kernel/phys:physload(//build/switch/set/phys.dbg_0:kernel.phys_${target_cpu}.phys.dbg_0)",
-    "//kernel/phys/image/physboot(//build/switch/set/phys.dbg_0:kernel.phys_${target_cpu}.phys.dbg_0)",
+    "//kernel/phys:physload($phys_toolchain)",
+    "//kernel/phys/image/physboot($phys_toolchain)",
   ]
 }

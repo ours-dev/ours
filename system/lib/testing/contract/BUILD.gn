@@ -38,7 +38,7 @@ group("tests") {
   public_deps = [ ":host_contract_test($host_toolchain)" ]
 }
 
-if (!is_host_toolchain && toolchain_environment == "user") {
+if (is_user_toolchain) {
   user_executable("syscall_contract") {
     visibility = [ ":*" ]
     sources = [ "user_main.cpp" ]

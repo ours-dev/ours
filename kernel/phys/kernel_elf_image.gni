@@ -108,8 +108,8 @@ template("kernel_elf_image") {
     }
     if (_has_patches) {
       data_deps += [
-        ":$_code_patches_target",
         ":$_code_patch_alts_target",
+        ":$_code_patches_target",
       ]
     }
     forward_variables_from(invoker,
@@ -144,7 +144,7 @@ template("kernel_elf_image") {
           label = get_label_info(":$target_name", "label_with_toolchain")
           os = current_os
           type = _binary_type
-          if (ours_toolchain.link_output_suffix != "") {
+          if (_debug_suffix != "") {
             dist = rebase_path(_image_path, root_build_dir)
           }
         },

@@ -56,10 +56,6 @@ source_set("impl") {
   # `char` would show only where char is signed; on a host where it is not
   # (Linux on arm64), the tests would pass on the broken code.
   #
-  # Keyed on is_host_toolchain, not on toolchain_environment: in
-  # //build/toolchain/ours:host, where the tests are built, that variable is
-  # "user" -- "host" is what the default toolchain, which builds nothing,
-  # sees (//build/toolchain/toolchain_environment.gni).
   if (is_host_toolchain) {
     cflags += [ "-fsigned-char" ]
   }

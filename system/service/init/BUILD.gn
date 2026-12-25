@@ -3,16 +3,11 @@
 # found in the LICENSE file.
 
 import("//build/cpp/cpp_interface.gni")
-import("//build/toolchain/toolchain_environment.gni")
 import("//system/user_executable.gni")
 
-assert(toolchain_environment == "user",
-       "init must be built in a //build/toolchain/ours:user-* toolchain")
-
 # How an `ours.autorun.boot` value splits into argv
-# (include/init/autorun.hpp). A target of its own so that the host test
-# reaches it without init; the host toolchain reads "user" for
-# toolchain_environment too, so the assert above lets it through.
+# (include/init/autorun.hpp). Exposed unconditionally as a header-only
+# interface so host tests reach it without instantiating init.
 cpp_interface("autorun") {
   public = [ "include/init/autorun.hpp" ]
   public_deps = [ "//system/public" ]
@@ -45,10 +40,10 @@ cpp_interface("directory_uses") {
 # but its components and the autorun program; the shell is one of the
 # components.
 #
-# Not in the host toolchain, which reaches this file only for :autorun's
-# test: GN defines every target of a file it loads, and a user program does
-# not configure there (//system/lib/ort draws the same line).
-if (!is_host_toolchain) {
+# User toolchain only: host builds reach this file for :autorun and
+# :directory_uses tests, and a user program only configures in a user
+# toolchain.
+if (is_user_toolchain) {
   import("//system/user_program_names.gni")
 
   # The header programs.hpp. init starts no program by name: its components
@@ -120,11 +115,11 @@ if (!is_host_toolchain) {
       ":programs",
       "//system/lib/bootfs:headers",
       "//system/lib/component",
-      "//system/lib/protocols",
+      "//system/lib/ioservice:loop_server",
       "//system/lib/launch",
       "//system/lib/launch:process_launcher",
       "//system/lib/loop",
-      "//system/lib/ioservice:loop_server",
+      "//system/lib/protocols",
       "//system/lib/wire",
     ]
   }

@@ -39,12 +39,9 @@ class VirtualInterruptDispatcher final: public InterruptDispatcher {
 
   private:
     VirtualInterruptDispatcher();
+    ~VirtualInterruptDispatcher() = default;
 
-    auto mask_interrupt() -> void override {}
-    /// The ack of the last interrupt delivered: Idle goes up (sync_signals()).
-    auto unmask_interrupt() -> void override;
-    auto deactivate_interrupt() -> void override {}
-    auto unregister_interrupt_handler() -> void override {}
+    static BackendOps const OPS;
 };
 } // namespace ours::object
 

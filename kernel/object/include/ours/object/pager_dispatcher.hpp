@@ -42,8 +42,6 @@ class PagerDispatcher final: public PagerDispatcherBase {
     using Base = PagerDispatcherBase;
 
   public:
-    static constexpr auto TYPE_TAG = type_tag(ObjectType::Pager);
-
     /// Makes a pager. |options| must be 0, InvArgs otherwise: none is
     /// defined yet.
     static auto create(u32 options, KernelHandle<Self> &handle_out, Rights &rights_out) -> Status;
@@ -76,7 +74,7 @@ class PagerDispatcher final: public PagerDispatcherBase {
     /// No handle is left to supply anything: every VMO still tied to this
     /// pager is detached, and what its proxy still has on the port is taken
     /// back (PagerProxy::on_pager_close()).
-    auto on_zero_handles() -> void override;
+    auto on_zero_handles() -> void;
 
     enum class Operation : u8 {
         Dirty,
@@ -90,10 +88,10 @@ class PagerDispatcher final: public PagerDispatcherBase {
   private:
     friend class PagerProxy;
 
-    friend class ustl::RefCounted<Dispatcher, ustl::sync::ThreadSafePolicy>;
+    friend class Dispatcher;
 
     PagerDispatcher() = default;
-    ~PagerDispatcher() final;
+    ~PagerDispatcher();
 
     /// Whether |vmo| is one of this pager's: its source's owner id is this
     /// pager's koid.

@@ -81,8 +81,6 @@ class BtiDispatcher final: public BtiDispatcherBase {
     USTL_ENABLE_INNER_ENUM_BITMASK(Flags);
 
   public:
-    static constexpr auto TYPE_TAG = type_tag(ObjectType::Bti);
-
     /// A BTI on |iommu| for the device |bti_id| names. What the id means is the
     /// IOMMU's: the stub has no devices to tell apart and takes any.
     static auto create(ustl::Arc<IommuDispatcher> iommu, u64 bti_id, KernelHandle<Self> &handle_out,
@@ -158,11 +156,13 @@ class BtiDispatcher final: public BtiDispatcherBase {
     }
 
     /// The last handle is gone: no more pins, and a quarantine left is lost.
-    auto on_zero_handles() -> void override;
+    auto on_zero_handles() -> void;
 
   private:
+    friend class Dispatcher;
+
     BtiDispatcher(ustl::Arc<IommuDispatcher> iommu, u64 bti_id);
-    ~BtiDispatcher() override;
+    ~BtiDispatcher();
 
     /// The options pin() accepts: only known bits, at least one permission, and
     /// not Compress with Contiguous.

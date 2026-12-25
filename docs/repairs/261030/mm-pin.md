@@ -1,25 +1,5 @@
 # mm-pin outstanding repairs
 
-## 1. `CommitOptions::Pin` and `commit_range_pinned()` say they pin and do not
-
-**Severity**
-Low: a misleading name on a path nothing depends on for a pin, since the real one is `pin_range()`.
-
-**Symptom**
-Latent, cannot be triggered today. A caller that reads `commit_range_pinned()` and trusts it to hold the pages would get none held.
-
-**Cause**
-`VmObject::commit_range_pinned()` passes `CommitOptions::Pin` to `commit_range()`, and `VmObjectPaged::commit_range_internal()` does nothing with the flag beyond refusing an empty range. The pages of a `VmoFlags::Pinned` object are pinned another way: `VmCowPages::file_page_locked()` files each on the pinned queue as it is put in the page list. The option's comment ("the pages mapped will not be swapped out") describes an intention, and `pin_range()` is the first thing that counts and undoes a pin. The option cannot simply be wired to `pin_range()`: a `VmoFlags::Pinned` object commits with it at creation, and those pages would then hold a pin nothing ever undoes, which `~VmCowPages` asserts against.
-
-**Change**
-Remove the option and the helper, or make the option mean what it says and have the creation of a pinned object stop passing it. Leave the decision until the BTI work is done and nothing else is found to call them. Ask before deleting: they may be scaffolding.
-
-**Reference**
-Zircon `VmObject::CommitRangePinned()` (`kernel/vm/include/vm/vm_object.h:320`), which commits and pins in one call (`VmCowPages::PinRangeLocked()`, `vm_cow_pages.cc:4022`) and is undone by `VmCowPages::UnpinLocked()` (`:5269`): the shape `pin_range()` has.
-
-**Acceptance**
-No caller of `commit_range_pinned()`, or a test showing that it holds the pages.
-
 ## 4. A read-only pin of a page-source page makes it unreclaimable for good
 
 **Severity**

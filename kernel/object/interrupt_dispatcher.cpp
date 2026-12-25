@@ -22,8 +22,8 @@ auto InterruptDispatcher::set_interleave_hook_for_test(InterleaveHook const hook
     INTERLEAVE_HOOK.store(hook, std::memory_order_release);
 }
 
-InterruptDispatcher::InterruptDispatcher(Flags const flags)
-    : Base(), m_event(sync::Event::Options::AutoUnsignal), m_flags(flags) {}
+InterruptDispatcher::InterruptDispatcher(Flags const flags, BackendOps const &ops)
+    : Base(), m_event(sync::Event::Options::AutoUnsignal), m_flags(flags), m_ops(&ops) {}
 
 auto InterruptDispatcher::run_interleave_hook(InterleavePoint const point) -> void {
     if (auto const hook = INTERLEAVE_HOOK.load(std::memory_order_acquire); hook != nullptr) {
@@ -329,8 +329,8 @@ auto InterruptDispatcher::destroy() -> Status {
     // After the state, so that a thread this wakes finds the object destroyed.
     sync_signals();
 
-    mask_interrupt();
-    deactivate_interrupt();
+    // Physical lines are masked by irq::detach() under L1; virtual interrupts
+    // have no line to detach.
     unregister_interrupt_handler();
 
     RingSink::ReleaseFn ring_release = nullptr;
@@ -571,5 +571,21 @@ auto InterruptDispatcher::on_zero_handles() -> void {
     // Nothing to report to: the last handle is gone, and a destroy that has
     // already run makes this one do nothing.
     auto _ = destroy();
+}
+
+auto InterruptDispatcher::unmask_interrupt() -> void {
+    if (m_ops->unmask != nullptr) {
+        m_ops->unmask(this);
+    }
+}
+
+auto InterruptDispatcher::unregister_interrupt_handler() -> void {
+    if (m_ops->unregister != nullptr) {
+        m_ops->unregister(this);
+    }
+}
+
+auto InterruptDispatcher::destroy_self() noexcept -> void {
+    m_ops->destroy(this);
 }
 } // namespace ours::object

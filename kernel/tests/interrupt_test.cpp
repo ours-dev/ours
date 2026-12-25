@@ -882,7 +882,7 @@ namespace {
     class RecordingInterrupt final: public InterruptDispatcher {
       public:
         RecordingInterrupt()
-            : InterruptDispatcher(Flags::None)
+            : InterruptDispatcher(Flags::None, OPS)
             , action({.handle = &RecordingInterrupt::on_event,
                       .revoke = &RecordingInterrupt::on_cancel},
                      this, irq::RegistrationOptions::None) {}
@@ -915,15 +915,24 @@ namespace {
             self.hook_done.store(true, std::memory_order_release);
         }
 
-        auto mask_interrupt() -> void override {}
-        auto unmask_interrupt() -> void override {}
-        auto deactivate_interrupt() -> void override {}
-        auto unregister_interrupt_handler() -> void override {
+        auto unregister_line() -> void {
             detaches.fetch_add(1, std::memory_order_relaxed);
             if (table != nullptr) {
                 auto _ = table->detach(action); // NotFound once the removal has the action off.
             }
         }
+
+        static BackendOps const OPS;
+    };
+
+    constinit InterruptDispatcher::BackendOps const RecordingInterrupt::OPS{
+        .unmask = nullptr,
+        .unregister = [](InterruptDispatcher *const base) -> void {
+            static_cast<RecordingInterrupt *>(base)->unregister_line();
+        },
+        .destroy = [](InterruptDispatcher *const base) noexcept -> void {
+            static_cast<RecordingInterrupt *>(base)->~RecordingInterrupt();
+        },
     };
 
     /// The rule the kernel taking a line away rests on: every destroy() waits

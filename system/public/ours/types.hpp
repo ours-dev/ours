@@ -148,8 +148,7 @@ enum class Rights : u32;
 /// types this kernel has a dispatcher for are named. Vma, the object for a region of an address
 /// space, is named after mm::VmArea (interface design 2.3).
 ///
-/// Zero is None and never names an object, which is also what lets it serve as ustl::Rc's "no type
-/// tag" value for the checked downcast.
+/// Zero is None and never names an object, enforced by DispatcherRegistry at compile time.
 enum class ObjectType : u32 {
     None = 0,
     Process = 1,

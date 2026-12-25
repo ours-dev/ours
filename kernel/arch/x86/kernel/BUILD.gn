@@ -1,75 +1,77 @@
-import("//kernel/lib/code_patching/code_patching.gni")
+if (is_kernel) {
+  import("//kernel/lib/code_patching/code_patching.gni")
 
-code_patching_hermetic_alternative("memcpy_erms_alt") {
-  sources = [ "memcpy_erms_alt.S" ]
-  case_id = "X86_MEMCPY_ERMS"
-  case_num = 1
-}
+  code_patching_hermetic_alternative("memcpy_erms_alt") {
+    sources = [ "memcpy_erms_alt.S" ]
+    case_id = "X86_MEMCPY_ERMS"
+    case_num = 1
+  }
 
-code_patching_hermetic_alternative("memset_erms_alt") {
-  sources = [ "memset_erms_alt.S" ]
-  case_id = "X86_MEMSET_ERMS"
-  case_num = 2
-}
+  code_patching_hermetic_alternative("memset_erms_alt") {
+    sources = [ "memset_erms_alt.S" ]
+    case_id = "X86_MEMSET_ERMS"
+    case_num = 2
+  }
 
-code_patching_case_sizes("code_patch_case_sizes") {
-  deps = [
-    ":memcpy_erms_alt",
-    ":memset_erms_alt",
-  ]
-}
+  code_patching_case_sizes("code_patch_case_sizes") {
+    deps = [
+      ":memcpy_erms_alt",
+      ":memset_erms_alt",
+    ]
+  }
 
-# x86_64 main 架构特有代码
-source_set("kernel") {
-  sources = [
-    "bootstrap.cpp",
-    "bootstrap16.S",
-    "context.S",
-    "descriptor.cpp",
-    "exception.S",
-    "faults.cpp",
-    "feature.cpp",
-    "gdt.S",
-    "idt.S",
-    "idt.cpp",
-    "init.cpp",
-    "io_bitmap.cpp",
-    "mp.cpp",
-    "start.S",
-    "string.S",
-    "syscall.S",
-    "task/idle_thread.cpp",
-    "task/thread.cpp",
-    "time/hpet.cpp",
-    "time/tsc.cpp",
-    "time/time.cpp",
-    "user_copy.S",
-    "user_copy.cpp",
-    "uspace.S",
-  ]
+  # x86_64 main 架构特有代码
+  source_set("kernel") {
+    sources = [
+      "bootstrap.cpp",
+      "bootstrap16.S",
+      "context.S",
+      "descriptor.cpp",
+      "exception.S",
+      "faults.cpp",
+      "feature.cpp",
+      "gdt.S",
+      "idt.S",
+      "idt.cpp",
+      "init.cpp",
+      "io_bitmap.cpp",
+      "mp.cpp",
+      "start.S",
+      "string.S",
+      "syscall.S",
+      "task/idle_thread.cpp",
+      "task/thread.cpp",
+      "time/hpet.cpp",
+      "time/time.cpp",
+      "time/tsc.cpp",
+      "user_copy.S",
+      "user_copy.cpp",
+      "uspace.S",
+    ]
 
-  deps = [
-    # ours/task/thread.hpp holds a sampler::StackSampleRequest.
-    "//kernel/lib/sampler:request",
-    ":code_patch_case_sizes",
-    ":headers",
-    ":memcpy_erms_alt",
-    ":memset_erms_alt",
-    "//kernel/arch/x86/apic",
-    "//kernel/arch/x86/lib/idle_states",
-    "//kernel/arch/x86/mm:headers",
-    "//kernel/driver:headers",
-    "//kernel/lib/acpi",
-    "//kernel/lib/code_patching:headers",
-    "//kernel/lib/gktl",
+    deps = [
+      # ours/task/thread.hpp holds a sampler::StackSampleRequest.
+      ":code_patch_case_sizes",
+      ":headers",
+      ":memcpy_erms_alt",
+      ":memset_erms_alt",
+      "//kernel/arch/x86/apic",
+      "//kernel/arch/x86/lib/idle_states",
+      "//kernel/arch/x86/mm:headers",
+      "//kernel/driver:headers",
+      "//kernel/lib/acpi",
+      "//kernel/lib/code_patching:headers",
+      "//kernel/lib/gktl",
+      "//kernel/lib/sampler:request",
 
-    # The NMI vector hands every NMI to the lockup detector (faults.cpp).
-    "//kernel/lib/lockup_detector",
-    "//system/lib/logz4:headers",
-    "//kernel/lib/mtl:headers",
-    "//kernel/mm:headers",
-  ]
-  visibility = [ "*" ]
+      # The NMI vector hands every NMI to the lockup detector (faults.cpp).
+      "//kernel/lib/lockup_detector",
+      "//kernel/lib/mtl:headers",
+      "//kernel/mm:headers",
+      "//system/lib/logz4:headers",
+    ]
+    visibility = [ "*" ]
+  }
 }
 
 cpp_interface("headers") {

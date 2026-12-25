@@ -6,7 +6,17 @@
 #include <heap/new.hpp>
 
 namespace ours::object {
-VirtualInterruptDispatcher::VirtualInterruptDispatcher() : Base(Flags::Virtual) {}
+constinit InterruptDispatcher::BackendOps const VirtualInterruptDispatcher::OPS{
+    .unmask = [](InterruptDispatcher *const base) -> void {
+        static_cast<Self *>(base)->sync_signals();
+    },
+    .unregister = nullptr,
+    .destroy = [](InterruptDispatcher *const base) noexcept -> void {
+        static_cast<Self *>(base)->~Self();
+    },
+};
+
+VirtualInterruptDispatcher::VirtualInterruptDispatcher() : Base(Flags::Virtual, OPS) {}
 
 auto VirtualInterruptDispatcher::create(KernelHandle<InterruptDispatcher> *const out,
                                         Rights *const rights, InterruptOptions const options)
@@ -24,9 +34,5 @@ auto VirtualInterruptDispatcher::create(KernelHandle<InterruptDispatcher> *const
     *out = KernelHandle<InterruptDispatcher>(ustl::move(self));
     *rights = default_right();
     return Status::Ok;
-}
-
-auto VirtualInterruptDispatcher::unmask_interrupt() -> void {
-    sync_signals();
 }
 } // namespace ours::object

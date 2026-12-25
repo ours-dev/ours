@@ -59,11 +59,7 @@ group("tests") {
   deps = [ ":acpi-route-test" ]
 }
 
-if (!is_host_toolchain) {
-  assert(
-      toolchain_environment == "user",
-      "acpi-route must be built in a //build/toolchain/ours:user-* toolchain")
-
+if (is_user_toolchain) {
   # The program (src/acpi_route.cpp): maps the tables, serves ours.acpi.Route
   # from its outgoing directory on a Loop, and exits when it has no tables.
   user_executable("acpi-route") {

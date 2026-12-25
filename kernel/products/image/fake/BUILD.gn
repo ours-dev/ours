@@ -64,9 +64,9 @@ kernel_image("fake") {
   # then the image-level cmdline, then the two packages that merge into the
   # single kernel-storage item.
   deps = [
-    "//kernel/phys:physload(//build/switch/set/phys.dbg_0:kernel.phys_${target_cpu}.phys.dbg_0)",
     ":cmdline",
     ":fake-kernel",
-    "//kernel/phys/image/physboot(//build/switch/set/phys.dbg_0:kernel.phys_${target_cpu}.phys.dbg_0)",
+    "//kernel/phys:physload($phys_toolchain)",
+    "//kernel/phys/image/physboot($phys_toolchain)",
   ]
 }

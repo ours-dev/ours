@@ -131,6 +131,15 @@ template("ours_toolchain") {
 
   assert(defined(invoker.environment),
          "ours_toolchain() requires an 'environment' argument")
+  _allowed_environments = [
+    "host",
+    "user",
+    "kernel",
+    "kernel.phys",
+  ]
+  assert(_allowed_environments + [ invoker.environment ] -
+             [ invoker.environment ] != _allowed_environments,
+         "Unsupported ours_toolchain() environment '${invoker.environment}'")
 
   # ---- Clang/LLVM tool paths ----
   # LLVM binutils and the libc++ headers are resolved through clang_tool_dir
@@ -495,7 +504,6 @@ template("ours_toolchain") {
     toolchain_args = {
       current_cpu = invoker.cpu
       current_os = invoker.os
-      in_default_toolchain = false
 
       if (defined(invoker.toolchain_args)) {
         forward_variables_from(invoker.toolchain_args,
@@ -509,7 +517,7 @@ template("ours_toolchain") {
                                ])
       }
 
-      runtime_environment = invoker.environment
+      toolchain_environment = invoker.environment
 
       # The libc++ include wiring is Clang-specific: it pairs with the
       # -nostdinc++ switch in //build/config:compiler. GCC builds use the
@@ -518,24 +526,6 @@ template("ours_toolchain") {
         ours_clang_cxx_include_dir = ""
       } else {
         ours_clang_cxx_include_dir = clang_cxx_include_dir
-      }
-
-      # Logical tool names used by toolchain_action(). The default toolchain
-      # is LLVM; GCC toolchains resolve through the cross-GCC directory and
-      # its <cpu>-elf- tool prefix. LLVM-only utilities (llvm-ifs and
-      # friends) resolve through clang_tool_dir in their own templates.
-      toolchain_tools = {
-      }
-      if (_use_gcc) {
-        toolchain_tools = {
-          directory = rebase_path(gcc_tool_dir, root_build_dir) + "/"
-          prefix = "${tc_cpu}-elf-"
-        }
-      } else {
-        toolchain_tools = {
-          directory = dir_prefix
-          prefix = "llvm-"
-        }
       }
 
       # Build the toolchain_variant scope.
@@ -601,10 +591,8 @@ template("ours_toolchain") {
         instrumented = tags + [ "instrumented" ] - [ "instrumented" ] != tags
       }
 
-      # The ours_toolchain scope provides toolchain identity and
-      # configuration to BUILD.gn rules. It is NOT set for host
-      # toolchains — rules check `ours_toolchain != false` to
-      # detect kernel context.
+      # The ours_toolchain scope provides ELF-target toolchain identity and
+      # link output suffix to BUILD.gn rules. Host toolchains leave it false.
       if (_is_host) {
         ours_toolchain = false
       } else {

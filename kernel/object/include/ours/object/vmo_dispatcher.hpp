@@ -32,8 +32,6 @@ class VmoDispatcher final: public VmoDispatcherBase {
     using Base = VmoDispatcherBase;
 
   public:
-    static constexpr auto TYPE_TAG = type_tag(ObjectType::Vmo);
-
     /// Wraps an already-built VmObject: what kind of VmObject to build is the
     /// caller's decision, not this layer's.
     static auto create(ustl::Arc<mm::VmObject> vmo, KernelHandle<Self> &handle_out,
@@ -265,15 +263,15 @@ class VmoDispatcher final: public VmoDispatcherBase {
     auto op_range(VmoOp op, u64 offset, u64 size) -> Status;
 
   private:
-    /// RefCounted::destroy() calls ~Self() when the last reference goes, so
-    /// the destructor is reachable from the base rather than from callers.
-    friend class ustl::RefCounted<Dispatcher, ustl::sync::ThreadSafePolicy>;
+    /// Dispatcher::rc_destroy() calls ~Self() when the last reference goes, so
+    /// the destructor stays private to callers.
+    friend class Dispatcher;
 
     // VmaDispatcher::map() checks the canary of the VMO it is handed.
     friend class VmaDispatcher;
 
     explicit VmoDispatcher(ustl::Arc<mm::VmObject> vmo);
-    ~VmoDispatcher() final;
+    ~VmoDispatcher();
 
     ustl::Arc<mm::VmObject> m_vmo;
 

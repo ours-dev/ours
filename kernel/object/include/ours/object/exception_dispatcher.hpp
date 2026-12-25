@@ -31,8 +31,6 @@ class ExceptionDispatcher final: public ExceptionDispatcherBase {
     using Self = ExceptionDispatcher;
 
   public:
-    static constexpr auto TYPE_TAG = type_tag(ObjectType::Exception);
-
     /// What the handler's close means for the faulting thread.
     enum class Response {
         /// ExceptionState::Handled: the thread resumes.
@@ -84,7 +82,7 @@ class ExceptionDispatcher final: public ExceptionDispatcherBase {
     /// The handle is gone, wherever it was -- closed by the handler, freed
     /// unread with its channel, or closed with the handler's process: the
     /// handler is done.
-    auto on_zero_handles() -> void override;
+    auto on_zero_handles() -> void;
 
     /// Blocks the faulting thread until the handler closes the handle, or
     /// until the thread is killed. Called exactly once after each send that
@@ -104,8 +102,10 @@ class ExceptionDispatcher final: public ExceptionDispatcherBase {
     auto discard_handle_close() -> void;
 
   private:
+    friend class Dispatcher;
+
     ExceptionDispatcher(ustl::Arc<ThreadDispatcher> thread, ExceptionType type);
-    ~ExceptionDispatcher() override;
+    ~ExceptionDispatcher();
 
     ustl::Arc<ThreadDispatcher> const m_thread;
     ExceptionType const m_type;

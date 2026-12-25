@@ -55,16 +55,16 @@ user_bootfs("bootfs") {
     # declared here, and named by userboot.next in the cmdline below. The
     # toolchain suffix keeps it from being built as a -mcmodel=kernel "user
     # program" in the kernel toolchain.
-    "//system/app/shell(//build/toolchain/ours:user-${target_cpu})",
+    "//system/app/shell($user_toolchain)",
 
     # lib/syscall's test: the program the shell starts and watches die, one
     # probe at a time (system/app/shell/shell_tests.cpp, run_probes()). Here
     # only: this is the image whose shell holds the root job, and the one
     # with DEBUG_ASSERT on, so the kill path runs under every assertion it
     # has.
-    "//kernel/lib/syscall/test/fault_probe(//build/toolchain/ours:user-${target_cpu})",
-    "//system/service/kv_vault(//build/toolchain/ours:user-${target_cpu})",
-    "//kernel/lib/userabi/vdso(//build/toolchain/ours:user-${target_cpu})",
+    "//kernel/lib/syscall/test/fault_probe($user_toolchain)",
+    "//kernel/lib/userabi/vdso($user_toolchain)",
+    "//system/service/kv_vault($user_toolchain)",
   ]
 }
 
@@ -130,7 +130,7 @@ kernel_image("dev.dbg_1") {
     ":bootfs",
     ":cmdline",
     ":ours",
-    "//kernel/phys:physload(//build/switch/set/phys.dbg_0:kernel.phys_${target_cpu}.phys.dbg_0)",
-    "//kernel/phys/image/physboot(//build/switch/set/phys.dbg_0:kernel.phys_${target_cpu}.phys.dbg_0)",
+    "//kernel/phys:physload($phys_toolchain)",
+    "//kernel/phys/image/physboot($phys_toolchain)",
   ]
 }

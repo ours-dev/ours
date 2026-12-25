@@ -7,7 +7,7 @@ import("//system/user_executable.gni")
 
 # Sends through an endpoint, timed by a process of its own. An image carries it
 # through args.gn's ours.with, and the user shell runs it as `endpoint-bench`.
-if (toolchain_environment == "user") {
+if (is_user_toolchain) {
   user_executable("endpoint-bench") {
     testonly = true
     visibility = [

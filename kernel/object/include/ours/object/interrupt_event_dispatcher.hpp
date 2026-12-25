@@ -66,6 +66,7 @@ class InterruptEventDispatcher final: public InterruptDispatcher {
 
   private:
     explicit InterruptEventDispatcher(VIrqNum line);
+    ~InterruptEventDispatcher() = default;
 
     /// The action's handler: |context| is the object.
     static auto on_interrupt(VIrqNum line, void *context) -> irq::IrqReturn;
@@ -73,17 +74,11 @@ class InterruptEventDispatcher final: public InterruptDispatcher {
     /// object (line_revoked()).
     static auto on_revoked(VIrqNum line, void *context) -> void;
 
-    /// Empty: the object writes no mask of its own. The line's flow masks a
-    /// level line from each interrupt until the ack, and destroy()'s detach
-    /// leaves the line masked as it lets it go, both under the line's lock,
-    /// so the mask has one writer.
-    auto mask_interrupt() -> void override {}
     /// Finalizes the line: it stops being held and is unmasked.
-    auto unmask_interrupt() -> void override;
-    /// Empty: no controller here leaves an interrupt active once its end of
-    /// interrupt is sent, so there is nothing to deactivate.
-    auto deactivate_interrupt() -> void override {}
-    auto unregister_interrupt_handler() -> void override;
+    auto unmask_line() -> void;
+    auto unregister_line() -> void;
+
+    static BackendOps const OPS;
 
     VIrqNum const m_line;
     irq::Registration m_registration;

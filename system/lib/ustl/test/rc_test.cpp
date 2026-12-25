@@ -3,8 +3,8 @@
 /// Host smoke test for the redesigned intrusive Rc/Weak (ustl::rc.hpp).
 ///
 /// Covers: strong/weak counts, weak upgrade/lock races, polymorphic
-/// destruction, disposer priority, checked downcast, single-threaded policy,
-/// into_raw ownership transfer and the rc_recycle hook.
+/// destruction, disposer priority, single-threaded policy, into_raw/from_raw
+/// ownership transfer, and the rc_recycle / rc_destroy hooks.
 
 #include <ustl/rc.hpp>
 
@@ -25,6 +25,9 @@ struct Item: ustl::RefCounted<Item> {
         ++DESTROYED;
     }
 };
+static_assert(!std::is_polymorphic_v<Item>, "non-polymorphic RefCounted must not carry a vtable");
+static_assert(sizeof(ustl::RefCounted<Item>) == 8,
+              "RefCounted must pack strong and weak u32 counts into 8 bytes");
 
 // Polymorphic hierarchy: base Rc must destroy the most-derived object.
 struct Animal: ustl::RefCounted<Animal> {
@@ -50,26 +53,6 @@ struct Cached: ustl::RefCounted<Cached> {
 };
 int Cached::FREED = 0;
 
-// Checked downcast opt-in: static tag + virtual override.
-struct Vehicle: ustl::RefCounted<Vehicle> {
-    static constexpr std::uintptr_t TYPE_TAG = 1;
-    [[nodiscard]]
-    auto rc_type_tag() const noexcept -> std::uintptr_t override {
-        return TYPE_TAG;
-    }
-    virtual ~Vehicle() = default;
-};
-struct Car: Vehicle {
-    static constexpr std::uintptr_t TYPE_TAG = 2;
-    [[nodiscard]]
-    auto rc_type_tag() const noexcept -> std::uintptr_t override {
-        return TYPE_TAG;
-    }
-    ~Car() override {
-        ++DESTROYED;
-    }
-};
-
 // Single-threaded (non-atomic) policy: the default `Rc<T>` (Rust's `Rc`).
 struct St: ustl::RefCounted<St> {
     ~St() {
@@ -83,15 +66,8 @@ struct Shared: ustl::RefCounted<Shared, ustl::sync::ThreadSafePolicy> {
         ++DESTROYED;
     }
 };
-
-// Exposes the protected deallocate hook for per-instance reclaim (the pattern
-// an object-cache-served class uses in its own constructor).
-struct Cacheable: ustl::RefCounted<Cacheable> {
-    using ustl::RefCounted<Cacheable>::set_deallocate;
-    ~Cacheable() {
-        ++DESTROYED;
-    }
-};
+static_assert(sizeof(ustl::RefCounted<Shared, ustl::sync::ThreadSafePolicy>) == 8,
+              "atomic RefCounted must pack strong and weak u32 counts into 8 bytes");
 
 // Recycle hook: a link in a chain whose destructor would release the next
 // link. Without the hook, dropping the head recurses once per link; with it,
@@ -151,6 +127,62 @@ Link *Link::PENDING = nullptr;
 bool Link::DELETING = false;
 int Link::RECYCLED = 0;
 
+// Custom destroy hook: takes over payload destruction when strong reaches 0.
+struct CustomDestroyed: ustl::RefCounted<CustomDestroyed> {
+    static int HOOK_CALLS;
+    static int DTOR_CALLS;
+
+    int kind = 0;
+
+    static auto rc_destroy(CustomDestroyed *object) noexcept -> void {
+        ++HOOK_CALLS;
+        object->~CustomDestroyed();
+    }
+
+    ~CustomDestroyed() {
+        ++DTOR_CALLS;
+    }
+};
+int CustomDestroyed::HOOK_CALLS = 0;
+int CustomDestroyed::DTOR_CALLS = 0;
+
+void *RECLAIMED_PTR = nullptr;
+
+// Multiple inheritance where RefCounted is not at offset 0: reclaim() must
+// still hand the complete object's address to the deallocator.
+struct PolyPrefix {
+    virtual ~PolyPrefix() = default;
+    std::uint64_t pad = 0x12345678ULL;
+};
+struct MultiPoly: PolyPrefix, ustl::RefCounted<MultiPoly> {
+    struct Disposer {
+        auto operator()(MultiPoly *ptr) const noexcept -> void {
+            RECLAIMED_PTR = ptr;
+            ::operator delete(ptr);
+        }
+    };
+    ~MultiPoly() override {
+        ++DESTROYED;
+    }
+};
+
+struct NonPolyPrefix {
+    std::uint64_t pad = 0x87654321ULL;
+};
+struct MultiNonPoly: NonPolyPrefix, ustl::RefCounted<MultiNonPoly> {
+    struct Disposer {
+        auto operator()(MultiNonPoly *ptr) const noexcept -> void {
+            RECLAIMED_PTR = ptr;
+            ::operator delete(ptr);
+        }
+    };
+    ~MultiNonPoly() {
+        ++DESTROYED;
+    }
+};
+static_assert(!std::is_polymorphic_v<MultiNonPoly>,
+              "non-polymorphic multiple-inheritance RefCounted must not carry a vtable");
+
 auto test_basic() {
     DESTROYED = 0;
     auto a = ustl::Rc<Item>::adopt(new Item(1));
@@ -201,6 +233,13 @@ auto test_polymorphic() {
     assert(a.use_count() == 1);
     a = nullptr;
     assert(DESTROYED == 1); // ~Dog ran through Animal*
+
+    DESTROYED = 0;
+    auto dog = ustl::Rc<Dog>::adopt(new Dog());
+    auto up = ustl::upcast<Animal>(std::move(dog));
+    assert(up && up.use_count() == 1);
+    up = nullptr;
+    assert(DESTROYED == 1);
 }
 
 auto test_disposer() {
@@ -239,27 +278,6 @@ auto test_single_threaded() {
     assert(DESTROYED == 1);
 }
 
-auto test_downcast() {
-    DESTROYED = 0;
-    ustl::Rc<Vehicle> v = ustl::Rc<Car>::adopt(new Car());
-    auto car = v.downcast<Car>();
-    assert(car);
-    assert(v.use_count() == 2); // downcast adopts (increments)
-    auto bad = ustl::Rc<Vehicle>::adopt(new Vehicle());
-    assert(!bad.downcast<Car>()); // type mismatch -> empty, no UB
-
-    // Free-function forms (the pattern used by the kernel's VmAreaOrMapping
-    // hierarchy): both lvalue and rvalue (move) overloads.
-    auto via_lvalue = ustl::downcast<Car>(v);
-    assert(via_lvalue);
-    auto via_rvalue = ustl::downcast<Car>(ustl::Rc<Vehicle>(v));
-    assert(via_rvalue);
-
-    ustl::Rc<Car> car2 = ustl::Rc<Car>::adopt(new Car());
-    ustl::Rc<Vehicle> up = ustl::upcast<Vehicle>(std::move(car2));
-    assert(up);
-}
-
 auto test_into_raw() {
     DESTROYED = 0;
     auto a = ustl::Rc<Item>::adopt(new Item(3));
@@ -275,17 +293,28 @@ auto test_into_raw() {
     // transfers ownership out of the counting machinery.
 }
 
-auto test_custom_deallocate() {
+auto test_collective_weak_ref() -> void {
     DESTROYED = 0;
-    Cached::FREED = 0;
-    auto *raw = new Cacheable();
-    // Simulate an object-cache-like instance: replace the reclaim strategy.
-    raw->set_deallocate([](void *) noexcept { ++Cached::FREED; });
+    auto a = ustl::Arc<Shared>::adopt(new Shared());
+    assert(a->strong_count() == 1);
+    assert(a->weak_count() == 1);
     {
-        auto c = ustl::Rc<Cacheable>::adopt(raw);
+        auto b = a;
+        auto c = b;
+        assert(a->strong_count() == 3);
+        // Strong copies share one implicit weak reference and must not touch m_weak.
+        assert(a->weak_count() == 1);
+        auto w = a.downgrade();
+        assert(a->weak_count() == 2);
+        auto locked = w.lock();
+        assert(locked);
+        assert(a->strong_count() == 4);
+        assert(a->weak_count() == 2);
     }
+    assert(a->strong_count() == 1);
+    assert(a->weak_count() == 1);
+    a = nullptr;
     assert(DESTROYED == 1);
-    assert(Cached::FREED == 1);
 }
 
 auto test_recycle() {
@@ -354,6 +383,66 @@ auto test_dying() {
     assert(DESTROYED == 1);
 }
 
+auto test_from_raw() -> void {
+    DESTROYED = 0;
+    auto empty = ustl::Rc<Item>::from_raw(nullptr);
+    assert(!empty);
+
+    auto a = ustl::Rc<Item>::adopt(new Item(9));
+    auto *raw = a.into_raw();
+    assert(!a);
+    assert(DESTROYED == 0);
+
+    auto b = ustl::Rc<Item>::from_raw(raw);
+    assert(b);
+    assert(b.use_count() == 1);
+    assert(b->value == 9);
+    assert(DESTROYED == 0);
+
+    b = nullptr;
+    assert(DESTROYED == 1);
+}
+
+auto test_rc_destroy() -> void {
+    CustomDestroyed::HOOK_CALLS = 0;
+    CustomDestroyed::DTOR_CALLS = 0;
+    {
+        auto obj = ustl::Rc<CustomDestroyed>::adopt(new CustomDestroyed());
+        assert(obj.use_count() == 1);
+    }
+    assert(CustomDestroyed::HOOK_CALLS == 1);
+    assert(CustomDestroyed::DTOR_CALLS == 1);
+}
+
+auto test_multiple_inheritance_reclaim() -> void {
+    // Polymorphic first base keeps RefCounted at a non-zero offset regardless
+    // of whether RefCounted itself has a vtable.
+    DESTROYED = 0;
+    RECLAIMED_PTR = nullptr;
+    auto *poly = new MultiPoly();
+    auto *const poly_rc = static_cast<ustl::RefCounted<MultiPoly> *>(poly);
+    assert(static_cast<void *>(poly) != static_cast<void *>(poly_rc));
+    {
+        auto owned = ustl::Rc<MultiPoly>::adopt(poly);
+        assert(owned->pad == 0x12345678ULL);
+    }
+    assert(DESTROYED == 1);
+    assert(RECLAIMED_PTR == static_cast<void *>(poly));
+
+    // Non-polymorphic first base: mirrors JobDispatcher::DebugExceptionate.
+    DESTROYED = 0;
+    RECLAIMED_PTR = nullptr;
+    auto *non_poly = new MultiNonPoly();
+    auto *const non_poly_rc = static_cast<ustl::RefCounted<MultiNonPoly> *>(non_poly);
+    assert(static_cast<void *>(non_poly) != static_cast<void *>(non_poly_rc));
+    {
+        auto owned = ustl::Rc<MultiNonPoly>::adopt(non_poly);
+        assert(owned->pad == 0x87654321ULL);
+    }
+    assert(DESTROYED == 1);
+    assert(RECLAIMED_PTR == static_cast<void *>(non_poly));
+}
+
 } // namespace
 
 auto main() -> int {
@@ -363,11 +452,13 @@ auto main() -> int {
     test_polymorphic();
     test_disposer();
     test_single_threaded();
-    test_downcast();
     test_into_raw();
-    test_custom_deallocate();
+    test_collective_weak_ref();
     test_recycle();
     test_dying();
+    test_from_raw();
+    test_rc_destroy();
+    test_multiple_inheritance_reclaim();
     std::printf("all rc tests passed\n");
     return 0;
 }

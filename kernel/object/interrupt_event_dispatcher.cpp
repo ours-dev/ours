@@ -9,8 +9,20 @@
 #include <ustl/option.hpp>
 
 namespace ours::object {
+constinit InterruptDispatcher::BackendOps const InterruptEventDispatcher::OPS{
+    .unmask = [](InterruptDispatcher *const base) -> void {
+        static_cast<Self *>(base)->unmask_line();
+    },
+    .unregister = [](InterruptDispatcher *const base) -> void {
+        static_cast<Self *>(base)->unregister_line();
+    },
+    .destroy = [](InterruptDispatcher *const base) noexcept -> void {
+        static_cast<Self *>(base)->~Self();
+    },
+};
+
 InterruptEventDispatcher::InterruptEventDispatcher(VIrqNum const line)
-    : Base(Flags::None)
+    : Base(Flags::None, OPS)
     , m_line(line)
     , m_registration({.handle = &Self::on_interrupt,
                       .revoke = &Self::on_revoked,
@@ -137,7 +149,7 @@ auto InterruptEventDispatcher::on_revoked(VIrqNum, void *const context) -> void 
 /// of the line, has taken the action off: either cleared held and masked the
 /// line for it, and a late finalize must not unmask a line the next owner has
 /// not started.
-auto InterruptEventDispatcher::unmask_interrupt() -> void {
+auto InterruptEventDispatcher::unmask_line() -> void {
     irq::finalize_oneshot(m_line, m_registration);
 }
 
@@ -149,7 +161,7 @@ auto InterruptEventDispatcher::unmask_interrupt() -> void {
 /// the answer once the removal has stored that the action is off the line,
 /// which is also when it is done with the object. A line that was taken away
 /// while this destroy is waiting on its lock answers NotFound too.
-auto InterruptEventDispatcher::unregister_interrupt_handler() -> void {
+auto InterruptEventDispatcher::unregister_line() -> void {
     [[maybe_unused]]
     auto const status = irq::detach(m_registration);
     DEBUG_ASSERT(Status::Ok == status || Status::NotFound == status,

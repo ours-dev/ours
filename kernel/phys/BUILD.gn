@@ -97,138 +97,140 @@ config("phys-module") {
   ]
 }
 
-# physload carries the whole phys runtime.  A physload_module() links none
-# of it -- ModuleLoader binds the module's undefined symbols against the
-# export table this image publishes (ours/phys/exports.hpp), so there is
-# one console list, one BootMem and one Aspace in the system rather than
-# a copy per ELF.
-source_set("physload.core") {
-  sources = [
-    "acpi.cpp",
-    "aspace.cpp",
-    "boot_options.cpp",
-    "build_id_note.cpp",
-    "console.cpp",
-    "elf_image_mapping.cpp",
-    "elf_image.cpp",
-    "exports.cpp",
-    "memory.cpp",
-    "module_loader.cpp",
-    "panic.cpp",
-    "physload.cpp",
-  ]
+if (is_phys) {
+  # physload carries the whole phys runtime.  A physload_module() links none
+  # of it -- ModuleLoader binds the module's undefined symbols against the
+  # export table this image publishes (ours/phys/exports.hpp), so there is
+  # one console list, one BootMem and one Aspace in the system rather than
+  # a copy per ELF.
+  source_set("physload.core") {
+    sources = [
+      "acpi.cpp",
+      "aspace.cpp",
+      "boot_options.cpp",
+      "build_id_note.cpp",
+      "console.cpp",
+      "elf_image.cpp",
+      "elf_image_mapping.cpp",
+      "exports.cpp",
+      "memory.cpp",
+      "module_loader.cpp",
+      "panic.cpp",
+      "physload.cpp",
+    ]
 
-  # phys-module's cflags (-fPIC -fno-plt), not just its ldflags: this is
-  # the source_set whose *compiled objects* end up in physload's final
-  # ET_DYN link (phys_executable("physload") below has no sources of its
-  # own to apply configs to -- everything it links comes through deps).
-  configs += [ "//kernel/phys:phys-module" ]
-  deps = [
-    "//kernel/lib/ccrt",
-    "//system/lib/eftl",
-    "//kernel/lib/ktl:headers",
-    "//kernel/lib/libc:format-glue",
-    "//system/lib/logz4",
-    "//kernel/lib/obi",
-  ]
-  public_deps = [
-    ":headers",
+    # phys-module's cflags (-fPIC -fno-plt), not just its ldflags: this is
+    # the source_set whose *compiled objects* end up in physload's final
+    # ET_DYN link (phys_executable("physload") below has no sources of its
+    # own to apply configs to -- everything it links comes through deps).
+    configs += [ "//kernel/phys:phys-module" ]
+    deps = [
+      "//kernel/lib/ccrt",
+      "//kernel/lib/ktl:headers",
+      "//kernel/lib/libc:format-glue",
+      "//kernel/lib/obi",
+      "//system/lib/eftl",
+      "//system/lib/logz4",
+    ]
+    public_deps = [
+      ":headers",
 
-    # Public: phys sources reach the architecture's paging and boot-memory
-    # types straight out of these headers.
-    "//kernel/arch/$ours_cpu/phys:$ours_cpu",
-    "//kernel/lib/acpi",
-  ]
-  visibility = [ "*" ]
-}
+      # Public: phys sources reach the architecture's paging and boot-memory
+      # types straight out of these headers.
+      "//kernel/arch/$ours_cpu/phys:$ours_cpu",
+      "//kernel/lib/acpi",
+    ]
+    visibility = [ "*" ]
+  }
 
-# The arch-neutral pieces boot-shim needs to load and jump to physload:
-# the ELF loader (init/load_at/relocate -- not relocate_and_bind or
-# section, which only ModuleLoader uses, and not fix_mapping, which
-# elf-image-mapping.cpp keeps out of this on purpose since it would drag
-# in Aspace/BootMem, neither of which exists yet at this point), plus a
-# console and panic() to have somewhere to report a failure before
-# physload exists to report it through.  Everything else physload.core
-# has -- BootMem, module loading, the export table -- is physload's own
-# job, not boot-shim's.
-source_set("bootshim.core") {
-  sources = [
-    "console.cpp",
-    "elf_image.cpp",
-    "panic.cpp",
-  ]
-  deps = [
-    "//kernel/lib/ccrt",
-    "//system/lib/eftl",
-    "//kernel/lib/ktl:headers",
-    "//kernel/lib/libc:format-glue",
-    "//system/lib/logz4",
-  ]
-  public_deps = [
-    ":headers",
+  # The arch-neutral pieces boot-shim needs to load and jump to physload:
+  # the ELF loader (init/load_at/relocate -- not relocate_and_bind or
+  # section, which only ModuleLoader uses, and not fix_mapping, which
+  # elf-image-mapping.cpp keeps out of this on purpose since it would drag
+  # in Aspace/BootMem, neither of which exists yet at this point), plus a
+  # console and panic() to have somewhere to report a failure before
+  # physload exists to report it through.  Everything else physload.core
+  # has -- BootMem, module loading, the export table -- is physload's own
+  # job, not boot-shim's.
+  source_set("bootshim.core") {
+    sources = [
+      "console.cpp",
+      "elf_image.cpp",
+      "panic.cpp",
+    ]
+    deps = [
+      "//kernel/lib/ccrt",
+      "//kernel/lib/ktl:headers",
+      "//kernel/lib/libc:format-glue",
+      "//system/lib/eftl",
+      "//system/lib/logz4",
+    ]
+    public_deps = [
+      ":headers",
 
-    # elf-image.cpp's declarations reach Aspace (elf-image.hpp's
-    # fix_mapping() signature, even though bootshim.core never compiles
-    # that body -- elf-image-mapping.cpp stays out of these sources), and
-    # Aspace pulls in the architecture's paging types straight out of
-    # these headers, same as physload.core does via its own arch dep.
-    "//kernel/arch/$ours_cpu:headers",
-    "//kernel/arch/$ours_cpu/phys:headers",
-    "//kernel/lib/obi",
-  ]
-  visibility = [ "*" ]
-}
+      # elf-image.cpp's declarations reach Aspace (elf-image.hpp's
+      # fix_mapping() signature, even though bootshim.core never compiles
+      # that body -- elf-image-mapping.cpp stays out of these sources), and
+      # Aspace pulls in the architecture's paging types straight out of
+      # these headers, same as physload.core does via its own arch dep.
+      "//kernel/arch/$ours_cpu:headers",
+      "//kernel/arch/$ours_cpu/phys:headers",
+      "//kernel/lib/obi",
+    ]
+    visibility = [ "*" ]
+  }
 
-# physload's own build ID, embedded into every physload_module()'s
-# PT_INTERP so ModuleLoader can refuse to load one built against a
-# different physload (module-loader.cpp's own_build_id() reads the runtime
-# half of this pairing).  Not a module's own deps entry: physload_module() below
-# links it into every module automatically.
-kernel_elf_interp("physload.interp") {
-  deps = [ ":physload" ]
-}
+  # physload's own build ID, embedded into every physload_module()'s PT_INTERP
+  # so ModuleLoader can refuse to load one built against a different physload
+  # (module-loader.cpp's own_build_id() reads the runtime half of this pairing).
+  # Not a module's own deps entry: physload_module() below links it into every
+  # module automatically.
+  kernel_elf_interp("physload.interp") {
+    deps = [ ":physload" ]
+  }
 
-# The physboot module, packaged as the bare BootFS file "physboot"
-# (kernel_package("physboot") below) and loaded by physload at run time.
-#
-# Sources are physboot's own logic and nothing else.  The console, panic,
-# boot memory, address space and ELF loader it uses stay undefined here and
-# bind to physload at load time; deps carry only headers, so the module
-# picks up no object code it would otherwise duplicate.
-physload_module("physboot") {
-  visibility = [ "image/*" ]
-  install_name = "physboot"
-  sources = [
-    "kernel_package_loader.cpp",
-    "physboot.cpp",
-  ]
-  if (ours_cpu == "x86") {
-    # The arch handoff (CR3 switch + jump) and boot-time code-patch selector
-    # link into the same ELF as their caller in physboot.cpp.
-    sources += [
-      "//kernel/arch/x86/phys/code_patching.cpp",
-      "//kernel/arch/x86/phys/handoff.cpp",
+  # The physboot module, packaged as the bare BootFS file "physboot"
+  # (kernel_package("physboot") below) and loaded by physload at run time.
+  #
+  # Sources are physboot's own logic and nothing else.  The console, panic,
+  # boot memory, address space and ELF loader it uses stay undefined here and
+  # bind to physload at load time; deps carry only headers, so the module
+  # picks up no object code it would otherwise duplicate.
+  physload_module("physboot") {
+    visibility = [ "image/*" ]
+    install_name = "physboot"
+    sources = [
+      "kernel_package_loader.cpp",
+      "physboot.cpp",
+    ]
+    if (ours_cpu == "x86") {
+      # The arch handoff (CR3 switch + jump) and boot-time code-patch selector
+      # link into the same ELF as their caller in physboot.cpp.
+      sources += [
+        "//kernel/arch/x86/phys/code_patching.cpp",
+        "//kernel/arch/x86/phys/handoff.cpp",
+      ]
+    }
+    deps = [
+      ":headers",
+      "//kernel/arch/$ours_cpu:headers",
+
+      # kernel-boot.hpp reaches the kernel's address-space layout constants.
+      "//kernel/arch/$ours_cpu/kernel:headers",
+      "//kernel/arch/$ours_cpu/phys:headers",
+      "//kernel/lib/arch:headers",
+      "//kernel/lib/code_patching",
+      "//kernel/lib/ktl:headers",
+      "//kernel/lib/obi",
+      "//system/lib/eftl:headers",
+
+      # Linked, not bound: ccrt drives *this* image's .ccrt_init array, and
+      # the compiler open-codes calls to memcpy/memset that must resolve
+      # inside the module.  Everything else comes from physload.
+      "//kernel/lib/ccrt",
+      "//system/lib/libc",
     ]
   }
-  deps = [
-    ":headers",
-    "//kernel/arch/$ours_cpu:headers",
-
-    # kernel-boot.hpp reaches the kernel's address-space layout constants.
-    "//kernel/arch/$ours_cpu/kernel:headers",
-    "//kernel/arch/$ours_cpu/phys:headers",
-    "//kernel/lib/arch:headers",
-    "//kernel/lib/code_patching",
-    "//system/lib/eftl:headers",
-    "//kernel/lib/ktl:headers",
-    "//kernel/lib/obi",
-
-    # Linked, not bound: ccrt drives *this* image's .ccrt_init array, and
-    # the compiler open-codes calls to memcpy/memset that must resolve
-    # inside the module.  Everything else comes from physload.
-    "//kernel/lib/ccrt",
-    "//system/lib/libc",
-  ]
 }
 
 cpp_interface("headers") {
@@ -240,15 +242,15 @@ cpp_interface("headers") {
   # include contract rather than relying on a toolchain-global include path.
   public_deps = [
     ":boot-obi",
+    "//kernel/arch/$ours_cpu/phys:headers",
     "//kernel/lib/acpi:header",
     "//kernel/lib/arch:headers",
-    "//kernel/arch/$ours_cpu/phys:headers",
-    "//system/lib/eftl:headers",
     "//kernel/lib/ktl:headers",
+    "//kernel/lib/obi",
     "//kernel/mm:headers",
+    "//system/lib/eftl:headers",
     "//system/lib/ustl:headers",
     "//system/public",
-    "//kernel/lib/obi",
   ]
 }
 
@@ -264,8 +266,8 @@ cpp_interface("boot-obi") {
     "include/ours/phys/kernel_package.hpp",
   ]
   public_deps = [
-    "//system/lib/bootfs:headers",
     "//kernel/lib/obi",
+    "//system/lib/bootfs:headers",
   ]
 }
 
@@ -283,21 +285,23 @@ cpp_interface("handoff") {
   ]
 }
 
-# physload — the first-stage loader, and everything downstream of GRUB's
-# Multiboot2 handoff understands from here on: boot-shim (the arch-specific
-# GRUB entry point, //kernel/arch/x86/phys/bootshim) loads this out of the
-# OBI container's item 0 (obi_executable_item below) as a separate,
-# position-independent image, the same way physload itself loads physboot.
-# physload.link (base 0, ET_DYN, no fixed load address) replaces the
-# GRUB-facing phys.link default; phys-module supplies the PIC compile flags
-# module builds already use, reused here for the same reason -- physload is
-# now placed at an address only known at boot, just like a module.
-phys_executable("physload") {
-  link_config = "//kernel/phys:physload.link"
-  configs = [ "//kernel/phys:phys-module" ]
-  obi_executable_item = true
-  export_table = true
-  deps = [ ":physload.core" ]
+if (is_phys) {
+  # physload — the first-stage loader, and everything downstream of GRUB's
+  # Multiboot2 handoff understands from here on: boot-shim (the arch-specific
+  # GRUB entry point, //kernel/arch/x86/phys/bootshim) loads this out of the
+  # OBI container's item 0 (obi_executable_item below) as a separate,
+  # position-independent image, the same way physload itself loads physboot.
+  # physload.link (base 0, ET_DYN, no fixed load address) replaces the
+  # GRUB-facing phys.link default; phys-module supplies the PIC compile flags
+  # module builds already use, reused here for the same reason -- physload is
+  # now placed at an address only known at boot, just like a module.
+  phys_executable("physload") {
+    link_config = "//kernel/phys:physload.link"
+    configs = [ "//kernel/phys:phys-module" ]
+    obi_executable_item = true
+    export_table = true
+    deps = [ ":physload.core" ]
+  }
 }
 
 group("tests") {

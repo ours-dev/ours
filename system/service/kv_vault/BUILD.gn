@@ -15,7 +15,7 @@ cpp_interface("headers") {
   visibility = [ "*" ]
 }
 
-if (toolchain_environment == "user") {
+if (is_user_toolchain) {
   # Standalone Ring-3 capability-actor service multiplexing variadic Protocol
   # RPCs, in-band HandleTransfer capabilities, SQE-driven interrupt source
   # suspension, and pointer-free crash-recoverable StateVault storage over a

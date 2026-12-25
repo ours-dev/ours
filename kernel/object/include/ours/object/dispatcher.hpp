@@ -23,16 +23,6 @@
 #include <ustl/rc.hpp>
 
 namespace ours::object {
-/// The tag ustl::Rc<Dispatcher>::downcast<T>() checks before it casts: a class publishes `TYPE_TAG`
-/// and answers it from RefCounted::rc_type_tag(), and downcast<T>() returns an empty Arc on a
-/// mismatch instead of a pointer to the wrong type. Handles store an Arc<Dispatcher> and every
-/// system call has to turn one back into the object it expected; the tag is the object's
-/// ObjectType.
-[[nodiscard]]
-constexpr auto type_tag(ObjectType const type) -> std::uintptr_t {
-    return static_cast<std::uintptr_t>(type);
-}
-
 class Dispatcher: public ustl::RefCounted<Dispatcher, ustl::sync::ThreadSafePolicy> {
     using Self = Dispatcher;
     using Base = ustl::RefCounted<Dispatcher, ustl::sync::ThreadSafePolicy>;
@@ -42,11 +32,75 @@ class Dispatcher: public ustl::RefCounted<Dispatcher, ustl::sync::ThreadSafePoli
         return m_koid;
     }
 
-    /// What kind of object this is, from the tag each concrete dispatcher
-    /// publishes (see type_tag()).
+    /// The dense registry index of this kernel object, fixed at construction.
     [[nodiscard]]
+    FORCE_INLINE
+    auto kind() const -> u8 {
+        return m_kind;
+    }
+
+    /// The ABI kind of this kernel object, fixed at construction.
+    [[nodiscard]]
+    FORCE_INLINE
     auto type() const -> ObjectType {
-        return static_cast<ObjectType>(rc_type_tag());
+        return DispatcherRegistry::object_type_of(m_kind);
+    }
+
+    /// Whether this object is an instance of concrete dispatcher T.
+    template <RegisteredDispatcher T>
+    [[nodiscard]]
+    FORCE_INLINE
+    auto is() const -> bool {
+        return m_kind == DispatcherRegistry::kind_of<T>();
+    }
+
+    /// Returns a const pointer to concrete dispatcher T, or nullptr on mismatch.
+    template <RegisteredDispatcher T>
+    [[nodiscard]]
+    FORCE_INLINE
+    auto as() const -> T const * {
+        if (!is<T>()) {
+            return nullptr;
+        }
+        return static_cast<T const *>(this);
+    }
+
+    /// Returns a mutable pointer to concrete dispatcher T, or nullptr on mismatch.
+    template <RegisteredDispatcher T>
+    [[nodiscard]]
+    FORCE_INLINE
+    auto as_mut() -> T * {
+        if (!is<T>()) {
+            return nullptr;
+        }
+        return static_cast<T *>(this);
+    }
+
+    /// Returns a retained Arc<T> when |dispatcher| names a T, or an empty Arc otherwise.
+    template <RegisteredDispatcher T>
+    [[nodiscard]]
+    static auto downcast(ustl::Arc<Dispatcher> &dispatcher) noexcept -> ustl::Arc<T> {
+        if (!dispatcher) {
+            return {};
+        }
+        auto *const concrete = dispatcher->as_mut<T>();
+        if (concrete == nullptr) {
+            return {};
+        }
+        return ustl::Arc<T>::adopt(concrete);
+    }
+
+    /// Transfers ownership into an Arc<T> when |dispatcher| names a T, with no reference-count
+    /// changes.
+    ///
+    /// Behavior: returns an empty Arc and leaves |dispatcher| untouched when null or another kind.
+    template <RegisteredDispatcher T>
+    [[nodiscard]]
+    static auto downcast(ustl::Arc<Dispatcher> &&dispatcher) noexcept -> ustl::Arc<T> {
+        if (!dispatcher || !dispatcher->is<T>()) {
+            return {};
+        }
+        return ustl::Arc<T>::from_raw(static_cast<T *>(dispatcher.into_raw()));
     }
 
     auto get_lock() -> lockdep::Lock<sync::Mutex> & {
@@ -120,27 +174,22 @@ class Dispatcher: public ustl::RefCounted<Dispatcher, ustl::sync::ThreadSafePoli
         return m_signals.load(std::memory_order_acquire);
     }
 
-    virtual auto on_zero_handles() -> void {}
+    /// Runs the concrete dispatcher's teardown hook when its last handle closes.
+    auto on_zero_handles() -> void;
 
     /// The object a mint from a handle to this one yields a handle to, or empty for this object.
     ///
     /// Behavior: an EventRing returns its endpoint so that senders do not keep a dead receiver
     /// alive.
     [[nodiscard]]
-    virtual auto mint_target() -> ustl::Arc<Dispatcher> {
-        return {};
-    }
+    auto mint_target() -> ustl::Arc<Dispatcher>;
 
-    /// The koid of the object this one is bound to from its creation, for
-    /// object_get_info(HandleBasic): a process's job, a thread's process, a
-    /// channel end's peer. Zero for an object bound to none.
+    /// The koid of the object this one is bound to from its creation, or zero when unbound.
     ///
-    /// Read with no lock held, and safe so: every override answers from a
-    /// link set before the object was reachable and never changed after.
+    /// Behavior: read with no lock held; every concrete dispatcher answers from a link fixed before
+    /// the object was reachable.
     [[nodiscard]]
-    virtual auto related_koid() const -> KoId {
-        return 0;
-    }
+    auto related_koid() const -> KoId;
 
     /// ustl's recycle hook: the last reference to this object is gone. It is
     /// destroyed here, or -- when the calling thread is already destroying
@@ -148,6 +197,11 @@ class Dispatcher: public ustl::RefCounted<Dispatcher, ustl::sync::ThreadSafePoli
     /// because ustl::RefCounted::release() has to see it; nothing else calls
     /// it. See the definition.
     static auto rc_recycle(Dispatcher *object) noexcept -> void;
+
+    /// Runs the concrete dispatcher's destructor via the compile-time registry without a vtable.
+    ///
+    /// Behavior: public solely for `ustl::RefCounted::destroy()`; callers must not invoke it.
+    static auto rc_destroy(Dispatcher *object) noexcept -> void;
 
   protected:
     /// RefCounted::destroy() calls ~T() when the last reference goes; the
@@ -161,18 +215,20 @@ class Dispatcher: public ustl::RefCounted<Dispatcher, ustl::sync::ThreadSafePoli
     auto update_state_locked(Signals clear, Signals set) -> void;
 
     template <typename Tag, lockdep::ValidationOptions Options = lockdep::ValidationOptions::None>
-    Dispatcher(u32 magic, lockdep::LockClassName<Tag, Options> cls)
+    Dispatcher(u32 magic, u8 kind, lockdep::LockClassName<Tag, Options> cls)
         : m_canary(magic)
+        , m_kind(kind)
         , m_koid(next_koid())
         , m_lock(cls)
         , m_handle_count()
         , m_signals(Signals::None) {}
 
-    ~Dispatcher() override;
+    ~Dispatcher();
 
     static auto next_koid() -> KoId;
 
     gktl::Canary m_canary;
+    u8 const m_kind;
     KoId m_koid;
     lockdep::Lock<sync::Mutex> m_lock;
     std::atomic<u32> m_handle_count;
@@ -212,14 +268,13 @@ class SoloDispatcher: public Dispatcher {
 
     /// The canary is seeded with the concrete type's own magic, so that a
     /// method of that type checks it with m_canary.verify<Self>().
-    SoloDispatcher() : Base(gktl::magic<Derived>(), lockdep::lock_class<Derived>()) {}
+    SoloDispatcher()
+        : Base(gktl::magic<Derived>(), DispatcherRegistry::kind_of<Derived>(),
+               lockdep::lock_class<Derived>()) {
+        static_assert(!std::is_polymorphic_v<Derived>, "Dispatcher must not have a vtable");
+    }
 
     ~SoloDispatcher() = default;
-
-    [[nodiscard]]
-    auto rc_type_tag() const noexcept -> std::uintptr_t final {
-        return Derived::TYPE_TAG;
-    }
 };
 
 /// The lock two peered objects share, the two ends of one channel. Every operation on a peered
@@ -259,11 +314,6 @@ class PeeredDispatcher: public Dispatcher {
         return DefaultRights;
     }
 
-    [[nodiscard]]
-    auto rc_type_tag() const noexcept -> std::uintptr_t final {
-        return Derived::TYPE_TAG;
-    }
-
     /// The last handle to this end went away: cut the pair apart and tell the peer. Centralised for
     /// every peered type: Derived supplies on_zero_handles_locked() (what this end does about
     /// itself) and on_peer_zero_handles_locked() (what the surviving end does), and this function
@@ -275,11 +325,11 @@ class PeeredDispatcher: public Dispatcher {
     /// The peer's koid, from init_peer(): still the peer's after it has lost its last handle and
     /// m_peer is empty, since the koid, unlike the link, never changes and needs no lock to read.
     [[nodiscard]]
-    auto related_koid() const -> KoId final {
+    auto related_koid() const -> KoId {
         return m_peer_koid;
     }
 
-    auto on_zero_handles() -> void final {
+    auto on_zero_handles() -> void {
         ustl::Arc<Derived> peer;
         {
             Guard guard{m_holder->lock()};
@@ -296,8 +346,11 @@ class PeeredDispatcher: public Dispatcher {
     /// Seeded as SoloDispatcher's are: m_canary.verify<Self>() in the
     /// concrete type's methods.
     explicit PeeredDispatcher(ustl::Arc<PeerHolder> holder)
-        : Base(gktl::magic<Derived>(), lockdep::lock_class<Derived>())
-        , m_holder(ustl::move(holder)) {}
+        : Base(gktl::magic<Derived>(), DispatcherRegistry::kind_of<Derived>(),
+               lockdep::lock_class<Derived>())
+        , m_holder(ustl::move(holder)) {
+        static_assert(!std::is_polymorphic_v<Derived>, "Dispatcher must not have a vtable");
+    }
 
     /// Links this end to |peer|. Part of construction: called once, before
     /// either end is reachable from anywhere else, which is why it takes no

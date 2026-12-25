@@ -29,8 +29,6 @@ class IommuDispatcher final: public IommuDispatcherBase {
     using Base = IommuDispatcherBase;
 
   public:
-    static constexpr auto TYPE_TAG = type_tag(ObjectType::Iommu);
-
     /// An IOMMU of |type|, whose hardware |desc_size| bytes describe. NotSupported for a type this
     /// kernel has no implementation of (every value but IommuType::Stub); the stub has no hardware
     /// to describe, so its |desc_size| is 0 and anything else is InvArgs.
@@ -45,8 +43,10 @@ class IommuDispatcher final: public IommuDispatcherBase {
     }
 
   private:
+    friend class Dispatcher;
+
     explicit IommuDispatcher(IommuType type);
-    ~IommuDispatcher() override = default;
+    ~IommuDispatcher() = default;
 
     IommuType const m_type;
 };

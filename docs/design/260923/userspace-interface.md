@@ -438,7 +438,7 @@ Exception、SuspendToken、Profile、JobPolicy 都是 missing（`faults.cpp:66-1
   3. 中断上下文里的生产者（Timer、Interrupt、Log）只投递 Dpc，由 Dpc 去调 `update_state`； **Revised 2026-10-04:** one exception, the interrupt object: its handler queues its packet on the bound port directly, as Zircon's `InterruptDispatcher::InterruptHandler()` does. It may because what it does there is bounded and allocates nothing: the packet is embedded in the interrupt object, queued under the port's interrupt-queue spin lock L3, and the waiter is woken through the port's counting `sync::Semaphore`, whose `post()` takes only spin locks with interrupts off. A Dpc would add a thread switch to every interrupt and make `destroy` cancel it first (D6 of `.agents/tasks/archive/2610/microkernel-interrupts/DESIGN.md`, option a1, the user's call). Every other interrupt-context producer still posts a Dpc.
   4. 不引入全局 thread_lock，PI 链用 OwnedWaitQueue 的退避式加锁。
 - **记账**（P1-C，与“句柄随消息转移”同批）：每个存活的 Handle（包括在途的）都记在创建它的进程名下，设 `HANDLE_MAX_PER_PROCESS` 上限。`CHANNEL_MAX_PENDING_MESSAGES`、`VMO_MAX_SIZE`、`WAIT_MANY_MAX_ITEMS` 都在公共头里给出具体数值。 **Revised 2026-10-04:** no `WAIT_MANY_MAX_ITEMS`, since object_wait_many is P2; the port's limits are `PORT_MAX_USER_PACKETS` and, from K27, `PORT_MAX_OBSERVERS` (`<ours/port.hpp>`).
-- **P0 的“每进程单线程”约束**要写进 ou 与 runtime 的文档：今天没有 TLB shootdown（`docs/repairs/260919/x86-mm.md #1`），缺页路径也不取 VMO 锁。
+- **P0 的“每进程单线程”约束**要写进 ou 与 runtime 的文档：当时没有 TLB shootdown（2026-10-02 已补上，见 `docs/changes/261002/x86-mm.md`），缺页路径也不取 VMO 锁。
 
 ## 5 第一条垂直切片（P0）
 
@@ -537,7 +537,7 @@ P1 的前置：
 | 建映射不检查 VMO 边界；`map_with_vmo` 把偏移写死为 0；create 丢掉 `commit_range` 的返回值 | `vm_area.cpp:117-157,267,274`、`vm_cow_pages.cpp:39-41`、`vm_object_paged.cpp:40` | vma_map | dispatcher 检查、偏移透传、错误传出 |
 | 映射的权限上限直接取区域的 `m_vmaf` | `vm_area.cpp:136-143` | vma_protect | `create_mapping` 加 ceiling 参数 |
 | 缺页路径不取 VMO 锁；aspace 锁是自旋锁 | `vm_mapping.cpp:391-500`、`vm_aspace.hpp:82-84` | 共享惰性 VMO、多线程进程 | D12 |
-| 没有 TLB shootdown | `docs/repairs/260919/x86-mm.md #1` | thread_start、unmap/protect/decommit | 先修 |
+| 没有 TLB shootdown | 2026-10-02 已补上：`docs/changes/261002/x86-mm.md` | thread_start、unmap/protect/decommit | 先修 |
 | OwnedWaitQueue 的退避协议是占位；Semaphore 是桩 | `owned_wait_queue.hpp:63-78`、`sync-mutex.md #1`、`semaphore.cpp` | futex、channel_call 的 PI、port **Revised 2026-10-04:** not the port: its waiters sleep on `sync::Event` (K26). Semaphore is needed once a second thread waits on one port, to wake one waiter per packet. | 补完 |
 | OOM 时 `alloc_frames_slowpath` 死循环 | `heap.md #3` | 运行不受信程序 | 修 |
 | `current_mono_time` 没有定义；只有 HPET 一个时钟源 | `kernel/include/ours/time/mod.hpp`、`hpet.cpp:379` | 用户态时钟 | 先以陷入实现 |

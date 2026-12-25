@@ -9,9 +9,3 @@
 `materialize_kernel_package()` 按页分配整个解压后的内核包（当前约 0.5 MB，主要是 vmours
 的 ELF），而 userboot 只需要其中 776 字节。等 ELF 的字节被拷进自己的帧之后，这块缓冲就该还
 回去。现在它活到系统结束。
-
-## 3. `USER_ASPACE_RESTRICTED_SIZE` 没有使用者
-
-`changes/260905` 第 2 条把它从 0 改成了 `(1 << 46) - USER_ASPACE_BASE`，但
-`ProcessDispatcher` 里的 `PRIVATE_ASPACE_SIZE` / `SHARED_ASPACE_BASE` 目前都还是
-`[[maybe_unused]]`。等 `ProcessDispatcher::create` 有实现时要一起核对。

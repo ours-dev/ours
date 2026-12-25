@@ -19,12 +19,14 @@ import("//kernel/phys/phys_executable.gni")
 # itself: no toolchain judgment here or in the template.  A caller outside
 # that family (//kernel/products/image/fake, say) reaches this with an
 # explicit toolchain-qualified label.
-phys_executable("bootshim") {
-  output_dir = target_out_dir
-  output_extension = "bin"
-  release_output = true
-  deps = [
-    "//kernel/arch/x86/phys:bootshim",
-    "//kernel/phys:bootshim.core",
-  ]
+if (is_phys) {
+  phys_executable("bootshim") {
+    output_dir = target_out_dir
+    output_extension = "bin"
+    release_output = true
+    deps = [
+      "//kernel/arch/x86/phys:bootshim",
+      "//kernel/phys:bootshim.core",
+    ]
+  }
 }

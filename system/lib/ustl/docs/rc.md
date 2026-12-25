@@ -67,7 +67,7 @@ weak.lock();                      // 成功：返回一个新的 Rc<Session>
 
 ```
 strong（强计数）= 当前有多少个 Rc<T> 持有这个对象
-weak   （弱计数）= 当前有多少个 Weak<T> + 多少个 Rc<T>   // 每个 Rc 额外占一份 weak
+weak   （弱计数）= 当前有多少个 Weak<T> + 1（全体强引用集体持有的 1 份隐式弱引用）
 ```
 
 **销毁分两步走**，这是整套设计的地基：
@@ -141,8 +141,7 @@ ustl::Arc<Dispatcher> d = ...;
 | `operator->` / `operator*` | 成员访问 / 解引用 |
 | `explicit operator bool` | 是否非空 |
 | `downgrade()` | 建立 `Weak<T>` |
-| `into_raw()` | 让渡强引用给裸指针（见 §6 模式 B） |
-| `downcast<U>()` | checked 下行转换（需 opt-in 标签，见 §6 模式 E） |
+| `into_raw()` / `from_raw(T *)` | 让渡强引用给裸指针 / 不改计数回包（见 §6 模式 B） |
 | `operator==` | 指针相等比较（含 `nullptr`） |
 
 ### `Weak<T, Policy>`
@@ -163,9 +162,7 @@ ustl::Arc<Dispatcher> d = ...;
 | `retain_weak()` / `release_weak()` | 增/减一个弱引用（`Weak` 内部调用） |
 | `lock_strong()` | `Weak::lock()` 的底层 CAS 入口 |
 | `strong_count()` / `weak_count()` | 当前计数 |
-| `rc_type_tag()` | checked downcast 的类型标签（默认 0） |
-| `set_deallocate(fn)` | 按实例定制内存回收（protected） |
-| `virtual ~RefCounted()` | 虚析构：保证多态销毁正确 |
+| `~RefCounted()` | 非虚析构（零 vtable 开销；多态基类自行声明 `virtual ~Base()` 或提供 `rc_destroy`） |
 
 **一般你只需要**：继承 `RefCounted` → 用 `adopt` 建 `Rc` → 需要时 `downgrade` 拿 `Weak`。其余成员是 `Rc`/`Weak` 的实现细节，除非你要深度定制。
 
@@ -176,7 +173,6 @@ template <typename T, typename Policy = sync::SingleThreadedPolicy, typename U>
 auto adopt(U *pointer) noexcept -> Rc<T, Policy>;   // 收养裸指针（跨线程显式传 Policy）
 auto adopt<T>(Rc<U, Policy> const& / &&) -> Rc<T, Policy>;   // 向上转型（策略自动推导）
 auto upcast<T>(Rc<U, Policy> const& / &&) -> Rc<T, Policy>;  // 显式上转型
-auto downcast<T>(Rc<U, Policy> const&) -> Rc<T, Policy>;     // checked 下行转换
 ```
 > 跨线程对象的裸指针收养写 `ustl::Arc<X>::adopt(ptr)`（或 `adopt<X, ThreadSafePolicy>(ptr)`）；
 > 从已有 `Arc` 的转换无需指定策略（自动推导）。
@@ -227,11 +223,9 @@ if (auto hit = slot.lock()) {
 }
 ```
 
-### 模式 D：对象缓存回收（`T::Disposer` / `set_deallocate`）
+### 模式 D：对象缓存回收（`T::Disposer`）
 
-内核对象常用 slab/object-cache 分配，内存**不能**交给 `operator delete`。两条路：
-
-**D1：类级定制——嵌套 `Disposer`（编译期自动发现，优先于 `delete`）**
+内核对象常用 slab/object-cache 分配，内存**不能**交给 `operator delete`。在类里定义嵌套 `Disposer`（编译期自动发现，零每对象函数指针开销，优先于 `delete`）：
 
 ```cpp
 class MemCache : public ustl::RefCounted<MemCache> {
@@ -245,46 +239,25 @@ class MemCache : public ustl::RefCounted<MemCache> {
 };
 ```
 
-**D2：实例级定制——`set_deallocate`（protected，在构造时调用）**
-
-```cpp
-MemCache::MemCache(...) {
-    // 覆盖默认的 operator delete
-    set_deallocate(&MemCache::reclaim_storage);
-}
-auto MemCache::reclaim_storage(void *p) noexcept -> void {
-    g_self_cache->free(p);
-}
-```
-
-> **契约**：`Disposer` / deallocate 函数只负责**回收存储**，**绝不**调用析构——
+> **契约**：`Disposer` 只负责**回收存储**，**绝不**调用析构——
 > 析构已由 `RefCounted` 在 strong→0 时执行。别写成 `delete p`（会二次析构）。
 
-### 模式 E：多态与 checked downcast
-
-无 RTTI 环境里，下行转换需要类型标签 **opt-in**：定义 `TYPE_TAG` 并覆写 `rc_type_tag()`。
+### 模式 E：向上转型
 
 ```cpp
-class VmAreaOrMapping : public ustl::RefCounted<VmAreaOrMapping> {
+class BaseObj : public ustl::RefCounted<BaseObj> {
   public:
-    static constexpr std::uintptr_t TYPE_TAG = 1;
-    auto rc_type_tag() const noexcept -> std::uintptr_t override { return TYPE_TAG; }
+    virtual ~BaseObj() = default;
 };
 
-class VmArea final : public VmAreaOrMapping {
-  public:
-    static constexpr std::uintptr_t TYPE_TAG = 2;   // 每类一个唯一标签
-    auto rc_type_tag() const noexcept -> std::uintptr_t override { return TYPE_TAG; }
-};
+class DerivedObj final : public BaseObj { ... };
 
-ustl::Rc<VmAreaOrMapping> aom = ...;
-if (auto area = ustl::downcast<VmArea>(aom)) {   // 类型不符返回空，而非 UB
-    ...
-}
+ustl::Rc<DerivedObj> derived = ustl::Rc<DerivedObj>::adopt(new DerivedObj());
+ustl::Rc<BaseObj> base = ustl::upcast<BaseObj>(std::move(derived));
 ```
 
 - **向上转型永远安全**：`Rc<Base> b = std::move(rcDerived);` 或 `ustl::upcast<Base>(...)`。
-- **下行转换**：目标类型没有 `TYPE_TAG` 时，`downcast` 直接**编译期禁用**，从根上杜绝裸 `static_cast`。
+- **下行转换由领域层自己负责**：通用智能指针不内置 RTTI；内核对象层由 `Dispatcher` 通过编译期注册表提供 `is<T>()` / `as<T>()` / `Dispatcher::downcast<T>()`。
 
 ---
 
@@ -292,8 +265,7 @@ if (auto area = ustl::downcast<VmArea>(aom)) {   // 类型不符返回空，而�
 
 ```
 对象需要回收内存时（weak → 0）：
-  └─ set_deallocate 被调用过？      → 用自定义函数
-  └─ 否则 T 内定义了 Disposer？     → 用 T::Disposer
+  └─ T 内定义了 Disposer？          → 用 T::Disposer（编译期静态分派）
   └─ 否则                           → operator delete（内核里即 ktl::kfree）
 ```
 
@@ -307,7 +279,7 @@ if (auto area = ustl::downcast<VmArea>(aom)) {   // 类型不符返回空，而�
    要做"独占才修改"，用 `try_get_mut()` 而不是 `is_unique() + as_ptr_mut()`。
 2. **`as_ptr_mut()` / `as_ref_mut()` 是非 const 成员**（const 修正）。`const Rc<T>` 只能读到 `T const*`。
 3. **不要在析构函数里重建指向自己的 `Rc`**（`adopt(this)`）：strong 已归零，重建会二次析构。这是侵入式计数的通用禁忌，与 `shared_ptr` 相同。
-4. **`into_raw()` 会永久保活对象**，必须配合 `adopt` 回收，否则泄漏。
+4. **`into_raw()` 会永久保活对象**，必须配合 `from_raw()` 接管释放，否则泄漏。
 5. **`adopt` 只接受"出生计数为 0"的裸指针**。对已在其他 `Rc` 管理下的指针再 `adopt` = 重复计数的逻辑错误。
 6. **`Weak` 的存在会拖延内存回收**（weak→0 才还内存）。长生命周期缓存注意及时清空 `Weak`。
 7. **策略不匹配会被编译器拦截**：`Arc<T>` 配单线程对象、`Rc<T>` 配跨线程对象都会编译报错。`Rc<T>` 与 `Arc<T>` 互不转换——这就是 Rust 式类型分离的意义。
@@ -321,15 +293,15 @@ if (auto area = ustl::downcast<VmArea>(aom)) {   // 类型不符返回空，而�
 | `rc.take()` | `rc.into_raw()`（语义同：让渡强引用） |
 | `rc.as_ptr_mut()`（const 上可用） | 仅非 const 可用 |
 | `ustl::Rc<X>`（默认原子） | 跨线程对象用 `ustl::Arc<X>`；`ustl::Rc<T>` 默认非原子（单线程，Rust 语义） |
-| `ustl::downcast<T>(rc)`（裸 static_cast） | `ustl::downcast<T>(rc)`（需标签，运行时判型） |
+| `ustl::downcast<T>(rc)`（裸 static_cast） | 已移除；下行转换由具体领域基类提供（如 `Dispatcher::downcast<T>()`） |
 
-旧版没有的：`Weak<T>`、`SingleThreadedPolicy`、`try_get_mut`、checked downcast、`Disposer`/`set_deallocate`。
+旧版没有的：`Weak<T>`、`SingleThreadedPolicy`、`try_get_mut`、`from_raw`、`Disposer`。
 
 ## 10. 内存序（给想深究的人）
 
-计数器按策略**编译期标签分发**（`if constexpr`）：`ThreadSafePolicy` 用 `std::atomic<std::size_t>`，`SingleThreadedPolicy` 用普通 `std::size_t`。内存序只在 ThreadSafe 路径有意义：
+计数器按策略**编译期标签分发**（`if constexpr`）：`ThreadSafePolicy` 用 `std::atomic<std::uint32_t>`，`SingleThreadedPolicy` 用普通 `std::uint32_t`；全体强引用共享 1 份隐式弱引用，因此拷贝和非末次释放只触碰 `m_strong`。内存序只在 ThreadSafe 路径有意义：
 
-- **`ThreadSafePolicy`**：计数是 `std::atomic<std::size_t>`。递增用 `std::memory_order_relaxed`（调用者必已持有引用，对象必然存活，无需同步）；可能到零的递减用 `std::memory_order_acq_rel`（释放对象状态 + 销毁/回收前获取）；`Weak::lock()` 的 CAS 成功用 `std::memory_order_acquire`（保证升级成功后能看到前一个持有者发布的对象状态）。
-- **`SingleThreadedPolicy`**：计数是普通 `std::size_t`，直接 `++`/`--`，无原子操作、无内存序（单线程天然有序）。
-- 销毁/回收后读取计数属于"延迟回收"惯用法：计数与 deallocate 指针是平凡析构字段，内存由
+- **`ThreadSafePolicy`**：计数是 `std::atomic<std::uint32_t>`。递增用 `std::memory_order_relaxed`（调用者必已持有引用，对象必然存活，无需同步）；可能到零的递减用 `std::memory_order_acq_rel`（释放对象状态 + 销毁/回收前获取）；`Weak::lock()` 的 CAS 成功用 `std::memory_order_acquire`（保证升级成功后能看到前一个持有者发布的对象状态）。
+- **`SingleThreadedPolicy`**：计数是普通 `std::uint32_t`，直接 `++`/`--`，无原子操作、无内存序（单线程天然有序）。
+- 销毁/回收后读取计数属于"延迟回收"惯用法：计数是平凡析构字段，内存由
   `weak > 0 ⟹ 内存存活` 不变量保证可达，这是内核标准写法。

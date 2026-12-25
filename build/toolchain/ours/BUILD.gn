@@ -7,7 +7,15 @@
 # its own compiler, linker, and toolchain_args.
 
 import("//build/config/ours/variants.gni")
+import("//build/toolchain/basic_toolchain.gni")
 import("//build/toolchain/ours/ours_toolchain.gni")
+
+# Default meta toolchain: action, packaging, and metadata graph only.
+# Defining only stamp and copy tools guarantees no C/C++/Rust target can be
+# compiled accidentally in the default toolchain without naming its explicit
+# environment toolchain.
+basic_toolchain("default") {
+}
 
 if (host_cpu == "x64") {
   _host_ours_cpu = "x86"
@@ -46,10 +54,8 @@ foreach(selector, ours_variant_selectors) {
 
 # Host toolchain.  It builds native host tools/tests and runs host actions;
 # kernel artifacts are selected through kernel switchset toolchains.
-# The host toolchain is a secondary toolchain (the default carries target
-# identity), so its toolchain_args DO apply: runtime_environment = "host"
-# and toolchain_variant.base = this label.  The host C++ prelude include
-# keys off that identity in BUILDCONFIG.gn (//kernel/products:host-prelude).
+# As a secondary toolchain its toolchain_args apply:
+# toolchain_environment = "host" and toolchain_variant.base = this label.
 ours_toolchain("host") {
   cpu = _host_ours_cpu
   os = host_os

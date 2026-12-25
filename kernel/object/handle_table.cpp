@@ -306,12 +306,11 @@ auto HandleTable::attach_port_observer(ours::Uandle const value, ours::Uandle co
                                        WaitAsyncOptions const options) -> Status {
     Guard guard{m_lock};
 
-    auto const *const port_handle = lookup_locked(port_value);
+    auto *const port_handle = lookup_locked(port_value);
     if (port_handle == nullptr) {
         return Status::BadHandle;
     }
-    auto port = port_handle->dispatcher().downcast<PortDispatcher>();
-    if (!port) {
+    if (!port_handle->dispatcher()->is<PortDispatcher>()) {
         return Status::BadType;
     }
     if (!port_handle->has_rights(Rights::Write)) {
@@ -331,6 +330,8 @@ auto HandleTable::attach_port_observer(ours::Uandle const value, ours::Uandle co
     if (options != WaitAsyncOptions::None) {
         return Status::InvArgs;
     }
+
+    auto port = Dispatcher::downcast<PortDispatcher>(port_handle->dispatcher());
 
     // Allocated under the table lock: the handle has to stay in the table
     // until the observer is on the object, or a close in between would never

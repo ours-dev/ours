@@ -81,7 +81,7 @@ template("verify_boot") {
 
     # The shim QEMU loads is beside the product, not in it.
     deps = [
-             "//kernel/arch/x86/phys/bootshim:bootshim(//build/switch/set/phys.dbg_0:kernel.phys_$current_cpu.phys.dbg_0)",
+             "//kernel/arch/x86/phys/bootshim:bootshim($phys_toolchain)",
              "//products/$ours_product",
            ] + invoker.after
     args = [

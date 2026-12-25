@@ -41,18 +41,14 @@ group("tests") {
 # The start-up code: the entry point every user program that links this
 # gets (_start, src/crt0.S), and what it runs before main and after.
 #
-# User programs only. Not in the host toolchain (keyed on is_host_toolchain,
-# since toolchain_environment reads "user" there) nor the kernel ones:
-# _start, a system call, and a main to call exist only in a ring-3
-# program. A default dependency of user_executable() since every program
-# had moved onto it, one producer-consumer pair at a time -- fault_probe,
-# then init and the shell together with the kernel's own processargs (design
-# K14), then userboot -- so no program names it itself.
+# User programs only: _start, a system call, and a main to call exist only
+# in a ring-3 program. A default dependency of user_executable() since every
+# program moved onto it, so no program names it itself.
 #
 # It also carries the print helpers (<ort/debug.hpp>), which every
 # program uses and which came from //system/lib/ou when that library was
 # removed.
-if (!is_host_toolchain && toolchain_environment == "user") {
+if (is_user_toolchain) {
   source_set("ort") {
     sources = [
       "src/cpp_dependencies.cpp",

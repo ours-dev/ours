@@ -1,6 +1,7 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
 
+#include <algorithm>
 #include <array>
 #include <string_view>
 

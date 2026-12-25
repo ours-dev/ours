@@ -81,7 +81,7 @@ template("variant_toolchain_suite") {
     _toolchain_tags = invoker.tags
   }
   if (_toolchain_tags != []) {
-    _unknown_tags = _suite_tags + all_toolchain_tags - all_toolchain_tags
+    _unknown_tags = _toolchain_tags + all_toolchain_tags - all_toolchain_tags
     assert(
         _unknown_tags == [],
         "Unknown toolchain_tags ${_unknown_tags} in toolchain suite definition ${target_name}")
@@ -153,7 +153,8 @@ template("variant_toolchain_suite") {
     _variant_used = _variant.name == ""
     if (!_variant_used) {
       foreach(_selector, ours_variant_selectors) {
-        if (_selector.variant == _variant.name) {
+        _is_host_selector = defined(_selector.host) && _selector.host
+        if (!_is_host_selector && _selector.variant == _variant.name) {
           # Only use the variant if its tags allow it.
           if (_variant.tags + _exclude_tags - _exclude_tags == _variant.tags) {
             _variant_used = true
