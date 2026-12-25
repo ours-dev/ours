@@ -157,11 +157,10 @@ enum class ClockId {
 ///    now, or INVALID_CPU_NUM. cancel() spins on it after unqueueing, which
 ///    is what makes "not running" true and not just likely.
 ///
-///  - m_cancelled: set by cancel() before anything else. A handler that
-///    needs a lock the cancelling thread holds cannot just take it -- the
-///    canceller is spinning on m_active_cpu, so both would wait forever --
-///    and trylock_or_cancel() is the way out: try the lock, and give up as
-///    soon as this flag says the timer is being cancelled.
+///  - m_cancelled: set by cancel() before anything else. A handler spinning
+///    for a chain lock in trylock_or_cancel() watches it and gives up, so the
+///    canceller, which spins on m_active_cpu, does not wait for whoever holds
+///    that lock.
 class Timer {
     using Self = Timer;
 
@@ -222,19 +221,25 @@ class Timer {
 
     auto forward(Duration interval) -> u64;
 
-    /// Disarms the timer and waits for a handler already running on another
-    /// CPU to finish. Returns true if the handler did not and will not run.
+    /// Disarms the timer and waits out a handler already running on another CPU.
     ///
-    /// Called from inside the timer's own handler it cannot wait, and does
-    /// not: it clears the handler and returns false. Anything the calling
-    /// thread holds that the handler needs must be taken by the handler
-    /// through trylock_or_cancel(), or the two deadlock.
+    /// Behavior: from inside the timer's own handler it cannot wait, and does not: it clears the
+    /// handler.
+    ///
+    /// Returns:
+    ///   - true: the handler did not and will not run.
+    ///   - false: it ran, or is running on this CPU.
+    ///
+    /// Pre:
+    ///   - the caller holds nothing the handler waits for, or the two deadlock. A chain lock that
+    ///     the handler takes through trylock_or_cancel() is not waited for.
     auto cancel() -> bool;
 
     /// For handlers: takes |guard|'s lock, or gives up because this timer is being cancelled.
     ///
-    /// Behavior: spins until the guard holds the lock or cancel() has marked the timer. A handler
-    /// that gave up returns at once, because the thread that owns the lock is waiting for it to.
+    /// Behavior: spins until the guard holds the lock or cancel() has marked the timer, so that the
+    /// canceller does not wait for whoever holds the lock. A handler that gave up returns at once:
+    /// the canceller is waiting for it to.
     ///
     /// Returns:
     ///   - false: the guard holds the lock.
