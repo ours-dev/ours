@@ -665,12 +665,12 @@ auto OwnedWaitQueue::lock_for_park_and_assign_owner_locked(Thread *const curr,
 /// round. Then the thread's edge, and then the new owner, which carries the
 /// queue's weight, the thread's with the rest, down the new chain.
 TA_NO_THREAD_SAFETY_ANALYSIS
-auto OwnedWaitQueue::park_and_assign_owner_locked(Thread *const curr,
-                                                  time::Deadline const &deadline,
-                                                  ParkAndAssignOwner const &locked,
-                                                  Interruptible const interruptible,
-                                                  WaiterState::Place const *const place,
-                                                  WaitMode const mode) -> Status {
+auto OwnedWaitQueue::enqueue_and_assign_owner_locked(Thread *const curr,
+                                                     time::Deadline const &deadline,
+                                                     ParkAndAssignOwner const &locked,
+                                                     Interruptible const interruptible,
+                                                     WaiterState::Place const *const place,
+                                                     WaitMode const mode) -> ustl::Option<Status> {
     verify_owned();
     auto &queue_lock = node_lock(*this);
     DEBUG_ASSERT(queue_lock.is_held() && node_lock(*curr).is_held());
@@ -691,7 +691,22 @@ auto OwnedWaitQueue::park_and_assign_owner_locked(Thread *const curr,
     queue_lock.release();
 
     if (status != Status::Ok) {
-        return status;
+        return ustl::some(status);
+    }
+    return ustl::none();
+}
+
+TA_NO_THREAD_SAFETY_ANALYSIS
+auto OwnedWaitQueue::park_and_assign_owner_locked(Thread *const curr,
+                                                  time::Deadline const &deadline,
+                                                  ParkAndAssignOwner const &locked,
+                                                  Interruptible const interruptible,
+                                                  WaiterState::Place const *const place,
+                                                  WaitMode const mode) -> Status {
+    auto const refused =
+        enqueue_and_assign_owner_locked(curr, deadline, locked, interruptible, place, mode);
+    if (refused) {
+        return *refused;
     }
     // The queue may be gone by the time the thread is woken; the postamble
     // does not touch it.
@@ -714,9 +729,8 @@ auto OwnedWaitQueue::cancel_park_and_assign_owner_locked(Thread *const curr,
     }
 }
 
-/// The whole park, as the one transaction the two halves are written for. The
-/// thread's PI lock is carried into reschedule_common(), for which interrupts
-/// and preemption are off.
+/// The whole park, as the one transaction the two halves are written for. It ends once the thread
+/// is queued, and park() takes it from there.
 TA_NO_THREAD_SAFETY_ANALYSIS
 auto OwnedWaitQueue::park_and_assign_owner(Thread *const curr, Thread *const new_owner,
                                            time::Deadline const &deadline,
@@ -724,7 +738,8 @@ auto OwnedWaitQueue::park_and_assign_owner(Thread *const curr, Thread *const new
     verify_owned();
     DEBUG_ASSERT(curr == Thread::Current::get());
 
-    auto const attempt = [&]() TA_NO_THREAD_SAFETY_ANALYSIS -> Transaction::Result<Status> {
+    auto const attempt =
+        [&]() TA_NO_THREAD_SAFETY_ANALYSIS -> Transaction::Result<ustl::Option<Status>> {
         ChainGuard const pi_guard{node_lock(*curr)};
         auto const locked = lock_for_park_and_assign_owner_or_backoff(curr, new_owner);
         if (!locked) {
@@ -735,9 +750,9 @@ auto OwnedWaitQueue::park_and_assign_owner(Thread *const curr, Thread *const new
         }
         Transaction::finalize();
 
-        return park_and_assign_owner_locked(curr, deadline, *locked, interruptible);
+        return enqueue_and_assign_owner_locked(curr, deadline, *locked, interruptible);
     };
-    return Transaction::until_done(lockdep::IrqSaveAndPreemptDisable{}, attempt);
+    return park(curr, deadline, attempt);
 }
 
 auto OwnedWaitQueue::park_give_ways() -> u64 {

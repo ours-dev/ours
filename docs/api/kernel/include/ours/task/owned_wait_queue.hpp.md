@@ -117,6 +117,31 @@ lock already, in the same transaction.
 
 - none leaves this queue's lock and |curr|'s held: the caller lets go of both.
 
+## ours::task::OwnedWaitQueue::enqueue_and_assign_owner_locked
+
+```cpp
+auto enqueue_and_assign_owner_locked(Thread *const curr, time::Deadline const &,
+                                     ParkAndAssignOwner const &, Interruptible,
+                                     WaiterState::Place const *place = nullptr,
+                                     WaitMode mode = WaitMode::Exclusive)
+    -> ustl::Option<Status>;
+```
+
+Enqueues |curr| and makes the owner the locking half chose: the half of a park()
+attempt that writes.
+
+**Behavior**
+
+removes the old owner, adds |curr|'s edge and the new owner's, and lets go of
+everything but |curr|'s PI lock, which the attempt's guard releases. |place| and
+|mode| are as below.
+
+**Returns**
+
+- none: the thread is queued, and park() is to park it.
+- an error: it could not be queued (its deadline had passed, or a signal was
+  pending on an interruptible wait), and the owner is assigned all the same.
+
 ## ours::task::OwnedWaitQueue::park_and_assign_owner_locked
 
 ```cpp
