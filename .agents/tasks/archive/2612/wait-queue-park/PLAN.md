@@ -1,7 +1,7 @@
 # wait-queue-park: the plain queue's park belongs to WaitQueue
 
 **Date**: 2026-12-25
-**Status**: Accepted
+**Status**: Implemented
 
 ## Request
 Priority inheritance belongs to `OwnedWaitQueue`, ordinary blocking to `WaitQueue`: move `park_thread()` out of `WaitQueueBase`. Start only after `refactor/sched-core` (`.agents/tasks/sched-block-unlocked`) is merged into the baseline, since it rewrites the same functions.

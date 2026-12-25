@@ -189,11 +189,6 @@ class WaitQueueBase {
         return m_waiters.empty();
     }
 
-    FORCE_INLINE
-    auto peek() -> Thread * {
-        return nullptr;
-    }
-
     /// TA_RETURN_CAPABILITY lets `TA_REQUIRES(get_lock())` on a method be satisfied by a
     /// `Guard<sync::ChainSpinLock, IrqSave> guard{m_lock}` in its caller: the analysis matches
     /// capabilities by expression.

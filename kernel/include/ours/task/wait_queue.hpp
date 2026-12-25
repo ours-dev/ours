@@ -37,8 +37,6 @@ class WaitQueue final: public WaitQueueBase {
                      ThreadSignals = ThreadSignals::None, Interruptible = Interruptible::Yes,
                      ParkCheck const &check = {}) -> Status;
 
-    auto park_thread_common(Thread *thread, time::Deadline, ThreadSignals) -> Status;
-
     /// Collects waiters without waking them, so the caller can act while they are committed but not
     /// yet running: Mutex::release_slowpath publishes the new owner between the two, Event::signal
     /// records its result. The queue lock is the caller's: "lock_for" names the phase, not an
