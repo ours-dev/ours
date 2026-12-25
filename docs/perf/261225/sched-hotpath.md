@@ -334,6 +334,82 @@ Raw samples in `docs/perf/261225/sched-hotpath/baseline-*.csv` at `b1646b64`:
 
 - **Did it hold**: yes. Both bimodal modes of `step-count` drop deterministically by **59 instructions per `yield()`** (`min: 1832 -> 1773`, cumulative **`-788` insns / `-30.8%`** vs baseline's `2561`; `p90/max: 2274 -> 2215`, cumulative **`-788` insns / `-26.2%`** vs baseline's `3003`; the 30-sample median toggled between the two modes, which `./ours perf stats` marks `within noise`). On `preemptdeadline.bench`'s noise-free block+wake hand-off, skipping `IpiService::send_resched` on local wakeups, inlining `m_pendings == 0` short-circuits, and replacing `Cpu::id()` cuts **another 114 ns/switch (-2.1%)**, reaching **`5221` ns/switch (-883 ns / -14.5% / 1.17x vs baseline)**. `switch.bench`'s `-icount` minimum reaches **`1912` ns** (`2.91x` below baseline's `5573` ns) and its median drops `-13.3%` vs Stage 3.
 
+### Stage 5: closed-enum direct `Discipline` dispatch (`58602d2d`)
+
+- **Commit**: `58602d2d` (`perf(sched): replace type-erased Schedule dispatch with closed-enum direct calls`).
+- **Decision and prediction**: approved by the user (`"ok"`, 2026-12-25) as Stage 5 (Decision D1 = `5A`) of `.agents/tasks/sched-hotpath/PLAN.md`; no numerical prediction was set.
+- **Statistics** (`stage-5-insns.csv`, `stage-5-switch-icount.csv`, `stage-5-preemptdeadline-icount.csv`, `stage-5-codesize.csv`):
+
+| case | metric | unit | n | min | median | p90 | p99 | max | mean | stddev |
+|---|---|---|---|---|---|---|---|---|---|---|
+| fair | insns | insns | 30 | 1704 | 1705 | 1730 | 2107 | 2146 | 1731 | 96.4 |
+
+| case | metric | unit | n | min | median | p90 | p99 | max | mean | stddev |
+|---|---|---|---|---|---|---|---|---|---|---|
+| fair | yield | ns | 50 | 1728 | 8736 | 11525 | 13289 | 14161 | 8622 | 3020 |
+
+| case | metric | unit | n | min | median | p90 | p99 | max | mean | stddev |
+|---|---|---|---|---|---|---|---|---|---|---|
+| hand-off | deadline sets | per switch | 10 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 0 |
+| hand-off | device writes | per switch | 10 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 0 |
+| hand-off | time | ns/switch | 10 | 5070 | 5070 | 5070 | 5070 | 5070 | 5070 | 0 |
+| now() | time | ns/call | 100 | 242.0 | 242.0 | 242.0 | 242.0 | 242.0 | 242.0 | 0 |
+| lock | time | ns/call | 100 | 131.0 | 131.0 | 131.0 | 131.0 | 131.0 | 131.0 | 0 |
+| set same | time | ns/call | 100 | 239.0 | 239.0 | 239.0 | 239.0 | 239.0 | 239.0 | 0 |
+| set new | time | ns/call | 100 | 681.0 | 681.0 | 681.0 | 681.0 | 681.0 | 681.0 | 0 |
+
+- **Code size and indirect calls** (`dbg.0`, `stage-5-codesize.csv`): indirect calls inside `ours::task::` drop to **`0` on `yield` (down from `12` in Stage 4 and `18` at baseline), `0` on `park` (from `12`), `0` on `unpark` (from `5`), and `2` on `preempt` (from `18`, leaving only `PullBudgetFor` in `Scheduler::pull_queued`)**, while retiring `ustl::Ref<Schedule> m_schedule` saves **`16` bytes per `Thread`**. Because `Fair::*` is no longer hidden behind `ustl::Dyn` function pointers, `./ours perf code-size` now counts `Scheduler` and `Fair` together in one transparent direct-call closure (`yield = 10702` B = `4444` B `Scheduler`/`Balancer`/`PreemptionState` + `6258` B `Fair`/`FairRunQueue`, so `Scheduler`'s own slice shrank by another `82` B from Stage 4's `4526` B; `Scheduler::prepare_next_thread` shrank from `770` B to `566` B with `Fair::put_prev_thread` inlined, and constant-folding `old_weight = {}` in `Fair::evaluate_preempt` kept `Fair::evaluate_next_thread` completely out of `unpark`'s `4700` B closure).
+
+- **Gain over Stage 4**, `insns`:
+
+| case | metric | unit | median before | median after | ratio | change |
+|---|---|---|---|---|---|---|
+| fair | insns | insns | 2214 | 1705 | 1.30x | -23.0% |
+
+- **Gain over the baseline**, `insns`:
+
+| case | metric | unit | median before | median after | ratio | change |
+|---|---|---|---|---|---|---|
+| fair | insns | insns | 2920 | 1705 | 1.71x | -41.6% |
+
+- **Gain over Stage 4**, `switch-icount`:
+
+| case | metric | unit | median before | median after | ratio | change |
+|---|---|---|---|---|---|---|
+| fair | yield | ns | 10272 | 8736 | 1.18x (within noise) | -15.0% |
+
+- **Gain over the baseline**, `switch-icount`:
+
+| case | metric | unit | median before | median after | ratio | change |
+|---|---|---|---|---|---|---|
+| fair | yield | ns | 8657 | 8736 | 0.99x (within noise) | +0.9% |
+
+- **Gain over Stage 4**, `preemptdeadline-icount`:
+
+| case | metric | unit | median before | median after | ratio | change |
+|---|---|---|---|---|---|---|
+| hand-off | deadline sets | per switch | 1.00 | 1.00 | 1.00x (within noise) | +0.0% |
+| hand-off | device writes | per switch | 1.00 | 1.00 | 1.00x (within noise) | +0.0% |
+| hand-off | time | ns/switch | 5221 | 5070 | 1.03x | -2.9% |
+| now() | time | ns/call | 242.0 | 242.0 | 1.00x (within noise) | +0.0% |
+| lock | time | ns/call | 131.0 | 131.0 | 1.00x (within noise) | +0.0% |
+| set same | time | ns/call | 239.0 | 239.0 | 1.00x (within noise) | +0.0% |
+| set new | time | ns/call | 681.0 | 681.0 | 1.00x (within noise) | +0.0% |
+
+- **Gain over the baseline**, `preemptdeadline-icount`:
+
+| case | metric | unit | median before | median after | ratio | change |
+|---|---|---|---|---|---|---|
+| hand-off | deadline sets | per switch | 1.00 | 1.00 | 1.00x (within noise) | +0.0% |
+| hand-off | device writes | per switch | 1.00 | 1.00 | 1.00x (within noise) | +0.0% |
+| hand-off | time | ns/switch | 6104 | 5070 | 1.20x | -16.9% |
+| now() | time | ns/call | 242.0 | 242.0 | 1.00x (within noise) | +0.0% |
+| lock | time | ns/call | 131.0 | 131.0 | 1.00x (within noise) | +0.0% |
+| set same | time | ns/call | 239.0 | 239.0 | 239.0 | 1.00x (within noise) | +0.0% |
+| set new | time | ns/call | 681.0 | 681.0 | 1.00x (within noise) | +0.0% |
+
+- **Did it hold**: yes. Replacing `ustl::Ref<Schedule>` with closed-enum static dispatch and inlining `Fair::put_prev_thread`, `Fair::set_next_thread`, `Fair::on_thread_unpark`, `Fair::yield_to_thread`, and `Fair::evaluate_preempt` cuts **another 69 guest instructions per `yield()`** across both modes (`min: 1773 -> 1704`, `max: 2215 -> 2146`, **`median = 1705`, `-41.6%` / `1.71x` vs baseline `2920`**) and **another 151 ns/switch (-2.9%)** on `preemptdeadline.bench`'s deterministic hand-off (`stddev = 0`), reaching **`5070` ns/switch (-1034 ns / -16.9% / 1.20x vs baseline `6104` ns)**. `switch.bench`'s `-icount` minimum drops to **`1728` ns (`3.23x` below baseline's `5573` ns)**.
+
 ## Conclusion
 
 None
