@@ -2,13 +2,17 @@
 """`./ours ticket` (.agents/tasks/ticket-system/DESIGN.md)."""
 from __future__ import annotations
 
+import subprocess
 import sys
+import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from ours.ticket import model  # noqa: E402
+from ours.common.gitdiff import git_env  # noqa: E402
+from ours.ticket import model, store  # noqa: E402
 
 EXAMPLE = """\
 id: T-0001
@@ -202,6 +206,77 @@ class Deadline(unittest.TestCase):
         self.assertEqual(model.done(claimed(), ME, late, "abc123").state, "done")
         again = model.claim(claimed(), ME, late, worktree="~/w", branch="fix/x")
         self.assertIsNone(model.lapse(again, late))
+
+class Repository(unittest.TestCase):
+    """A repository with a second worktree, as two agents see it."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.base = Path(temporary.name).resolve()
+        self.repo, self.other = self.base / "repo", self.base / "other"
+        self.git("init", "-q", "-b", "main", str(self.repo), cwd=self.base)
+        for key, value in (("user.name", "t"), ("user.email", "t@example.invalid"),
+                           ("commit.gpgsign", "false")):
+            self.git("config", key, value)
+        self.git("commit", "-q", "--allow-empty", "-m", "start")
+        self.git("worktree", "add", "-q", "-b", "side", str(self.other))
+
+    def git(self, *args, cwd=None, env=None):
+        return subprocess.run(["git", *args], cwd=cwd or self.repo, check=True, text=True,
+                              capture_output=True, env={**git_env(), **(env or {})}).stdout
+
+
+def append(files):
+    """A change that takes the next number."""
+    number = int(files.get("NEXT", "1"))
+    return {f"T/{number:04d}.md": f"number {number}\n", "NEXT": f"{number + 1}\n"}, "add", number
+
+
+class Storage(Repository):
+    def test_concurrent_writers_each_get_a_number(self):
+        trees = [self.repo, self.other] * 20
+        with ThreadPoolExecutor(8) as pool:
+            numbers = list(pool.map(lambda tree: store.Store(tree).transact(append), trees))
+        self.assertEqual(sorted(numbers), list(range(1, 41)))
+        self.assertEqual(store.Store(self.repo).read(), store.Store(self.other).read())
+        for tree in (self.repo, self.other):
+            self.assertEqual(self.git("status", "--porcelain", cwd=tree), "")
+
+    def test_a_lost_race_runs_the_change_again_on_the_new_tip(self):
+        seen = []
+
+        def change(files):
+            if not seen:
+                store.Store(self.other).transact(append)
+            seen.append(files)
+            return append(files)
+
+        self.assertEqual(store.Store(self.repo).transact(change), 2)
+        self.assertEqual([sorted(files) for files in seen], [[], ["NEXT", "T/0001.md"]])
+
+    def test_a_refusal_writes_nothing(self):
+        def change(files):
+            raise model.Refused("no")
+
+        with self.assertRaises(model.Refused):
+            store.Store(self.repo).transact(change)
+        self.assertEqual(self.git("branch", "--list", "tickets"), "")
+
+    def test_text_outside_ascii_comes_back(self):
+        store.Store(self.repo).transact(lambda files: ({"T/中.md": "原因：无\n"}, "开单", None))
+        self.assertEqual(store.Store(self.other).read(), {"T/中.md": "原因：无\n"})
+
+    def test_a_left_over_lock_ends_in_an_error_naming_it(self):
+        (self.repo / ".git/refs/heads/tickets.lock").write_text("")
+        with self.assertRaisesRegex(store.StoreError, "tickets.lock"):
+            store.Store(self.other, attempts=3).transact(append)
+
+    def test_a_checked_out_branch_is_not_written(self):
+        store.Store(self.repo).transact(append)
+        self.git("worktree", "add", "-q", str(self.base / "looking"), "tickets")
+        with self.assertRaisesRegex(store.StoreError, "checked out.*looking"):
+            store.Store(self.repo).transact(append)
 
 if __name__ == "__main__":
     unittest.main()
