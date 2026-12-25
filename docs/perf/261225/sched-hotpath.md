@@ -182,6 +182,82 @@ Raw samples in `docs/perf/261225/sched-hotpath/baseline-*.csv` at `b1646b64`:
 
 - **Did it hold**: yes. Eliminating all runtime `128`-bit `__divti3` divisions through `ffl::Fixed` (`operator/` `64`-bit `idivq` fast path, `mul_ceil` `>> 16` shift, `div_floor`/`div_ceil`) and hoisting `FairRunQueue::sums()` cuts **another 573 ns/switch (-9.7%, 1.11x)** on `preemptdeadline.bench`'s deterministic hand-off (`stddev = 0`, cumulative **-779 ns/switch, -12.8%** vs baseline). In `step-count`, both bimodal modes of `switch.bench` drop by **352 to 383 guest instructions per `yield()`** (`min: 2251 -> 1868`, `p90/max: 2694 -> 2342`, `mean: 2410 -> 2141`; cumulative `min -693` insns / `-27.1%`, `median 2920 -> 2309` / `-20.9%`), and `switch.bench`'s `-icount` minimum drops from `4937` ns to `2348` ns (`2.37x` below baseline's `5573` ns, while its dual-CPU TCG median remains noisy).
 
+### Stage 3: reschedule control-flow cleanup, hard-affinity fast path, and `NoIrqSave` guards (`c64c1412`)
+
+- **Commit**: `c64c1412` (`perf(sched): streamline reschedule control flow and avoid redundant IrqSave`).
+- **Decision and prediction**: approved by the user (`"ok"`, 2026-12-25) as Stage 3 of `.agents/tasks/sched-hotpath/PLAN.md`; no numerical prediction was set.
+- **Statistics** (`stage-3-insns.csv`, `stage-3-switch-icount.csv`, `stage-3-preemptdeadline-icount.csv`, `stage-3-codesize.csv`):
+
+| case | metric | unit | n | min | median | p90 | p99 | max | mean | stddev |
+|---|---|---|---|---|---|---|---|---|---|---|
+| fair | insns | insns | 30 | 1832 | 1833 | 2273 | 2274 | 2274 | 1946 | 192.3 |
+
+| case | metric | unit | n | min | median | p90 | p99 | max | mean | stddev |
+|---|---|---|---|---|---|---|---|---|---|---|
+| fair | yield | ns | 50 | 4086 | 11844 | 12917 | 16535 | 16845 | 10521 | 3076 |
+
+| case | metric | unit | n | min | median | p90 | p99 | max | mean | stddev |
+|---|---|---|---|---|---|---|---|---|---|---|
+| hand-off | deadline sets | per switch | 10 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 0 |
+| hand-off | device writes | per switch | 10 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 0 |
+| hand-off | time | ns/switch | 10 | 5335 | 5335 | 5335 | 5335 | 5335 | 5335 | 0 |
+| now() | time | ns/call | 100 | 242.0 | 242.0 | 242.0 | 242.0 | 242.0 | 242.0 | 0 |
+| lock | time | ns/call | 100 | 131.0 | 131.0 | 131.0 | 131.0 | 131.0 | 131.0 | 0 |
+| set same | time | ns/call | 100 | 239.0 | 239.0 | 239.0 | 239.0 | 239.0 | 239.0 | 0 |
+| set new | time | ns/call | 100 | 681.0 | 681.0 | 681.0 | 681.0 | 682.0 | 681.0 | 0.1 |
+
+- **Code size** (`dbg.0`, `stage-3-codesize.csv`): `yield` drops from **`8357` B to `4705` B** (`-3652` B / `-43.7%` vs Stage 2; `-3004` B / `-39.0%` vs baseline's `7709` B), from `24` functions to `19` and from `18` indirect calls to `12` (`Scheduler::pull_queued` `2106` B, `Balancer::steal_work` `994` B, `PreemptionState::flush_pending_local` `87` B, and `Balancer::balance_if_due` `93` B leave `yield()`'s call closure; `Scheduler::reschedule_common` shrinks from `1011` B to `806` B and `Scheduler::prepare_next_thread` from `835` B to `770` B). `preempt` drops from `8194` B to `8034` B (`-160` B), `park` from `4733` B to `4599` B (`-134` B), and `unpark` from `2210` B to `2179` B (`-31` B).
+
+- **Gain over Stage 2**, `insns`:
+
+| case | metric | unit | median before | median after | ratio | change |
+|---|---|---|---|---|---|---|
+| fair | insns | insns | 2309 | 1833 | 1.26x | -20.6% |
+
+- **Gain over the baseline**, `insns`:
+
+| case | metric | unit | median before | median after | ratio | change |
+|---|---|---|---|---|---|---|
+| fair | insns | insns | 2920 | 1833 | 1.59x | -37.2% |
+
+- **Gain over Stage 2**, `switch-icount`:
+
+| case | metric | unit | median before | median after | ratio | change |
+|---|---|---|---|---|---|---|
+| fair | yield | ns | 12116 | 11844 | 1.02x (within noise) | -2.2% |
+
+- **Gain over the baseline**, `switch-icount`:
+
+| case | metric | unit | median before | median after | ratio | change |
+|---|---|---|---|---|---|---|
+| fair | yield | ns | 8657 | 11844 | 0.73x (within noise) | +36.8% |
+
+- **Gain over Stage 2**, `preemptdeadline-icount`:
+
+| case | metric | unit | median before | median after | ratio | change |
+|---|---|---|---|---|---|---|
+| hand-off | deadline sets | per switch | 1.00 | 1.00 | 1.00x (within noise) | +0.0% |
+| hand-off | device writes | per switch | 1.00 | 1.00 | 1.00x (within noise) | +0.0% |
+| hand-off | time | ns/switch | 5325 | 5335 | 1.00x | +0.2% |
+| now() | time | ns/call | 242.0 | 242.0 | 1.00x (within noise) | +0.0% |
+| lock | time | ns/call | 131.0 | 131.0 | 1.00x (within noise) | +0.0% |
+| set same | time | ns/call | 239.0 | 239.0 | 1.00x (within noise) | +0.0% |
+| set new | time | ns/call | 681.0 | 681.0 | 1.00x (within noise) | +0.0% |
+
+- **Gain over the baseline**, `preemptdeadline-icount`:
+
+| case | metric | unit | median before | median after | ratio | change |
+|---|---|---|---|---|---|---|
+| hand-off | deadline sets | per switch | 1.00 | 1.00 | 1.00x (within noise) | +0.0% |
+| hand-off | device writes | per switch | 1.00 | 1.00 | 1.00x (within noise) | +0.0% |
+| hand-off | time | ns/switch | 6104 | 5335 | 1.14x | -12.6% |
+| now() | time | ns/call | 242.0 | 242.0 | 1.00x (within noise) | +0.0% |
+| lock | time | ns/call | 131.0 | 131.0 | 1.00x (within noise) | +0.0% |
+| set same | time | ns/call | 239.0 | 239.0 | 1.00x (within noise) | +0.0% |
+| set new | time | ns/call | 681.0 | 681.0 | 1.00x (within noise) | +0.0% |
+
+- **Did it hold**: yes. In `step-count` (`dbg.1`), `yield()` drops to a **median of `1833` instructions** (`-476` insns / `-20.6%` vs Stage 2; cumulative **`-1087` insns / `-37.2%` / `1.59x` vs baseline**), with `min` falling from `1868` to `1832` (`-36`) and `max` from `2342` to `2274` (`-68`). In `dbg.0` (release), `yield()`'s static call closure shrinks by **`3652` B (`-43.7%`)** and `reschedule_common()` shrinks by **`205` B (`-20.3%`)**. Note that in `dbg.1` (`preemptdeadline.bench`), `NoIrqSavePolicy::pre_validate()` executes `DEBUG_ASSERT(::arch::irqs_disabled())` (`pushfq` + test), making `NoIrqSave` roughly instruction-neutral in debug builds (`5325` vs `5335` ns, `+0.2%`) while compiling to zero instructions in `dbg.0` (eliminating `pushfq; cli` and `popfq` completely in release builds).
+
 ## Conclusion
 
 None
