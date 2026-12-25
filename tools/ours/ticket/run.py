@@ -9,6 +9,7 @@
     ./ours ticket claim T-0001      take it: this worktree and branch
     ./ours ticket note T-0001 "..." progress; keeps the claim
     ./ours ticket release T-0001
+    ./ours ticket done T-0001 --commit HASH     its message has `Ticket: T-0001`
     ./ours ticket block T-0001 "the question for the user"
     ./ours ticket unblock T-0001 "the answer"
     ./ours ticket wontfix T-0001 --reason "..."     the user's call
@@ -17,7 +18,8 @@
 
 A command that changes a ticket needs to know who you are: --agent
 agents/<tool>/<session>, or OURS_AGENT. A claim another agent has not touched
-for 48 hours, or one the deadline passed under, can be claimed over.
+for 48 hours, or one the deadline passed under, can be claimed over. A done
+ticket stays listed until the newest baseline/* branch has a commit naming it.
 
 The tickets are files on the `tickets` branch, which nobody checks out.
 Design: .agents/tasks/ticket-system/DESIGN.md.
@@ -29,11 +31,42 @@ import os
 import re
 import subprocess
 import sys
+from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
 
 from ..common.gitdiff import git_env
 from . import model, store
+
+@dataclass(frozen=True)
+class Fix:
+    """A commit, as far as finishing a ticket goes."""
+    commit: str
+    authored: datetime
+    tickets: frozenset[str]  # the ids on its `Ticket:` lines
+
+    def counts_for(self, ticket: model.Ticket) -> bool:
+        # A rebase and a cherry-pick keep the author date, so a fix from before
+        # a reopen stays one wherever it is copied to.
+        reopened = model.reopened_at(ticket)
+        return ticket.name in self.tickets and (reopened is None or self.authored > reopened)
+
+
+def parse_fix(commit: str, authored: str, body: str) -> Fix:
+    named = frozenset(re.findall(r"^Ticket: (T-\d+)[ \t]*$", body, re.M))
+    return Fix(commit, datetime.fromisoformat(authored), named)
+
+
+def finish(ticket: model.Ticket, args: argparse.Namespace) -> model.Ticket:
+    after = model.done(ticket, args.agent, args.now, args.fix.commit)
+    if ticket.name not in args.fix.tickets:
+        raise model.Refused(f"the message of {args.fix.commit[:12]} has no line "
+                            f"`Ticket: {ticket.name}`")
+    if not args.fix.counts_for(ticket):
+        raise model.Refused(f"{args.fix.commit[:12]} was written before {ticket.name} "
+                            "was reopened: it is not the fix for this time")
+    return after
+
 
 # What each command that changes a ticket does to it. |args| is the parsed
 # command line, |args.here| the worktree and branch of a claim.
@@ -41,6 +74,7 @@ CHANGES = {
     "claim": lambda t, a: model.claim(t, a.agent, a.now, **a.here),
     "note": lambda t, a: model.note(t, a.agent, a.now, a.text),
     "release": lambda t, a: model.release(t, a.agent, a.now),
+    "done": finish,
     "block": lambda t, a: model.block(t, a.agent, a.now, a.text),
     "unblock": lambda t, a: model.unblock(t, a.agent, a.now, a.text),
     "wontfix": lambda t, a: model.wontfix(t, a.agent, a.now, a.reason),
@@ -67,6 +101,25 @@ def checkout(cwd: Path) -> dict[str, str]:
     if path.is_relative_to(home):
         top = f"~/{path.relative_to(home).as_posix()}"
     return {"worktree": top, "branch": branch}
+
+
+def find_fix(rev: str, cwd: Path) -> Fix:
+    commit = git("rev-parse", "--verify", "--quiet", "--end-of-options", f"{rev}^{{commit}}", cwd=cwd)
+    if not commit:
+        raise model.Refused(f"there is no commit {rev}")
+    authored, _, body = git("log", "-1", "--format=%aI%n%B", commit, cwd=cwd).partition("\n")
+    return parse_fix(commit, authored, body)
+
+
+def baseline_fixes(cwd: Path) -> tuple[str, list[Fix]]:
+    """The newest baseline/* branch and its commits that name a ticket; "" when
+    there is no baseline to have landed in."""
+    names = git("for-each-ref", "--format=%(refname:short)", "refs/heads/baseline/", cwd=cwd).split()
+    if not names:
+        return "", []
+    log = git("log", "-E", "--grep=^Ticket: T-[0-9]+", "--format=%x00%H%n%aI%n%B",
+              f"refs/heads/{names[-1]}", "--", cwd=cwd)
+    return names[-1], [parse_fix(*record.split("\n", 2)) for record in log.split("\0") if record]
 
 
 def ticket_number(text: str) -> int:
@@ -135,13 +188,15 @@ def change_ticket(tree: store.Store, args: argparse.Namespace) -> None:
     number = ticket_number(args.ticket)
     if args.command == "claim":
         args.here = checkout(args.cwd)
+    if args.command == "done":
+        args.fix = find_fix(args.commit, args.cwd)
 
     def change(files):
         ticket = CHANGES[args.command](load(files, number), args)
         return written(files, ticket), message(ticket), ticket
 
     ticket = tree.transact(change)
-    held = f", held by {ticket.owner} on {ticket.branch}" if ticket.owner else ""
+    held = f", held by {ticket.owner} on {ticket.branch}" if ticket.state == "claimed" else ""
     print(f"{ticket.name} {ticket.state}{held}, due {ticket.due}")
 
 
@@ -151,8 +206,9 @@ def marks(ticket: model.Ticket, now: datetime) -> str:
     return ",".join(found)
 
 
-def rows(shown: list[model.Ticket], now: datetime) -> list[str]:
-    table = [(t.name, t.severity, t.state, str(t.due), marks(t, now) or model.ABSENT,
+def rows(shown: list[model.Ticket], now: datetime, landed: dict[int, str] = {}) -> list[str]:
+    table = [(t.name, t.severity, t.state, str(t.due),
+              landed.get(t.number) or marks(t, now) or model.ABSENT,
               t.owner or model.ABSENT, t.module, t.title) for t in shown]
     widths = [max(map(len, column)) for column in zip(*table)]
     return ["  ".join(cell.ljust(width) for cell, width in zip(row, widths)).rstrip()
@@ -169,8 +225,17 @@ def show_list(tree: store.Store, args: argparse.Namespace) -> None:
     ordered = sorted(everything, key=lambda ticket: urgency(ticket, args.now))
     live = [t for t in ordered if t.state in ("open", "claimed")]
     blocked = [t for t in ordered if t.state == "blocked"]
-    closed = [t for t in everything if t.state in model.CLOSED] if args.all else []
-    if not live and not blocked and not closed:
+    closed = [t for t in everything if t.state in model.CLOSED]
+    base, fixes = baseline_fixes(args.cwd)
+    landed = {}
+    if base:
+        for t in closed:
+            if t.state == "done":
+                here = any(fix.counts_for(t) for fix in fixes)
+                landed[t.number] = f"in {base}" if here else f"not in {base}"
+    waiting = [] if args.all else [t for t in closed if landed.get(t.number) == f"not in {base}"]
+    closed = closed if args.all else []
+    if not live and not blocked and not waiting and not closed:
         print("no open tickets")
         return
     for line in rows(live, args.now) if live else []:
@@ -180,9 +245,13 @@ def show_list(tree: store.Store, args: argparse.Namespace) -> None:
         for ticket, line in zip(blocked, rows(blocked, args.now)):
             print(line)
             print(f"    {next(e.note for e in reversed(ticket.log) if e.action == 'blocked')}")
+    if waiting:
+        print(f"not in {base}:")
+        for line in rows(waiting, args.now):
+            print(line)
     if closed:
         print("closed:")
-        for line in rows(closed, args.now):
+        for line in rows(closed, args.now, landed):
             print(line)
 
 
@@ -218,6 +287,8 @@ def parser() -> argparse.ArgumentParser:
         command.add_argument("ticket")
         if name == "due":
             command.add_argument("date", type=date.fromisoformat, help="YYYY-MM-DD")
+        if name == "done":
+            command.add_argument("--commit", required=True, help="the fix")
         if name in ("note", "block", "unblock"):
             command.add_argument("text")
         if name in ("wontfix", "reopen", "due"):

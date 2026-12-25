@@ -286,7 +286,9 @@ class Storage(Repository):
         with self.assertRaisesRegex(store.StoreError, "checked out.*looking"):
             store.Store(self.repo).transact(append)
 
-class Command(Repository):
+class CommandLine(Repository):
+    """Running `./ours ticket` here, in the repository."""
+
     def ticket(self, *argv, agent=ME, now=START, cwd=None):
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
@@ -306,6 +308,8 @@ class Command(Repository):
         path = f"T/{number:04d}.md"
         return model.parse(store.Store(self.repo).read()[path], path)
 
+
+class Command(CommandLine):
     def test_new_numbers_tickets_and_writes_the_board(self):
         self.assertIn("T-0001", self.new("first | one", "High"))
         self.assertIn("T-0002", self.new("second", cwd=self.other))
@@ -410,6 +414,77 @@ class Command(Repository):
         loser = OTHER if winner == ME else ME
         self.assertEqual((results[winner][2], results[loser][2]), (0, 1), results)
         self.assertIn(f"held by {winner}", results[loser][1])
+
+class Finishing(CommandLine):
+    """`done` names a commit; `list` says whether the fix has reached the baseline."""
+
+    def setUp(self):
+        super().setUp()
+        self.git("branch", "baseline/20260101")
+        self.git("branch", "baseline/20261201")
+        self.new()
+        self.ok("claim", "T-0001", cwd=self.other)
+
+    def commit(self, message, when=START, tree=None):
+        env = {"GIT_AUTHOR_DATE": when.isoformat(), "GIT_COMMITTER_DATE": when.isoformat()}
+        self.git("commit", "-q", "--allow-empty", "-m", message, cwd=tree or self.other, env=env)
+        return self.git("rev-parse", "HEAD", cwd=tree or self.other).strip()
+
+    def merge_into_baseline(self, commit):
+        self.git("branch", "-f", "baseline/20261201", commit)
+
+    def test_done_takes_a_commit_that_names_the_ticket(self):
+        for message in ("fix it", "fix it\n\nTicket: T-00010", "fix it\n\nsee Ticket: T-0001"):
+            with self.subTest(message=message):
+                status, _, err = self.ticket("done", "T-0001", "--commit", self.commit(message))
+                self.assertEqual(status, 1)
+                self.assertIn("Ticket: T-0001", err)
+        status, _, err = self.ticket("done", "T-0001", "--commit", "nothing")
+        self.assertEqual(status, 1)
+        self.assertIn("no commit", err)
+        fix = self.commit("fix it\n\nTicket: T-0001")
+        self.ok("done", "T-0001", "--commit", fix[:8])
+        self.assertEqual((self.stored().state, self.stored().commit), ("done", fix))
+
+    def test_list_shows_a_fix_until_the_baseline_has_it(self):
+        fix = self.commit("fix it\n\nTicket: T-0001")
+        self.ok("done", "T-0001", "--commit", fix)
+        out = self.ok("list")
+        self.assertIn("not in baseline/20261201:", out)
+        self.assertIn("T-0001", out)
+        self.merge_into_baseline(fix)
+        self.assertNotIn("T-0001", self.ok("list"))
+        self.assertIn("in baseline/20261201", self.ok("list", "--all"))
+
+    def test_a_cherry_picked_fix_counts(self):
+        fix = self.commit("fix it\n\nTicket: T-0001")
+        self.ok("done", "T-0001", "--commit", fix)
+        self.git("switch", "-q", "baseline/20261201", cwd=self.other)
+        self.commit("unrelated")
+        self.git("cherry-pick", "--allow-empty", fix, cwd=self.other)
+        self.assertNotIn("T-0001", self.ok("list"))
+
+    def test_without_a_baseline_nothing_is_said_to_be_missing(self):
+        self.git("branch", "-D", "baseline/20260101", "baseline/20261201")
+        self.ok("done", "T-0001", "--commit", self.commit("fix it\n\nTicket: T-0001"))
+        self.assertIn("no open tickets", self.ok("list"))
+
+    def test_the_fix_from_before_a_reopen_does_not_count_again(self):
+        first = self.commit("fix it\n\nTicket: T-0001", when=START)
+        self.ok("done", "T-0001", "--commit", first)
+        self.merge_into_baseline(first)
+        self.ok("reopen", "T-0001", "--reason", "back", now=START + DAY)
+        self.ok("claim", "T-0001", cwd=self.other, now=START + DAY)
+        status, _, err = self.ticket("done", "T-0001", "--commit", first, now=START + DAY)
+        self.assertEqual(status, 1)
+        self.assertIn("reopened", err)
+
+        self.git("switch", "-q", "-c", "second", cwd=self.other)
+        second = self.commit("fix it again\n\nTicket: T-0001", when=START + 2 * DAY)
+        self.ok("done", "T-0001", "--commit", second, now=START + 2 * DAY)
+        self.assertIn("not in baseline/20261201:", self.ok("list", now=START + 2 * DAY))
+        self.merge_into_baseline(second)
+        self.assertNotIn("T-0001", self.ok("list", now=START + 2 * DAY))
 
 if __name__ == "__main__":
     unittest.main()
