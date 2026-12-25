@@ -24,14 +24,3 @@ kmalloc 的 `alignof(usize)` 对齐。
 
 真要修是两件事：`kmalloc` 长出对齐参数，然后补 `align_val_t` 重载族。注意 vmalloc 那
 一侧天然满足任何 ≤ PAGE_SIZE 的对齐。
-
-## 2. 多核下 `vfree()` 之后其它 CPU 可能仍持有陈旧 TLB 表项
-
-`heap::vfree()` 逐页 `ArchVmAspace::unmap()`，而 `PageTable::unmap_pages` 只做本地
-`invlpg`（`kernel/arch/x86/mm/page_table.cpp`）。单核正确；一旦有第二个 CPU 曾经访问过
-那段地址，它的 TLB 里可能还留着翻译，而帧已经被归还并可能已经发给别人。
-
-需要的是 TLB shootdown IPI。这是 `kernel/arch/x86` 的 lane——Linux 的对应物是
-`flush_tlb_kernel_range()`，Zircon 是 `ArchVmAspace::Unmap` 里的 `TlbInvalidation`。
-
-在它到位之前，vmalloc 只能算单核正确。

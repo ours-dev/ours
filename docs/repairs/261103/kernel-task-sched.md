@@ -242,26 +242,6 @@ None, this project's own design.
 **Acceptance**
 `add_pending()` is a single atomic operation, and a stress of remote wakeups against steals in the Fair lane loses no request.
 
-## 34. `preempt.test` fails when `tickreplace.test` ran before it
-
-**Severity**
-Low: a test that depends on the order of the tests before it; the kernel is not shown to be wrong.
-
-**Symptom**
-`python3 scripts/kshell_run.py --out out/<dir> tickreplace.test preempt.test` ends with `preempt.test: FAIL  no turn runs past its slices` and `FAIL  most turns are a whole number of slices` (one run: 12 turns, 2 of them a whole number of slices, the longest 69937 us, the probe timer 1320 us late), in the default, Fair and four-node lanes alike. After `idle`, `sleep`, `threadjoin`, `timer`, `timershare` or `mutex.stress` instead, it passes, and alone it passes. With `Scheduler::Current::steal()` returning false at its top it fails the same, so it is not the work stealing. Observed on 2026-11-05 while a batch was being rerun; `preempt.test` was fixed on the same day for a different failure (`docs/changes/261103/kernel-task-sched.md`). Seen again on all three lanes with `... steal.test tickreplace.test preempt.test` as a batch, while `preempt.test` alone passed 8 of 8 (4 with stealing on, 4 with `steal.policy enabled 0` typed first), and 12 of 12 on all three lanes with `preempt.test` first and `tickreplace.test` last.
-
-**Cause**
-Not established. `tickreplace.test` replaces the tick device of the CPUs; if it leaves a different device or mode behind (a coarser timer, a longer lateness), a turn that `preempt.test` expects to end within its slice plus the lateness it measures runs longer. A guess from the symptom, not read.
-
-**Change**
-Read what `tickreplace.test` restores at its end and compare with what `preempt.test` assumes (`late by at most` in its first log line is measured before the spinners start); either restore fully in the first or measure in the second after the state it finds.
-
-**Reference**
-None, this project's own tests.
-
-**Acceptance**
-`kshell_run.py --out out/<dir> tickreplace.test preempt.test` passes in the default, Fair and four-node lanes, three runs in a row.
-
 ## 35. The scheduling domains are built once and do not follow a CPU that moves to another node
 
 **Severity**
@@ -361,26 +341,6 @@ None, this project's own test.
 
 **Acceptance**
 A failing run whose figures name the cause, or 500 runs on eight CPUs without one.
-
-## 41. A test reschedules while it holds its own PI lock
-
-**Severity**
-Low: a test, which fails only if the CPU has another thread to switch to at that instant.
-
-**Symptom**
-None seen. `ChainLockTransaction.AGuardOnAChainLockIsATransaction` calls `Scheduler::Current::reschedule()` inside a guard on the caller's PI lock. A running thread keeps that lock into `switch_context()`, where `ChainLockTransaction::set_aside()` asserts that no chain lock is held. Read on 2026-12-24, not run.
-
-**Cause**
-The test is older than the rule that a switch carries no held chain lock, or the rule was written without it: `reschedule()` asks for no chain lock, and only this test holds one.
-
-**Change**
-Drop the half of the test about a reschedule. Step 4 of `.agents/tasks/sched-block-unlocked/DESIGN.md` already plans that.
-
-**Reference**
-None, this project's own test.
-
-**Acceptance**
-No test calls `reschedule()` with a chain lock held.
 
 ## 42. A second discipline would find the scheduler taking there to be one
 

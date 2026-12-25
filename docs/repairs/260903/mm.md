@@ -11,18 +11,6 @@
 
 ---
 
-## 1. 页面仓库做完之后新暴露的几件（原第 1 条已修，见 `docs/changes/260903/mm.md` 第 7 节）
-
-`VmCowPages` 现在真的记页了，随之而来几件独立的小账，按严重程度排（commit 的 O(n²) 外层循环已修，见 `docs/changes/260925/mm.md`）：
-
-- **`~VmCowPages()` 不释放自己拥有的页。** 改前页从没被记下来，谈不上释放；现在仓库知道
-  自己有哪些页了，才第一次有条件在析构时还给伙伴分配器。要连带把 `VmObjectPaged::decommit()`
-  一起想清楚（对应 `Zircon VmCowPages::DecommitRangeLocked()`）。不修就是每个 VMO 死掉时
-  泄漏它的全部页。
-- **`VmPageList` 一页一个 B 树条目。** 1 GiB 的 VMO 就是 26 万个条目，顺序遍历每页一次
-  O(log n) 查找。`Zircon VmPageListNode` 把 16 页并成一个树节点正是为了摊掉这个，
-  键改成 `index >> 4`、值改成 16 槽数组即可，接口不用动。
-
 ## 1b. `ktl::xarray::XArray` 是一个编不出来的空壳（属 ktl，不属 mm）
 
 `load()` / `store()` / `erase()` / `make_entry()` 四个方法**只有声明，从来没有定义**，
@@ -47,7 +35,7 @@ ld.lld: error: undefined hidden symbol:
 ## 2. 缺页做通之后剩下的两道墙（原第 2 条已修，见 `docs/changes/260903/mm.md` 第 8 节）
 
 `VmMapping::fault()` 实现了，`page_fault_internal()` 那两处（空 `Arc` 解引用、字面量 `0`
-当 `VmFault *`）也修了。但**硬件缺页仍然到不了这里**，两处都不属于 mm：
+当 `VmFault *`）也修了。但**硬件缺页仍然到不了这里**，这一处不属于 mm（另一处 `map_pages()` 忽略 `MapControl` 已修）：
 
 - **`Thread::Current::fault()` 挡掉了所有内核地址**（`kernel/kernel/task/thread.cpp:712`）：
 
@@ -67,66 +55,10 @@ ld.lld: error: undefined hidden symbol:
   要么保留挡板但明确写下"内核不做按需分页"这条约束——两者都要 task 那条线拍板。
   **不定这件事，按需分页就只有内部接口能用。**
 
-- **`PageTable::map_pages()` 忽略 `MapControl`**（`kernel/arch/x86/mm/page_table.cpp:86`）：
-  `(void)control;`，注释写着 "engine always rejects a page that is already mapped"。
-  于是没有 overwrite / skip 语义，对一个已装好的表项再 `map()` 一次必得 `AlreadyExists`。
-  `VmMapping::fault()` 现在靠先 `query()` 绕开它（缺页可能落在别的 CPU 刚装好的页上，
-  或者本 CPU 的陈旧 TLB 上），但这属于替 arch 层打补丁。属 arch，不属 mm。
-
-## 5. VMA 没有遍历能力
-
-只有 `find_mapping_locked()` 能找叶子，没有找子区域的，也没有对外枚举。地址空间转储、
-范围操作（commit/decommit/prefetch）、拆除时的记账都无从下手。
-对应物是 `Zircon VmAddressRegion::EnumerateChildren()`。
-
 ## 6. VMO 的数据操作全缺
 
-`VmObjectPaged` 的 `decommit`、`take_pages`、`supply_pages`、`read`、`write` 都是
-`Unimplemented`；基类 `VmObject` 的 `dirty_pages`、`write_back_preamble/postamble` 也是。
-
-## 7. vmalloc 不存在
-
-`init_vmm.cpp` 的 `init_heap()` 是空函数。没有虚拟连续的内核分配器。
-
-## 8. 回收只是骨架
-
-入队/出队（第 6 节）、代际老化（第 7 节）与 runner 的状态机（第 8 节）都做了。
-剩下的都是"要等别的东西先存在"的，按依赖排：
-
-**8.1 没有回收方，所以没有一页能被真的释放。**
-`advance_lru_locked()` 在环满时把最老的一代整体折进下一代，而不是挑页扔掉——因为没有地方可扔：
-没有交换分区、没有供页者、没有压缩。这不是遗漏，是当前系统的边界。内存紧张时缺页仍然只能
-直接失败，在第 1、2 条（按需分页）做完之后这会是第一个暴露的短板。
-
-**8.2 没有人往队列里填页。** 三个 setter 与 `remove()` 都好了，但要等 `VmCowPages` 变成真正的
-页仓库（第 1 条）才有调用方。`mark_accessed()` 同理，它的输入是页表的 accessed 位。
-
-**8.3 runner 线程没有启动，`run()` 的循环体从未运行过。**
-`start_runners()` 有定义但故意什么都不启动（理由写在函数体的注释里：一个线程今天只会老化一个
-永远空着的环）。因此 `run()` 里 `sleep_until` + `rotate_reclaimable_queues` 那一段只有静态
-可读性，没有运行时证据。打开它的前置条件是 8.1 与 8.2 都成立——有页可排序，且有回收方读这个
-排序。打开的时候一并要做的两件小事：
-
-- 关停改为等在 `sync::Event` 上而不是可中断的 `sleep_until` 上，让关停立刻生效而不是最坏等
-  一个轮转周期。注意 `sync::Event` 没有构造函数，`gktl::Canary` 与 `Flags` 都不会被初始化，
-  默认构造一个能不能用需要先确认。
-- 老化循环按 Zircon 的分工搬到 `MruRunner`，`LruRunner` 拿"回收方要求看到更老的页时退休最老
-  一代"那一半。
-- `m_min_rotate_time` / `m_max_rotate_time` 现在取的是 Zircon 的 10 秒 / 60 秒，是占位值，
-  该按实际回收行为重新定。
-
-## 8b. `PageQueues` 上不了 host 单元测试
-
-`PageQueues` 的每个入口都取 `sync::SpinLock`，而这把锁的 `acquire()/release()` 是 out-of-line
-定义在 `kernel/kernel/sync/spin_lock.cpp` 里的，依赖 `mm::CpuLocal::current_cpu()` 和
-`GKTL_COUNTER`；`Guard<SpinLock, IrqSave>` 还要求 `arch::AutoInterruptDisabler` 是完整类型。
-开发机是 arm64：带 `-DARCH_X86` 时 x86 的 `cli/pushfq` 内联汇编汇编不过，不带时
-`arch/interrupt.hpp` 的兜底分支里 `ArchCpuState` 只有声明，`AutoInterruptDisabler` 的成员
-定义不出来。
-
-于是这个类目前只能靠临时的内核内探针验证，探针提交前就删掉，回归就无从谈起。真要修，
-方向是把队列的簿记与锁解耦（让 `*_locked` 那一层不引用锁类型），或者给 host 工具链补一组
-`arch` 的空实现，两者都不属于回收这条线。
+`VmObjectPaged` 的数据操作已实现，仍缺写回：基类 `VmObject` 的 `dirty_pages`、`write_back_preamble/postamble` 是
+`Unimplemented`。
 
 ## 10. `ustl` 的 `BTree::erase(iterator)` 名不副实（属 ustl，不属 mm）
 
@@ -151,9 +83,6 @@ return next_key.has_value() ? lower_bound_node(*next_key) : end();  // O(log n)
 ## 11. 零散
 
 - `VmAspace::clone()`、`MemCache::alias()` 是 `Unimplemented`，属于尚未需要的功能。
-- `VmMapping::m_policy`（`MemoryAllocationPolicy`）存了但没有任何代码读，文件里已有 TODO。
-- `VmArea::reserve()` 的文档注释是 `protect()` 的复制品（"Update rights of the subset of the
-  area"），但它做的是别的事。
 
 ## 10. 对象缓存：`m_node_caches` 为空是个二义状态，缺失的初始化不会被发现
 
@@ -192,28 +121,6 @@ nullptr 快速返回也就重新只剩下第 1 种含义，注释才名副其实
 一并可做（不值得单独一次构建—启动循环）：`MemCache::create()`（约 626 行）里还留着一处
 `auto status = ...; if (Status::Ok != status)`，本文件其余地方已统一成单行
 if-with-initializer，顺手扫掉。
-
-## 11. 启动当前卡死在 `prof_init()` 的 `build_fde_index()`（交叉引用，不属 mm）
-
-**这条不是 mm 的，记在这里是因为它挡住了 mm 剩余路径的运行时验证。**
-
-实测定位（`kernel.dev.dbg_1.obi`，临时 `log::trace` 打点，打点未提交）：
-
-1. `labour_routine()` 里 `init_platform()` 正常返回；
-2. `set_init_level(gktl::InitLevel::Platform)` 开始跑该级别的 init hook，
-   `free_bootstrap16_buffer()`（`kernel/arch/x86/kernel/bootstrap.cpp:130`）释放
-   D000/E000/F000 三页后正常返回；
-3. `prof_init()`（`kernel/commands/prof.cpp:88`）进入，打印 `eh size=28600`，
-   随后**卡在 `build_fde_index()` 里不再返回**，没有断言、没有异常、QEMU 存活。
-
-把 `free_bootstrap16_buffer()` 临时改成空操作，卡死点不变——所以与那三次释放无关。
-嫌疑集中在 `unwind::FdeIndex::build()` 对 `.eh_frame` 的遍历：CFI 记录走不动
-（长度字段为零、或某种记录形态没被处理）就是一个不推进的循环。`kernel/lib/prof` 树上
-有另一会话的大量未提交改动，应由该会话认领。
-
-**对 mm 的影响**：`EarlyMem::reclaim_init_area()` 这条路径当前不可达，
-2026-09-03「`reclaim_init_area()` 和它的调用者搬出 `.init` 段」那条改动只有静态证据
-（`llvm-nm` 的符号地址），没有运行时证据。这个卡死解掉之后应当补一次实测。
 
 ## 12. `free_bootstrap16_buffer()` 释放了页却没有解除映射
 

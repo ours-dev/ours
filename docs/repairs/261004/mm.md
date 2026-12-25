@@ -21,23 +21,3 @@ Zircon `VmMapping::UnmapLocked()` (`zircon/kernel/vm/vm_mapping.cc:445`) creates
 
 **Acceptance**
 A shell check: map three pages, unmap the middle one, then a Specific `vma_map` of one page into the hole is Ok and reads the new VMO, while the outer pages still read theirs. Both images boot.
-
-## 2. VmArea::protect() asks whether the area is alive before taking the lock
-
-**Severity**
-Low: a wrong status in a race, reachable only once `vma_protect` exists.
-
-**Symptom**
-Latent, cannot be triggered today. A protect through a sub-region's handle racing with an unmap of the parent that destroys the sub-region can answer Ok, having changed nothing, where it should answer BadState.
-
-**Cause**
-`VmArea::protect()` reads `is_active()` (`kernel/mm/vm_area.cpp:555`) before it takes the address-space lock (`:575`), and `VmAreaOrMapping::destroy()` clears Active under that lock. A destroyed area has no children left, so the walk under the lock finds nothing and the call returns Ok. `VmArea::unmap()` had the same shape and was fixed with `vma_unmap` (`docs/changes/261004/syscall.md`), because that call made the race reachable; protect has no system call yet. The unlocked read is also the data race of `docs/repairs/261002/mm.md` item 3.
-
-**Change**
-Move the `is_active()` check under the lock, after the argument checks that need no state, as `unmap()` now does.
-
-**Reference**
-Zircon `VmAddressRegion::Protect()` checks `state_` under the region's lock.
-
-**Acceptance**
-`vma_protect`, when it lands, answers BadState through the handle of a sub-region destroyed by an unmap of its parent; `vmaseal.test` still passes.

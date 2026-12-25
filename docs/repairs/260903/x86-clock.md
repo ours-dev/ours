@@ -23,16 +23,6 @@
 Linux 支持 32 位 HPET，用回绕处理。在这类芯片组上目前的结果是**全树没有任何时钟源**
 （jiffies 还没入队，见 `kernel-time.md` 第 2 条），`SteadyClock::now()` 恒为 0。
 
-## 3. TSC 没有被当作时钟源，也没有 invariant-TSC 检测
-
-`arch::Tick::get().tsc` 被校准和 TSC-deadline 模式读取，但：
-
-- 全树没有 invariant/constant TSC 的检测（`grep tsc_freq|tsc_khz|calibrate_tsc` 全空）。
-- TSC 没有作为 `ClockSource` 入队。Linux 给它 rating 300，高于 HPET 的 250，因为读它便宜得多
-  （一条 `rdtsc` vs 一次 MMIO）。
-- 校准已经算出了 `ApicTimerEvent::TSC_PERIOD`（每 tick 的 TSC 周期数），所以入队所需的频率
-  **数据已经有了**，缺的是 invariant 检测和一个 `ClockSource` 包装。
-
 ## 4. 校准精度还能再进一步（都不急）
 
 比值法之后误差量级已经是 ppm，远超使用需求（定时器最小 delta 是 0xF 个 tick），所以下面三条
@@ -66,12 +56,6 @@ Linux 支持 32 位 HPET，用回绕处理。在这类芯片组上目前的结�
 
 Linux 的 `read_hpet()` 用 `union hpet_lock` 的 cmpxchg 做同一件事。
 （审查编号 C12，八步计划里漏了。）
-
-## 6. LAPIC 作为 tick 设备没有被实测验证
-
-双核 QEMU 下 `check_new_device()` 确实接受了 LAPIC（单核下按 rating 保留 HPET，符合设计），
-但启动随后崩在调度器里（见 `scheduler.md`），没跑到能观察 LAPIC 产生 tick 的地方。
-解掉那个阻塞之后应当复跑 `SMP=2` 确认。
 
 ## 7. 杂项
 

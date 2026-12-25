@@ -185,5 +185,5 @@ QEMU TCG 按 AMD 的方式处理 `iretq` 到非规范地址（在 ring 3 报 #GP
 | 缺页地址不对 | 没有第一时间读 CR2 | `x86_dispatch_exception()` 的注释，[faults.cpp](../../../kernel/arch/x86/kernel/faults.cpp) |
 | per-CPU 变量读出来永远是 0/空指针 | 编译器把地址运算折叠回模板 | `CpuLocal::relocate()` 的注释，[cpu_local.hpp](../../../kernel/mm/include/ours/mm/cpu_local.hpp) |
 | 写 per-CPU 变量写坏了别人的内存 | 偏移为 0 落到已回收的模板 | `CpuLocal::offset_of()` 的注释，[cpu_local.hpp](../../../kernel/mm/include/ours/mm/cpu_local.hpp) |
-| 计数器的值像垃圾 | 链接器回收了没被 `KEEP` 的段 | [repairs/260903/scheduler.md](../../repairs/260903/scheduler.md) 第 3 条 |
+| 计数器的值像垃圾 | 链接器回收了没被 `KEEP` 的段 | [changes/260903/scheduler.md](../../changes/260903/scheduler.md) |
 | 内核解引用用户指针却不报错 | 没有 SMAP 时越界访问静默成功 | `x86_handle_page_fault()` 的注释，[kernel/arch/x86/mm/fault.cpp](../../../kernel/arch/x86/mm/fault.cpp) |

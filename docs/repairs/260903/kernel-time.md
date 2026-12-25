@@ -22,15 +22,7 @@ PIT）。不带 HpClock 是对的：`select_best_source()` 在 oneshot 模式下
 
 ## 3. `GCED_MUTEX` 是睡眠锁，却配 `IrqSave`
 
-`ClockEventDevice::GCED_MUTEX` 是 `sync::Mutex`（基于 `task::OwnedWaitQueue` 的睡眠锁），
-而 `enroll()` 里用的是 `Guard<sync::Mutex, IrqSave>`。这个组合本身就是错的：
-关中断的临界区里不能睡。
-
-现在没出事的原因有两个，都不可靠：`IrqSave` 目前是空操作（见 `sync.md`），
-而这段代码只在 init 期无争用地过一遍。修 `Guard` 之后这里会变成一个真正的
-"关中断 + 可能睡眠"。（审查编号 C13，八步计划里漏了。）
-
-`GCED` 这个链表本身也值得看一眼：它只被 `push_back`，从没被遍历过——名字像是
+锁的组合已修（现在不带 `IrqSave`），只剩这一点：`ClockEventDevice` 的 `GCED` 链表只被 `push_back`，从没被遍历过——名字像是
 "garbage collected"，但没有回收逻辑。
 
 ## 4. `ClockSource::Vtable` 仍是手写打包
@@ -65,6 +57,5 @@ PIT）。不带 HpClock 是对的：`select_best_source()` 在 oneshot 模式下
 
 ## 8. 没被验证到的路径
 
-- **oneshot 路径和 `TimerQueue` 整体**：目前没有任何 timer 被武装过，`run_expired_timers()`
-  在真实启动里从没跑过非空队列。需要先解掉 `scheduler.md` 里那个启动阻塞。
 - **两个真实时钟源之间的换源**：全程只有 HPET 一个源入过队。第 2 条做完就能观察到一次真实换源。
+  （2026-12-25 复查：QEMU 下 TSC 不是 invariant，时钟仍只有 HPET。）

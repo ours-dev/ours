@@ -39,23 +39,3 @@ None.
 
 **Acceptance**
 The two are measured, and either the difference is shown not to matter or the lock is split.
-
-## 3. `PageQueues.FilesPagesByKindAndAgesThem` fails on a two-CPU machine now and then
-
-**Severity**
-Low: a test that fails on a machine no check boots.
-
-**Symptom**
-`SMP=2 python3 scripts/kshell_run.py --out out/<dir> "ktest all"`: `page_queues_test.cpp:460: before == after is false: with every VMO here gone, every queue holds what it held before`. One of two runs on 2026-12-14; 4 and 8 CPUs passed.
-
-**Cause**
-Not diagnosed.
-
-**Change**
-Loop the test at `SMP=2` and print which queue differs and by how much.
-
-**Reference**
-None.
-
-**Acceptance**
-`ktest sel=PageQueues.*` passes fifty runs in a row at `SMP=2`.
