@@ -697,23 +697,6 @@ auto OwnedWaitQueue::enqueue_and_assign_owner_locked(Thread *const curr,
 }
 
 TA_NO_THREAD_SAFETY_ANALYSIS
-auto OwnedWaitQueue::park_and_assign_owner_locked(Thread *const curr,
-                                                  time::Deadline const &deadline,
-                                                  ParkAndAssignOwner const &locked,
-                                                  Interruptible const interruptible,
-                                                  WaiterState::Place const *const place,
-                                                  WaitMode const mode) -> Status {
-    auto const refused =
-        enqueue_and_assign_owner_locked(curr, deadline, locked, interruptible, place, mode);
-    if (refused) {
-        return *refused;
-    }
-    // The queue may be gone by the time the thread is woken; the postamble
-    // does not touch it.
-    return park_thread_postamble(curr, deadline);
-}
-
-TA_NO_THREAD_SAFETY_ANALYSIS
 auto OwnedWaitQueue::cancel_park_and_assign_owner_locked(Thread *const curr,
                                                          ParkAndAssignOwner const &locked) -> void {
     verify_owned();

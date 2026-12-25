@@ -141,7 +141,7 @@ class OwnedWaitQueue final: public WaitQueueBase {
     ///         locked = lock_for_park_and_assign_owner_or_backoff(curr, owner)
     ///         none: Backoff
     ///         finalize()
-    ///         park_and_assign_owner_locked(curr, ..., *locked, ...)
+    ///         enqueue_and_assign_owner_locked(curr, ..., *locked, ...)
     ///           or cancel_park_and_assign_owner_locked(curr, *locked)
     ///
     /// The lock order is |curr|'s PI lock, then this queue's, then the owners' chains: the
@@ -166,11 +166,13 @@ class OwnedWaitQueue final: public WaitQueueBase {
     /// that writes.
     ///
     /// Behavior: removes the old owner, adds |curr|'s edge and the new owner's, and lets go of
-    /// everything but |curr|'s PI lock, which the attempt's guard releases. |place| and |mode| are
-    /// as below.
+    /// everything but |curr|'s PI lock, which the attempt's guard releases. |place| is where |curr|
+    /// stood when it was woken from this queue, to stand there again. |mode| is what a wake's hook
+    /// sees of this waiter.
     ///
     /// Returns:
-    ///   - none: the thread is queued, and park() is to park it.
+    ///   - none: the thread is queued, and park() is to park it. The queue may be gone by the time
+    ///     it is woken.
     ///   - an error: it could not be queued (its deadline had passed, or a signal was pending on
     ///     an interruptible wait), and the owner is assigned all the same.
     auto enqueue_and_assign_owner_locked(Thread *const curr, time::Deadline const &,
@@ -178,22 +180,6 @@ class OwnedWaitQueue final: public WaitQueueBase {
                                          WaiterState::Place const *place = nullptr,
                                          WaitMode mode = WaitMode::Exclusive)
         -> ustl::Option<Status>;
-
-    /// Enqueues |curr|, makes the owner the locking half chose, and parks.
-    ///
-    /// Behavior: removes the old owner, adds |curr|'s edge and the new owner's, and lets go of
-    /// everything but |curr|'s PI lock, which is held on return, as a Guard's is after a park.
-    /// |place| is where |curr| stood when it was woken from this queue, to stand there again.
-    /// |mode| is what a wake's hook sees of this waiter.
-    ///
-    /// Returns:
-    ///   - Ok: the thread parked and was woken.
-    ///   - an error: it could not park (its deadline had passed, or a signal was pending on an
-    ///     interruptible wait), and the owner is assigned all the same.
-    auto park_and_assign_owner_locked(Thread *const curr, time::Deadline const &,
-                                      ParkAndAssignOwner const &, Interruptible,
-                                      WaiterState::Place const *place = nullptr,
-                                      WaitMode mode = WaitMode::Exclusive) -> Status;
 
     /// Lets go of the chains the locking half took, and writes nothing: for a
     /// caller that found, under the queue's lock, that it need not park.
