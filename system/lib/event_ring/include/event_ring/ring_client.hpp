@@ -4,16 +4,16 @@
 #define EVENT_RING_RING_CLIENT_HPP 1
 
 #include <ours/event_ring.hpp>
-#include <ours/handle.hpp>
 #include <ours/status.hpp>
 #include <ours/syscall.hpp>
 #include <ours/types.hpp>
-#include <ours/vma.hpp>
 
 #include <concepts>
 #include <expected>
 #include <type_traits>
 #include <utility>
+
+#include <event_ring/owned_ring.hpp>
 
 namespace event_ring {
 template <typename M>
@@ -215,61 +215,36 @@ class OwnedRingClient final {
     auto operator=(OwnedRingClient const &) -> OwnedRingClient & = delete;
 
     OwnedRingClient(OwnedRingClient &&other) noexcept
-        : m_vma_root(std::exchange(other.m_vma_root, ours::Uandle::Invalid))
-        , m_mapped_addr(std::exchange(other.m_mapped_addr, ours::VirtAddr{}))
-        , m_mapped_bytes(std::exchange(other.m_mapped_bytes, 0u))
+        : m_owned(std::move(other.m_owned))
         , m_client(std::exchange(other.m_client, RingClient<ours::EventRingView>{})) {}
 
     auto operator=(OwnedRingClient &&other) noexcept -> OwnedRingClient & {
         if (this != &other) {
             reset();
-            m_vma_root = std::exchange(other.m_vma_root, ours::Uandle::Invalid);
-            m_mapped_addr = std::exchange(other.m_mapped_addr, ours::VirtAddr{});
-            m_mapped_bytes = std::exchange(other.m_mapped_bytes, 0u);
+            m_owned = std::move(other.m_owned);
             m_client = std::exchange(other.m_client, RingClient<ours::EventRingView>{});
         }
         return *this;
     }
 
-    ~OwnedRingClient() {
-        reset();
-    }
+    ~OwnedRingClient() = default;
 
     [[nodiscard]]
     static auto
     create(ours::Uandle const vma_root,
            ours::EventRingCreateOptions const options = ours::EventRingCreateOptions::None) noexcept
         -> std::expected<OwnedRingClient, ours::Status> {
-        auto const cap_count = ours::event_ring_capacity_from_options(options);
-        if (cap_count == 0u || vma_root == ours::Uandle::Invalid) {
-            return std::unexpected(ours::Status::InvArgs);
+        auto owned = OwnedEventRing::create(vma_root, options);
+        if (!owned.has_value()) {
+            return std::unexpected(owned.error());
         }
-        auto const map_bytes = ours::event_ring_vmo_bytes_for_capacity(cap_count);
-        ours::Uandle ring = ours::Uandle::Invalid;
-        ours::Uandle ring_vmo = ours::Uandle::Invalid;
-        auto const st = ours::event_ring_create(options, &ring, &ring_vmo);
-        if (st != ours::Status::Ok) {
-            return std::unexpected(st);
-        }
-
-        ours::VirtAddr addr{};
-        auto const map_st =
-            ours::vma_map(vma_root, ours::VmOptions::PermRead | ours::VmOptions::PermWrite, 0,
-                          ring_vmo, 0, map_bytes, &addr);
-        auto _ = ours::uandle_close(ring_vmo);
-        if (map_st != ours::Status::Ok) {
-            auto _ = ours::uandle_close(ring);
-            return std::unexpected(map_st);
-        }
-
-        ours::EventRingView mapped{reinterpret_cast<void *>(std::to_underlying(addr)),
-                                   static_cast<u32>(cap_count), ring};
-        return OwnedRingClient{vma_root, addr, map_bytes, RingClient<ours::EventRingView>{mapped}};
+        auto const view = owned->view();
+        return OwnedRingClient{std::move(*owned), RingClient<ours::EventRingView>{view}};
     }
 
     [[nodiscard]]
     constexpr auto handle() const noexcept -> ours::Uandle {
-        return m_client.handle();
+        return m_owned.handle();
     }
 
     [[nodiscard]]
@@ -294,30 +269,15 @@ class OwnedRingClient final {
     }
 
     auto reset() noexcept -> void {
-        auto const ring = m_client.handle();
-        if (m_vma_root != ours::Uandle::Invalid && m_mapped_bytes != 0u) {
-            auto _ = ours::vma_unmap(m_vma_root, m_mapped_addr, m_mapped_bytes);
-        }
-        if (ring != ours::Uandle::Invalid) {
-            auto _ = ours::uandle_close(ring);
-        }
-        m_vma_root = ours::Uandle::Invalid;
-        m_mapped_addr = ours::VirtAddr{};
-        m_mapped_bytes = 0u;
         m_client = RingClient<ours::EventRingView>{};
+        m_owned.reset();
     }
 
   private:
-    constexpr OwnedRingClient(ours::Uandle const vma_root, ours::VirtAddr const addr,
-                              usize const bytes, RingClient<ours::EventRingView> client) noexcept
-        : m_vma_root(vma_root)
-        , m_mapped_addr(addr)
-        , m_mapped_bytes(bytes)
-        , m_client(std::move(client)) {}
+    OwnedRingClient(OwnedEventRing owned, RingClient<ours::EventRingView> client) noexcept
+        : m_owned(std::move(owned)), m_client(std::move(client)) {}
 
-    ours::Uandle m_vma_root = ours::Uandle::Invalid;
-    ours::VirtAddr m_mapped_addr{};
-    usize m_mapped_bytes = 0;
+    OwnedEventRing m_owned{};
     RingClient<ours::EventRingView> m_client{};
 };
 } // namespace event_ring

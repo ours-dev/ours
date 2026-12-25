@@ -1,8 +1,12 @@
 import("//build/cpp/cpp_interface.gni")
 
-# High-level synchronous RPC client helpers over `<ours/event_ring.hpp>`.
+# High-level userspace RAII ring and synchronous RPC client helpers over
+# `<ours/event_ring.hpp>`.
 cpp_interface("headers") {
-  public = [ "include/event_ring/ring_client.hpp" ]
+  public = [
+    "include/event_ring/owned_ring.hpp",
+    "include/event_ring/ring_client.hpp",
+  ]
   public_deps = [ "//system/public" ]
   visibility = [ "*" ]
 }

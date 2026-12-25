@@ -46,24 +46,17 @@ struct Fixture {
 /// Submits |count| entries of |ring| and says whether all were taken.
 auto submit(Ring const &ring, u32 const count) -> bool {
     u32 submitted = 0;
-    u32 ready = 0;
-    auto const status = ours::event_ring_enter(
-        ring.handle(), count, ours::EventRingEnterOptions::None, &submitted, &ready);
-    return status == Status::Ok && submitted == count;
+    return ring.flush(&submitted) == Status::Ok && submitted == count;
 }
 
 /// One call and its answer, three system calls.
 auto call(Fixture &fx, u32 const corr) -> bool {
-    auto const sqe =
-        ours::SubmissionEntry::make_send(fx.alice, fx.client->handle(), 1, corr, u64{corr});
-    if (!fx.client->push_sq(sqe).has_value() || !submit(*fx.client, 1)) {
+    if (!fx.client->send(fx.alice, 1, corr, u64{corr}).has_value() || !submit(*fx.client, 1)) {
         return false;
     }
     auto answered = false;
     auto const requests = fx.server->drain_cq(1, [&](ours::CompletionEntry const &cqe) {
-        auto const reply =
-            ours::SubmissionEntry::make_reply(cqe.reply, 1, cqe.correlation_id, u64{0});
-        answered = fx.server->push_sq(reply).has_value();
+        answered = fx.server->reply(cqe, u64{0}).has_value();
     });
     if (!requests.has_value() || *requests != 1u || !answered || !submit(*fx.server, 1)) {
         return false;
@@ -76,15 +69,14 @@ auto call(Fixture &fx, u32 const corr) -> bool {
 auto batch(Fixture &fx, Uandle const first, Uandle const second) -> bool {
     for (u32 i = 0; i < BATCH; ++i) {
         auto const target = (i % 2u) == 0u ? first : second;
-        auto const sqe = ours::SubmissionEntry::make_one_way(target, 1, i, u64{i});
-        if (!fx.client->push_sq(sqe).has_value()) {
+        if (!fx.client->send_one_way(target, 1, i, u64{i}).has_value()) {
             return false;
         }
     }
     if (!submit(*fx.client, BATCH)) {
         return false;
     }
-    auto const got = fx.server->drain_cq(BATCH, [](ours::CompletionEntry const &) {});
+    auto const got = fx.server->drain_cq([](ours::CompletionEntry const &) {});
     return got.has_value() && *got == BATCH;
 }
 

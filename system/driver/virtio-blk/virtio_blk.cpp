@@ -188,9 +188,7 @@ class IrqRing final {
             return ustl::err(Status::NoSpace);
         }
         u32 submitted = 0;
-        u32 ready = 0;
-        if (auto const status = ours::event_ring_enter(
-                ring_handle, 1, ours::EventRingEnterOptions::None, &submitted, &ready);
+        if (auto const status = irq_ring.m_ring.flush(&submitted);
             status != Status::Ok || submitted != 1) {
             auto _ = ours::uandle_close(ring_handle);
             return ustl::err(status != Status::Ok ? status : Status::BadState);
@@ -209,10 +207,7 @@ class IrqRing final {
         }
         for (;;) {
             u32 submitted = 0;
-            u32 ready = 0;
-            if (auto const status = ours::event_ring_enter(
-                    m_ring.handle(), pending_submit, ours::EventRingEnterOptions::Wait,
-                    ours::INSTANT_INFINITE, &submitted, &ready);
+            if (auto const status = m_ring.wait(ours::INSTANT_INFINITE, &submitted);
                 status != Status::Ok) {
                 return status;
             }
@@ -222,13 +217,12 @@ class IrqRing final {
             pending_submit = 0;
 
             bool fired = false;
-            auto const drained =
-                m_ring.drain_cq(ours::EVENT_RING_CAPACITY, [&](ours::CompletionEntry const &cqe) {
-                    if (cqe.kind == ours::CompletionKind::IrqFired &&
-                        cqe.sender_badge == VIRTIO_IRQ_KEY) {
-                        fired = true;
-                    }
-                });
+            auto const drained = m_ring.drain_cq([&](ours::CompletionEntry const &cqe) {
+                if (cqe.kind == ours::CompletionKind::IrqFired &&
+                    cqe.sender_badge == VIRTIO_IRQ_KEY) {
+                    fired = true;
+                }
+            });
             if (!drained.has_value()) {
                 return Status::BadState;
             }

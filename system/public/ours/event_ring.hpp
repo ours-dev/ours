@@ -1077,6 +1077,67 @@ class EventRingView final {
         return push_sq(SubmissionEntry::make_endpoint_detach(endpoint, m_handle, correlation_id));
     }
 
+    /// Enqueues a two-way inline RPC targeting |target| with replies routed back to this ring.
+    template <InlinePayload T>
+    [[nodiscard]]
+    auto send(Uandle const target, u64 const ordinal, u32 const correlation_id,
+              T const &value) noexcept -> std::expected<void, RingErr> {
+        return push_sq(
+            SubmissionEntry::make_send(target, m_handle, ordinal, correlation_id, value));
+    }
+
+    /// Enqueues a one-way inline message targeting |target|.
+    template <InlinePayload T>
+    [[nodiscard]]
+    auto send_one_way(Uandle const target, u64 const ordinal, u32 const correlation_id,
+                      T const &value) noexcept -> std::expected<void, RingErr> {
+        return push_sq(SubmissionEntry::make_one_way(target, ordinal, correlation_id, value));
+    }
+
+    /// Enqueues an inline RPC reply matching |request|'s reply handle, ordinal, and correlation ID.
+    template <InlinePayload T>
+    [[nodiscard]]
+    auto reply(CompletionEntry const &request, T const &value) noexcept
+        -> std::expected<void, RingErr> {
+        return push_sq(SubmissionEntry::make_reply(request.reply, request.ordinal,
+                                                   request.correlation_id, value));
+    }
+
+    /// Submits pending submission entries and optionally waits for send credits or completions.
+    ///
+    /// Returns:
+    /// - The status returned by `event_ring_enter`.
+    [[nodiscard]]
+    auto enter(EventRingEnterOptions const options = EventRingEnterOptions::None,
+               Instant const deadline = INSTANT_INFINITE, u32 *const submitted_out = nullptr,
+               u32 *const cq_ready_out = nullptr) const -> Status {
+        u32 submitted = 0;
+        u32 cq_ready = 0;
+        return event_ring_enter(m_handle, m_view.capacity(), options, deadline,
+                                submitted_out != nullptr ? submitted_out : &submitted,
+                                cq_ready_out != nullptr ? cq_ready_out : &cq_ready);
+    }
+
+    /// Submits all pending submission entries without blocking.
+    ///
+    /// Returns:
+    /// - The status returned by `event_ring_enter`.
+    [[nodiscard]]
+    auto flush(u32 *const submitted_out = nullptr) const -> Status {
+        return enter(EventRingEnterOptions::None, INSTANT_INFINITE, submitted_out, nullptr);
+    }
+
+    /// Submits all pending submission entries and waits until a completion arrives or |deadline|
+    /// expires.
+    ///
+    /// Returns:
+    /// - The status returned by `event_ring_enter`.
+    [[nodiscard]]
+    auto wait(Instant const deadline = INSTANT_INFINITE, u32 *const submitted_out = nullptr,
+              u32 *const cq_ready_out = nullptr) const -> Status {
+        return enter(EventRingEnterOptions::Wait, deadline, submitted_out, cq_ready_out);
+    }
+
     /// Adapter conforming to `svc_coro::CoroServiceHost::pump_protocol`.
     template <typename Sb, typename Ep>
     [[nodiscard]]
@@ -1090,6 +1151,13 @@ class EventRingView final {
     [[nodiscard]]
     auto drain_cq(usize const budget, Fn &&consume) noexcept -> std::expected<usize, RingErr> {
         return m_view.cq_view().drain(budget, std::forward<Fn>(consume));
+    }
+
+    /// Drains all currently ready completion entries from this ring's completion queue.
+    template <typename Fn>
+    [[nodiscard]]
+    auto drain_cq(Fn &&consume) noexcept -> std::expected<usize, RingErr> {
+        return drain_cq(m_view.capacity(), std::forward<Fn>(consume));
     }
 
     /// Adapter conforming to `svc_coro::CoroServiceHost::pump_protocol`.

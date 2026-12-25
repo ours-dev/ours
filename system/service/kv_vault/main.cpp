@@ -133,11 +133,7 @@ extern "C" auto main(int /*argc*/, char ** /*argv*/) -> int {
     // Single-syscall batched actor loop: flushes all outbound replies and Interrupt Bind/Ack SQEs
     // produced on the previous turn, then blocks interruptibly until new CQ completions arrive.
     for (;;) {
-        u32 submitted = 0;
-        u32 cq_ready = 0;
-        auto const st = ours::event_ring_enter(service_ring, 16, EventRingEnterOptions::Wait,
-                                               &submitted, &cq_ready);
-        if (st != Status::Ok) {
+        if (ring.wait() != Status::Ok) {
             return 0;
         }
         host.pump_protocol<kv_vault::KvServiceProtocol>(ring, handlers, on_revoked);
