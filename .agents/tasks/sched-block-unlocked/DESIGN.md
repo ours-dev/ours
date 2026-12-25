@@ -47,7 +47,7 @@ I4 was broken by an exit until step 1 (below). I5 is new: with the lock held to 
 In place of the old sentence: *asleep, and `on_cpu` clear, means off every run queue*, while no dequeue is delayed.
 
 ### Contracts
-**To block**: `Scheduler::Current::park_thread()` and `reschedule()`, called by T for itself.
+**To block**: `Scheduler::Current::park_thread()`, called by T for itself. `reschedule()` is for a thread that stays runnable.
 
 | | Now | After |
 |---|---|---|

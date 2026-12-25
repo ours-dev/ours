@@ -268,7 +268,12 @@ Reschedule at Preempt mode
 static auto reschedule(Thread *curr) -> void;
 ```
 
-Reschedule at Regular mode
+Picks again on this CPU for a caller that stays runnable.
+
+**Preconditions**
+
+- |curr| is the caller, and Running: one that has stopped calls park_thread().
+- Interrupts and preemption are off, and it holds no chain lock.
 
 ## ours::task::Scheduler::Current::park_thread
 
@@ -276,12 +281,21 @@ Reschedule at Regular mode
 static auto park_thread(Thread *curr) -> void;
 ```
 
-Called when a thread is forced to wait, e.g. waiting for a mutex or a signal.
-Mainly used by WaitQueue.
+Takes a caller that has stopped being runnable off its CPU: every block comes
+through here.
+
+**Behavior**
+
+returns when the thread has been woken and picked again, perhaps on another CPU.
+A Dead thread is not woken.
 
 **Preconditions**
 
 - `TA_REQUIRES(curr->get_pi_lock())`
+- |curr| is the caller, and has written itself Parked, Sleeping, Suspend or
+  Dead.
+- Interrupts and preemption are off, and |curr| holds its PI lock and no other
+  chain lock.
 
 ## ours::task::Scheduler::Current::on_preemption_deadline
 

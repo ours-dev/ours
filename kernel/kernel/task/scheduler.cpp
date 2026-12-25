@@ -698,6 +698,9 @@ auto Scheduler::reschedule_common(Thread *curr, Mode mode) -> void {
     // Read once: a thread that blocks says so before it calls, under its PI lock, which it keeps.
     // A running one holds no lock of its own.
     auto const is_blocking = !curr->is_state_running();
+    DEBUG_ASSERT(is_blocking == (mode == Mode::Block),
+                 "thread {} is {}blocking and came in as if not", curr->name(),
+                 is_blocking ? "" : "not ");
     auto const is_involuntary = !is_blocking;
     DEBUG_ASSERT(!is_blocking || curr->get_pi_lock().lock().is_held(),
                  "thread {} blocks without its PI lock", curr->name());
@@ -852,9 +855,9 @@ auto Scheduler::Current::park_thread(Thread *curr) -> void {
 
     DEBUG_ASSERT(self.m_run_queue.m_which_cpu == Cpu::id());
     DEBUG_ASSERT(curr == self.m_run_queue.m_curr_thread);
-    DEBUG_ASSERT(curr->state() & (Thread::State::Parked | Thread::State::Sleeping));
+    DEBUG_ASSERT(curr->state() & (Thread::State::Special | Thread::State::Dead));
 
-    self.reschedule_common(curr, Mode::Regular);
+    self.reschedule_common(curr, Mode::Block);
 }
 
 auto Scheduler::do_unpark_thread(Thread *thread, UnparkOptions options, CpuMask const &told)

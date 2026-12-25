@@ -361,3 +361,23 @@ None, this project's own test.
 
 **Acceptance**
 A failing run whose figures name the cause, or 500 runs on eight CPUs without one.
+
+## 41. A test reschedules while it holds its own PI lock
+
+**Severity**
+Low: a test, which fails only if the CPU has another thread to switch to at that instant.
+
+**Symptom**
+None seen. `ChainLockTransaction.AGuardOnAChainLockIsATransaction` calls `Scheduler::Current::reschedule()` inside a guard on the caller's PI lock. A running thread keeps that lock into `switch_context()`, where `ChainLockTransaction::set_aside()` asserts that no chain lock is held. Read on 2026-12-24, not run.
+
+**Cause**
+The test is older than the rule that a switch carries no held chain lock, or the rule was written without it: `reschedule()` asks for no chain lock, and only this test holds one.
+
+**Change**
+Drop the half of the test about a reschedule. Step 4 of `.agents/tasks/sched-block-unlocked/DESIGN.md` already plans that.
+
+**Reference**
+None, this project's own test.
+
+**Acceptance**
+No test calls `reschedule()` with a chain lock held.

@@ -722,14 +722,8 @@ auto Thread::Current::do_suspend() -> void {
 
     auto need_exit = false;
     {
-        // Interrupts and preemption both off: the guard is carried into
-        // reschedule_common() through Scheduler::Current::reschedule() below,
-        // and that is the state it requires, exactly as for
-        // Thread::Current::reschedule() and yield(). When this thread is
-        // resumed, reschedule() returns with the PI lock held again, and the
-        // guard's release at the end of this scope restores the interrupt and
-        // preemption state process_pending_signals() entered with -- both on,
-        // which is what Thread::Current::exit() below asserts.
+        // Interrupts and preemption off, as park_thread() requires. It returns with the PI lock
+        // held, and the guard's release turns both back on, which exit() below asserts.
         Guard<sync::ChainSpinLock, lockdep::IrqSaveAndPreemptDisable> guard{
             current_thread->get_pi_lock()};
 
@@ -741,7 +735,7 @@ auto Thread::Current::do_suspend() -> void {
 
             current_thread->set_state_suspend();
 
-            Scheduler::Current::reschedule(current_thread);
+            Scheduler::Current::park_thread(current_thread);
 
             if (current_thread->check_kill_signal()) {
                 need_exit = true;
@@ -916,7 +910,7 @@ auto Thread::Current::exit(i32 retcode) -> void {
     {
         // The disablers above already hold interrupts and preemption off, and
         // this guard says the same of itself: it is carried into
-        // reschedule_common() on the Kept path, which needs both.
+        // park_thread() on the Kept path, which needs both.
         Guard<sync::ChainSpinLock, lockdep::IrqSaveAndPreemptDisable> guard{
             current_thread->get_pi_lock()};
         current_thread->set_state_dead();
@@ -944,7 +938,7 @@ auto Thread::Current::exit(i32 retcode) -> void {
         // (.agents/tasks/thread-join/DESIGN.md, option B).
 
         if (ending == Ending::Kept) {
-            Scheduler::Current::reschedule(current_thread);
+            Scheduler::Current::park_thread(current_thread);
             unreachable();
         }
     }
@@ -984,26 +978,11 @@ auto Thread::Current::exit(i32 retcode) -> void {
     auto const status = DpcRunner::enqueue(dpc, DpcRunner::Level::Normal);
     DEBUG_ASSERT(Status::Ok == status);
 
-    // Straight to the scheduler, not through Thread::Current::reschedule().
-    //
-    // That wrapper is the *voluntary* entry point: it asks whether this
-    // context may give up the CPU and, if not, records a pending request and
-    // returns. Here it always answered no -- the guards above have interrupts
-    // and preemption disabled -- so a dying thread returned from it and ran
-    // straight into the unreachable() below. Nothing may follow this call:
-    // the thread is already Dead, its Dpc is queued, and there is no state
-    // left for it to run on. Scheduler::Current::reschedule() is the
-    // unconditional counterpart, and reschedule_common()'s preconditions
-    // (interrupts off, preemption off, PI lock held, curr == curr_thread) are
-    // exactly what this scope has -- the lock is taken here because the block
-    // above dropped it.
-    //
-    // panic() rather than unreachable() for what follows: falling through is
-    // precisely the defect this replaces, and it cost a silent triple fault
-    // to find.
+    // Not through Thread::Current::reschedule(), which would only note a request here and return:
+    // preemption is off. park_thread() wants the PI lock, which the block above dropped.
     Guard<sync::ChainSpinLock, lockdep::IrqSaveAndPreemptDisable> guard{
         current_thread->get_pi_lock()};
-    Scheduler::Current::reschedule(current_thread);
+    Scheduler::Current::park_thread(current_thread);
     panic("Thread |{}| fell through exit()", current_thread->name());
 }
 

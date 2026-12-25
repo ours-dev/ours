@@ -53,6 +53,8 @@ class Scheduler {
         Preempt,
         /// The caller gives the CPU up and stays runnable (Schedule's yield_thread).
         Yield,
+        /// The caller has stopped being runnable (park_thread()).
+        Block,
     };
 
     /// Scheduler state
@@ -456,16 +458,25 @@ class Scheduler::Current: public mm::CpuLocal::Current<Scheduler> {
     /// Reschedule at Preempt mode
     static auto preempt(Thread *curr) -> void;
 
-    /// Reschedule at Regular mode
+    /// Picks again on this CPU for a caller that stays runnable.
+    ///
+    /// Pre:
+    ///   - |curr| is the caller, and Running: one that has stopped calls park_thread().
+    ///   - Interrupts and preemption are off, and it holds no chain lock.
     static auto reschedule(Thread *curr) -> void;
 
     static auto yield_thread(Thread *curr) -> void;
 
     static auto yield_to_thread(Thread *curr, Thread *next) -> Status;
 
-    /// Called when a thread is forced to wait, e.g. waiting for a mutex or a signal.
-    /// Mainly used by WaitQueue.
+    /// Takes a caller that has stopped being runnable off its CPU: every block comes through here.
     ///
+    /// Behavior: returns when the thread has been woken and picked again, perhaps on another CPU.
+    /// A Dead thread is not woken.
+    ///
+    /// Pre:
+    ///   - |curr| is the caller, and has written itself Parked, Sleeping, Suspend or Dead.
+    ///   - Interrupts and preemption are off, and |curr| holds its PI lock and no other chain lock.
     TA_REQUIRES(curr->get_pi_lock())
     static auto park_thread(Thread *curr) -> void;
 

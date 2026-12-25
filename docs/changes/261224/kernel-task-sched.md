@@ -216,3 +216,40 @@ None
 1. The running thread is in no queue. Why is it still enqueued, and why must `Pi::common()` dequeue it before a new profile?
 2. Why does `Pi::common()` dequeue with `Save` before it works the profile out?
 3. Why would a delayed dequeue break the second assertion but not the first?
+
+## Every block goes through park_thread() (2026-12-24)
+
+**Files**
+- `scheduler.hpp` — `Scheduler::Mode::Block`; the contracts of `park_thread()` and `reschedule()`
+- `scheduler.cpp` — `reschedule_common()` asserts that the state and the mode agree
+- `thread.cpp` — `do_suspend()` and `exit()` call `park_thread()`
+- `.agents/tasks/sched-block-unlocked/DESIGN.md` — the contract to block names `park_thread()` alone
+
+**Symptom**
+None. A block had two ways in: a wait queue and a sleep called `park_thread()`, a suspend and an exit called `reschedule()`.
+
+**Cause**
+`reschedule_common()` works out from the thread's state that it is blocking, so either entry did the same, and no one place could say what a block requires.
+
+**Change**
+`park_thread()` is the entry for a thread that has stopped, whatever stopped it, and says so with `Mode::Block`. The other five entries are for a thread that stays runnable. One assertion holds them to it. `Mode::Block` picks as `Mode::Regular` does.
+
+**Reference**
+None looked up.
+
+**Verification**
+With the assertion in and the two callers as they were, the dbg image panicked on the first thread to exit (`thread laborer is blocking and came in as if not`). With them changed, `./ours test` passes on both disciplines and every kernel test passes on the four-node machine; clang-tidy reports nothing on the changed lines.
+
+**Deliberately not done**
+The PI lock is still held into the scheduler. Letting it go is step 3 of `sched-block-unlocked` proper: it needs step 2 there (`park()`), and the decision on when a blocking thread lets the lock go.
+
+**How it was found**
+A review of the scheduler's classes.
+
+**The user's prediction**
+None
+
+**Three questions you should be able to answer**
+1. Which states does a thread write before `park_thread()`, and which of them is never woken?
+2. Why could `exit()` not call `Thread::Current::reschedule()`?
+3. What would the assertion catch if a thread were preempted after it wrote itself Parked?
