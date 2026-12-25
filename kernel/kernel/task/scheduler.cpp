@@ -491,7 +491,7 @@ auto Scheduler::kick_thread(Thread &thread) -> void {
     }
 }
 
-auto Scheduler::drain_pending_migrations() -> void {
+auto Scheduler::drain_migrations() -> void {
     Thread::MigratingList migrating_threads;
     {
         Guard<SpinLock, IrqSave> guard{m_run_queue.m_migrating_threads_lock};
@@ -684,7 +684,7 @@ auto Scheduler::complete_context_switch() -> void {
     // another CPU can run it. Only this CPU adds to the list, with interrupts off, so it is read
     // without the lock.
     if (!self.m_run_queue.m_migrating_threads.empty()) [[unlikely]] {
-        self.drain_pending_migrations();
+        self.drain_migrations();
     }
 }
 

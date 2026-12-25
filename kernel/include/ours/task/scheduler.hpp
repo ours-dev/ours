@@ -449,7 +449,7 @@ class Scheduler {
 
     /// Finishes moves deferred until the previous thread is off its stack.
     TA_EXCLUDES(m_run_queue.m_migrating_threads_lock)
-    auto drain_pending_migrations() -> void;
+    auto drain_migrations() -> void;
 
     /// Selects and locks a destination after the source lock has been released.
     static auto finish_migration(Thread *thread, CpuMask &pending) -> void;
