@@ -1,5 +1,4 @@
-executable("read") {
-  testonly = true
+host_test("read") {
   sources = [ "read_test.cpp" ]
   deps = [
     "//kernel/lib/mtl:headers",

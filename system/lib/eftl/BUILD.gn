@@ -1,5 +1,3 @@
-import("//build/cpp/cpp_interface.gni")
-
 cpp_interface("headers") {
   public = [
     "include/eftl/binary.hpp",
@@ -62,38 +60,5 @@ source_set("eftl") {
 
 group("tests") {
   testonly = true
-  deps = [
-    "test:binary",
-    "test:binary-stream",
-    "test:checked-reader",
-    "test:compressed-section",
-    "test:dynamic-section",
-    "test:dynamic-image",
-    "test:dynamic-linkage",
-    "test:dynamic-relocation",
-    "test:elf-parser",
-    "test:gnu-hash",
-    "test:gnu-property",
-    "test:gnu-stack",
-    "test:section-group",
-    "test:interpreter",
-    "test:layout",
-    "test:load",
-    "test:load-policy",
-    "test:mapped-memory",
-    "test:native-image",
-    "test:note-section",
-    "test:relocation-section",
-    "test:relro",
-    "test:relocations",
-    "test:section",
-    "test:symbol",
-    "test:sysv-hash",
-    "test:tls-template",
-    "test:version-definition",
-    "test:version-binding",
-    "test:version-requirement",
-    "test:version-symbol",
-    "test:view",
-  ]
+  public_deps = [ "test:tests($host_toolchain)" ]
 }

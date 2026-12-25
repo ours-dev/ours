@@ -1,661 +1,452 @@
 import("kernel_test.gni")
 
-# The interface's own smoke tests: the KTEST declaration, the assertion
-# families and the skip state, run inside a booted kernel. Subsystem tests
-# arrive here as they migrate from console commands.
-kernel_test("framework") {
-  sources = [ "ktest_test.cpp" ]
-}
+# Declarative table of all in-kernel KTEST() targets.
+#
+# Each entry defines one `kernel_test(name)` source_set AND registers `:name`
+# in `source_set("kernel.tests")` so a declared test can never be forgotten
+# from vmours.with-tests.  Fields:
+#   name (required)           — target name (defaults source to `${name}_test.cpp`)
+#   sources (optional)        — override source list when filename differs
+#   extra_sources (optional)  — additional headers/helpers beside `${name}_test.cpp`
+#   deps (optional)           — extra deps beyond kernel_test()'s default headers
+#   use_default_deps (opt)    — set false for standalone ktest framework smokes
+_kernel_tests = [
+  # Framework smokes (standalone; only need //kernel/lib/ktest:headers).
+  {
+    name = "framework"
+    sources = [ "ktest_test.cpp" ]
+    use_default_deps = false
+  },
+  {
+    name = "ktest_death"
+    use_default_deps = false
+  },
+  {
+    name = "ktest_fixture"
+    use_default_deps = false
+  },
+  {
+    name = "ktest_param"
+    use_default_deps = false
+  },
 
-# The death-test smoke: its record lands in `.ktest.death`, the section the
-# live registry never walks, so `ktest all` runs one test fewer than this file
-# declares. `ktest death KtestDeath.PanicsOnDemand` runs it, and it ends the
-# machine -- the host drives one death test per fresh boot.
-kernel_test("ktest_death") {
-  sources = [ "ktest_death_test.cpp" ]
-}
+  # Kernel subsystem tests (default common header deps only).
+  {
+    name = "bti"
+  },
+  {
+    name = "bti_stress"
+  },
+  {
+    name = "cpu_local"
+  },
+  {
+    name = "dispatcher"
+  },
+  {
+    name = "dpc"
+  },
+  {
+    name = "handle_revoke"
+  },
+  {
+    name = "idle"
+  },
+  {
+    name = "ioport"
+  },
+  {
+    name = "irq_domain"
+  },
+  {
+    name = "irq_rcu"
+  },
+  {
+    name = "kernel_stack"
+  },
+  {
+    name = "large_page"
+  },
+  {
+    name = "memory_pressure"
+  },
+  {
+    name = "page_queues"
+  },
+  {
+    name = "page_reclaim"
+  },
+  {
+    name = "page_source"
+  },
+  {
+    name = "pager"
+  },
+  {
+    name = "pm_zone"
+  },
+  {
+    name = "port"
+  },
+  {
+    name = "resource"
+  },
+  {
+    name = "rwlock_pi"
+    extra_sources = [ "owned_wait_queue_test_access.hpp" ]
+  },
+  {
+    name = "sampler_claim"
+  },
+  {
+    name = "semaphore"
+  },
+  {
+    name = "sleep"
+  },
+  {
+    name = "string_patch"
+  },
+  {
+    name = "thread_join"
+  },
+  {
+    name = "tlb_shootdown"
+  },
+  {
+    name = "vm_address"
+  },
+  {
+    name = "vma_phys"
+  },
+  {
+    name = "vma_seal"
+  },
+  {
+    name = "vma_undo"
+  },
+  {
+    name = "vma_wx"
+  },
+  {
+    name = "vmo_contiguous"
+  },
+  {
+    name = "vmo_cow_stress"
+  },
+  {
+    name = "vmo_decommit"
+  },
+  {
+    name = "vmo_pin"
+  },
+  {
+    name = "vmo_resize"
+  },
+  {
+    name = "vmo_snapshot"
+  },
+  {
+    name = "vmo_zero"
+  },
+  {
+    name = "wait_queue"
+    extra_sources = [ "wait_queue_test_access.hpp" ]
+  },
+  {
+    name = "yield_to"
+  },
 
-kernel_test("ktest_fixture") {
-  sources = [ "ktest_fixture_test.cpp" ]
-}
+  # Tests needing //kernel/lib/arch:headers.
+  {
+    name = "affinity"
+    deps = [ "//kernel/lib/arch:headers" ]
+  },
+  {
+    name = "chain_spin_lock"
+    deps = [ "//kernel/lib/arch:headers" ]
+  },
+  {
+    name = "charge"
+    deps = [ "//kernel/lib/arch:headers" ]
+  },
+  {
+    name = "fair_debt"
+    extra_sources = [
+      "scheduler_test_access.hpp",
+      "timer_queue_test_access.hpp",
+      "turn_log.hpp",
+    ]
+    deps = [ "//kernel/lib/arch:headers" ]
+  },
+  {
+    name = "fair_lag"
+    extra_sources = [ "scheduler_test_access.hpp" ]
+    deps = [ "//kernel/lib/arch:headers" ]
+  },
+  {
+    name = "fair_pick"
+    extra_sources = [
+      "scheduler_test_access.hpp",
+      "timer_queue_test_access.hpp",
+    ]
+    deps = [ "//kernel/lib/arch:headers" ]
+  },
+  {
+    name = "fair_profile"
+    extra_sources = [
+      "scheduler_test_access.hpp",
+      "timer_queue_test_access.hpp",
+      "turn_log.hpp",
+    ]
+    deps = [ "//kernel/lib/arch:headers" ]
+  },
+  {
+    name = "fair_request"
+    extra_sources = [ "scheduler_test_access.hpp" ]
+    deps = [ "//kernel/lib/arch:headers" ]
+  },
+  {
+    name = "handoff"
+    deps = [ "//kernel/lib/arch:headers" ]
+  },
+  {
+    name = "interrupt"
+    deps = [ "//kernel/lib/arch:headers" ]
+  },
+  {
+    name = "interrupt_line"
+    deps = [ "//kernel/lib/arch:headers" ]
+  },
+  {
+    name = "irq"
+    deps = [ "//kernel/lib/arch:headers" ]
+  },
+  {
+    name = "irq_controller"
+    deps = [ "//kernel/lib/arch:headers" ]
+  },
+  {
+    name = "irq_registry"
+    deps = [ "//kernel/lib/arch:headers" ]
+  },
+  {
+    name = "irq_revoke"
+    deps = [ "//kernel/lib/arch:headers" ]
+  },
+  {
+    name = "keep"
+    deps = [ "//kernel/lib/arch:headers" ]
+  },
+  {
+    name = "mutex_handoff"
+    extra_sources = [ "mutex_test_access.hpp" ]
+    deps = [ "//kernel/lib/arch:headers" ]
+  },
+  {
+    name = "mutex_stress"
+    sources = [ "mutex_stress.cpp" ]
+    deps = [ "//kernel/lib/arch:headers" ]
+  },
+  {
+    name = "override_stress"
+    sources = [ "override_stress.cpp" ]
+    deps = [ "//kernel/lib/arch:headers" ]
+  },
+  {
+    name = "pi_chain"
+    extra_sources = [
+      "mutex_test_access.hpp",
+      "owned_wait_queue_test_access.hpp",
+    ]
+    deps = [ "//kernel/lib/arch:headers" ]
+  },
+  {
+    name = "pi_chain_stress"
+    extra_sources = [
+      "mutex_test_access.hpp",
+      "owned_wait_queue_test_access.hpp",
+    ]
+    deps = [ "//kernel/lib/arch:headers" ]
+  },
+  {
+    name = "pin_lines"
+    deps = [ "//kernel/lib/arch:headers" ]
+  },
+  {
+    name = "placement"
+    deps = [ "//kernel/lib/arch:headers" ]
+  },
+  {
+    name = "preempt"
+    extra_sources = [
+      "scheduler_test_access.hpp",
+      "timer_queue_test_access.hpp",
+    ]
+    deps = [ "//kernel/lib/arch:headers" ]
+  },
+  {
+    name = "rwlock_stress"
+    sources = [ "rwlock_stress.cpp" ]
+    deps = [ "//kernel/lib/arch:headers" ]
+  },
+  {
+    name = "tick_broadcast"
+    extra_sources = [ "tick_broadcast_test_access.hpp" ]
+    deps = [ "//kernel/lib/arch:headers" ]
+  },
+  {
+    name = "tick_fallback"
+    deps = [ "//kernel/lib/arch:headers" ]
+  },
+  {
+    name = "tick_replace"
+    deps = [ "//kernel/lib/arch:headers" ]
+  },
+  {
+    name = "timer"
+    extra_sources = [ "timer_queue_test_access.hpp" ]
+    deps = [ "//kernel/lib/arch:headers" ]
+  },
+  {
+    name = "timer_share"
+    deps = [ "//kernel/lib/arch:headers" ]
+  },
+  {
+    name = "user_copy"
+    deps = [ "//kernel/lib/arch:headers" ]
+  },
+  {
+    name = "wait_queue_key"
+    deps = [ "//kernel/lib/arch:headers" ]
+  },
+  {
+    name = "wake_place"
+    deps = [ "//kernel/lib/arch:headers" ]
+  },
 
-kernel_test("ktest_param") {
-  sources = [ "ktest_param_test.cpp" ]
-}
-
-# The header surfaces the migrated tests reach. The implementations are in the
-# kernel the tests are linked into, so these are header-only dependencies.
-_HEADER_DEPS = [
-  "//kernel/lib/heap:headers",
-  "//kernel/lib/user_copy:headers",
-  "//kernel/mm:headers",
-  "//kernel/object:headers",
-  "//system/lib/logz4:headers",
-  "//system/lib/ustl:headers",
+  # Tests with domain-specific extra header deps.
+  {
+    name = "balancer"
+    deps = [
+      "//kernel/lib/arch:headers",
+      "//kernel/lib/sched_domain",
+    ]
+  },
+  {
+    name = "block_weight"
+    extra_sources = [ "scheduler_test_access.hpp" ]
+    deps = [
+      "//kernel/lib/arch:headers",
+      "//kernel/lib/kconcurrent:headers",
+    ]
+  },
+  {
+    name = "chain_lock_transaction"
+    extra_sources = [ "wait_queue_test_access.hpp" ]
+    deps = [
+      "//kernel/lib/arch:headers",
+      "//kernel/lib/kconcurrent:headers",
+    ]
+  },
+  {
+    name = "counter_vmo"
+    deps = [
+      "//kernel/lib/counter_export:headers",
+      "//kernel/lib/gktl:headers",
+    ]
+  },
+  {
+    name = "event_ring"
+    deps = [ "//kernel/lib/event_ring_k:headers" ]
+  },
+  {
+    name = "hotplug"
+    deps = [
+      "//kernel/lib/arch:headers",
+      "//kernel/lib/lockup_detector:headers",
+    ]
+  },
+  {
+    name = "pm_node"
+    deps = [
+      "//kernel/lib/gktl:headers",
+      "//kernel/lib/numa:headers",
+      "//kernel/lib/obi:headers",
+      "//kernel/lib/sched_domain:headers",
+    ]
+  },
+  {
+    name = "sched_domain"
+    deps = [
+      "//kernel/lib/gktl:headers",
+      "//kernel/lib/sched_domain:headers",
+    ]
+  },
+  {
+    name = "sched_stress"
+    sources = [
+      "sched_stress.cpp",
+      "scheduler_test_access.hpp",
+    ]
+    deps = [
+      "//kernel/lib/arch:headers",
+      "//kernel/lib/gktl:headers",
+      "//kernel/lib/sched_domain:headers",
+    ]
+  },
+  {
+    name = "steal"
+    deps = [
+      "//kernel/lib/gktl:headers",
+      "//kernel/lib/obi:headers",
+      "//kernel/lib/sched_domain:headers",
+    ]
+  },
+  {
+    name = "steal_policy"
+    deps = [
+      "//kernel/lib/gktl:headers",
+      "//kernel/lib/obi:headers",
+      "//kernel/lib/sched_domain:headers",
+    ]
+  },
+  {
+    name = "vma_physical"
+    deps = [ "//kernel/platform:headers" ]
+  },
+  {
+    name = "vmo_runs"
+    deps = [ "//kernel/platform:headers" ]
+  },
 ]
 
-kernel_test("dpc") {
-  sources = [ "dpc_test.cpp" ]
-  deps = _HEADER_DEPS
-}
-
-kernel_test("irq_domain") {
-  sources = [ "irq_domain_test.cpp" ]
-  deps = _HEADER_DEPS
-}
-
-kernel_test("tick_broadcast") {
-  sources = [
-    "tick_broadcast_test.cpp",
-    "tick_broadcast_test_access.hpp",
-  ]
-  deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
-}
-
-kernel_test("vma_phys") {
-  sources = [ "vma_phys_test.cpp" ]
-  deps = _HEADER_DEPS
-}
-
-kernel_test("preempt") {
-  sources = [
-    "preempt_test.cpp",
-    "scheduler_test_access.hpp",
-    "timer_queue_test_access.hpp",
-  ]
-  deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
-}
-
-kernel_test("keep") {
-  sources = [ "keep_test.cpp" ]
-  deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
-}
-
-kernel_test("yield_to") {
-  sources = [ "yield_to_test.cpp" ]
-  deps = _HEADER_DEPS
-}
-
-kernel_test("sleep") {
-  sources = [ "sleep_test.cpp" ]
-  deps = _HEADER_DEPS
-}
-
-kernel_test("user_copy") {
-  sources = [ "user_copy_test.cpp" ]
-  deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
-}
-
-kernel_test("string_patch") {
-  sources = [ "string_patch_test.cpp" ]
-  deps = _HEADER_DEPS
-}
-
-kernel_test("tlb_shootdown") {
-  sources = [ "tlb_shootdown_test.cpp" ]
-  deps = _HEADER_DEPS
-}
-
-kernel_test("pin_lines") {
-  sources = [ "pin_lines_test.cpp" ]
-  deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
-}
-
-kernel_test("page_queues") {
-  sources = [ "page_queues_test.cpp" ]
-  deps = _HEADER_DEPS
-}
-
-kernel_test("cpu_local") {
-  sources = [ "cpu_local_test.cpp" ]
-  deps = _HEADER_DEPS
-}
-
-kernel_test("irq_controller") {
-  sources = [ "irq_controller_test.cpp" ]
-  deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
-}
-
-kernel_test("bti_stress") {
-  sources = [ "bti_stress_test.cpp" ]
-  deps = _HEADER_DEPS
-}
-
-kernel_test("irq_rcu") {
-  sources = [ "irq_rcu_test.cpp" ]
-  deps = _HEADER_DEPS
-}
-
-kernel_test("timer") {
-  sources = [
-    "timer_queue_test_access.hpp",
-    "timer_test.cpp",
-  ]
-  deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
-}
-
-kernel_test("ioport") {
-  sources = [ "ioport_test.cpp" ]
-  deps = _HEADER_DEPS
-}
-
-kernel_test("memory_pressure") {
-  sources = [ "memory_pressure_test.cpp" ]
-  deps = _HEADER_DEPS
-}
-
-kernel_test("resource") {
-  sources = [ "resource_test.cpp" ]
-  deps = _HEADER_DEPS
-}
-
-kernel_test("bti") {
-  sources = [ "bti_test.cpp" ]
-  deps = _HEADER_DEPS
-}
-
-kernel_test("pager") {
-  sources = [ "pager_test.cpp" ]
-  deps = _HEADER_DEPS
-}
-
-kernel_test("large_page") {
-  sources = [ "large_page_test.cpp" ]
-  deps = _HEADER_DEPS
-}
-
-kernel_test("hotplug") {
-  sources = [ "hotplug_test.cpp" ]
-  deps = _HEADER_DEPS + [
-           "//kernel/lib/arch:headers",
-           "//kernel/lib/lockup_detector:headers",
-         ]
-}
-
-kernel_test("affinity") {
-  sources = [ "affinity_test.cpp" ]
-  deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
-}
-
-kernel_test("balancer") {
-  sources = [ "balancer_test.cpp" ]
-  deps = _HEADER_DEPS + [
-           "//kernel/lib/arch:headers",
-           "//kernel/lib/sched_domain",
-         ]
-}
-
-kernel_test("placement") {
-  sources = [ "placement_test.cpp" ]
-  deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
-}
-
-kernel_test("handoff") {
-  sources = [ "handoff_test.cpp" ]
-  deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
-}
-
-kernel_test("charge") {
-  sources = [ "charge_test.cpp" ]
-  deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
-}
-
-kernel_test("wake_place") {
-  sources = [ "wake_place_test.cpp" ]
-  deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
-}
-
-kernel_test("steal") {
-  sources = [ "steal_test.cpp" ]
-  deps = _HEADER_DEPS + [
-           "//kernel/lib/gktl:headers",
-           "//kernel/lib/obi:headers",
-           "//kernel/lib/sched_domain:headers",
-         ]
-}
-
-kernel_test("irq_revoke") {
-  sources = [ "irq_revoke_test.cpp" ]
-  deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
-}
-
-kernel_test("page_reclaim") {
-  sources = [ "page_reclaim_test.cpp" ]
-  deps = _HEADER_DEPS
-}
-
-kernel_test("tick_replace") {
-  sources = [ "tick_replace_test.cpp" ]
-  deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
-}
-
-kernel_test("pm_node") {
-  sources = [ "pm_node_test.cpp" ]
-  deps = _HEADER_DEPS + [
-           "//kernel/lib/gktl:headers",
-           "//kernel/lib/numa:headers",
-           "//kernel/lib/obi:headers",
-           "//kernel/lib/sched_domain:headers",
-         ]
-}
-
-kernel_test("irq_registry") {
-  sources = [ "irq_registry_test.cpp" ]
-  deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
-}
-
-kernel_test("interrupt") {
-  sources = [ "interrupt_test.cpp" ]
-  deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
-}
-
-kernel_test("interrupt_line") {
-  sources = [ "interrupt_line_test.cpp" ]
-  deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
-}
-
-kernel_test("page_source") {
-  sources = [ "page_source_test.cpp" ]
-  deps = _HEADER_DEPS
-}
-
-kernel_test("irq") {
-  sources = [ "irq_test.cpp" ]
-  deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
-}
-
-kernel_test("vmo_snapshot") {
-  sources = [ "vmo_snapshot_test.cpp" ]
-  deps = _HEADER_DEPS
-}
-
-kernel_test("vmo_resize") {
-  sources = [ "vmo_resize_test.cpp" ]
-  deps = _HEADER_DEPS
-}
-
-kernel_test("vmo_decommit") {
-  sources = [ "vmo_decommit_test.cpp" ]
-  deps = _HEADER_DEPS
-}
-
-kernel_test("vmo_zero") {
-  sources = [ "vmo_zero_test.cpp" ]
-  deps = _HEADER_DEPS
-}
-
-kernel_test("vmo_cow_stress") {
-  sources = [ "vmo_cow_stress_test.cpp" ]
-  deps = _HEADER_DEPS
-}
-
-kernel_test("idle") {
-  sources = [ "idle_test.cpp" ]
-  deps = _HEADER_DEPS
-}
-
-kernel_test("mutex_stress") {
-  sources = [ "mutex_stress.cpp" ]
-  deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
-}
-
-kernel_test("sched_stress") {
-  sources = [
-    "sched_stress.cpp",
-    "scheduler_test_access.hpp",
-  ]
-  deps = _HEADER_DEPS + [
-           "//kernel/lib/arch:headers",
-           "//kernel/lib/gktl:headers",
-           "//kernel/lib/sched_domain:headers",
-         ]
-}
-
-kernel_test("mutex_handoff") {
-  sources = [
-    "mutex_handoff_test.cpp",
-    "mutex_test_access.hpp",
-  ]
-  deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
-}
-
-kernel_test("chain_lock_transaction") {
-  sources = [
-    "chain_lock_transaction_test.cpp",
-    "wait_queue_test_access.hpp",
-  ]
-  deps = _HEADER_DEPS + [
-           "//kernel/lib/arch:headers",
-           "//kernel/lib/kconcurrent:headers",
-         ]
-}
-
-kernel_test("chain_spin_lock") {
-  sources = [ "chain_spin_lock_test.cpp" ]
-  deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
-}
-
-kernel_test("pi_chain") {
-  sources = [
-    "mutex_test_access.hpp",
-    "owned_wait_queue_test_access.hpp",
-    "pi_chain_test.cpp",
-  ]
-  deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
-}
-
-kernel_test("pi_chain_stress") {
-  sources = [
-    "mutex_test_access.hpp",
-    "owned_wait_queue_test_access.hpp",
-    "pi_chain_stress_test.cpp",
-  ]
-  deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
-}
-
-kernel_test("override_stress") {
-  sources = [ "override_stress.cpp" ]
-  deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
-}
-
-kernel_test("block_weight") {
-  sources = [
-    "block_weight_test.cpp",
-    "scheduler_test_access.hpp",
-  ]
-  deps = _HEADER_DEPS + [
-           "//kernel/lib/arch:headers",
-           "//kernel/lib/kconcurrent:headers",
-         ]
-}
-
-kernel_test("fair_debt") {
-  sources = [
-    "fair_debt_test.cpp",
-    "scheduler_test_access.hpp",
-    "timer_queue_test_access.hpp",
-    "turn_log.hpp",
-  ]
-  deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
-}
-
-kernel_test("fair_lag") {
-  sources = [
-    "fair_lag_test.cpp",
-    "scheduler_test_access.hpp",
-  ]
-  deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
-}
-
-kernel_test("fair_pick") {
-  sources = [
-    "fair_pick_test.cpp",
-    "scheduler_test_access.hpp",
-    "timer_queue_test_access.hpp",
-  ]
-  deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
-}
-
-kernel_test("fair_profile") {
-  sources = [
-    "fair_profile_test.cpp",
-    "scheduler_test_access.hpp",
-    "timer_queue_test_access.hpp",
-    "turn_log.hpp",
-  ]
-  deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
-}
-
-kernel_test("fair_request") {
-  sources = [
-    "fair_request_test.cpp",
-    "scheduler_test_access.hpp",
-  ]
-  deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
-}
-
-kernel_test("wait_queue_key") {
-  sources = [ "wait_queue_key_test.cpp" ]
-  deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
-}
-
-kernel_test("rwlock_pi") {
-  sources = [
-    "owned_wait_queue_test_access.hpp",
-    "rwlock_pi_test.cpp",
-  ]
-  deps = _HEADER_DEPS
-}
-
-kernel_test("rwlock_stress") {
-  sources = [ "rwlock_stress.cpp" ]
-  deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
-}
-
-kernel_test("port") {
-  sources = [ "port_test.cpp" ]
-  deps = _HEADER_DEPS
-}
-
-kernel_test("handle_revoke") {
-  sources = [ "handle_revoke_test.cpp" ]
-  deps = _HEADER_DEPS
-}
-
-kernel_test("thread_join") {
-  sources = [ "thread_join_test.cpp" ]
-  deps = _HEADER_DEPS
-}
-
-kernel_test("timer_share") {
-  sources = [ "timer_share_test.cpp" ]
-  deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
-}
-
-kernel_test("pm_zone") {
-  sources = [ "pm_zone_test.cpp" ]
-  deps = _HEADER_DEPS
-}
-
-kernel_test("tick_fallback") {
-  sources = [ "tick_fallback_test.cpp" ]
-  deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
-}
-
-kernel_test("vm_address") {
-  sources = [ "vm_address_test.cpp" ]
-  deps = _HEADER_DEPS
-}
-
-kernel_test("kernel_stack") {
-  sources = [ "kernel_stack_test.cpp" ]
-  deps = _HEADER_DEPS
-}
-
-kernel_test("vma_physical") {
-  sources = [ "vma_physical_test.cpp" ]
-  deps = _HEADER_DEPS + [ "//kernel/platform:headers" ]
-}
-
-kernel_test("counter_vmo") {
-  sources = [ "counter_vmo_test.cpp" ]
-  deps = _HEADER_DEPS + [
-           "//kernel/lib/counter_export:headers",
-           "//kernel/lib/gktl:headers",
-         ]
-}
-
-kernel_test("vmo_runs") {
-  sources = [ "vmo_runs_test.cpp" ]
-  deps = _HEADER_DEPS + [ "//kernel/platform:headers" ]
-}
-
-kernel_test("vma_seal") {
-  sources = [ "vma_seal_test.cpp" ]
-  deps = _HEADER_DEPS
-}
-
-kernel_test("vma_undo") {
-  sources = [ "vma_undo_test.cpp" ]
-  deps = _HEADER_DEPS
-}
-
-kernel_test("wait_queue") {
-  sources = [
-    "wait_queue_test.cpp",
-    "wait_queue_test_access.hpp",
-  ]
-  deps = _HEADER_DEPS
-}
-
-kernel_test("vmo_contiguous") {
-  sources = [ "vmo_contiguous_test.cpp" ]
-  deps = _HEADER_DEPS
-}
-
-kernel_test("vmo_pin") {
-  sources = [ "vmo_pin_test.cpp" ]
-  deps = _HEADER_DEPS
-}
-
-kernel_test("sampler_claim") {
-  sources = [ "sampler_claim_test.cpp" ]
-  deps = _HEADER_DEPS
-}
-
-kernel_test("semaphore") {
-  sources = [ "semaphore_test.cpp" ]
-  deps = _HEADER_DEPS
-}
-
-kernel_test("steal_policy") {
-  sources = [ "steal_policy_test.cpp" ]
-  deps = _HEADER_DEPS + [
-           "//kernel/lib/gktl:headers",
-           "//kernel/lib/obi:headers",
-           "//kernel/lib/sched_domain:headers",
-         ]
-}
-
-kernel_test("sched_domain") {
-  sources = [ "sched_domain_test.cpp" ]
-  deps = _HEADER_DEPS + [
-           "//kernel/lib/gktl:headers",
-           "//kernel/lib/sched_domain:headers",
-         ]
-}
-
-kernel_test("vma_wx") {
-  sources = [ "vma_wx_test.cpp" ]
-  deps = _HEADER_DEPS
-}
-
-kernel_test("dispatcher") {
-  sources = [ "dispatcher_test.cpp" ]
-  deps = _HEADER_DEPS
-}
-
-kernel_test("event_ring") {
-  sources = [ "event_ring_test.cpp" ]
-  deps = _HEADER_DEPS + [ "//kernel/lib/event_ring_k:headers" ]
+_all_test_deps = []
+foreach(_t, _kernel_tests) {
+  _name = _t.name
+  _all_test_deps += [ ":$_name" ]
+
+  kernel_test(_name) {
+    if (defined(_t.sources)) {
+      sources = _t.sources
+    } else {
+      sources = [ "${_name}_test.cpp" ]
+    }
+    if (defined(_t.extra_sources)) {
+      sources += _t.extra_sources
+    }
+    if (defined(_t.deps)) {
+      deps = _t.deps
+    }
+    if (defined(_t.use_default_deps)) {
+      use_default_deps = _t.use_default_deps
+    }
+  }
 }
 
 # Kernel tests and the interface that runs them. The aggregate label is what
 # vmours.with-tests links.
 source_set("kernel.tests") {
   testonly = true
-  deps = [
-    ":dispatcher",
-    ":dpc",
-    ":event_ring",
-    ":framework",
-    ":irq_domain",
-    ":ktest_death",
-    ":ktest_fixture",
-    ":ktest_param",
-    ":sampler_claim",
-    ":sched_stress",
-    ":yield_to",
-    ":semaphore",
-    ":sched_domain",
-    ":steal_policy",
-    ":pm_zone",
-    ":bti_stress",
-    ":irq_controller",
-    ":page_queues",
-    ":cpu_local",
-    ":pin_lines",
-    ":bti",
-    ":chain_lock_transaction",
-    ":chain_spin_lock",
-    ":pi_chain",
-    ":pi_chain_stress",
-    ":hotplug",
-    ":idle",
-    ":interrupt",
-    ":interrupt_line",
-    ":irq",
-    ":irq_rcu",
-    ":irq_revoke",
-    ":irq_registry",
-    ":ioport",
-    ":large_page",
-    ":memory_pressure",
-    ":mutex_handoff",
-    ":mutex_stress",
-    ":override_stress",
-    ":fair_debt",
-    ":fair_lag",
-    ":fair_pick",
-    ":fair_profile",
-    ":fair_request",
-    ":wait_queue_key",
-    ":page_reclaim",
-    ":page_source",
-    ":pager",
-    ":pm_node",
-    ":port",
-    ":handle_revoke",
-    ":rwlock_pi",
-    ":rwlock_stress",
-    ":preempt",
-    ":resource",
-    ":sleep",
-    ":steal",
-    ":wake_place",
-    ":affinity",
-    ":placement",
-    ":balancer",
-    ":block_weight",
-    ":keep",
-    ":charge",
-    ":handoff",
-    ":thread_join",
-    ":tick_replace",
-    ":timer",
-    ":timer_share",
-    ":tick_broadcast",
-    ":string_patch",
-    ":tlb_shootdown",
-    ":user_copy",
-    ":tick_fallback",
-    ":vm_address",
-    ":vma_phys",
-    ":vma_physical",
-    ":kernel_stack",
-    ":vma_seal",
-    ":vma_undo",
-    ":vma_wx",
-    ":vmo_contiguous",
-    ":counter_vmo",
-    ":vmo_runs",
-    ":vmo_snapshot",
-    ":vmo_cow_stress",
-    ":vmo_decommit",
-    ":vmo_zero",
-    ":vmo_resize",
-    ":vmo_pin",
-    ":wait_queue",
-    "//kernel/lib/ktest",
-  ]
+  deps = _all_test_deps + [ "//kernel/lib/ktest" ]
 }

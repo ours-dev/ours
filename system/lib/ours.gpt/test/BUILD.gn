@@ -1,12 +1,10 @@
 # Host-side tests. These link googletest and run on the build machine, so
 # they exercise the library's own logic rather than anything that needs a
 # booted kernel.
-executable("ours.gpt") {
-  testonly = true
+host_test("ours.gpt") {
   sources = [ "ours_gpt_test.cpp" ]
   deps = [
     "//system/lib/ours.gpt",
-    "//vendor/googletest:gtest",
     "//vendor/googletest:gtest_main",
   ]
   visibility = [ "*" ]

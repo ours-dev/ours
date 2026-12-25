@@ -14,33 +14,33 @@ config("coverage_example_flags") {
   ]
 }
 
-source_set("coverage_example") {
-  testonly = true
-  sources = [
-    "coverage_example.cpp",
-    "coverage_example.hpp",
-  ]
-  configs += [ ":coverage_example_flags" ]
-  visibility = [ ":*" ]
-}
-
-executable("profdata") {
-  testonly = true
-  sources = [ "profdata_test.cpp" ]
-  deps = [
-    ":coverage_example",
-    "//system/lib/profdata",
-    "//vendor/googletest:gtest",
-    "//vendor/googletest:gtest_main",
-  ]
-
-  # The example is instrumented in every variant, and an instrumented program
-  # needs a runtime to answer for it. In the coverage variant the compiler's own
-  # is linked, which also writes this test's profile when it exits and must not
-  # be shadowed; in any other variant the library's stands in.
-  if (toolchain_variant.tags + [ "coverage" ] - [ "coverage" ] ==
-      toolchain_variant.tags) {
-    deps += [ "//system/lib/profdata:runtime" ]
+if (is_host_toolchain) {
+  source_set("coverage_example") {
+    testonly = true
+    sources = [
+      "coverage_example.cpp",
+      "coverage_example.hpp",
+    ]
+    configs += [ ":coverage_example_flags" ]
+    visibility = [ ":*" ]
   }
-  visibility = [ "*" ]
+
+  host_test("profdata") {
+    sources = [ "profdata_test.cpp" ]
+    deps = [
+      ":coverage_example",
+      "//system/lib/profdata",
+      "//vendor/googletest:gtest_main",
+    ]
+
+    # The example is instrumented in every variant, and an instrumented program
+    # needs a runtime to answer for it. In the coverage variant the compiler's
+    # own is linked, which also writes this test's profile when it exits and
+    # must not be shadowed; in any other variant the library's stands in.
+    if (toolchain_variant.tags + [ "coverage" ] - [ "coverage" ] ==
+        toolchain_variant.tags) {
+      deps += [ "//system/lib/profdata:runtime" ]
+    }
+    visibility = [ "*" ]
+  }
 }

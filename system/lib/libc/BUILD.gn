@@ -1,5 +1,3 @@
-import("//build/toolchain/toolchain_environment.gni")
-
 # The C library, one copy for every ring: the kernel, the phys stages and
 # user programs build the same sources, each in its own toolchain, and so
 # with that toolchain's flags. Only what something calls is defined -- mem*

@@ -1,5 +1,3 @@
-import("//build/cpp/cpp_interface.gni")
-
 # The half of loading an ELF that needs no address space: binding one image's
 # imports to another's exports (Binder), and checking that a file is a program
 # this system can start (check_program). It needs a buffer and two ELF files --

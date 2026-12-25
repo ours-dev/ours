@@ -1,5 +1,3 @@
-import("//build/cpp/cpp_interface.gni")
-
 # The compiled component manifest: its format (component/format.hpp), which
 # //system/component_manifest.py writes, the decoder the root reads it with
 # (component/decl.hpp), which checks structure only, and the router that walks

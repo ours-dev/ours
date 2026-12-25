@@ -1,5 +1,3 @@
-import("//build/cpp/cpp_interface.gni")
-
 # RISC-V architecture configuration.  Sources are added as the architecture
 # implementation lands; these targets keep the supported `riscv` identifier
 # structurally complete in the GN graph.

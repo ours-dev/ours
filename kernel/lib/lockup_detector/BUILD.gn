@@ -1,4 +1,3 @@
-import("//build/cpp/cpp_interface.gni")
 import("//build/ours/cpu.gni")
 
 # The lockup detector: a CPU whose heartbeat has stopped is found by the others,

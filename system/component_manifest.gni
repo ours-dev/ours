@@ -2,6 +2,8 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
+import("//build/cpp/generated_header.gni")
+
 # component_manifest() -- one component's manifest, compiled into the BootFS
 # as `meta/<target name>`.
 #
@@ -232,7 +234,7 @@ template("component_manifest") {
          "component_manifest($target_name): the target's name ends in .cm")
 
   # Unused by a manifest with neither a program nor children.
-  _user_toolchain = "//build/toolchain/ours:user-${target_cpu}"
+  _user_toolchain = user_toolchain
   not_needed([ "_user_toolchain" ])
   _label = get_label_info(":$target_name", "label_no_toolchain")
   _meta_path = "meta/$target_name"
@@ -241,7 +243,6 @@ template("component_manifest") {
   _source_target = "$target_name.source"
   _names_target = "$target_name.names"
   _names_gen_target = "$target_name.names.gen"
-  _names_config = "$target_name.names.config"
   _names_stem = get_path_info(target_name, "name")
   _names_header = "$target_gen_dir/component/names/$_names_stem.hpp"
   _program_target = "$target_name.program"
@@ -324,10 +325,10 @@ template("component_manifest") {
   # the two places stops compiling instead of reading as NotFound at run time.
   # It is made from the scope alone -- no program, no children -- so that the
   # program can depend on it without a cycle through this manifest's own
-  # compile, which reads the program's install name.
-  action("$_names_gen_target") {
+  # compile, which reads the program's install name. Public, since the program
+  # that consumes the header need not be among the manifest's own dependants.
+  generated_header(_names_target) {
     forward_variables_from(invoker, [ "testonly" ])
-    visibility = [ ":$_names_target" ]
     script = "//system/component_manifest.py"
     sources = [ _source_json ]
     outputs = [ _names_header ]
@@ -338,20 +339,6 @@ template("component_manifest") {
       rebase_path(_names_header, root_build_dir),
     ]
     deps = [ ":$_source_target" ]
-  }
-
-  config("$_names_config") {
-    include_dirs = [ target_gen_dir ]
-  }
-
-  # What a program depends on to include <component/names/<stem>.hpp>. Public,
-  # since the program that consumes the header need not be among the
-  # manifest's own dependants: `visibility` on the manifest says who may
-  # package it, not who may read its names.
-  group("$_names_target") {
-    forward_variables_from(invoker, [ "testonly" ])
-    public_deps = [ ":$_names_gen_target" ]
-    public_configs = [ ":$_names_config" ]
   }
 
   generated_file(_program_target) {

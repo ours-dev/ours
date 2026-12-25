@@ -1,6 +1,4 @@
-import("//build/cpp/cpp_interface.gni")
 import("//build/ours/cpu.gni")
-import("//build/toolchain/toolchain_environment.gni")
 import("//kernel/kernel_params.gni")
 
 if (toolchain_environment == "kernel") {
@@ -104,5 +102,5 @@ cpp_interface("headers") {
 
 group("tests") {
   testonly = true
-  public_deps = [ "tests" ]
+  public_deps = [ "tests($host_toolchain)" ]
 }

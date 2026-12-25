@@ -1,5 +1,3 @@
-import("//build/cpp/cpp_interface.gni")
-
 # The kernel's specialisation of //system/lib/elfload: placing an ELF's
 # segments in a user address space, which the kernel can only do through the
 # object layer -- a VMO for the pages it fills in, a VMA to put them in a

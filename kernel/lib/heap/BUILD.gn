@@ -1,5 +1,3 @@
-import("//build/cpp/cpp_interface.gni")
-
 # The kernel heap: every general-purpose allocation the kernel makes, and the
 # `operator new` / `operator delete` pair that routes between them.
 #

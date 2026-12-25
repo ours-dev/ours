@@ -1,5 +1,3 @@
-import("//build/cpp/cpp_interface.gni")
-
 # The raw profile of a program's own source-based coverage counters, written
 # without a compiler runtime. Only the object format's section symbols and
 # the compiler's InstrProfData.inc are assumed, so it builds for the host, where

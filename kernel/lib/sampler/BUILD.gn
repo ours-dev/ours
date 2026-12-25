@@ -1,5 +1,3 @@
-import("//build/cpp/cpp_interface.gni")
-
 # The sampling profiler, in two halves.
 #
 # :sampler is the session a Sampler object stands for, its per-CPU

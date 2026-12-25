@@ -12,7 +12,6 @@
 # Organization rule: each config expresses one concern and holds zero
 # references to //kernel/* or //system/*.
 
-import("//build/config/compiler/clang.gni")
 import("//build/config/cxx_version.gni")
 
 # --- Language standard ---

@@ -1,4 +1,3 @@
-import("//build/cpp/cpp_interface.gni")
 import("//kernel/kernel_params.gni")
 
 if (toolchain_environment == "kernel") {

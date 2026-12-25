@@ -2,8 +2,6 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-import("//build/cpp/cpp_interface.gni")
-
 # ours.btreefs -- the on-disk filesystem the ours-fs partition carries: one
 # B+tree over 4 KiB blocks, the format defined in
 # .agents/tasks/btreefs/DESIGN.md. Format logic only, bytes alone, no system

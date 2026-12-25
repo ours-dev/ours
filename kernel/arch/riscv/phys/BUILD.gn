@@ -1,5 +1,4 @@
 import("//build/config/link_config.gni")
-import("//build/cpp/cpp_interface.gni")
 
 # RISC-V early-boot implementation seam.  Startup and platform discovery
 # sources will be added here without changing //kernel/phys callers.

@@ -3,12 +3,10 @@
 # is a compile error, not a failed run. The runtime cases cover what
 # static_assert cannot: values chosen at run time, which is where a
 # mis-predicted branch in the rounding would show.
-executable("fixed") {
-  testonly = true
+host_test("fixed") {
   sources = [ "fixed_test.cpp" ]
   deps = [
     "//system/lib/ffl:headers",
-    "//vendor/googletest:gtest",
     "//vendor/googletest:gtest_main",
   ]
   visibility = [ "*" ]

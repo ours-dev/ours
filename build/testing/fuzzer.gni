@@ -81,6 +81,16 @@ template("ours_fuzzer") {
           live = _is_live_fuzzer
         },
       ]
+      if (!_is_live_fuzzer && is_host_toolchain) {
+        ours_host_tests = [
+          {
+            gtest = false
+            label = _full_label
+            output = _output_rel
+            toolchain = current_toolchain
+          },
+        ]
+      }
     }
   }
 }

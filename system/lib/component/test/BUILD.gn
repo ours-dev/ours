@@ -2,8 +2,10 @@
 # decoder works on bytes alone, so a manifest can be decoded, and broken on
 # purpose, without a kernel.
 
+import("//build/cpp/generated_header.gni")
+
 _fixtures = "//system/lib/component/test/fixtures"
-_user_toolchain = "//build/toolchain/ours:user-${target_cpu}"
+_user_toolchain = user_toolchain
 
 # The manifests the tests decode and route through, as the template built them
 # from the targets in fixtures/. realm.cm, top.cm and mismatch.cm are built in
@@ -73,7 +75,7 @@ _header = "$target_gen_dir/fixtures/manifests.hpp"
 
 # The compiled manifests as byte arrays in a header, so the test carries them
 # and runs from anywhere.
-action("manifests") {
+generated_header("manifests") {
   testonly = true
   visibility = [ ":*" ]
   script = "embed_manifests.py"
@@ -93,21 +95,13 @@ action("manifests") {
   }
 }
 
-config("manifests.config") {
-  visibility = [ ":*" ]
-  include_dirs = [ target_gen_dir ]
-}
-
 # Decodes the fixtures' manifests and checks every field the compiler wrote,
 # then refuses truncated, out-of-range and otherwise broken copies of them.
-executable("decl") {
-  testonly = true
+host_test("decl") {
   sources = [ "decl_test.cpp" ]
-  configs += [ ":manifests.config" ]
   deps = [
     ":manifests",
     "//system/lib/component",
-    "//vendor/googletest:gtest",
     "//vendor/googletest:gtest_main",
   ]
   visibility = [ "*" ]
@@ -116,14 +110,11 @@ executable("decl") {
 # Routes uses of the fixtures' components through two trees, realm.cm's and
 # top.cm's, with an instance tree of the test's own that resolves children on
 # demand from a fixed pool, as the root's will.
-executable("route") {
-  testonly = true
+host_test("route") {
   sources = [ "route_test.cpp" ]
-  configs += [ ":manifests.config" ]
   deps = [
     ":manifests",
     "//system/lib/component",
-    "//vendor/googletest:gtest",
     "//vendor/googletest:gtest_main",
   ]
   visibility = [ "*" ]

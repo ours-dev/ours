@@ -1,5 +1,3 @@
-import("//build/cpp/cpp_interface.gni")
-
 # <ours/cpu_mask.hpp> and <ours/node_mask.hpp> live in //kernel/include, which
 # the kernel toolchain carries on its global include path and the host
 # toolchain does not. A public config so that the host test gets it too, the

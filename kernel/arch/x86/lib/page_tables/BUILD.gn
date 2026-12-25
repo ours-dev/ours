@@ -1,5 +1,3 @@
-import("//build/cpp/cpp_interface.gni")
-
 # x86's page tables: the walks of a page table, written once in a CRTP base,
 # shaped by the kind of table that derives from it. Header-only: the walks
 # are templates on the derived class. Pure, so it builds in the host
@@ -16,7 +14,8 @@ cpp_interface("page_tables") {
   ]
   visibility = [ "*" ]
 }
-# Its host unit tests are test:page_tables, which //:default names in the
-# host toolchain directly. A group here would load this file in the default
-# toolchain too, and with it //kernel/lib/arch's dependence on //kernel/mm,
-# which only the host and kernel toolchains can evaluate.
+
+group("tests") {
+  testonly = true
+  public_deps = [ "test:page_tables($host_toolchain)" ]
+}

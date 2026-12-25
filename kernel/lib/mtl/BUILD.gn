@@ -1,5 +1,3 @@
-import("//build/cpp/cpp_interface.gni")
-
 cpp_interface("headers") {
   public = [
     "include/mtl/ratio.hpp",

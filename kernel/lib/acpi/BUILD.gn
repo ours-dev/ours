@@ -1,5 +1,3 @@
-import("//build/cpp/cpp_interface.gni")
-
 source_set("acpi") {
   sources = [
     "src/debug.cpp",
@@ -39,58 +37,55 @@ cpp_interface("header") {
 # Logic-only unit tests: the library is pure table decoding, so the whole thing
 # runs on the host against in-memory blobs.  Same shape as //system/lib/ustl's
 # tests -- plain `int main()` + <cassert>, built for $host_toolchain.
-executable("table-set-test") {
-  testonly = true
-  sources = [
-    "test/table_set_test.cpp",
-    "src/table_set.cpp",
-  ]
-  deps = [ ":header" ]
-}
+if (is_host_toolchain) {
+  host_test("table-set-test") {
+    sources = [
+      "src/table_set.cpp",
+      "test/table_set_test.cpp",
+    ]
+    deps = [ ":header" ]
+  }
 
-executable("table-export-test") {
-  testonly = true
-  sources = [
-    "src/table_export.cpp",
-    "src/table_set.cpp",
-    "test/table_export_test.cpp",
-  ]
-  deps = [ ":header" ]
-}
+  host_test("table-export-test") {
+    sources = [
+      "src/table_export.cpp",
+      "src/table_set.cpp",
+      "test/table_export_test.cpp",
+    ]
+    deps = [ ":header" ]
+  }
 
-executable("structures-test") {
-  testonly = true
-  sources = [ "test/structures_test.cpp" ]
-  deps = [ ":header" ]
-}
+  host_test("structures-test") {
+    sources = [ "test/structures_test.cpp" ]
+    deps = [ ":header" ]
+  }
 
-executable("numa-test") {
-  testonly = true
-  sources = [
-    "src/numa.cpp",
-    "src/table_set.cpp",
-    "test/numa_test.cpp",
-  ]
-  deps = [ ":header" ]
-}
+  host_test("numa-test") {
+    sources = [
+      "src/numa.cpp",
+      "src/table_set.cpp",
+      "test/numa_test.cpp",
+    ]
+    deps = [ ":header" ]
+  }
 
-executable("debug-test") {
-  testonly = true
-  sources = [
-    "src/debug.cpp",
-    "src/table_set.cpp",
-    "test/debug_test.cpp",
-  ]
-  deps = [ ":header" ]
+  host_test("debug-test") {
+    sources = [
+      "src/debug.cpp",
+      "src/table_set.cpp",
+      "test/debug_test.cpp",
+    ]
+    deps = [ ":header" ]
+  }
 }
 
 group("tests") {
   testonly = true
   deps = [
-    ":debug-test",
-    ":numa-test",
-    ":structures-test",
-    ":table-export-test",
-    ":table-set-test",
+    ":debug-test($host_toolchain)",
+    ":numa-test($host_toolchain)",
+    ":structures-test($host_toolchain)",
+    ":table-export-test($host_toolchain)",
+    ":table-set-test($host_toolchain)",
   ]
 }

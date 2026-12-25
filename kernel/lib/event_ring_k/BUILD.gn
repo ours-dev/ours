@@ -1,6 +1,3 @@
-import("//build/cpp/cpp_interface.gni")
-import("//build/toolchain/toolchain_environment.gni")
-
 # Kernel-resident EventRing router backing the event_ring_create,
 # endpoint_create, timer_create, uandle_mint, uandle_revoke, and
 # event_ring_enter system calls on top of object::HandleTable.

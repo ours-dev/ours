@@ -3,8 +3,7 @@
 # grammar, the command line's rules, the failure-message formatting, the
 # counting the SUMMARY line reports, the fixture lifecycle the KTEST_F adapters
 # run, and the instantiation records the KTEST_P/KTEST_T families declare.
-executable("ktest-test") {
-  testonly = true
+host_test("ktest-test") {
   sources = [
     "command_line_test.cpp",
     "filter_test.cpp",
@@ -25,7 +24,6 @@ executable("ktest-test") {
     "//kernel/lib/ktest:command_line",
     "//kernel/lib/ktest:environment",
     "//kernel/lib/ktest:headers",
-    "//vendor/googletest:gtest",
     "//vendor/googletest:gtest_main",
   ]
   visibility = [ "*" ]

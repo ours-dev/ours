@@ -1,5 +1,3 @@
-import("//build/cpp/cpp_interface.gni")
-
 # Placeholder for the future AArch64 MM implementation.
 if (toolchain_environment == "kernel") {
   source_set("mm") {

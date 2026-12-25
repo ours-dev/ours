@@ -13,9 +13,16 @@
 # toolchain() definitions.
 
 if (is_host_toolchain) {
-  executable("host-toolchain-smoke-test") {
-    testonly = true
-    visibility = [ "//:*" ]
+  host_test("host-toolchain-smoke-test") {
+    visibility = [
+      ":tests",
+      "//:*",
+    ]
     sources = [ "host-toolchain-smoke-test.cc" ]
   }
+}
+
+group("tests") {
+  testonly = true
+  public_deps = [ ":host-toolchain-smoke-test($host_toolchain)" ]
 }

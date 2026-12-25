@@ -2,8 +2,7 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-import("//build/cpp/cpp_interface.gni")
-import("//build/toolchain/toolchain_environment.gni")
+import("//build/cpp/generated_header.gni")
 
 # The kernel's measurement counters as user space reads them: the names as a
 # tree of groups and counters, the fold of the per-CPU counts into a value
@@ -14,18 +13,42 @@ import("//build/toolchain/toolchain_environment.gni")
 # same way. Bytes and arithmetic
 # only, no system call, so it builds in every toolchain and its tests run on
 # the host.
-source_set("counters") {
-  sources = [
-    "src/completions.cpp",
-    "src/counter_set.cpp",
-    "src/file_text.cpp",
-    "src/index.cpp",
-    "src/path.cpp",
-    "src/reader.cpp",
-    "src/table.cpp",
-  ]
-  public_deps = [ ":headers" ]
-  visibility = [ "*" ]
+if (!in_default_toolchain) {
+  source_set("counters") {
+    sources = [
+      "src/completions.cpp",
+      "src/counter_set.cpp",
+      "src/file_text.cpp",
+      "src/index.cpp",
+      "src/path.cpp",
+      "src/reader.cpp",
+      "src/table.cpp",
+    ]
+    public_deps = [ ":headers" ]
+    visibility = [ "*" ]
+  }
+
+  cpp_interface("headers") {
+    public = [
+      "include/counters/client.hpp",
+      "include/counters/completions.hpp",
+      "include/counters/counter_set.hpp",
+      "include/counters/file_text.hpp",
+      "include/counters/group.hpp",
+      "include/counters/index.hpp",
+      "include/counters/path.hpp",
+      "include/counters/reader.hpp",
+      "include/counters/registry.hpp",
+      "include/counters/table.hpp",
+      "include/counters/text_table.hpp",
+    ]
+    public_deps = [
+      ":ids",
+      "//system/lib/ustl:headers",
+      "//system/public",
+    ]
+    visibility = [ "*" ]
+  }
 }
 
 # The client of the directory the counters service serves (counters/client.hpp):
@@ -42,35 +65,15 @@ if (is_user_toolchain) {
   }
 }
 
-cpp_interface("headers") {
-  public = [
-    "include/counters/client.hpp",
-    "include/counters/completions.hpp",
-    "include/counters/counter_set.hpp",
-    "include/counters/file_text.hpp",
-    "include/counters/group.hpp",
-    "include/counters/index.hpp",
-    "include/counters/path.hpp",
-    "include/counters/reader.hpp",
-    "include/counters/registry.hpp",
-    "include/counters/table.hpp",
-    "include/counters/text_table.hpp",
-  ]
-  public_deps = [
-    ":ids",
-    "//system/lib/ustl:headers",
-    "//system/public",
-  ]
-  visibility = [ "*" ]
-}
-
 # counters/ids.hpp: an enumerator for each counter the kernel defines, written
 # from the GKTL_COUNTER lines of the kernel's sources, which are the one list
 # of them (gen_ids.py says what it refuses). kernel/tests is left out: its
-# counters belong to the tests' kernel and are not the system's. The action
-# runs again when a source under kernel/ changes, and when one is added.
-action("ids.gen") {
-  visibility = [ ":ids" ]
+# counters belong to the tests' kernel and are not the system's. Pinned to
+# $default_toolchain so it runs once per build rather than once per toolchain.
+generated_header("ids") {
+  visibility = [ ":*" ]
+  toolchain_independent = true
+  include_subdir = "include"
   script = "gen_ids.py"
   depfile = "$target_gen_dir/ids.d"
   outputs = [ "$target_gen_dir/include/counters/ids.hpp" ]
@@ -84,19 +87,6 @@ action("ids.gen") {
     "--depfile",
     rebase_path(depfile, root_build_dir),
   ]
-}
-
-config("ids.config") {
-  visibility = [ ":ids" ]
-  include_dirs = [ "$target_gen_dir/include" ]
-}
-
-# The include path and the edge that orders a compile after the generator,
-# together.
-group("ids") {
-  visibility = [ ":*" ]
-  public_deps = [ ":ids.gen" ]
-  public_configs = [ ":ids.config" ]
 }
 
 # Host unit tests; wired into //:default.

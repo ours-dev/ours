@@ -1,5 +1,3 @@
-import("//build/cpp/cpp_interface.gni")
-
 # AArch64 early-boot implementation seam.  Startup and platform discovery
 # sources will be added here without changing //kernel/phys callers.
 if (toolchain_environment == "kernel.phys") {

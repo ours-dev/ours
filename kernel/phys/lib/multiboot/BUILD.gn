@@ -1,5 +1,3 @@
-import("//build/cpp/cpp_interface.gni")
-
 cpp_interface("headers") {
   public = [
     "include/multiboot/memory_map.hpp",
@@ -32,25 +30,25 @@ group("tests") {
   ]
 }
 
-executable("view-smoke") {
-  testonly = true
-  sources = [ "test/view_smoke.cpp" ]
-  deps = [
-    ":headers",
-    "//system/lib/ustl:headers",
-    "//system/public",
-  ]
-  visibility = [ "*" ]
-}
+if (is_host_toolchain) {
+  host_test("view-smoke") {
+    sources = [ "test/view_smoke.cpp" ]
+    deps = [
+      ":headers",
+      "//system/lib/ustl:headers",
+      "//system/public",
+    ]
+    visibility = [ "*" ]
+  }
 
-executable("memory-map-smoke") {
-  testonly = true
-  sources = [ "test/memory_map_smoke.cpp" ]
-  deps = [
-    ":headers",
-    "//kernel/phys/lib/bootmem:headers",
-    "//system/lib/ustl:headers",
-    "//system/public",
-  ]
-  visibility = [ "*" ]
+  host_test("memory-map-smoke") {
+    sources = [ "test/memory_map_smoke.cpp" ]
+    deps = [
+      ":headers",
+      "//kernel/phys/lib/bootmem:headers",
+      "//system/lib/ustl:headers",
+      "//system/public",
+    ]
+    visibility = [ "*" ]
+  }
 }

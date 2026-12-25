@@ -29,7 +29,6 @@
 # only warns, so shelf.cm builds, and prints three warnings each time it is
 # compiled; that is expected.
 
-import("//build/toolchain/toolchain_environment.gni")
 import("//system/component_manifest.gni")
 
 # The parent, with no program, as the root's manifest has none. top.cm names

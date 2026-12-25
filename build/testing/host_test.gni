@@ -1,0 +1,68 @@
+# Copyright 2026 The Ours Authors. All rights reserved.
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+# host_test() — declares a host unit-test executable and registers it in
+# `ours_host_tests` metadata so `$root_build_dir/host_tests.json` (and
+# per-sanitizer manifests under //build/verify) discover it automatically.
+#
+# Structurally enforces `is_host_toolchain` so mixed library BUILD.gn files
+# cannot accidentally instantiate host test binaries in kernel, phys, user,
+# or default toolchains.
+#
+# Parameters:
+#   Same as GN's built-in executable().  `testonly = true` is set
+#   automatically.
+template("host_test") {
+  assert(
+      is_host_toolchain,
+      "host_test($target_name) may only be instantiated in a host toolchain " +
+          "(guard with `if (is_host_toolchain)` or depend on it with " +
+          "`(\$host_toolchain)`)")
+
+  _output_name = target_name
+  if (defined(invoker.output_name)) {
+    _output_name = invoker.output_name
+  }
+  _output_dir = target_out_dir
+  if (defined(invoker.output_dir)) {
+    _output_dir = invoker.output_dir
+  }
+
+  _uses_gtest = false
+  if (defined(invoker.deps)) {
+    foreach(_d, invoker.deps) {
+      if (_d == "//vendor/googletest:gtest" ||
+          _d == "//vendor/googletest:gtest_main") {
+        _uses_gtest = true
+      }
+    }
+  }
+
+  executable(target_name) {
+    testonly = true
+    configs = []
+    forward_variables_from(invoker,
+                           "*",
+                           [
+                             "metadata",
+                             "testonly",
+                             "visibility",
+                           ])
+    forward_variables_from(invoker, [ "visibility" ])
+
+    metadata = {
+      ours_host_tests = [
+        {
+          gtest = _uses_gtest
+          label = get_label_info(":$target_name", "label_with_toolchain")
+          output = rebase_path("$_output_dir/$_output_name", root_build_dir)
+          toolchain = current_toolchain
+        },
+      ]
+      if (defined(invoker.metadata)) {
+        forward_variables_from(invoker.metadata, "*")
+      }
+    }
+  }
+}

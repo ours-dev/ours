@@ -1,0 +1,85 @@
+# Copyright 2026 The Ours Authors. All rights reserved.
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+# generated_header() — bundles a header-generation action, its include_dirs
+# config, and a public group into one reusable target.
+#
+# When `toolchain_independent = true`, the generator action is instantiated
+# only in `$default_toolchain` and shared across all toolchains so identical
+# headers are generated once per build instead of once per toolchain.
+#
+# Parameters:
+#   script (required)               — Python generator script path.
+#   outputs (required)              — Generated header file(s).
+#   args (required)                 — Arguments passed to `script`.
+#   sources, inputs, deps, depfile  — Forwarded to action().
+#   include_subdir (optional)       — Subdirectory under target_gen_dir added
+#                                     to include_dirs (default: "").
+#   toolchain_independent (optional)— Run generator once in $default_toolchain
+#                                     (default: false).
+#   testonly, visibility (optional)
+template("generated_header") {
+  _main_target = target_name
+  _gen_target = "$target_name.gen"
+  _config_target = "$target_name.config"
+  _tc_independent =
+      defined(invoker.toolchain_independent) && invoker.toolchain_independent
+
+  if (_tc_independent) {
+    _gen_dir =
+        get_label_info(":$_gen_target($default_toolchain)", "target_gen_dir")
+    _gen_dep = ":$_gen_target($default_toolchain)"
+  } else {
+    _gen_dir = target_gen_dir
+    _gen_dep = ":$_gen_target"
+  }
+
+  if (!_tc_independent || in_default_toolchain) {
+    action(_gen_target) {
+      visibility = [ ":$_main_target" ]
+      forward_variables_from(invoker,
+                             [
+                               "args",
+                               "depfile",
+                               "deps",
+                               "inputs",
+                               "outputs",
+                               "script",
+                               "sources",
+                               "testonly",
+                             ])
+    }
+  } else {
+    not_needed(invoker,
+               [
+                 "args",
+                 "depfile",
+                 "deps",
+                 "inputs",
+                 "outputs",
+                 "script",
+                 "sources",
+               ])
+  }
+
+  _include_dir = _gen_dir
+  if (defined(invoker.include_subdir) && invoker.include_subdir != "") {
+    _include_dir = "$_gen_dir/${invoker.include_subdir}"
+  }
+
+  config(_config_target) {
+    visibility = [ ":$_main_target" ]
+    include_dirs = [ _include_dir ]
+  }
+
+  group(_main_target) {
+    forward_variables_from(invoker,
+                           [
+                             "testonly",
+                             "visibility",
+                           ])
+    public_deps = [ _gen_dep ]
+    public_configs = [ ":$_config_target" ]
+  }
+}

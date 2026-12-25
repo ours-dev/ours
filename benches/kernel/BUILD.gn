@@ -1,5 +1,3 @@
-import("//build/cpp/cpp_interface.gni")
-
 # The convention every benchmark that runs inside the kernel follows: each
 # metric says whether its number means something on any machine or only where
 # the processor runs the code, and bench::Run skips the second kind under an

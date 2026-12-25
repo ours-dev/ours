@@ -5,8 +5,7 @@
 # The Run* tests pin down Loop::run(), the function P3 of
 # .agents/tasks/archive/2610/component-framework/PLAN.md reserves for the user
 # to write by hand; they are also the failing tests that exercise starts from.
-executable("loop") {
-  testonly = true
+host_test("loop") {
   sources = [
     "fake_kernel.cpp",
     "fake_kernel.hpp",
@@ -14,7 +13,6 @@ executable("loop") {
   ]
   deps = [
     "//system/lib/loop",
-    "//vendor/googletest:gtest",
     "//vendor/googletest:gtest_main",
   ]
   visibility = [ "*" ]

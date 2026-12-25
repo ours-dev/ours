@@ -2,8 +2,6 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-import("//build/cpp/cpp_interface.gni")
-
 # The NVMe controller's device core: the register file's layout, the queue
 # pairs, and the bring-up sequence, over an MMIO mapping and a DMA region
 # the caller owns. Bytes and register stores alone, no system call, so it

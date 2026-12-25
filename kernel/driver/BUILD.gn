@@ -1,5 +1,3 @@
-import("//build/cpp/cpp_interface.gni")
-
 # Kernel driver subsystem.
 # This was a bare source_set with an empty `public` list, which published no
 # include directory at all -- so every dependent got the target but not

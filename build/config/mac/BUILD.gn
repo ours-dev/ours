@@ -4,8 +4,6 @@
 
 # macOS host SDK and static libc++ runtime configs.  No-ops on non-macOS hosts.
 
-import("//build/config/compiler/clang.gni")
-
 # The vendored llvm-23 release on macOS carries no default sysroot, so host
 # compilations need an explicit -isysroot to locate platform C headers.
 config("mac_host_sysroot") {

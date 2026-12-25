@@ -1,13 +1,11 @@
 # Host-side tests: the trie, the fold and the rendering, from bytes alone.
-executable("counters") {
-  testonly = true
+host_test("counters") {
   sources = [
     "counters_test.cpp",
     "text_test.cpp",
   ]
   deps = [
     "//system/lib/counters",
-    "//vendor/googletest:gtest",
     "//vendor/googletest:gtest_main",
   ]
   visibility = [ "*" ]

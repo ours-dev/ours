@@ -2,8 +2,6 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-import("//build/cpp/cpp_interface.gni")
-
 # The plumbing every protocol server shares, as a base for the server's own
 # class: the client set, the message pump, and the reply and epitaph
 # helpers, on a Loop. A server that uses it writes its codec, its methods,

@@ -15,6 +15,7 @@ config("gtest.internal_config") {
 }
 
 source_set("gtest") {
+  testonly = true
   public_configs = [ ":gtest.config" ]
   configs += [ ":gtest.internal_config" ]
   sources = [ "//vendor/googletest/googletest/src/gtest-all.cc" ]
@@ -22,8 +23,9 @@ source_set("gtest") {
 }
 
 source_set("gtest_main") {
+  testonly = true
   public_configs = [ ":gtest.config" ]
   sources = [ "//vendor/googletest/googletest/src/gtest_main.cc" ]
-  deps = [ ":gtest" ]
+  public_deps = [ ":gtest" ]
   visibility = [ "*" ]
 }

@@ -1,5 +1,3 @@
-import("//build/cpp/cpp_interface.gni")
-
 # The user-space ABI bring-up library: constructs the first user process
 # (userboot) from the kernel side. Everything past ProcessDispatcher::create
 # is forward development -- see userboot.cpp.

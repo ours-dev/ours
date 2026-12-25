@@ -1,5 +1,3 @@
-import("//build/cpp/cpp_interface.gni")
-
 cpp_interface("headers") {
   public = []
   public_deps = [
@@ -20,13 +18,14 @@ group("tests") {
   deps = [ ":physical-memory-smoke($host_toolchain)" ]
 }
 
-executable("physical-memory-smoke") {
-  testonly = true
-  sources = [ "test/physical_memory_smoke.cpp" ]
-  deps = [
-    ":headers",
-    "//system/lib/ustl:headers",
-    "//system/public",
-  ]
-  visibility = [ "*" ]
+if (is_host_toolchain) {
+  host_test("physical-memory-smoke") {
+    sources = [ "test/physical_memory_smoke.cpp" ]
+    deps = [
+      ":headers",
+      "//system/lib/ustl:headers",
+      "//system/public",
+    ]
+    visibility = [ "*" ]
+  }
 }

@@ -1,5 +1,3 @@
-import("//build/cpp/cpp_interface.gni")
-
 source_set("bootfs") {
   public_deps = [ ":headers" ]
   visibility = [ "*" ]

@@ -1,5 +1,4 @@
 import("//build/ours/cpu.gni")
-import("//build/toolchain/toolchain_environment.gni")
 import("//kernel/kernel_params.gni")
 
 source_set("top") {

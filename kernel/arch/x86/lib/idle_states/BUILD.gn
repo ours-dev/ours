@@ -1,5 +1,3 @@
-import("//build/cpp/cpp_interface.gni")
-
 # The x86 idle states a CPU may enter with MWAIT, and which of them it has.
 # Pure, so it builds in the host toolchain too, where its tests run.
 source_set("idle_states") {
