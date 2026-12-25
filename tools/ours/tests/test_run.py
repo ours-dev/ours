@@ -48,6 +48,7 @@ class Base(unittest.TestCase):
         program.chmod(0o755)
         self.seen: list[dict] = []  # the machine each kernel run was given
         self.kernel = mock.Mock(side_effect=self.ktest)
+        self.debugger = mock.Mock(return_value=True)
         self.build = mock.Mock(return_value=True)
         self.numa_build = True
         found = ([(PROGRAM, "program")], {PROGRAM: ["S.Host"]}, ["S.Kernel"])
@@ -56,6 +57,7 @@ class Base(unittest.TestCase):
                       mock.patch.object(test_run, "repo_root", return_value=self.out),
                       mock.patch.object(named_tests, "discover", return_value=found),
                       mock.patch.object(test_run, "run_kernel_tests", self.kernel),
+                      mock.patch.object(test_run, "run_debugger_check", self.debugger),
                       mock.patch.object(test_run, "builds_numa", lambda *_: self.numa_build)):
             patch.start()
             self.addCleanup(patch.stop)
@@ -198,7 +200,7 @@ class Profile(Base):
         self.assertEqual((out, options["gn_args"]), (self.out / "verify-numa", ("mm_numa=true",)))
         # No host test in the list, so only what is booted is built.
         self.assertIn("products/bringup:bringup", options["targets"])
-        self.assertEqual(self.kernel.call_count, 1)
+        self.assertEqual((self.kernel.call_count, self.debugger.call_count), (1, 1))
 
     def test_names_run_on_its_machine(self):
         self.main("--profile", "numa", "S.Kernel")

@@ -62,6 +62,10 @@ manual scans. Run any Python script with `--help` for exact flags.
   age. `out rm DIR...` or `out rm --older-than DAYS` says what it would delete;
   `--yes` deletes. Directories in use are kept, and nothing that is not a build
   directory is removed.
+- `./ours debug --break PLACE --run COMMAND --type LINE` — Boot under the
+  debugger with the kernel commands (`cpus`, `kthread`, `nodes`, `cl`) loaded,
+  type LINE into the kernel shell if given, stop, print, shut down. Without any
+  of the three it boots halted for a debugger to attach.
 - `./ours run vmware` — Boot an image under VMware.
 - `tools/ours/emu/lldb_mcp.py` & `tools/ours/emu/lldb_ours.py` — Live LLDB MCP server
   (configured in `.mcp.json`) and kernel-aware LLDB inspection commands.

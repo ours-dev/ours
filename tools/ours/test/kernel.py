@@ -16,6 +16,7 @@ from pathlib import Path
 
 from ours import command
 from ours.emu import instances as emu_instances
+from ours.test import hint
 from ours.test.serial_log import KTEST_SUMMARY
 
 
@@ -94,4 +95,6 @@ def run_kernel_tests(root: Path, out: Path, logdir: Path, timeout: float,
         for name in dict.fromkeys(re.findall(r"ktest: FAILED (\S+)", serial)):
             for line in test_output(serial, name):
                 print(f"    {name}: {line[:200]}")
+        for line in hint.kernel_tests(root, out, serial):
+            print(f"    look: {line}")
     return ok

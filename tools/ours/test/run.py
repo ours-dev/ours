@@ -32,6 +32,7 @@ from ours.emu import instances as emu_instances, qemu as qemu_boot
 from ours.emu.logdir import log_directory
 from ours.test import profiles, selection as named_tests
 from ours.test.boot import Boot
+from ours.test.debugger import run_debugger_check
 from ours.test.host import HostTests
 from ours.test.kernel import run_kernel_tests
 from ours.test.serial_log import IMAGES
@@ -190,6 +191,7 @@ def run_check(root: Path, out: Path, args: argparse.Namespace) -> int:
                 print(f"{'ktest':<10} SKIP  the dbg image did not boot")
             else:
                 results.append(run_kernel_tests(root, out, logdir, args.timeout, args.ktest_skip))
+                results.append(run_debugger_check(root, out, logdir, args.timeout))
         if boots:
             print(f"logs       {logdir}/{{{','.join(b.tag for b in boots)}}}.log")
         return all(results)
