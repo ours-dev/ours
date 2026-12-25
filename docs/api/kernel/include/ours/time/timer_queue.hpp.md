@@ -61,19 +61,24 @@ for a reschedule at the interrupt's exit; the reschedule sets the next one.
 ## ours::time::TimerQueue::set_preemption_deadline
 
 ```cpp
-auto set_preemption_deadline(TimePoint<> deadline) -> void;
+auto set_preemption_deadline(TimePoint<> deadline, TimePoint<> reading = TimePoint<>::min())
+    -> void;
 ```
 
-Sets this CPU's preemption deadline, the end of the running thread's slice, and
-arms the device for it if it is now the earliest thing on the queue;
-INFINITE_TIME empties the slot, for a CPU running its idle thread. Called by the
-scheduler each time it picks a thread (Scheduler::set_slice_deadline()), on this
-CPU, with interrupts off and its run queue lock held.
+Sets this CPU's preemption deadline to |deadline| and arms the tick device when
+it becomes the earliest event on the queue.
 
-A refusal by the device is counted and passed on by a timer IPI to this CPU,
-whose handler runs the queue once interrupts are back on and calls
-notify_refusal(): the answer takes locks of its own, which must not nest inside
-the run queue lock.
+**Behavior**
+
+`INFINITE_TIME` clears the preemption slot while the CPU runs its idle thread.
+When |reading| differs from `TimePoint<>::min()`, device programming measures
+the countdown from |reading| instead of sampling `SteadyClock` again. Device
+refusals trigger a self-directed timer IPI once interrupts return so device
+replacement never nests inside the run queue lock.
+
+**Preconditions**
+
+- Called on this CPU's queue with interrupts disabled.
 
 ## ours::time::TimerQueue::rearm_device
 

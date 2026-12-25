@@ -6,10 +6,11 @@
 #include <ours/mm/cpu_local.hpp>
 #include <ours/sync/spin_lock.hpp>
 #include <ours/task/fair.hpp>
-#include <ours/task/sched_clock.hpp>
 #include <ours/task/scheduler_state.hpp>
 #include <ours/task/scheduler_types.hpp>
 #include <ours/task/thread.hpp>
+#include <ours/time/clock.hpp>
+#include <ours/time/timer_queue.hpp>
 
 #include <atomic>
 
@@ -80,14 +81,14 @@ class RunQueue {
 
     FORCE_INLINE
     auto clock() const -> SchedTime {
-        return m_clock_source.clock();
+        return m_clock;
     }
 
     /// Whether the running thread has been charged up to the last clock reading.
     [[nodiscard]]
     FORCE_INLINE
     auto is_current_charged() const -> bool {
-        return m_curr_started_time == m_clock_source.clock();
+        return m_curr_started_time == m_clock;
     }
 
     /// The time the running thread has run since it was last charged, which counts as charged from
@@ -136,28 +137,37 @@ class RunQueue {
 
     /// Sets this CPU's preemption deadline |delta| past the last clock reading.
     ///
-    /// Behavior: the deadline is the end of the running thread's slice, kept
-    /// in the CPU's timer queue (SchedClock::set_preemption_deadline()). It
-    /// applies to the CPU executing this call, not to cpu(): TimerQueue::get()
-    /// has no CpuNum. A remote RunQueue would arm the wrong CPU; debug builds
-    /// assert that cpu() is Cpu::id().
-    FORCE_INLINE
-    auto set_preemption_deadline(SchedDuration delta) -> void {
-        DEBUG_ASSERT(m_which_cpu == mm::CpuLocal::current_cpu());
-        m_clock_source.set_preemption_deadline(delta);
-    }
-
-    /// Empties this CPU's preemption deadline: the idle thread has no slice.
+    /// Behavior: forwards both the deadline and `m_clock` to the local `TimerQueue` so device
+    /// programming reuses the run queue's clock sample.
     ///
     /// Pre:
-    ///   - This is the executing CPU's queue.
+    ///   - Called on the CPU that owns this queue with interrupts disabled.
+    FORCE_INLINE
+    auto set_preemption_deadline(SchedDuration const delta) -> void {
+        DEBUG_ASSERT(m_which_cpu == mm::CpuLocal::current_cpu());
+        time::TimerQueue::get().set_preemption_deadline(to_time_point(m_clock + delta),
+                                                        to_time_point(m_clock));
+    }
+
+    /// Clears this CPU's preemption deadline while the idle thread runs.
+    ///
+    /// Pre:
+    ///   - Called on the CPU that owns this queue with interrupts disabled.
     FORCE_INLINE
     auto clear_preemption_deadline() -> void {
         DEBUG_ASSERT(m_which_cpu == mm::CpuLocal::current_cpu());
-        m_clock_source.clear_preemption_deadline();
+        time::TimerQueue::get().set_preemption_deadline(INFINITE_TIME, to_time_point(m_clock));
     }
 
   private:
+    FORCE_INLINE
+    auto update_clock() -> SchedTime {
+        auto const reading = to_sched_time(time::SteadyClock::now());
+        if (reading > m_clock) {
+            m_clock = reading;
+        }
+        return m_clock;
+    }
     [[nodiscard]]
     auto num_runnable() const -> usize {
         return m_num_runnable.load(std::memory_order_relaxed);
@@ -207,7 +217,7 @@ class RunQueue {
     /// leave it spinning on its own CPU's lock.
     lockdep::Lock<sync::SpinLock> m_rqlock{lockdep::lock_class<struct RunQueueLock>()};
 
-    SchedClock m_clock_source;
+    SchedTime m_clock{};
 
     // The lock serializes writers. Unlocked readers need independent hints, not a snapshot
     // or publication of the threads themselves.

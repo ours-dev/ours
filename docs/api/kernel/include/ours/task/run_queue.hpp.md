@@ -154,17 +154,19 @@ thread, so this slot is the only write.
 
 ```cpp
 FORCE_INLINE
-auto set_preemption_deadline(SchedDuration delta) -> void;
+auto set_preemption_deadline(SchedDuration const delta) -> void;
 ```
 
 Sets this CPU's preemption deadline |delta| past the last clock reading.
 
 **Behavior**
 
-the deadline is the end of the running thread's slice, kept in the CPU's timer
-queue (SchedClock::set_preemption_deadline()). It applies to the CPU executing
-this call, not to cpu(): TimerQueue::get() has no CpuNum. A remote RunQueue
-would arm the wrong CPU; debug builds assert that cpu() is Cpu::id().
+forwards both the deadline and `m_clock` to the local `TimerQueue` so device
+programming reuses the run queue's clock sample.
+
+**Preconditions**
+
+- Called on the CPU that owns this queue with interrupts disabled.
 
 ## ours::task::RunQueue::clear_preemption_deadline
 
@@ -173,8 +175,8 @@ FORCE_INLINE
 auto clear_preemption_deadline() -> void;
 ```
 
-Empties this CPU's preemption deadline: the idle thread has no slice.
+Clears this CPU's preemption deadline while the idle thread runs.
 
 **Preconditions**
 
-- This is the executing CPU's queue.
+- Called on the CPU that owns this queue with interrupts disabled.

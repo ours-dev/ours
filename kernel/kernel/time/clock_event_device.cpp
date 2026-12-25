@@ -188,7 +188,8 @@ auto ClockEventDevice::configure(usize freq, Ticks min_delta, Ticks max_delta) -
     m_max_delta = ticks_to_time(m_max_delta_ticks);
 }
 
-auto ClockEventDevice::program_event(TimePoint<> expiry, LateDeadline late) -> Status {
+auto ClockEventDevice::program_event(TimePoint<> const expiry, LateDeadline const late,
+                                     TimePoint<> const reading) -> Status {
     m_canary.verify<Self>();
 
     if (m_mode == Mode::Shutdown) {
@@ -209,15 +210,13 @@ auto ClockEventDevice::program_event(TimePoint<> expiry, LateDeadline late) -> S
         return set_next_event_time(expiry);
     }
 
-    // The device counts down from now, so the delta must be measured from
-    // now -- the real now, off the steady clock, not a default-constructed
-    // TimePoint (which is the epoch, and turned every delta into an absolute
-    // time that the clamp below then pinned at m_max_delta).
-    auto const now = SteadyClock::now();
+    // The device counts down from the current instant: either the reading
+    // already sampled by the caller on entry, or a fresh SteadyClock read.
+    auto const current = reading != TimePoint<>::min() ? reading : SteadyClock::now();
 
-    // A deadline that is not ahead of now is refused before anything is
-    // written to the hardware, when the caller asked for that.
-    if (late == LateDeadline::Reject && expiry <= now) {
+    // A deadline that is not ahead of the current instant is refused before
+    // anything is written to the hardware, when the caller asked for that.
+    if (late == LateDeadline::Reject && expiry <= current) {
         return Status::TimeOut;
     }
 
@@ -229,7 +228,7 @@ auto ClockEventDevice::program_event(TimePoint<> expiry, LateDeadline late) -> S
     // deadline that is still ahead gets here, and the clamp can then only
     // move it later, never earlier: a future deadline closer than the device
     // can manage is armed at the closest it can.
-    auto const delta = std::clamp(expiry - now, m_min_delta, m_max_delta);
+    auto const delta = std::clamp(expiry - current, m_min_delta, m_max_delta);
 
     auto const status = set_next_event_tick(time_to_ticks(delta));
     if (Status::Ok == status) {
@@ -288,7 +287,7 @@ auto ClockEventDevice::program_min_delta() -> Status {
     return Status::TimeOut;
 }
 
-auto ClockEventDevice::arm_or_park(TimePoint<> expiry) -> Status {
+auto ClockEventDevice::arm_or_park(TimePoint<> const expiry, TimePoint<> const reading) -> Status {
     if (expiry == INFINITE_TIME) {
         if (is_mode_oneshot()) {
             return switch_mode(Mode::OneshotStopped);
@@ -303,7 +302,7 @@ auto ClockEventDevice::arm_or_park(TimePoint<> expiry) -> Status {
         }
     }
 
-    return program_event(expiry);
+    return program_event(expiry, LateDeadline::Force, reading);
 }
 
 auto ClockEventDevice::switch_mode(Mode target_mode) -> Status {

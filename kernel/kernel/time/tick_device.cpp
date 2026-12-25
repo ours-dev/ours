@@ -67,7 +67,7 @@ TickDevice::TickDevice()
 /// unspecialised std::numeric_limits and returns a value-initialised
 /// TimePoint: the epoch, so the "infinite" branch fired for time zero and
 /// never for infinity.
-auto TickDevice::program_event(TimePoint<> expired) -> Status {
+auto TickDevice::program_event(TimePoint<> const expired, TimePoint<> const reading) -> Status {
     m_canary.verify<Self>();
 
     if (m_mode == Mode::Periodic) {
@@ -77,10 +77,10 @@ auto TickDevice::program_event(TimePoint<> expired) -> Status {
     // A device shared with other CPUs is armed for the earliest of all their
     // deadlines, which only the group knows.
     if (m_group != nullptr) {
-        return m_group->set_deadline(Cpu::id(), expired);
+        return m_group->set_deadline(mm::CpuLocal::current_cpu(), expired);
     }
 
-    return m_clkdev->arm_or_park(expired);
+    return m_clkdev->arm_or_park(expired, reading);
 }
 
 auto TickDevice::has_device() const -> bool {

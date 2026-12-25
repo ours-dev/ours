@@ -18,11 +18,11 @@ class TickBroadcast;
 /// above (TickSched, TimerQueue) and whichever ClockEventDevice is currently best for this CPU. It
 /// owns three decisions:
 ///
-/// * Which device this CPU uses. Drivers enroll and check_new_device() decides per CPU: a per-CPU
+/// - Which device this CPU uses. Drivers enroll and check_new_device() decides per CPU: a per-CPU
 /// device beats a global one, oneshot-capable beats periodic-only, then rating (check_percpu(),
 /// check_preferred()).
 ///
-/// * How the device is driven. In Periodic mode the device fires every 1/HZ and
+/// - How the device is driven. In Periodic mode the device fires every 1/HZ and
 /// handle_periodic_event() is its handler; a device that cannot do periodic natively is re-armed
 /// one tick ahead from that handler. In Oneshot mode the device is armed for exactly the next
 /// deadline the timer queue asks for through program_event(), and handle_oneshot_event() is its
@@ -33,7 +33,7 @@ class TickBroadcast;
 /// global HPET or PIT, which the local APIC calibrates against); after, the timer queue is the only
 /// thing that arms the device, for its timers and the preemption deadline, and nothing ticks.
 ///
-/// * When the device is silent. In Oneshot mode a program_event(INFINITE) parks the device in
+/// - When the device is silent. In Oneshot mode a program_event(INFINITE) parks the device in
 /// OneshotStopped, and the next deadline wakes it.
 ///
 /// The binding is per CPU because a global device (PIT, HPET) can interrupt only one CPU at a time.
@@ -63,8 +63,13 @@ class TickDevice {
 
     ~TickDevice() = default;
 
-    /// Programs the next tick event at |expired|; Status::Ok on success, an error code on failure.
-    auto program_event(TimePoint<> expired) -> Status;
+    /// Programs the next tick event at |expired|, measuring any relative countdown from |reading|
+    /// when |reading| differs from `TimePoint<>::min()`.
+    ///
+    /// Returns:
+    ///   - Status::Ok: the event was armed, or the device runs in periodic mode.
+    ///   - Other status: the underlying clock-event device or broadcast group refused |expired|.
+    auto program_event(TimePoint<> expired, TimePoint<> reading = TimePoint<>::min()) -> Status;
 
     /// Moves this CPU's Oneshot tick from the device it is on to |dev|: the CPU's own device when
     /// |group| is null, or a global device that serves it through |group| (TickBroadcast) when not.

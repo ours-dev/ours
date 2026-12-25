@@ -166,7 +166,7 @@ auto Scheduler::init_first_thread(Thread *thread, CpuNum cpunum) -> void {
     // No switch has made this thread the current one, so it is installed here: its slice clock
     // starts now, and the idle thread becomes the one pick_next_thread() falls back to.
     self.m_run_queue.m_curr_thread = thread;
-    self.m_run_queue.m_curr_started_time = self.m_run_queue.m_clock_source.update_clock();
+    self.m_run_queue.m_curr_started_time = self.m_run_queue.update_clock();
     if (thread->is_idle_thread()) {
         self.m_idle_thread = thread;
     }
@@ -570,12 +570,12 @@ auto Scheduler::switch_context(Thread *curr, Thread *next) -> void {
     m_run_queue.m_prev_thread = curr;
     m_run_queue.m_curr_thread = next;
 
-    // Make sure that the same aspace doesn't be swaped out, which will
-    // lead to flush TLB fully without global pages.
-    //
-    // Note here we assump that all user address spaces include a duplication
-    // of kernel address space.
-    mm::VmAspace::switch_aspace(curr->aspace(), next->aspace());
+    // Skip the cross-TU call when both threads share the same address space (including null for
+    // kernel threads), avoiding any CR3 reload or aspace bookkeeping on intra-aspace switches.
+    if (auto *const prev_aspace = curr->aspace(), *const next_aspace = next->aspace();
+        prev_aspace != next_aspace) {
+        mm::VmAspace::switch_aspace(prev_aspace, next_aspace);
+    }
 
     get_lock().lock().release();
     Thread::switch_thread(curr, next);
@@ -587,7 +587,7 @@ auto Scheduler::switch_context(Thread *curr, Thread *next) -> void {
 }
 
 auto Scheduler::update_runtime() -> void {
-    m_run_queue.m_clock_source.update_clock();
+    m_run_queue.update_clock();
 
     // Null only before init_first_thread(), which task::init() calls for every possible CPU.
     auto *const curr = m_run_queue.m_curr_thread;
