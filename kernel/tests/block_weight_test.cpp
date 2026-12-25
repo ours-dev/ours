@@ -141,7 +141,7 @@ namespace {
 
             Guard<sync::ChainSpinLock, lockdep::IrqSaveAndPreemptDisable> const guard{
                 curr->get_pi_lock()};
-            auto _ = task::WaitQueueTestAccess::park_locked(sleeper.queue, curr);
+            auto _ = task::WaitQueueTestAccess::park_queued(curr, time::Deadline::infinite());
         }
         sleeper.mutex.release();
         return 0;

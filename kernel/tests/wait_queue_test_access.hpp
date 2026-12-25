@@ -21,10 +21,6 @@ struct WaitQueueTestAccess {
                                                  ThreadSignals::None, Interruptible::No);
     }
 
-    static auto park_locked(WaitQueue &queue, Thread *thread) -> Status {
-        return queue.park_thread_postamble(thread, time::Deadline::infinite());
-    }
-
     /// The park that holds nothing while it waits.
     ///
     /// Returns:
@@ -34,7 +30,8 @@ struct WaitQueueTestAccess {
         return WaitQueueBase::park(current, deadline, static_cast<Attempt &&>(attempt));
     }
 
-    /// The second half of that park by itself, for a test that keeps the CPU between the halves.
+    /// The second half of a park by itself: for a test that keeps the CPU between the halves, or
+    /// the PI lock across the switch.
     ///
     /// Returns:
     ///   - as WaitQueueBase::park_queued().

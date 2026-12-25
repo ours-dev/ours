@@ -273,10 +273,6 @@ class WaitQueueBase {
     auto park_thread_preamble_locked(Thread *, time::Deadline, ThreadSignals, Interruptible,
                                      WaiterState::Place const *place = nullptr) -> Status;
 
-    /// Parks a queued thread that keeps its PI lock, in the caller's transaction. Only tests do
-    /// that, of the transaction that crosses a switch with it.
-    auto park_thread_postamble(Thread *, time::Deadline) -> Status;
-
     /// Removes the head waiter and returns its thread; notify_one/notify_all and the two-phase
     /// lock_for_notify_* pair differ only in what they do after this.
     TA_REQUIRES(get_lock())

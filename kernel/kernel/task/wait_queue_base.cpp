@@ -126,15 +126,6 @@ auto WaitQueueBase::park_thread_preamble_locked(Thread *thread, time::Deadline d
     return Status::Ok;
 }
 
-auto WaitQueueBase::park_thread_postamble(Thread *thread, time::Deadline deadline) -> Status {
-    // See WaiterState::sleep() for why this is an assert and not TA_REQUIRES.
-    thread->get_pi_lock().assert_held();
-
-    auto const status = park_queued(thread, deadline);
-    thread->waiter_state().m_interruptible = Interruptible::No;
-    return status;
-}
-
 auto WaitQueueBase::park_queued(Thread *thread, time::Deadline deadline) -> Status {
     using namespace time;
     DEBUG_ASSERT(Thread::Current::get() == thread);
@@ -302,7 +293,7 @@ auto WaitQueueBase::wake_dequeued_thread_locked(Thread *thread, Status status) -
 
 /// Wakes a waiter whose deadline has passed, with Status::TimeOut.
 ///
-/// A thread that parked keeping its PI lock (park_thread_postamble()) holds it
+/// A thread that parked keeping its PI lock (only tests do) holds it
 /// again when it calls Timer::cancel(), which spins until this handler has
 /// returned. If this handler simply took the PI lock it would spin on that
 /// thread, which spins on us: deadlock.

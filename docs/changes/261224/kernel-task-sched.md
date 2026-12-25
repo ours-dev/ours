@@ -333,7 +333,7 @@ None
 **Files**
 - `wait_queue_base.cpp`, `owned_wait_queue.cpp`, `rwlock.cpp`, `mutex.cpp` — each attempt ends once the thread is queued, and `park()` does the rest; `park_and_assign_owner_locked()` is `enqueue_and_assign_owner_locked()`
 - `thread.cpp` — `sleep_etc()`, `do_suspend()` and `exit()` end their guard before `park_thread()`; `exit()` loses its second one
-- `wait_queue_base.hpp` — `WaiterState::sleep()` is `prepare_sleep()`, which writes and does not park
+- `wait_queue_base.hpp` — `WaiterState::sleep()` is `prepare_sleep()`, which writes and does not park; `park_thread_postamble()` is gone, and `park_queued()` is the one function that parks a queued thread
 
 **Symptom**
 None
@@ -351,7 +351,7 @@ Linux: `__schedule()` takes the run queue lock alone.
 With `reschedule_common()` made to refuse a block that holds a PI lock or is in a transaction, the boot panicked at its first block before these changes. After them the kernel's tests pass under that assertion, but for the tests that park keeping the lock on purpose. The assertion itself is step 4's.
 
 **Deliberately not done**
-The switch still asks whether there is a lock to let go of, for `park_thread_postamble()`. The two timer handlers still only try the PI lock. How long a block takes was not measured.
+The switch still asks whether there is a lock to let go of, for the tests that park keeping it. The two timer handlers still only try the PI lock. How long a block takes was not measured.
 
 **How it was found**
 Step 3 of the design.

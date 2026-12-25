@@ -125,10 +125,10 @@ From the unlock to the clear the blocking CPU takes two locks: its timer queue's
 ### Steps
 1. `Pi::common()` asks the run queue. Right by itself, and fixes `exit()`. **Done 2026-12-24**, `docs/changes/261224/kernel-task-sched.md`.
 2. `until_done_under()`, which runs a transaction under state the caller keeps, and `park()`. The scheduler accepts a block with no PI lock and no transaction, and `switch_context()` asks the lock (`is_held()`, which answers for this CPU) in place of the flag: without that `park()` could not be run, so it moved here from step 3. **Done 2026-12-24**.
-3. The sites, one commit each. **Done 2026-12-25**: no wait keeps a PI lock; the park that does (`park_thread_postamble()`) is left for the tests of the crossing transaction, and goes in step 4.
+3. The sites, one commit each. **Done 2026-12-25**: no wait keeps a PI lock. `park_thread_postamble()` went: only tests park keeping theirs now, through `park_queued()`, until step 4.
 4. `switch_context()`, `set_aside()`, `put_back()` and the assertions.
 
-The four comments that leant on the lock being held to the switch are rewritten. The two timer handlers still only try the PI lock: `park_thread_postamble()` cancels with it held. Once that goes, no thread cancels its timer holding its PI lock, and whether the handlers may simply take it is step 4's to settle.
+The four comments that leant on the lock being held to the switch are rewritten. The two timer handlers still only try the PI lock: a test's park that keeps the lock cancels with it held. Once that goes, no thread cancels its timer holding its PI lock, and whether the handlers may simply take it is step 4's to settle.
 
 With step 4, "a block holds its PI lock from the reason to the switch" and the entry on `set_aside()` in `kernel-design` (`references/task.md`, both of 2026-12-23), and "The park happens inside the attempt" and "Across a context switch" in `docs/design/261222/chain-lock-transaction.md`, are rewritten.
 

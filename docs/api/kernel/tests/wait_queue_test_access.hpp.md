@@ -46,8 +46,8 @@ The park that holds nothing while it waits.
 static auto park_queued(Thread *current, time::Deadline deadline) -> Status;
 ```
 
-The second half of that park by itself, for a test that keeps the CPU between
-the halves.
+The second half of a park by itself: for a test that keeps the CPU between the
+halves, or the PI lock across the switch.
 
 **Returns**
 
