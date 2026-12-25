@@ -41,9 +41,11 @@ class CpuAffinity {
         , m_soft_affinity(&m_owned_soft)
         , m_hard_affinity(&m_owned_hard) {}
 
-    /// The pointers aim into this object, so a copy or move would leave the copy pointing at its
-    /// own masks. A CpuAffinity lives inside a Thread's scheduling context and is built in place
-    /// with it, so neither is needed.
+    /// Not copied or moved, as the pointers aim into this object and the copy's would aim at the
+    /// original's masks.
+    ///
+    /// Behavior: neither is needed. A CpuAffinity lives inside a Thread's scheduling context and is
+    /// built in place with it.
     CpuAffinity(Self const &) = delete;
     CpuAffinity(Self &&) = delete;
     auto operator=(Self const &) -> Self & = delete;
@@ -96,9 +98,10 @@ class CpuAffinity {
     friend class Scheduler;
 
     /// Storage for the copying setters, read through the pointers below, never directly, because
-    /// the sharing setters leave these stale on purpose. Atomic so the two pointers have one type:
-    /// they aim here or at a kernel-lifetime mask other CPUs write. The owned case never contends,
-    /// since an affinity is set under the thread's PI lock.
+    /// the sharing setters leave these stale on purpose. Atomic because the pointers need one type,
+    /// whether they aim here or at a kernel-lifetime mask other CPUs write, and because an affinity
+    /// is set under the thread's PI lock and read under a run queue lock alone
+    /// (Scheduler::is_misplaced(), Scheduler::pull_queued()).
     std::atomic<CpuMask> m_owned_soft;
     std::atomic<CpuMask> m_owned_hard;
 
@@ -110,8 +113,9 @@ class CpuAffinity {
 /// one value.
 ///
 /// Every write that names a CPU, and every write that moves a thread away from it, is made under
-/// that CPU's run queue lock. So with the lock of CPU X held, "it is at X and not Migrating" stays
-/// true, and anything read without the lock is a hint to be checked again under it.
+/// that CPU's run queue lock, except Scheduler::init_first_thread()'s, made before the CPU
+/// schedules. So with the lock of CPU X held, "it is at X and not Migrating" stays true, and
+/// anything read without the lock is a hint to be checked again under it.
 class Placement {
   public:
     enum class State : u8 {
@@ -176,7 +180,7 @@ class RunQueueState {
     using Self = RunQueueState;
 
   public:
-    /// Is it able to enqueue itself?
+    /// Whether the thread is enqueued, which it stays while it runs.
     auto is_active() const -> bool {
         return m_queue_state == Disposition::Enqueued;
     }
@@ -293,13 +297,8 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
         , m_metric()
         , m_profile(profile)
         , m_schedule(find_schedule(profile.discipline))
-        // Zero stands in for "not on a CPU yet" here and in m_placement, which readers test against
-        // INVALID_CPU_NUM, and 0 is a valid CPU number. Left alone deliberately
-        // (docs/repairs/260910/task-sched.md):
-        // initialising them honestly turns on three branches never executed in this tree (the else
-        // arm of Scheduler::Pi::common(), the migration check in set_cpu_affinity(), the "never
-        // ran" arm of select_target_cpu()), and the first of them faults, so the change belongs
-        // with those branches.
+        // Zero, which is also a CPU's number: a thread never placed is told by its Initial state
+        // (Balancer::select_target_cpu()), not by these fields.
         , m_last_cpu()
         , m_placement()
         , m_wake_cpu()
@@ -346,12 +345,13 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
         m_schedule = find_schedule(discipline());
     }
 
-    /// The virtual deadline this thread is ordered by in Fair's run queue. Reaches into FairState
-    /// because both of its readers are Fair's own (the run-queue comparator and the preemption
-    /// test) and have only a SchedulerState. It returns `vdeadline`, which Fair maintains, not
-    /// `deadline`. A wait queue does not read it: its key is in a unit every discipline shares
-    /// (see WaiterState::QueueKey). `FairState::deadline` has no accessor: it is the field a
-    /// future Deadline discipline would want, and belongs in that discipline's state.
+    /// The virtual deadline this thread is ordered by in Fair's run queue.
+    ///
+    /// Behavior: an accessor because `FairRunQueue`, whose comparator reads it, is not a friend. It
+    /// returns `vdeadline`, which Fair maintains, not `deadline`, which has no accessor: it is the
+    /// field a future Deadline discipline would want, and belongs in that discipline's state. A
+    /// wait queue does not read it: its key is in a unit every discipline shares
+    /// (WaiterState::QueueKey).
     FORCE_INLINE
     auto virtual_deadline() const -> SchedTime {
         return m_fair.vdeadline;
@@ -401,8 +401,10 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
         return m_metric;
     }
 
-    /// The CPU this thread last ran on, or INVALID_CPU_NUM if it never has.
-    /// Written when it leaves a CPU, in Scheduler::put_prev_thread().
+    /// The CPU this thread last left (Scheduler::put_prev_thread()).
+    ///
+    /// Behavior: one that has left none answers its own CPU if it is an idle thread, else 0, which
+    /// is also a CPU's number.
     FORCE_INLINE
     auto last_cpu() const -> CpuNum {
         return m_last_cpu;
@@ -414,8 +416,9 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
     /// Behavior: it says the thread may not be run, moved or freed yet, whatever its placement
     /// says. A thread it is set on is in no queue but that CPU's, and the CPU takes no lock between
     /// letting go of its run queue lock and clearing it, so anyone may wait for it with any lock
-    /// held. Set under that CPU's run queue lock; the clear is a release and this an acquire, so
-    /// what the CPU wrote while it was on the stack is seen.
+    /// held. Set under that CPU's run queue lock, or by init_first_thread() before the CPU
+    /// schedules; the clear is a release and this an acquire, so what the CPU wrote while it was on
+    /// the stack is seen.
     [[nodiscard]]
     FORCE_INLINE
     auto on_cpu() const -> bool {
@@ -478,12 +481,11 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
     /// on_cpu().
     std::atomic<bool> m_on_cpu;
 
-    /// The framework's own accounting: how long this thread has run, and where
-    /// the current slice started counting from (remaining_slice()). Every
-    /// discipline charges time the same way -- `RunQueue::charge_current()` hands
-    /// back the interval -- so these belong to the framework rather than to any
-    /// one discipline.
+    /// How long this thread has run. Every discipline adds what `RunQueue::charge_current()` hands
+    /// back.
     SchedDuration m_exec_runtime;
+    /// m_exec_runtime as the running slice started, for remaining_slice(). Moved by round-robin
+    /// only: what is left of Fair's request is in its virtual deadline.
     SchedDuration m_prev_exec_runtime;
 
     /// One sub-struct per discipline that has private per-thread state. The queue hooks stay out of

@@ -87,8 +87,12 @@ CPU with nothing happening to it.
 USTL_DYN_MEMBER(OnThreadTick, on_thread_tick,);
 ```
 
-[Required] The scheduling clock ticked while |curr| ran; |queued| says whether
-it is on the run queue.
+[Required] A scheduling tick came while |curr| ran; |queued| says whether it is
+on the run queue.
+
+**Behavior**
+
+called by nobody, as a slice ends at the CPU's preemption deadline.
 
 **Preconditions**
 
@@ -100,14 +104,7 @@ it is on the run queue.
 USTL_DYN_MEMBER(NumQueued, num_queued,);
 ```
 
-[Required] Number of threads queued on |rq|'s CPU for this discipline.
-
-The RunQueue is the parameter every other entry point takes, and it is what says
-*which CPU* is being asked about. Without it the only implementation a
-discipline can write is "the CPU I happen to be running on" -- which is
-precisely the assumption that broke every cross-CPU wakeup, since
-Scheduler::do_unpark_thread() runs on the waker and manipulates the target's
-queues.
+[Required] The number of threads queued on |rq|'s CPU for this discipline.
 
 **Preconditions**
 
@@ -236,8 +233,8 @@ USTL_DYN_MEMBER_OR(OverrideThreadBaseProfile, override_thread_base_profile,
 USTL_DYN_MEMBER_OR(OnThreadInit, on_thread_init, ustl::dyn::Ignore{});
 ```
 
-[Optional, does nothing] |thread| was created, or is the thread a CPU booted on,
-and belongs to this discipline.
+[Optional, does nothing] |thread| was created, or is an idle thread its CPU
+adopts (Scheduler::init_first_thread()), and belongs to this discipline.
 
 ## ours::task::USTL_DYN_MEMBER_OR
 
@@ -246,6 +243,10 @@ USTL_DYN_MEMBER_OR(OnThreadDead, on_thread_dead, ustl::dyn::Ignore{});
 ```
 
 [Optional, does nothing] |thread| is gone.
+
+**Behavior**
+
+not called, as Scheduler::on_thread_dead() does not pass it on.
 
 ## ours::task::USTL_DYN_MEMBER_OR
 

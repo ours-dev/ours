@@ -14,16 +14,16 @@ namespace {
 class Scheduler::Pi {
   public:
     /// The one body the four entries of Scheduler share: |upstream| is the node the propagation
-    /// started from, |target| the node whose profile it reached, whose inputs (the base profile or
+    /// started from, |thread| the one whose profile it reached, whose inputs (the base profile or
     /// the inherited one) the caller has written. Works out the effective profile from them again
-    /// and puts |target| where it now belongs. |update_dynamic_params| is called with the old and
+    /// and puts |thread| where it now belongs. |update_dynamic_params| is called with the old and
     /// the new effective profile once the new one is known, for what a discipline derives from a
     /// profile.
     ///
-    /// The caller holds |target|'s lock: a thread's PI lock, with interrupts and preemption off,
-    /// and, for a thread parked in a wait queue, the queue's lock too, or a queue's own lock. It
-    /// holds no run queue lock, and this takes the run queue lock of the thread's CPU inside it,
-    /// in the order PI lock, wait queue lock, run queue lock.
+    /// The caller holds |thread|'s PI lock, with interrupts and preemption off, and, for one parked
+    /// in a wait queue, the queue's lock too. It holds no run queue lock, and this takes the run
+    /// queue lock of the thread's CPU inside it, in the order PI lock, wait queue lock, run queue
+    /// lock.
     template <typename Upstream, typename UpdateDynamicParams>
     static auto common(Upstream &upstream, Thread &thread,
                        UpdateDynamicParams update_dynamic_params) -> void;
@@ -46,9 +46,9 @@ class Scheduler::Pi {
 /// runs, and so charges it and places it again without a queue to put it in or take it from.
 ///
 /// Nothing is charged between the two halves: the clock was brought to now, and the running thread
-/// charged up to it, as the lock was taken (RunQueueGuard). What it ran since that CPU's last
-/// scheduling event, up to a slice ago, since a CPU takes no tick while a thread runs, was run at
-/// the old weights: charged after the change, it would count at the new ones.
+/// charged up to it, as the lock was taken (RunQueueGuard). What it ran since it was last charged,
+/// up to a slice ago, as no tick charges a running thread, was run at the old weights: charged
+/// after the change, it would count at the new ones.
 ///
 /// The thread is taken by the CPU it names, `curr_cpu()`, under that CPU's run queue lock, which
 /// nests inside the PI lock the caller holds. It may have left by the time the lock is held, and
@@ -69,11 +69,12 @@ class Scheduler::Pi {
 /// in both. One that a wake has just taken off its wait queue is in no wait queue any more, and the
 /// run queue is asked of it as of any other.
 ///
-/// Whether the change may change who runs on that CPU is preempt_if_needed()'s to answer, under
-/// the run queue lock, and a yes asks the CPU for a reschedule, so that a thread boosted to let go
-/// of what a heavier one waits for need not wait for the end of the running thread's slice. The
-/// request is sent once the run queue lock is gone, and is paid at the requesting CPU's next
-/// preemption point, after the PI locks its caller holds are let go.
+/// Whether the change may change who runs on that CPU is preempt_if_needed()'s to answer, under the
+/// run queue lock, and a yes asks the CPU for a reschedule, so that a thread boosted to let go of
+/// what a heavier one waits for need not wait for the end of the running thread's slice. The
+/// request is sent once the run queue lock is gone. Another CPU is interrupted at once, or at the
+/// end of the interrupt this runs in; this CPU's own request waits for its next preemption point,
+/// after the PI locks its caller holds are let go.
 template <typename Upstream, typename UpdateDynamicParams>
 auto Scheduler::Pi::common(Upstream &upstream, Thread &thread,
                            UpdateDynamicParams update_dynamic_params) -> void {
@@ -165,9 +166,8 @@ auto Scheduler::split_node_from_pi_graph(Upstream &upstream, Target &target) -> 
                [](auto &, auto &, EffectiveProfile const &, EffectiveProfile const &) {});
 }
 
-// The instantiations complete_propagate() and the base profile's writers need: an owner thread as
-// target, from the thread or the queue the propagation started at. A queue as target is called
-// for its callback alone.
+// The instantiations complete_propagate() needs: an owner thread as target, from the thread or the
+// queue the propagation started at. Nothing calls the ones with a queue as target.
 template auto Scheduler::upstream_thread_base_profile_changed(Thread const &, Thread &) -> void;
 template auto Scheduler::upstream_thread_base_profile_changed(Thread const &, OwnedWaitQueue &)
     -> void;

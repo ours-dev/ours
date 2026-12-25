@@ -29,11 +29,13 @@ class PreemptionState {
 
     ~PreemptionState() = default;
 
-    /// Enabled iff no disable count is outstanding and no timeslice extension is in force. The word
-    /// also packs the two NoResched flags, which record whether a request is pending and say
-    /// nothing about whether preemption is allowed, so they are left out. There is no interrupt or
-    /// NMI term: an interrupt handler is covered by the two disable counts irq::enter_trap()
-    /// raises, and an NMI takes no bookkeeping by design (see Tag).
+    /// Enabled iff no disable count is outstanding and no timeslice extension is in force.
+    ///
+    /// Behavior: the word also packs the two NoResched flags, which say nothing about whether
+    /// preemption is allowed and are left out: NoReschedPreempt is clear while a request this CPU
+    /// made for itself is pending, and nothing clears NoReschedEager. There is no interrupt or NMI
+    /// term: an interrupt handler is covered by the two disable counts irq::enter_trap() raises,
+    /// and an NMI takes no bookkeeping by design (see Tag).
     FORCE_INLINE
     auto is_preemption_enabled() const -> bool {
         return preemption_disabled_count() == 0 && eager_resched_disabled_count() == 0 &&
@@ -126,6 +128,13 @@ class PreemptionState {
         return true;
     }
 
+    /// Holds off preemption of this thread until cancel_timeslice_extension().
+    ///
+    /// Behavior: |duration| is kept, but nothing ends the extension when it has passed. Zero or
+    /// less cancels one.
+    ///
+    /// Returns:
+    ///   - Whether an extension is in effect.
     auto set_timeslice_extension(Duration duration) -> bool;
     auto cancel_timeslice_extension() -> void;
 
@@ -156,7 +165,7 @@ class PreemptionState {
     ///  - Nothing needs a nesting count's other uses: no deferred work runs on interrupt exit, and
     ///    one preamble serves every vector, #PF included, so a count there could not tell a page
     ///    fault from a device interrupt.
-    ///  - The NMI path takes no bookkeeping (arch_handle_exception()): an NMI lands anywhere,
+    ///  - The NMI path does none of arch_handle_exception()'s bookkeeping: an NMI lands anywhere,
     ///    halfway through the IRQ preamble included, and must not touch the state beneath it.
     ///
     /// Nesting belongs to the CPU, not the thread: while any handler is on the stack the thread

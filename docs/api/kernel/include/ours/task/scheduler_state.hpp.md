@@ -24,9 +24,13 @@ a later set only restricts it.
 CpuAffinity(Self const &) = delete;
 ```
 
-The pointers aim into this object, so a copy or move would leave the copy
-pointing at its own masks. A CpuAffinity lives inside a Thread's scheduling
-context and is built in place with it, so neither is needed.
+Not copied or moved, as the pointers aim into this object and the copy's would
+aim at the original's masks.
+
+**Behavior**
+
+neither is needed. A CpuAffinity lives inside a Thread's scheduling context and
+is built in place with it.
 
 ## ours::task::CpuAffinity::set_affinity_soft
 
@@ -62,9 +66,10 @@ Where a thread is among the run queues: a CPU and what the thread is there, read
 and written as one value.
 
 Every write that names a CPU, and every write that moves a thread away from it,
-is made under that CPU's run queue lock. So with the lock of CPU X held, "it is
-at X and not Migrating" stays true, and anything read without the lock is a hint
-to be checked again under it.
+is made under that CPU's run queue lock, except
+Scheduler::init_first_thread()'s, made before the CPU schedules. So with the
+lock of CPU X held, "it is at X and not Migrating" stays true, and anything read
+without the lock is a hint to be checked again under it.
 
 ## ours::task::Placement::mark_migrating
 
@@ -100,7 +105,7 @@ is, which is Placement's: this stays true for the running thread.
 auto is_active() const -> bool;
 ```
 
-Is it able to enqueue itself?
+Whether the thread is enqueued, which it stays while it runs.
 
 ## ours::task::FairState
 
@@ -179,13 +184,15 @@ FORCE_INLINE
 auto virtual_deadline() const -> SchedTime;
 ```
 
-The virtual deadline this thread is ordered by in Fair's run queue. Reaches into
-FairState because both of its readers are Fair's own (the run-queue comparator
-and the preemption test) and have only a SchedulerState. It returns `vdeadline`,
-which Fair maintains, not `deadline`. A wait queue does not read it: its key is
-in a unit every discipline shares (see WaiterState::QueueKey).
-`FairState::deadline` has no accessor: it is the field a future Deadline
-discipline would want, and belongs in that discipline's state.
+The virtual deadline this thread is ordered by in Fair's run queue.
+
+**Behavior**
+
+an accessor because `FairRunQueue`, whose comparator reads it, is not a friend.
+It returns `vdeadline`, which Fair maintains, not `deadline`, which has no
+accessor: it is the field a future Deadline discipline would want, and belongs
+in that discipline's state. A wait queue does not read it: its key is in a unit
+every discipline shares (WaiterState::QueueKey).
 
 ## ours::task::SchedulerState::vruntime
 
@@ -238,8 +245,12 @@ FORCE_INLINE
 auto last_cpu() const -> CpuNum;
 ```
 
-The CPU this thread last ran on, or INVALID_CPU_NUM if it never has. Written
-when it leaves a CPU, in Scheduler::put_prev_thread().
+The CPU this thread last left (Scheduler::put_prev_thread()).
+
+**Behavior**
+
+one that has left none answers its own CPU if it is an idle thread, else 0,
+which is also a CPU's number.
 
 ## ours::task::SchedulerState::on_cpu
 
@@ -257,9 +268,9 @@ switch away from it is over, on the far side.
 it says the thread may not be run, moved or freed yet, whatever its placement
 says. A thread it is set on is in no queue but that CPU's, and the CPU takes no
 lock between letting go of its run queue lock and clearing it, so anyone may
-wait for it with any lock held. Set under that CPU's run queue lock; the clear
-is a release and this an acquire, so what the CPU wrote while it was on the
-stack is seen.
+wait for it with any lock held. Set under that CPU's run queue lock, or by
+init_first_thread() before the CPU schedules; the clear is a release and this an
+acquire, so what the CPU wrote while it was on the stack is seen.
 
 ## ours::task::SchedulerState::curr_cpu
 

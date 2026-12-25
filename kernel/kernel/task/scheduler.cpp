@@ -23,10 +23,9 @@
 /// RunQueueState to the discipline, which calls
 /// `RunQueueState::on_enqueue()`/`on_dequeue()` itself.
 ///
-/// Call this layer directly only to re-place a thread on the CPU it already
-/// lives on, with no change of residency: Scheduler::Pi re-sorts a thread whose
-/// effective profile changed by pairing `Save` with `Restore` (see
-/// scheduler-pi.cpp).
+/// Outside the tests, called directly in two cases: a thread that blocks leaves through
+/// dequeue_thread() (reschedule_common()), and Scheduler::Pi re-places a thread whose effective
+/// profile changed, a `Save` paired with a `Restore` (scheduler_pi.cpp).
 ///
 /// [activate_thread / deactivate_thread]
 ///
@@ -41,11 +40,10 @@
 ///                        distinguish a completed migration from a fresh
 ///                        wakeup; then enqueues it and marks it Queued here.
 ///
-/// The two are designed to be used as a pair spanning two schedulers -- see
-/// Scheduler::Migrator::move_queued_thread (scheduler-migrator.cpp), which
-/// deactivates under the old CPU's lock, hands the thread across, and activates
-/// under the new CPU's. Migrating is exactly that window. activate_thread is
-/// also used alone, by do_unpark_thread, to admit a waking thread.
+/// The two are a pair that spans two schedulers, as in migrate_thread() and pull_queued(): the
+/// thread is deactivated under the old CPU's lock and activated under the new CPU's, never with
+/// both held. Migrating is exactly that window. activate_thread is also used alone, by
+/// do_unpark_thread, to admit a waking thread.
 ///
 /// Migrating therefore means "runnable, in flight between runqueues", never
 /// merely "off the runqueue" -- a blocking thread leaves via the plain
@@ -144,17 +142,8 @@ auto Scheduler::trampoline_handoff() -> void {
     // for it for ever.
     Self::complete_context_switch();
 
-    // And then on, here, explicitly -- nothing else will do it. A thread that
-    // is switched back *in* returns through reschedule_common() into its
-    // caller, whose Guard<..., IrqSave> restores the interrupt state that
-    // thread saved. A thread running for the first time returns into nothing:
-    // it starts here, with no Guard of its own on its stack, and
-    // x86_switch_context() does not carry RFLAGS across. So it arrives with
-    // interrupts off, and without this line it would stay that way for life
-    // -- every later park saves that 0 and restores it. Measured: every
-    // kernel thread (DPC workers, kshell, laborer, the sample threads) started
-    // with IF=0, and a sample thread printed 71080 times on cpu2 with
-    // interrupts off throughout, so that CPU took no tick and no IPI.
+    // Interrupts on here: a thread switched back in gets them from what its caller saved, but a new
+    // one has no such frame, and x86_switch_context() does not carry RFLAGS across.
     arch::local_irq_enable();
 }
 
@@ -165,17 +154,9 @@ auto Scheduler::on_thread_init(Thread *thread, BaseProfile const &profile, CpuNu
     {
         Guard<sync::ChainSpinLock, IrqSave> thread_guard{thread->get_pi_lock()};
 
-        // Affinity first, CPU second, in both arms. select_target_cpu()
-        // filters its candidates through CpuAffinity::get_available_mask(),
-        // so the affinity has to be installed before it runs -- when these
-        // two steps were the other way round the selection intersected
-        // against an affinity that did not exist yet.
-        //
-        // The lock spans both steps for the same reason they are ordered: the
-        // affinity that decides the answer must not change while the answer is
-        // being computed. Nothing inside takes a further lock (the
-        // discipline's select_target_cpu is a pure query over per-CPU
-        // runtimes), so this introduces no ordering against get_lock().
+        // The affinity goes in first: Balancer::select_target_cpu() filters its candidates through
+        // it. The lock spans both, so it does not change under the selection, which takes no
+        // further lock.
         if (INVALID_CPU_NUM == target_cpu) {
             // Shared, not copied: a thread that may run "wherever is online"
             // has to keep following the online mask as the secondaries come
@@ -184,22 +165,9 @@ auto Scheduler::on_thread_init(Thread *thread, BaseProfile const &profile, CpuNu
             context.m_affinity.set_affinity_hard_shared(Cpu::online_mask_live());
             target_cpu = Balancer::select_target_cpu(thread);
         } else {
-            // A caller-pinned thread. The pin is recorded as the affinity and
-            // not merely honoured here, so that everything downstream -- the
-            // re-selection do_unpark_thread() performs, a future migration --
-            // reaches the same conclusion from the thread's own state instead
-            // of from a decision only this function saw.
-            //
-            // Selection is skipped rather than being fed a one-CPU affinity
-            // and trusted to agree, because it cannot: both of its candidate
-            // sets are subsets of the online mask, and task::init() pins each
-            // idler to its CPU while walking cpu_possible_mask(), before any
-            // secondary CPU is online. Intersecting {cpunum} with an online
-            // mask that does not yet contain it is empty, and empty is the
-            // one answer select_target_cpu() must not give.
-            // Copied rather than shared: a one-CPU mask has nothing to
-            // follow, and the copy is what makes a mask built right here at
-            // the call site safe to install.
+            // The pin is recorded as the affinity, so a later selection (unpark_thread()) or move
+            // (migrate_thread()) agrees with it. Selection is skipped: it names only an active or
+            // online CPU, and task::init() pins the idle threads before the secondaries are.
             context.m_affinity.set_affinity_hard(CpuMask::of(target_cpu));
         }
 
@@ -227,17 +195,12 @@ auto Scheduler::init_first_thread(Thread *thread, CpuNum cpunum) -> void {
     context.m_on_cpu.store(true, std::memory_order_relaxed);
     context.m_last_cpu = cpunum;
 
-    // The discipline is told of it exactly as on_thread_init() would tell it; a
-    // thread that is already running is still a thread the discipline must know.
+    // The discipline is told of it again: spawn_etc() told it once already, through
+    // on_thread_init().
     context.schedule()->on_thread_init(self.m_run_queue, thread);
 
-    // Now the part no other path provides. The switch that would normally
-    // install a current thread has not happened and never will for this one:
-    // it is the thread the CPU booted on, or was handed by task::init(). So it
-    // is installed directly, with its slice clock started now, and named as
-    // the idler this scheduler falls back to when it runs out of work -- the
-    // seat evaluate_next_thread() and put_prev_thread()/set_next_thread()
-    // consult through m_idle_thread, which nothing else ever wrote.
+    // No switch has made this thread the current one, so it is installed here: its slice clock
+    // starts now, and the idle thread becomes the one pick_next_thread() falls back to.
     self.m_run_queue.m_curr_thread = thread;
     self.m_run_queue.m_curr_started_time = self.m_run_queue.m_clock_source.update_clock();
     if (thread->is_idle_thread()) {
@@ -301,11 +264,8 @@ auto Scheduler::unpark_thread(Thread::UnparkList threads, UnparkOptions options)
         auto *const thread = &threads.front().value();
         threads.pop_front();
 
-        // <Thread>, not <Self>: inside Scheduler, Self is Scheduler, and a
-        // canary seeded with magic<Thread>() never equals magic<Scheduler>().
-        // Three call sites in this file verified a Thread with Scheduler's
-        // magic (here, reschedule_mask() and the scheduler's tick), so the first
-        // unpark of the boot died in the check rather than in anything real.
+        // <Thread>, not <Self>: Self is Scheduler here, and a canary carries the magic of its own
+        // type.
         thread->m_canary.verify<Thread>();
         // IrqSave only: the reschedule this may call for is collected in
         // |to_resched| and requested after the loop, once no PI lock is held.
@@ -352,32 +312,18 @@ auto Scheduler::reschedule_mask(CpuMask const &mask) -> void {
         return;
     }
 
-    // The local CPU's preemption is only ever *requested* here, never
-    // performed. Every caller reaches this with a lock held that must not be
-    // held across a switch -- Thread::resume() holds the woken thread's PI
-    // lock -- and the tick's
-    // timer callbacks reach it from interrupt context, where a switch would
-    // leave the interrupt half-handled. The request is paid at the next
-    // preemption point: enable_preemption() flushes it, and the idle loop
-    // re-evaluates the run queue on its own.
+    // Only asked for here, never performed: a caller may hold a PI lock (Thread::resume()) or be a
+    // timer's handler in interrupt context, and neither may switch. It is paid at the next
+    // preemption point (enable_preemption()), and the idle loop looks at the run queue by itself.
     preemption_state.add_pending();
 }
 
-/// |cpunum| is handed in rather than read from Cpu::id(), for the same reason
-/// IdleThread::init() takes one: task::init() walks cpu_possible_mask() and
-/// builds every CPU's scheduler from the boot CPU, long before the secondaries
-/// exist. Asking the running CPU there answered 0 for all of them.
-///
-/// which_cpu is not bookkeeping. It is the bit set_state() flips, so every
-/// AP's Scheduler::Current::set_active(true) was setting CPU 0's bit in the
-/// Active mask and leaving its own clear -- select_target_cpu() consults that
-/// mask first, so no AP could ever be handed a thread. And it is what
-/// reschedule_common() checks itself against, which is where the boot
-/// eventually stopped: "Invoke reschedule_common() on mismatched CPU[1]".
 INIT_CODE
 auto Scheduler::init(CpuNum cpunum) -> void {
     new (this) Self();
 
+    // Not Cpu::id(): task::init() builds every CPU's scheduler on the boot CPU. set_state() sets
+    // the bit of the CPU named here, and reschedule_common() asserts that it runs on it.
     m_run_queue.m_which_cpu = cpunum;
 }
 
@@ -389,12 +335,9 @@ auto Scheduler::assert_thread_in_scheduler(Thread *thread) -> void {
 }
 
 auto Scheduler::set_state(State state, bool on) -> void {
-    // A read-modify-write on a word shared by every CPU, so it has to be a
-    // CAS loop and not load/set/store: two CPUs going idle together would
-    // otherwise each store a mask missing the other's bit. std::atomic of a
-    // BitSet has no fetch_or, hence the loop rather than one call.
-    // Relaxed is enough: the mask is a hint for IPI targeting, and no other
-    // data is published through it.
+    // A CAS loop: every CPU changes its own bit of one shared word, and std::atomic<CpuMask> has no
+    // fetch_or. Relaxed: a read that must not be stale (with_target_rq(), pull_queued()) is made
+    // under the run queue lock that deactivate() clears Active under.
     auto &word = STATES[usize(state)];
     auto expected = word.load(std::memory_order_relaxed);
     for (;;) {
@@ -407,25 +350,15 @@ auto Scheduler::set_state(State state, bool on) -> void {
     }
 }
 
-// Takes the mask by reference and copies it, and hands nothing back.
-//
-// It used to take `CpuMask const *`, swap that pointer into the affinity and
-// return the displaced one. Both halves of that had to go with the pointer's
-// ownership: storing the caller's address is what let three callers install a
-// temporary, and returning the old pointer would now hand back the address of
-// a mask living inside the thread, for the caller to hold after the thread has
-// moved on. No caller ever read the return value.
-//
-// Sharing a long-lived mask is deliberately not offered here. The only masks
-// that qualify are the kernel's own, and the only code that installs them is
-// on_thread_init(), which reaches the affinity directly.
+// Copies the mask. Sharing a long-lived one is not offered: only on_thread_init() does that, and it
+// reaches the affinity directly.
 auto Scheduler::set_cpu_affinity(Thread *thread, CpuMask const &affinity, CpuAffinity::Kind kind)
     -> void {
     DEBUG_ASSERT(CpuAffinity::Kind::Soft == kind || CpuAffinity::Kind::Hard == kind);
 
     {
-        // Holds off a wake and a block of |thread|, so that whether it is on a run queue does not
-        // change under migrate_thread().
+        // Holds off a wake and a block of |thread|, so that whether it is runnable does not change
+        // under migrate_thread().
         Guard<sync::ChainSpinLock, lockdep::IrqSaveAndPreemptDisable> const guard{
             thread->get_pi_lock()};
 
@@ -560,10 +493,6 @@ auto Scheduler::put_prev_thread(Thread *prev) -> void {
 
     auto &ctx = prev->scheduler_state();
 
-    // It ran here, so this is where it last ran. Nothing wrote m_last_cpu
-    // except init_first_thread(), which only ever runs for a CPU's idler and
-    // the boot thread -- so for every ordinary thread select_target_cpu()'s
-    // "prefer where it last ran" was reading a field frozen at construction.
     ctx.m_last_cpu = m_run_queue.m_which_cpu;
 
     ctx.schedule()->put_prev_thread(m_run_queue, prev);
@@ -579,20 +508,11 @@ auto Scheduler::put_prev_thread(Thread *prev) -> void {
     }
 }
 
-/// No precondition on m_run_queue.m_curr_thread here. This used to assert that it
-/// was null, describing a hand-over protocol -- put_prev_thread() clears it,
-/// set_next_thread() finds it empty -- that nothing implements: curr_thread
-/// has exactly one writer, switch_context(), which runs *after* this, and
-/// put_prev_thread() leaves it alone. The assertion was unreachable only
-/// while curr_thread was never seeded at all (see init_first_thread()); with
-/// a real current thread it failed on the boot's first switch. The current
-/// thread is written at the switch, not at the pick.
 FORCE_INLINE
 auto Scheduler::set_slice_deadline(Thread *thread) -> void {
     // The discipline says how long |thread| may run, and that ends at this CPU's preemption
-    // deadline, so it is set on every pick, the running thread kept included, and nothing ticks to
-    // see whether the time is up. The idle thread has no slice: an idle CPU is woken by its timers
-    // alone.
+    // deadline, so it is set on every pick, the running thread kept included. The idle thread has
+    // no slice.
     if (thread == m_idle_thread) {
         m_run_queue.clear_preemption_deadline();
     } else {
@@ -630,8 +550,8 @@ auto Scheduler::evaluate_next_thread(Thread *curr, Mode const mode) -> Thread * 
     DEBUG_ASSERT(next == curr || !next->scheduler_state().on_cpu(), "picked a running thread");
 
     // The running thread picked again stays where it is: in no queue, Running and on_cpu, and only
-    // its slice is asked for again. A yield is not: set_next_thread() is where a discipline
-    // forgets that the thread yielded. One that blocks is not either, as it left the queue above.
+    // its slice is asked for again. A yield is not: set_next_thread() is where a discipline forgets
+    // that the thread yielded. Nor is one that blocks, which is giving the CPU up.
     if (next == curr && curr->is_state_running() && mode != Mode::Yield) {
         SCHEDULE_KEPT.add(1);
         set_slice_deadline(curr);
@@ -671,11 +591,8 @@ auto Scheduler::pick_next_thread(Thread *curr) -> Thread * {
         }
     }
 
-    // Every discipline in turn, in the order of Discipline. One that is not
-    // implemented -- Deadline has none today -- has an empty schedule and is
-    // skipped: calling it would trap, which a CPU that ran out of work reached
-    // once as a jump through a null pointer into the zero page, with no fault
-    // and no message.
+    // Every discipline in turn, in the order of Discipline. One that nothing implements (Deadline)
+    // has an empty schedule and is skipped: a call through it would trap.
     constexpr auto NUM_DISCIPLINE = std::to_underlying(Discipline::Count);
     for (auto index = usize{0}; index < NUM_DISCIPLINE; ++index) {
         auto const discipline = static_cast<Discipline>(index);
@@ -755,7 +672,7 @@ auto Scheduler::switch_context(Thread *curr, Thread *next, bool const holds_pi_l
 auto Scheduler::update_runtime() -> void {
     m_run_queue.m_clock_source.update_clock();
 
-    // Null on a CPU that has not come up (init_first_thread()), which with_target_rq() may lock.
+    // Null only before init_first_thread(), which task::init() calls for every possible CPU.
     if (auto *const curr = m_run_queue.m_curr_thread; curr != nullptr) {
         if (auto const schedule = curr->scheduler_state().schedule_if_any(); schedule) {
             schedule->update_thread(m_run_queue, curr);
@@ -827,14 +744,9 @@ auto Scheduler::reschedule_common(Thread *curr, Mode mode) -> void {
 
     auto const next = evaluate_next_thread(curr, mode);
 
-    // This reschedule is what a request for one on this CPU asked for, so it
-    // is consumed here, whichever thread was chosen. Left set, it outlived
-    // the switch: a thread that woke another here and then blocked was
-    // switched back in still carrying it, and its next preemption point
-    // rescheduled again to pick it again, once for every switch of a
-    // hand-off. Interrupts are off, so none can be asked for between here
-    // and the switch.
-    // Whether there was one does not matter: either way none is owed now.
+    // This reschedule answers any request for one on this CPU, whichever thread was chosen. Left
+    // set, it would make |curr| reschedule once more when it runs again. Interrupts are off and the
+    // run queue lock is held, so none can be asked for before the switch.
     auto _ = curr->preemption_state().take_pending_local();
 
     if (next == curr) [[unlikely]] {
@@ -845,9 +757,7 @@ auto Scheduler::reschedule_common(Thread *curr, Mode mode) -> void {
     curr->scheduler_state().metric().inc_context_switch_count(is_involuntary);
     m_num_switches += 1;
 
-    // Note `m_spinlock` (namely lock of runqueue) will be droped in Self::switch_context.
-    // For preventing duplicated to drop the lock, we should tell the |guard| that the lock
-    // has been released.
+    // switch_context() releases the run queue lock, so |guard| must not.
     guard.unguard();
 
     // Everything be ok. Let's proceed the final context switch
@@ -945,31 +855,13 @@ auto Scheduler::Current::park_thread(Thread *curr) -> void {
     self.reschedule_common(curr, Mode::Regular);
 }
 
-/// `this` is the *target* CPU's scheduler, which is usually not the running
-/// one: unpark_thread() selects a CPU for the thread and then reaches into
-/// that CPU's run queue from here. The queue is protected by its own lock,
-/// held by the caller, which is what makes the remote insert safe; there used to be a
-/// `which_cpu == Cpu::id()` assertion at the top instead, and it held only
-/// because select_target_cpu() could never answer anything but CPU 0 -- the
-/// first thread placed on a secondary killed the boot on it.
-///
-/// The insert happens on the waker's CPU, under the target's run queue lock
-/// (with_target_rq()), and the target CPU is told about it afterwards through
-/// reschedule_mask(), never by running any of this on it.
 auto Scheduler::do_unpark_thread(Thread *thread, UnparkOptions options, CpuMask const &told)
     -> CpuMask {
     DEBUG_ASSERT(thread != m_run_queue.m_curr_thread);
 
-    // Every state a thread can be woken out of, not only the two a wait queue
-    // produces. Thread::resume() unparks from Initial (a thread that has never
-    // run -- this is how start_kernel()'s "laborer" and every other spawned
-    // thread first reach a run queue) and from Suspend; the wait queues unpark
-    // from Parked and Sleeping. The assertion used to name only the latter
-    // pair, so the first resume() of the boot tripped it, and a resume() from
-    // Suspend would have too.
-    //
-    // Being woken is what moves a thread to Ready, whichever non-running
-    // state it came from.
+    // Every state a thread is woken out of: Initial and Suspend (Thread::resume(), a signal),
+    // Parked (a wait queue) and Sleeping (the sleep's timer, or a signal). Being woken makes it
+    // Ready.
     using enum Thread::State;
     DEBUG_ASSERT(thread->state() & (Initial | Suspend | Parked | Sleeping));
 
@@ -1002,8 +894,8 @@ auto Scheduler::cpus_to_tell(Thread &thread, CpuMask const &told) -> CpuMask {
     return to_tell;
 }
 
-/// The one place a change to a queue turns into a request to pick again. It runs on whichever CPU
-/// made the change and reads the *target* CPU's running thread under that CPU's run queue lock.
+/// Runs on whichever CPU made the change and reads the *target* CPU's running thread under that
+/// CPU's run queue lock.
 ///
 /// An idle CPU always picks again. So does one whose running thread is of a lower discipline, a
 /// later enumerator of Discipline outranking an earlier one, and one of a higher discipline never
@@ -1054,13 +946,9 @@ auto Scheduler::Current::deactivate() -> void {
         self.set_state(State::Active, false);
     }
 
-    // A thread may move when its affinity names an active CPU; one that may
-    // run only here is not touched, and stays queued. Found in the queue
-    // itself, from the head, afresh each time round: the lock is let go for
-    // each move, and the queue may change meanwhile (a kill takes a thread
-    // out), so no position in it is kept across rounds. Nothing joins it --
-    // Active is clear -- so every round moves one thread, and the loop ends
-    // once none left may go.
+    // One that may run only here stays queued. Looked for from the head each round: the lock is let
+    // go for each move, and set_cpu_affinity() may take a thread out meanwhile. What joins may run
+    // on no active CPU (with_target_rq()), so every round moves one thread and the loop ends.
     //
     // Every CPU a thread went to is told, as a wakeup tells the CPU it
     // places a thread on: one that is idle sleeps until something wakes it,
@@ -1125,8 +1013,8 @@ auto Scheduler::pull_queued(CpuNum const source, PullBudgetFor const &budget_for
         }
 
         // In the order the discipline's queue walks (first in, first out for round-robin, by
-        // deadline for Fair). Only a Ready one: Fair's delayed dequeue leaves a thread that is not
-        // runnable in its tree until its lag runs out.
+        // deadline for Fair). Only a Ready one: with SCHED_DELAY_DEQUEUE on, Fair's tree also holds
+        // threads that sleep.
         usize scanned = 0;
         victim.m_run_queue.for_each_thread([&](Thread &queued) {
             // The walk is cut at MAX_SCAN threads whatever they are: it is done with the source's
@@ -1227,9 +1115,8 @@ auto Scheduler::Current::reschedule(Thread *curr) -> void {
     self.m_canary.verify<Self>();
     DEBUG_ASSERT(curr == self.m_run_queue.m_curr_thread);
 
-    // No preemptibility check here any more: the caller's guard has already
-    // disabled interrupts and preemption by the time this runs, so the check
-    // could only ever fail. Thread::Current::reschedule() makes it first.
+    // Not checked for preemptibility: every caller has interrupts and preemption off by now.
+    // Thread::Current::reschedule() checks before it turns them off.
     return self.reschedule_common(curr, Mode::Regular);
 }
 

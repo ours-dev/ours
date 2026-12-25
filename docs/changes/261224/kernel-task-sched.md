@@ -145,3 +145,38 @@ None
 1. Why does a total that is wrong once never come right again?
 2. Why did a block not show this fault, while an exit did?
 3. Why is a thread that has just parked in a wait queue and on a run queue at the same time?
+
+## The scheduler's comments say what the code does today (2026-12-24)
+
+**Files**
+- 9 sources of `kernel/kernel/task` and 15 headers of `kernel/include/ours/task` -- comments only
+- `docs/api/kernel/include/ours/task` -- regenerated; six of the headers had no document
+
+**Symptom**
+113 comments were false, named something that is gone, stood above the wrong function, or told what the code did before. The one above `num_runnable()` described a lookup that was deleted and broke off in mid-sentence.
+
+**Cause**
+The steps that reshaped the scheduler changed functions and left the comments beside them, and comments written as the story of a fix have nothing that keeps them true.
+
+**Change**
+Each says what holds today, or is gone. A reason that still holds was kept, in the body beside its line where it is one. Two comments that stood on a definition, with none on the declaration, moved to it.
+
+**Reference**
+`.agents/skills/language/modern-cpp-development/references/comments.md`.
+
+**Verification**
+With the comments taken out, all 24 files are the same text as before. Every new comment was read against the code by two readers in turn, who tried to prove it false: 25 objections in the first round and two in the second, all taken. The second round also read the 377 comments that had not changed and found nine more; the wording of these and of the last two was not read a second time. `gen_api_docs.py`, the format check and the comment checks report nothing. `./ours test` on both disciplines and every kernel test on the four-node machine pass.
+
+**Deliberately not done**
+The comments of `fair.cpp` and `fair.hpp` were not checked: the files are the author's. No code was changed where a comment turned out to describe something the code does not do, and the comment now says so: `EnqueueOptions::Simulate`, `Front` and `ThisCpu` and `DequeueOptions::Simulate` are read by no discipline, `DequeueOptions::Migrating` and `Delayed` are passed by no caller, `on_thread_tick()` and `on_thread_dead()` are called by nobody, `Feature::HpTick` does not follow `SCHED_HPTICK`, a timeslice extension does not end by itself, and a discipline is told twice of an idle thread.
+
+**How it was found**
+A review of the scheduler's classes met comments that sat above the wrong function, and a sweep of every comment in the subsystem followed.
+
+**The user's prediction**
+None
+
+**Three questions you should be able to answer**
+1. Why does a comment that tells the history of a fix go stale sooner than one that gives the reason?
+2. Why may `num_runnable()` be trusted under the CPU's run queue lock, and not without it?
+3. Why does a thread pinned to a CPU that is going offline still get queued there?

@@ -64,11 +64,11 @@ class AutoPreemptDisabler {
 /// just this one. Local preemption is suppressed as above, and no reschedule IPI is sent to a
 /// remote CPU that becomes due during the scope; both kinds accumulate in PreemptionState's pending
 /// mask and go out together when the count drops to zero, so an interrupt handler that wakes
-/// several threads across several CPUs sends one IPI per CPU (irq/mod.cpp wraps every handler in
-/// this pair).
+/// several threads across several CPUs sends one IPI per CPU (the interrupt entry raises both
+/// counts itself, irq::enter_trap()).
 ///
-/// Holding this implies holding the preempt disable count: is_preemption_enabled() is false while
-/// the eager count is raised. Blocking operations remain allowed.
+/// Preemption of this thread is off as well while the eager count is raised
+/// (is_preemption_enabled()). Blocking operations remain allowed.
 class AutoEagerReschedDisabler {
   public:
     enum DeferType { Defer };

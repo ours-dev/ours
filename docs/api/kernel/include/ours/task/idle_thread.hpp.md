@@ -85,9 +85,13 @@ including the part gone of a halt still in progress. Read from any CPU
 auto has_halted() const -> bool;
 ```
 
-The CPU has halted since it was last started, after which nothing on it runs
-until it is started again: it went offline, or arrived after its start was
-withdrawn. What arch_deactivate_cpu() waits for.
+Whether the CPU has halted since it was last started, after which nothing on it
+runs until it is started again.
+
+**Behavior**
+
+it went offline, or arrived after its start was withdrawn. take_cpu_offline()
+waits for this before it resets the CPU.
 
 ## ours::task::IdleThread::come_back
 

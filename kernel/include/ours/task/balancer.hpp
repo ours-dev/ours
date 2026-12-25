@@ -54,11 +54,11 @@ class Scheduler::Balancer {
     /// CPU it was last on, among the active CPUs |thread| may run on.
     ///
     /// Behavior: the CPU it was last on if that one is idle, else the first idle CPU of that CPU's
-    /// tiers (domains()), nearest first. With none idle the CPU holding the fewest threads, of equals
-    /// the one it was on and then the nearer, and a CPU of another node only if it holds two fewer
-    /// than any nearer one. A thread that never ran is placed from the calling CPU, and with no CPU
-    /// active the online ones are chosen from. The answer may be out of date when it is read, so the
-    /// caller checks it under that CPU's lock.
+    /// tiers (domains()), nearest first. With none idle the CPU holding the fewest threads, of
+    /// equals the one it was on and then the nearer, and a CPU of another node only if it holds two
+    /// fewer than any nearer one. A thread that never ran is placed from the calling CPU, and when
+    /// no active CPU is one it may run on, the online ones are chosen from. The answer may be out
+    /// of date when it is read, so the caller checks it under that CPU's lock.
     ///
     /// Pre:
     ///   - |thread|'s hard affinity includes an online CPU.
@@ -67,12 +67,13 @@ class Scheduler::Balancer {
     /// Makes |thief| take queued threads from a CPU of |victims|: as many as bring it up to the
     /// mean load of the CPUs looked at, and no more than the victim holds above that mean.
     ///
-    /// Behavior: the tiers of |thief|'s scheduling domains are tried nearest first (domains()),
-    /// and the victim of a tier is its most loaded CPU among those holding as many threads as
+    /// Behavior: the tiers of |thief|'s scheduling domains are tried nearest first (domains()), and
+    /// the victim of a tier is its most loaded CPU among those holding as many threads as
     /// StealPolicy asks of that tier, the mean being over |thief| and every CPU of the tiers so
-    /// far. A |thief| with nothing to run takes a first thread whatever it weighs. No run queue
-    /// lock may be held, and calls for one thief are not serialised, so two together can take
-    /// twice what the mean calls for.
+    /// far. The first thread may go past both limits: any for a |thief| with nothing to run, and
+    /// for a busy one, one that leaves the victim no lighter than |thief|. No run queue lock may be
+    /// held, and calls for one thief are not serialised, so two together can take twice what the
+    /// mean calls for.
     ///
     /// Returns:
     ///   - The number of threads it queued on |thief|.

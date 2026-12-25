@@ -39,7 +39,8 @@ namespace {
         decltype(time::SteadyClock::now()) m_start;
     };
 
-    /// What a tier's look asks of its victim, read again under the victim's lock.
+    /// What a tier's look has settled before it takes the victim's lock. The victim's count and
+    /// load, read again under it, are held against this.
     struct Terms {
         Weight thief_load;
         bool thief_is_idle;
@@ -67,7 +68,6 @@ auto Scheduler::Balancer::balance_if_due() -> void {
     if (period.count() == 0 || now < m_next_balance) {
         return;
     }
-    // Set first: the look lets a preemption in as it ends, which comes back here.
     m_next_balance = now + period;
     auto _ = steal_work(Cpu::id(), Cpu::online_mask());
 }
@@ -99,9 +99,8 @@ auto Scheduler::Balancer::select_target_cpu(Thread *thread) -> CpuNum {
         return target_cpu;
     }
 
-    // Nothing is Active anywhere, which on the boot path is the ordinary state: task::init() builds
-    // every CPU's idle thread before any CPU is set active. The tiers are not built yet either, and
-    // |from| is the boot CPU.
+    // No active CPU may run it. One that is going offline or coming back is online for a moment
+    // without being active.
     target_cpu = pick_near(from, affinity.get_available_mask(Cpu::online_mask()));
     DEBUG_ASSERT(target_cpu != INVALID_CPU_NUM, "no online CPU the thread may run on");
     return target_cpu;
@@ -163,7 +162,7 @@ auto Scheduler::Balancer::idle_cpu_for(Thread &waiter, CpuNum const busy, CpuMas
     if (!StealPolicy::enabled()) {
         return ustl::none();
     }
-    // One word read is the whole cost on a machine with every CPU at work.
+    // With every CPU at work this ends here, before any other CPU's run queue is read.
     auto const idle = waiter.scheduler_state().cpu_affinity().get_available_mask(
         Scheduler::peek_idle_mask() & Scheduler::peek_active_mask());
     if (idle.none()) {

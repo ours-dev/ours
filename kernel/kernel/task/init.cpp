@@ -24,7 +24,7 @@ namespace {
         Thread::Current::set(&idler.thread(), cpunum);
 
         // Thread::Current now says the idler is what this CPU is running, and the scheduler has to
-        // say the same: reschedule_common() asserts curr == m_runtime.curr_thread, which only a
+        // say the same: reschedule_common() asserts curr == m_run_queue.m_curr_thread, which only a
         // context switch writes. The idler is also the thread this scheduler idles to, the other
         // field only this call fills in.
         Scheduler::init_first_thread(&idler.thread(), cpunum);
@@ -49,10 +49,10 @@ auto init_early() -> void {
 /// Scheduler::Current and Thread::Current, so they land on the CPU that executes them: they are not
 /// part of init()'s loop over cpu_possible_mask(), and each secondary runs them for itself on its
 /// way in. Without set_active() the CPU stays out of the scheduler's Active mask, which
-/// select_target_cpu() consults first, and would never be handed a thread. The preemption disable
-/// matches the enable_preemption() at the end of Thread::Current::become_idle(), an unconditional
-/// decrement: an idler reaching it with no disable outstanding would wrap the counter and never be
-/// preemptible again.
+/// select_target_cpu() consults first, and would be handed only threads no active CPU may run. The
+/// preemption disable matches the enable_preemption() at the end of Thread::Current::become_idle(),
+/// an unconditional decrement: an idler reaching it with no disable outstanding would wrap the
+/// counter and never be preemptible again.
 INIT_CODE
 auto init_percpu() -> void {
     Scheduler::Current::set_active(true);

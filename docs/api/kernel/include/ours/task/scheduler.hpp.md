@@ -45,14 +45,18 @@ Thread::spawn_etc(), which is where it comes from.
 static auto init_first_thread(Thread *thread, CpuNum cpunum) -> void;
 ```
 
-Adopts |thread| as the one already running on |cpunum|'s scheduler.
+Adopts |thread|, the idle thread of |cpunum|, as the one already running on that
+CPU's scheduler.
 
-A scheduler's notion of "the current thread" is only ever written by a context
-switch, so the thread a CPU is executing *before* its first switch -- the boot
-context on the BSP, each CPU's idler once task::init() has built it -- has to be
-installed by hand, or m_run_queue.m_curr_thread stays null until something
-dereferences it. This pins the thread to its CPU, binds it to its discipline and
-makes it the run queue's current thread.
+**Behavior**
+
+a context switch writes the current thread, and a CPU that has not scheduled has
+made none, so it is written here. The thread also becomes the one this scheduler
+falls back to.
+
+**Postconditions**
+
+- |thread| is pinned to |cpunum| and recorded as running there.
 
 ## ours::task::Scheduler::unpark_thread
 
@@ -60,14 +64,18 @@ makes it the run queue's current thread.
 static auto unpark_thread(Thread *thread, UnparkOptions = UnparkOptions::None) -> CpuNum;
 ```
 
-The caller holds |thread|'s PI lock and keeps it: this neither takes nor drops
-it, it only puts the thread on a runqueue. It used to be declared
-TA_ACQUIRE(thread->get_pi_lock()), and two callers in Thread::suspend_or_kill()
-took that literally -- they unguard()ed their Guard first, on the theory that
-this call would release the lock for them, and so leaked it.
+Queues |thread|, which is not running, on a CPU that takes it, and asks for the
+reschedule that may call for.
 
-Answers the CPU |thread| was put on. A guess at where it will run: a CPU with
-nothing to do may take it from that queue at once.
+**Behavior**
+
+waits until no CPU is on |thread|'s stack. The PI lock is neither taken nor let
+go of, so the caller holds it at the return.
+
+**Returns**
+
+- The CPU |thread| was put on. A guess at where it will run: a CPU with nothing
+  to do may take it from that queue at once.
 
 **Preconditions**
 
@@ -182,8 +190,8 @@ INIT_CODE
 auto init(CpuNum cpunum) -> void;
 ```
 
-|cpunum| is the CPU this scheduler belongs to, which is not the CPU running
-this; see the definition for why it cannot be Cpu::id().
+Sets up the scheduler of |cpunum|, which need not be the CPU running this: the
+boot CPU does it for every possible CPU.
 
 ## ours::task::Scheduler::num_runnable
 
@@ -192,17 +200,11 @@ FORCE_INLINE
 auto num_runnable() const -> usize;
 ```
 
-The Scheduler that owns |rq|.
+The threads this CPU holds, the one it runs counted and its idle thread not.
 
-A RunQueue is a member of exactly one Scheduler, so this is the same
-member-to-owner recovery Thread::of(SchedulerState *) performs, and it is here
-for the same reason: a discipline's entry point is handed the RunQueue as its
-capability token and has no other honest way back to the scheduler around it.
+**Behavior**
 
-The disciplines used to spell it `Scheduler::Current::get(cpunum)`, which walks
-CPU_OFFSETS with a remote CPU number -- a load off an unrelated cacheline on
-every enqueue, tick and context switch, and a dependency on `which_cpu` being
-right for something the pointer
+a hint unless read under this CPU's run queue lock.
 
 ## ours::task::Scheduler::load
 
@@ -222,10 +224,14 @@ exact under this CPU's run queue lock.
 FORCE_INLINE auto get_lock() -> lockdep::Lock<sync::SpinLock> &;
 ```
 
-TA_RETURN_CAPABILITY makes `get_lock()` and `m_run_queue.m_rqlock` one
-capability to the analysis. Both spellings are in use: Scheduler's own methods
-say `TA_REQUIRES(get_lock())`, a discipline's entry points say
-`TA_REQUIRES(rq.rqlock)`, and enqueue_thread() calls the latter while holding
+This CPU's run queue lock.
+
+**Behavior**
+
+TA_RETURN_CAPABILITY makes it one capability with `m_run_queue.m_rqlock` and
+RunQueue::lock() to the analysis. Scheduler's own methods say
+`TA_REQUIRES(get_lock())`, Schedule's methods say `TA_REQUIRES(first.lock())`,
+|first| being the run queue, and enqueue_thread() calls the latter while holding
 the former.
 
 **Postconditions**
@@ -298,16 +304,20 @@ the request is paid at the exit of the timer interrupt this is called from
 static auto deactivate() -> void;
 ```
 
-This CPU is going offline. Called by its idle thread, the running thread, with
-interrupts off: clears the CPU's Active bit, under its run queue lock, so that
-no thread is placed here from now on, then moves every queued thread that may
-run on another active CPU to one. A thread that may run only here stays queued
-until the CPU is back; one that wakes meanwhile has nowhere to go, and selection
-asserts.
+Stops this CPU, which is going offline, from taking threads, and moves the
+queued ones that another active CPU may run.
 
-The threads are found by walking the run queue (RunQueue::for_each_thread()) and
-moved through their discipline's dequeue, so a thread that stays is never
-touched.
+**Behavior**
+
+clears Active under the run queue lock, then walks the queue
+(RunQueue::for_each_thread()) and moves threads through their discipline's
+dequeue. A thread that no other active CPU may run is still placed here, and
+stays queued until the CPU is back. One that wakes once the CPU is out of the
+online mask has nowhere to go, and selection asserts.
+
+**Preconditions**
+
+- Called by this CPU's idle thread, the running thread, with interrupts off.
 
 ## ours::task::Scheduler::Current::reactivate
 
@@ -347,9 +357,10 @@ class RunQueueGuard
 One change to a run queue: holds its lock, and charges its running thread on
 taking it.
 
-Every taking of a run queue lock that changes what the queue holds or how it is
-ordered is one of these, so the running thread is charged for what it ran before
-anything moves.
+Every change to what a run queue holds or to its order is made under one of
+these, so the running thread is charged for what it ran before anything moves.
+Migrator::move_queued_thread() swaps one lock for another by hand and charges as
+this does.
 
 ## ours::task::RunQueueGuard::unguard
 
