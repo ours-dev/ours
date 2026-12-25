@@ -44,7 +44,12 @@ class WaiterState {
         return Place{m_arrived, m_queue_key.seq};
     }
 
-    auto sleep(Thread *, Interruptible, Status) -> void;
+    /// Writes what a sleep is woken by.
+    ///
+    /// Pre:
+    ///   - the caller holds the thread's PI lock. It lets it go, and then parks
+    ///     (Scheduler::park_thread()).
+    auto prepare_sleep(Thread *, Interruptible, Status) -> void;
 
     /// The mode of the last park in an owned queue, for whoever chooses whom to wake under that
     /// queue's lock.

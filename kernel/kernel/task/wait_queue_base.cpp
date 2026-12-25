@@ -36,11 +36,11 @@ namespace {
 // the lock as held and checks the park/unpark calls beneath it, and at run
 // time it is a real check of the same precondition. owned_wait_queue.cpp
 // uses the same pattern for the same reason.
-auto WaiterState::sleep(Thread *thread, Interruptible interruptible, Status status) -> void {
+auto WaiterState::prepare_sleep(Thread *thread, Interruptible interruptible, Status status)
+    -> void {
     thread->get_pi_lock().assert_held();
     m_blocked_status = status;
     m_interruptible = interruptible;
-    Scheduler::park_thread(thread);
 }
 
 auto WaiterState::unsleep(Thread *thread, Status status) -> CpuNum {
