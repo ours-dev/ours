@@ -2,7 +2,11 @@
 on and what to run there.
 
 //build/verify/BUILD.gn reads the same file and makes a step of each profile
-that boots, so a change to the file's shape is a change to both."""
+that boots, so a change to the file's shape is a change to both.
+
+`slow_ktests` are the kernel tests that take over a second. `./ours commit`
+leaves them out unless a changed file defines their suite; every other run has
+them."""
 
 from __future__ import annotations
 
@@ -50,6 +54,7 @@ class Profile:
 class Profiles:
     profiles: dict[str, Profile]  # in the file's order
     sets: dict[str, tuple[str, ...]]
+    slow_ktests: tuple[str, ...] = ()
 
     def get(self, name: str) -> Profile:
         if name not in self.profiles:
@@ -109,7 +114,7 @@ def load(root: Path) -> Profiles:
             raise ProfileError(f"set {name}: its boots must be the first {len(booted)} that boot "
                                f"in {FILE}: {', '.join(booting[:len(booted)])}")
         sets[name] = members
-    return Profiles(found, sets)
+    return Profiles(found, sets, tuple(declared.get("slow_ktests", ())))
 
 
 def configure(root: Path, out: Path, product: str, gn_args: tuple[str, ...]) -> bool:
