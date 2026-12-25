@@ -434,6 +434,11 @@ kernel_test("port") {
   deps = _HEADER_DEPS
 }
 
+kernel_test("handle_revoke") {
+  sources = [ "handle_revoke_test.cpp" ]
+  deps = _HEADER_DEPS
+}
+
 kernel_test("thread_join") {
   sources = [ "thread_join_test.cpp" ]
   deps = _HEADER_DEPS
@@ -459,6 +464,11 @@ kernel_test("vm_address") {
   deps = _HEADER_DEPS
 }
 
+kernel_test("kernel_stack") {
+  sources = [ "kernel_stack_test.cpp" ]
+  deps = _HEADER_DEPS
+}
+
 kernel_test("vma_physical") {
   sources = [ "vma_physical_test.cpp" ]
   deps = _HEADER_DEPS + [ "//kernel/platform:headers" ]
@@ -479,11 +489,6 @@ kernel_test("vmo_runs") {
 
 kernel_test("vma_seal") {
   sources = [ "vma_seal_test.cpp" ]
-  deps = _HEADER_DEPS
-}
-
-kernel_test("kernel_stack") {
-  sources = [ "kernel_stack_test.cpp" ]
   deps = _HEADER_DEPS
 }
 
@@ -539,12 +544,18 @@ kernel_test("vma_wx") {
   deps = _HEADER_DEPS
 }
 
+kernel_test("event_ring") {
+  sources = [ "event_ring_test.cpp" ]
+  deps = _HEADER_DEPS + [ "//kernel/lib/event_ring_k:headers" ]
+}
+
 # Kernel tests and the interface that runs them. The aggregate label is what
 # vmours.with-tests links.
 source_set("kernel.tests") {
   testonly = true
   deps = [
     ":dpc",
+    ":event_ring",
     ":framework",
     ":irq_domain",
     ":ktest_death",
@@ -592,6 +603,7 @@ source_set("kernel.tests") {
     ":pager",
     ":pm_node",
     ":port",
+    ":handle_revoke",
     ":rwlock_pi",
     ":rwlock_stress",
     ":preempt",
@@ -618,8 +630,8 @@ source_set("kernel.tests") {
     ":vm_address",
     ":vma_phys",
     ":vma_physical",
-    ":vma_seal",
     ":kernel_stack",
+    ":vma_seal",
     ":vma_undo",
     ":vma_wx",
     ":vmo_contiguous",

@@ -76,7 +76,7 @@ class Channel final {
 
     ~Channel() {
         if (m_channel != ours::Uandle::Invalid) {
-            auto _ = ours::handle_close(m_channel);
+            auto _ = ours::uandle_close(m_channel);
         }
     }
 
@@ -102,7 +102,7 @@ class Channel final {
         auto &message = *answered;
         auto const close_handles = [&message] {
             for (auto const handle: message.handles) {
-                auto _ = ours::handle_close(handle);
+                auto _ = ours::uandle_close(handle);
             }
         };
         // A provider that refused the connection closed it with an epitaph,

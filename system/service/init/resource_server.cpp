@@ -25,7 +25,7 @@ namespace {
         for (auto const handle: handles) {
             // Each was this process's; nothing can be done about a close
             // that fails.
-            auto _ = ours::handle_close(handle);
+            auto _ = ours::uandle_close(handle);
         }
     }
 } // namespace
@@ -111,7 +111,7 @@ auto ResourceServer::handle(ResourceConnection &connection, Signals const observ
     // says why.
     auto resource = Uandle::Invalid;
     auto reply = prot::resource::GetReply{.status = Status::Ok};
-    if (auto const status = ours::handle_duplicate(m_resource, ours::Rights::SameRights, &resource);
+    if (auto const status = ours::uandle_duplicate(m_resource, ours::Rights::SameRights, &resource);
         status != Status::Ok) {
         reply.status = status;
     } else {
@@ -123,7 +123,7 @@ auto ResourceServer::handle(ResourceConnection &connection, Signals const observ
         // Cannot happen: the txid passed the decoder, and the buffers hold
         // either form. Were it to, the client would wait for good.
         if (resource != Uandle::Invalid) {
-            auto _ = ours::handle_close(resource);
+            auto _ = ours::uandle_close(resource);
         }
         return release();
     }

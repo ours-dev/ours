@@ -53,7 +53,7 @@ auto rescan_via(std::string_view const path) -> Status {
         return made;
     }
     if (auto const connected = fsio::connect(path, server); connected != Status::Ok) {
-        auto _ = ours::handle_close(client);
+        auto _ = ours::uandle_close(client);
         return connected;
     }
     auto control = Client{client};

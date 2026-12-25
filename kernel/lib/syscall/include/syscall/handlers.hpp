@@ -5,6 +5,7 @@
 
 #include <ours/bti.hpp>
 #include <ours/channel.hpp>
+#include <ours/event_ring.hpp>
 #include <ours/exception.hpp>
 #include <ours/handle.hpp>
 #include <ours/interrupt.hpp>

@@ -269,7 +269,7 @@ class Core final {
     /// tree can bring about.
     auto connect(u64 const service, Uandle const channel) -> void {
         if (service == 0 || service > MAX_MOUNTS || !m_mounts[service - 1].used) {
-            auto _ = ours::handle_close(channel);
+            auto _ = ours::uandle_close(channel);
             return;
         }
         m_handlers[service - 1].connect(channel);
@@ -352,7 +352,7 @@ class DevSubtree final: public ioservice::SubtreeHandler, private ioservice::Loo
         : m_storage(&storage)
         , m_core(&core)
         , m_tree(storage.nodes)
-        , m_server(m_tree, loop, ioservice::Syscalls{.handle_duplicate = ours::handle_duplicate},
+        , m_server(m_tree, loop, ioservice::Syscalls{.uandle_duplicate = ours::uandle_duplicate},
                    ioservice::LoopServer::Memory{
                        .connections = storage.connections,
                        .bindings = storage.bindings,
@@ -443,7 +443,7 @@ class DevSubtree final: public ioservice::SubtreeHandler, private ioservice::Loo
         if (epitaph.is_ok()) {
             auto _ = write(channel, epitaph.unwrap());
         }
-        auto _ = ours::handle_close(channel);
+        auto _ = ours::uandle_close(channel);
     }
 
     DevStorage *m_storage;
@@ -518,7 +518,7 @@ class RegistryServer final: public server::ProtocolServer<RegistryServer, MAX_CL
     auto publish(Uandle const channel, prot::dev::PublishRequest const &request) -> loop::Action {
         auto const slot = m_core->free_slot();
         if (slot.is_none()) {
-            auto _ = ours::handle_close(request.directory);
+            auto _ = ours::uandle_close(request.directory);
             return answer(channel, request.txid, {.status = Status::NoResource, .name = {}});
         }
         auto &mount = m_core->mounts()[*slot];
@@ -543,7 +543,7 @@ class RegistryServer final: public server::ProtocolServer<RegistryServer, MAX_CL
             auto made = m_tree->add_directory(m_class, m_core->class_name(mount.kind));
             if (made.is_err()) {
                 reclaim(mount);
-                auto _ = ours::handle_close(request.directory);
+                auto _ = ours::uandle_close(request.directory);
                 return answer(channel, request.txid, {.status = made.unwrap_err(), .name = {}});
             }
             m_core->record_class(mount.kind, made.unwrap());
@@ -561,7 +561,7 @@ class RegistryServer final: public server::ProtocolServer<RegistryServer, MAX_CL
             // A class directory made above stays: a node, once added, is
             // never removed, and an empty class is harmless.
             reclaim(mount);
-            auto _ = ours::handle_close(request.directory);
+            auto _ = ours::uandle_close(request.directory);
             return answer(channel, request.txid, {.status = node.unwrap_err(), .name = {}});
         }
 

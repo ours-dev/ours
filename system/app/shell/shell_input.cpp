@@ -58,7 +58,7 @@ namespace {
                 break;
             }
         }
-        auto _ = ours::handle_close(channel);
+        auto _ = ours::uandle_close(channel);
         ours::thread_exit();
     }
 
@@ -124,7 +124,7 @@ auto SerialReader::start(Uandle const vma, Uandle const debug_resource, Uandle c
     auto const mapped = ours::vma_map(vma, ours::VmOptions::PermRead | ours::VmOptions::PermWrite,
                                       0, stack, 0, STACK_SIZE, &stack_at);
     // The mapping keeps the memory.
-    auto _ = ours::handle_close(stack);
+    auto _ = ours::uandle_close(stack);
     if (mapped != Status::Ok) {
         return mapped;
     }
@@ -136,7 +136,7 @@ auto SerialReader::start(Uandle const vma, Uandle const debug_resource, Uandle c
                            static_cast<usize>(static_cast<u32>(theirs)),
                            static_cast<usize>(static_cast<u32>(debug_resource)));
     // A started thread runs without its handle.
-    auto _ = ours::handle_close(thread);
+    auto _ = ours::uandle_close(thread);
     return status;
 }
 

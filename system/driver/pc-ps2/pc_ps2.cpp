@@ -179,10 +179,10 @@ auto take_line(Uandle const irq, u32 const domain, u32 const gsi) -> ustl::Resul
         status != Status::AlreadyBound) {
         fail("interrupt_create(ISA 1, held)", status, Status::AlreadyBound);
         if (status == Status::Ok) {
-            auto _ = ours::handle_close(second);
+            auto _ = ours::uandle_close(second);
         }
     }
-    if (auto const status = ours::handle_close(first); status != Status::Ok) {
+    if (auto const status = ours::uandle_close(first); status != Status::Ok) {
         return ustl::err(status);
     }
     auto line = Uandle::Invalid;
@@ -275,7 +275,7 @@ auto main(int, char **) -> int {
     }
     // The ports stay open without it. A Get's duplicate is charged to the
     // root until it is closed, so a driver keeps none it no longer needs.
-    auto _ = ours::handle_close(ioport.unwrap());
+    auto _ = ours::uandle_close(ioport.unwrap());
 
     if (auto const status = pc_ps2::i8042::reset(); status != Status::Ok) {
         report("resetting the keyboard controller", status);
@@ -290,7 +290,7 @@ auto main(int, char **) -> int {
     auto const interrupt = take_line(irq.unwrap(), route->domain, route->gsi);
     // The interrupt object holds the line for as long as it lives, without
     // the resource.
-    auto _ = ours::handle_close(irq.unwrap());
+    auto _ = ours::uandle_close(irq.unwrap());
     if (interrupt.is_err()) {
         report("taking the keyboard's line", interrupt.unwrap_err());
         return 1;

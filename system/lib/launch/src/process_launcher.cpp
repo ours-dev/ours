@@ -28,13 +28,13 @@ namespace {
     /// Whether AddHandles may give a handle with |id|. NsDir may not: a
     /// namespace entry needs its path, which only AddNames carries, and its
     /// argument must index the names this state keeps. Nor may an id with
-    /// its reserved bits set, which no handle_info of <ours/process_args.hpp>
+    /// its reserved bits set, which no uandle_info of <ours/process_args.hpp>
     /// has.
     auto may_add(u32 const id) -> bool {
         if ((id & ours::HANDLE_INFO_RESERVED) != 0) {
             return false;
         }
-        auto const type = ours::handle_info_type(id);
+        auto const type = ours::uandle_info_type(id);
         return type != HandleType::NsDir &&
                std::ranges::find(RESERVED_TYPES, type) == RESERVED_TYPES.end();
     }
@@ -139,7 +139,7 @@ auto ProcessLauncherState::add_names(prot::process::AddNamesRequest const &reque
         // from 0 across every AddNames call.
         m_handles[m_num_handles] = directory;
         m_handle_info[m_num_handles] =
-            ours::handle_info(HandleType::NsDir, static_cast<u16>(m_num_names));
+            ours::uandle_info(HandleType::NsDir, static_cast<u16>(m_num_names));
         ++m_num_handles;
         ++m_num_names;
     }
@@ -176,7 +176,7 @@ auto ProcessLauncherState::start(LaunchInfo const &info, std::span<u8> const scr
         return ustl::err(Status::InvArgs);
     }
 
-    // encode_process_args() takes the strings as views and the handle_info
+    // encode_process_args() takes the strings as views and the uandle_info
     // as one array, so they are laid out here, on the stack, from what the
     // state keeps more compactly.
     std::array<std::string_view, MAX_ARGS> args;
@@ -187,17 +187,17 @@ auto ProcessLauncherState::start(LaunchInfo const &info, std::span<u8> const scr
     for (usize index = 0; index < m_num_names; ++index) {
         names[index] = string_at(m_names[index]);
     }
-    std::array<u32, ours::CHANNEL_MAX_MSG_HANDLES> handle_info{};
-    std::ranges::copy(std::span{m_handle_info}.first(m_num_handles), handle_info.begin());
-    std::ranges::copy(LAUNCHER_HANDLE_INFO, handle_info.begin() + m_num_handles);
+    std::array<u32, ours::CHANNEL_MAX_MSG_HANDLES> uandle_info{};
+    std::ranges::copy(std::span{m_handle_info}.first(m_num_handles), uandle_info.begin());
+    std::ranges::copy(LAUNCHER_HANDLE_INFO, uandle_info.begin() + m_num_handles);
 
     u32 length = 0;
     auto const status = ours::encode_process_args(
-        scratch, std::span{handle_info}.first(m_num_handles + LAUNCHER_HANDLE_INFO.size()),
+        scratch, std::span{uandle_info}.first(m_num_handles + LAUNCHER_HANDLE_INFO.size()),
         std::span{args}.first(m_num_args), {}, std::span{names}.first(m_num_names), &length);
     if (status == Status::OutOfRange) {
         // More than one message carries: the strings fit this state, but not
-        // beside this many handle_info. InvArgs, as for any processargs too
+        // beside this many uandle_info. InvArgs, as for any processargs too
         // large to send.
         return ustl::err(Status::InvArgs);
     }

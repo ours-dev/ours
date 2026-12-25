@@ -28,6 +28,7 @@ user_program_names("programs") {
     "//kernel/lib/syscall/test/fault_probe",
     "//examples/profile",
     "//system/service/init/test/routing_checks",
+    "//system/service/kv_vault",
   ]
 }
 
@@ -63,11 +64,14 @@ user_executable("shell") {
     ":programs",
     "//system/lib/bootfs:headers",
     "//system/lib/counters:client",
+    "//system/lib/event_ring:headers",
     "//system/lib/fsio",
     "//system/lib/protocols:client",
     "//system/lib/launch",
     "//system/lib/loop",
+    "//system/lib/svc_coro:headers",
     "//system/lib/wire",
+    "//system/service/kv_vault:headers",
   ]
 }
 

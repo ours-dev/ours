@@ -261,7 +261,7 @@ auto refuse(Uandle const channel, Status const status) -> void {
     if (epitaph.is_ok()) {
         auto _ = write(channel, epitaph.unwrap());
     }
-    auto _ = ours::handle_close(channel);
+    auto _ = ours::uandle_close(channel);
 }
 
 /// Answers the two-way call |txid| named |method| with |status| alone.
@@ -604,7 +604,7 @@ auto main(int, char **) -> int {
     if (auto const status = ours::port_create(ours::PortCreateOptions::None, &port);
         status != Status::Ok) {
         auto _ = ort::debug_line({"memfs: cannot make its port: ", ours::to_string(status)});
-        auto _ = ours::handle_close(directory_request);
+        auto _ = ours::uandle_close(directory_request);
         return 1;
     }
     loop::Loop loop(port, SLOT_STORAGE);
@@ -615,13 +615,13 @@ auto main(int, char **) -> int {
     auto const root = allocate(directory_request, SERVED_RIGHTS);
     if (root == MAX_CONNECTIONS) {
         auto _ = ort::debug_line("memfs: no row for its outgoing directory");
-        auto _ = ours::handle_close(directory_request);
+        auto _ = ours::uandle_close(directory_request);
         return 1;
     }
     if (auto const armed = watch(directory_request, root); armed != Status::Ok) {
         auto _ = ort::debug_line(
             {"memfs: cannot wait on its outgoing directory: ", ours::to_string(armed)});
-        auto _ = ours::handle_close(directory_request);
+        auto _ = ours::uandle_close(directory_request);
         return 1;
     }
 

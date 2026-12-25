@@ -1,0 +1,34 @@
+import("//build/cpp/cpp_interface.gni")
+import("//build/toolchain/toolchain_environment.gni")
+
+# Kernel-resident EventRing router backing the ring_create, endpoint_create,
+# uandle_mint, uandle_revoke, and ring_enter system calls on top of
+# object::HandleTable.
+cpp_interface("headers") {
+  public = [
+    "include/event_ring_k/cap_uandle.hpp",
+    "include/event_ring_k/event_broker.hpp",
+  ]
+  public_deps = [
+    "//kernel/mm:headers",
+    "//kernel/object:headers",
+    "//system/lib/event_ring:headers",
+    "//system/lib/ustl:headers",
+    "//system/public",
+  ]
+  visibility = [ "*" ]
+}
+
+if (toolchain_environment == "kernel") {
+  source_set("event_ring_k") {
+    sources = [ "src/event_broker.cpp" ]
+    public_deps = [ ":headers" ]
+    deps = [
+      "//kernel/lib/gktl",
+      "//kernel/lib/logz4",
+      "//kernel/mm",
+      "//kernel/object:headers",
+    ]
+    visibility = [ "*" ]
+  }
+}

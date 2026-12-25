@@ -111,7 +111,7 @@ auto main(int, char **) -> int {
     }
     if (auto const status = outgoing.serve(directory_request.unwrap()); status != Status::Ok) {
         device_registry::report("cannot serve its outgoing directory", status);
-        auto _ = ours::handle_close(directory_request.unwrap());
+        auto _ = ours::uandle_close(directory_request.unwrap());
         return 1;
     }
 

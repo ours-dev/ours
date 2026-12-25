@@ -36,7 +36,7 @@ class InterruptSource final {
         // A binding belongs to the object, so closing one of two handles would leave it in place.
         // It is refused only for a line the kernel took away, which the close still releases.
         auto _ = ours::interrupt_bind(m_interrupt, port, 0, ours::InterruptBindOptions::Unbind);
-        auto _ = ours::handle_close(m_interrupt);
+        auto _ = ours::uandle_close(m_interrupt);
     }
 
   private:

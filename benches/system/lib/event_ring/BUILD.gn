@@ -1,0 +1,20 @@
+# Host multi-scenario benchmark comparing the traditional 3-component IPC and
+# service stack (//system/lib/loop + //system/lib/server + //system/lib/wire +
+# Port/Channel/Interrupt vDSO calls) against the unified EventRing + badged ECS
+# capability + CoroServiceHost stack across 6 workloads. See
+# docs/perf/261220/event-ring-ipc.md.
+executable("event-ring-ipc-bench") {
+  testonly = true
+  sources = [ "event_ring_ipc_bench.cpp" ]
+  deps = [
+    "//kernel/lib/ecs_cap:headers",
+    "//system/lib/event_ring:headers",
+    "//system/lib/event_ring:router",
+    "//system/lib/loop",
+    "//system/lib/server",
+    "//system/lib/svc_coro:headers",
+    "//system/lib/wire",
+    "//system/public",
+  ]
+  visibility = [ "*" ]
+}

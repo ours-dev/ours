@@ -33,7 +33,7 @@ namespace {
 
 BootServer::BootServer(Storage &storage, loop::Loop &loop)
     : m_tree(storage.nodes)
-    , m_server(m_tree, loop, ioservice::Syscalls{.handle_duplicate = ours::handle_duplicate},
+    , m_server(m_tree, loop, ioservice::Syscalls{.uandle_duplicate = ours::uandle_duplicate},
                ioservice::LoopServer::Memory{
                    .connections = storage.connections,
                    .bindings = storage.bindings,
@@ -130,7 +130,7 @@ auto BootServer::ingest(std::span<u8 const> const mapping, Uandle const bootfs, 
                 .executable = executable,
             });
         if (added.is_err()) {
-            auto _ = ours::handle_close(vmo);
+            auto _ = ours::uandle_close(vmo);
             if (added.unwrap_err() == Status::NoResource) {
                 return ustl::err(Status::NoResource);
             }

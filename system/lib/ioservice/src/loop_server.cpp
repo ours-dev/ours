@@ -20,7 +20,7 @@ namespace {
         for (auto const handle: handles) {
             // Each was this process's; nothing can be done about a close
             // that fails.
-            auto _ = ours::handle_close(handle);
+            auto _ = ours::uandle_close(handle);
         }
     }
 
@@ -39,7 +39,7 @@ auto LoopServer::Delegate::subtree(u64, std::string_view, prot::io::Flags, Uandl
     -> void {
     // Nobody else holds the channel now: it was the Open's, and the server
     // gave it away. Nothing can be done about a close that fails.
-    auto _ = ours::handle_close(channel);
+    auto _ = ours::uandle_close(channel);
 }
 
 auto LoopServer::Delegate::open_refused(NodeId, std::string_view, Status) -> void {}
@@ -151,7 +151,7 @@ auto LoopServer::release(ConnectionId const connection) -> void {
         // An Open that was still pending on the connection: nothing will
         // answer it now, and the client would wait for ever on its channel.
         // Nothing can be done about a close that fails.
-        auto _ = ours::handle_close(held);
+        auto _ = ours::uandle_close(held);
     }
 }
 
@@ -162,7 +162,7 @@ auto LoopServer::bind(Outcome const &outcome) -> void {
             epitaph.is_ok()) {
             auto _ = write(outcome.handle, epitaph.unwrap());
         }
-        auto _ = ours::handle_close(outcome.handle);
+        auto _ = ours::uandle_close(outcome.handle);
     }
 }
 
@@ -170,7 +170,7 @@ auto LoopServer::refuse(Outcome const &outcome) -> void {
     // The epitaph says why the Open or Clone failed. The client may be gone
     // already; the handle closes either way.
     auto _ = write(outcome.handle, outcome.message);
-    auto _ = ours::handle_close(outcome.handle);
+    auto _ = ours::uandle_close(outcome.handle);
 }
 
 auto LoopServer::Binding::on_signals(Signals const observed) -> loop::Action {
@@ -253,7 +253,7 @@ auto LoopServer::handle(ConnectionId const connection, Signals const observed) -
             // still held, when the message came for a connection that waited.
             close_all(message.handles);
             if (outcome.handle != Uandle::Invalid) {
-                auto _ = ours::handle_close(outcome.handle);
+                auto _ = ours::uandle_close(outcome.handle);
             }
             return loop::Action::Close;
         }
@@ -266,7 +266,7 @@ auto LoopServer::handle(ConnectionId const connection, Signals const observed) -
             // An Open of a service node: the delegate owns the channel from
             // here. Without one, the channel goes.
             if (m_delegate == nullptr) {
-                auto _ = ours::handle_close(outcome.handle);
+                auto _ = ours::uandle_close(outcome.handle);
             } else {
                 m_delegate->connect(outcome.service, outcome.handle);
             }
@@ -278,7 +278,7 @@ auto LoopServer::handle(ConnectionId const connection, Signals const observed) -
             // was made. Without one, the channel goes. The rest views the
             // request buffer, which nothing touches before this returns.
             if (m_delegate == nullptr) {
-                auto _ = ours::handle_close(outcome.handle);
+                auto _ = ours::uandle_close(outcome.handle);
             } else {
                 m_delegate->subtree(outcome.service, outcome.rest, outcome.flags, outcome.handle);
             }

@@ -84,7 +84,7 @@ auto close_with_epitaph(Uandle const channel, Status const status) -> void {
         // The client may be gone already; the channel closes either way.
         auto _ = write(channel, epitaph.unwrap());
     }
-    auto _ = ours::handle_close(channel);
+    auto _ = ours::uandle_close(channel);
 }
 
 constexpr auto wire_trigger(acpi_route::Trigger const trigger) -> prot::acpi::Trigger {
@@ -232,7 +232,7 @@ class RouteServer final: public ioservice::Handler {
             }
         }
         for (auto const handle: message.handles) {
-            auto _ = ours::handle_close(handle);
+            auto _ = ours::uandle_close(handle);
         }
         return release(client);
     }
@@ -369,7 +369,7 @@ auto main(int, char **) -> int {
     }
     if (auto const status = outgoing.serve(directory_request.unwrap()); status != Status::Ok) {
         report("cannot serve its outgoing directory", status);
-        auto _ = ours::handle_close(directory_request.unwrap());
+        auto _ = ours::uandle_close(directory_request.unwrap());
         return 1;
     }
 

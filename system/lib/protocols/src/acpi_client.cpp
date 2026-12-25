@@ -42,7 +42,7 @@ namespace {
             return ustl::err(message.unwrap_err());
         }
         for (auto const handle: message->handles) {
-            auto _ = ours::handle_close(handle);
+            auto _ = ours::uandle_close(handle);
         }
         if (!message->handles.empty()) {
             return ustl::err(Status::InvArgs);
@@ -80,7 +80,7 @@ namespace {
             return ustl::err(status);
         }
         if (auto const status = fsio::connect(path, server); status != Status::Ok) {
-            auto _ = ours::handle_close(client);
+            auto _ = ours::uandle_close(client);
             return ustl::err(status);
         }
         return ustl::ok(client);
@@ -135,7 +135,7 @@ auto isa_irq(u32 const isa_irq) -> ustl::Result<IsaIrqReply, Status> {
     // The parameter shares the function's name, so the call on the fresh
     // connection is spelled qualified.
     auto const reply = prot::acpi::isa_irq(connection.unwrap(), isa_irq);
-    auto _ = ours::handle_close(connection.unwrap());
+    auto _ = ours::uandle_close(connection.unwrap());
     return reply;
 }
 
@@ -145,7 +145,7 @@ auto ecam_base(u16 const segment) -> ustl::Result<EcamBaseReply, Status> {
         return ustl::err(connection.unwrap_err());
     }
     auto const reply = ecam_base(connection.unwrap(), segment);
-    auto _ = ours::handle_close(connection.unwrap());
+    auto _ = ours::uandle_close(connection.unwrap());
     return reply;
 }
 } // namespace prot::acpi

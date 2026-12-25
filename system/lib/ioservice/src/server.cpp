@@ -756,12 +756,12 @@ auto Server::get_backing_memory(Connection const &connection,
     if (any_of(flags, VmoFlags::Execute)) {
         rights |= Rights::Execute;
     }
-    if (m_syscalls.handle_duplicate == nullptr) {
+    if (m_syscalls.uandle_duplicate == nullptr) {
         return ustl::err(Status::NotSupported);
     }
     auto vmo = Uandle::Invalid;
     if (auto const status =
-            m_syscalls.handle_duplicate(m_tree->file(connection.m_node)->vmo, rights, &vmo);
+            m_syscalls.uandle_duplicate(m_tree->file(connection.m_node)->vmo, rights, &vmo);
         status != Status::Ok) {
         return ustl::err(status);
     }

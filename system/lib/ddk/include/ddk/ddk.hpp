@@ -7,10 +7,12 @@
 #include <array>
 #include <span>
 #include <string_view>
+#include <utility>
 
 #include <cstring>
 
 #include <ort/startup.hpp>
+#include <ours/event_ring.hpp>
 #include <ours/interrupt.hpp>
 #include <ours/status.hpp>
 #include <ours/types.hpp>
@@ -36,9 +38,10 @@
 ///     destruction.
 ///   - `Bti` and `DmaRegion`, the DMA chain and its teardown order (unmap,
 ///     unpin, close), which a mistake turns into a kernel quarantine.
-///   - `irq::take`, the interrupt idiom: map on the root, create on the root,
-///     close the root, because the interrupt object holds the line for as long
-///     as it lives.
+///   - `irq::take`, the interrupt idiom: map on the root, create an
+///     EventRing interrupt source handle on the root, close the root, because
+///     the interrupt source handle holds the physical line exclusively for as
+///     long as it lives.
 ///
 /// One thread, as the drivers run: nothing here locks. Every object here must outlive the work that
 /// borrows its handles, the way the drivers' `LazyInit` storages outlive their `main()`.
@@ -70,7 +73,7 @@ class Resources final {
     ~Resources() {
         // Newest first; a handle already dropped is no longer recorded, so nothing is closed twice.
         for (auto index = m_held; index > 0; --index) {
-            auto _ = ours::handle_close(m_handles[index - 1]);
+            auto _ = ours::uandle_close(m_handles[index - 1]);
         }
     }
 
@@ -104,7 +107,7 @@ class Resources final {
                     m_handles[rest] = m_handles[rest + 1];
                 }
                 m_held -= 1;
-                auto _ = ours::handle_close(handle);
+                auto _ = ours::uandle_close(handle);
                 return;
             }
         }
@@ -188,7 +191,7 @@ class MappedMmio final {
                                       0, window, 0, size, &mapped.m_addr);
         // The mapping holds no reference to the VMO once made, so the window
         // handle goes either way.
-        auto _ = ours::handle_close(window);
+        auto _ = ours::uandle_close(window);
         if (at != ours::Status::Ok) {
             return ustl::err(at);
         }
@@ -246,7 +249,7 @@ class Bti final {
         bti.m_iommu = iommu;
         if (auto const status = ours::bti_create(iommu, 0, 0, &bti.m_bti);
             status != ours::Status::Ok) {
-            auto _ = ours::handle_close(iommu);
+            auto _ = ours::uandle_close(iommu);
             return ustl::err(status);
         }
         return ustl::ok(std::move(bti));
@@ -269,11 +272,11 @@ class Bti final {
   private:
     auto release() -> void {
         if (m_bti != ours::Uandle::Invalid) {
-            auto _ = ours::handle_close(m_bti);
+            auto _ = ours::uandle_close(m_bti);
             m_bti = ours::Uandle::Invalid;
         }
         if (m_iommu != ours::Uandle::Invalid) {
-            auto _ = ours::handle_close(m_iommu);
+            auto _ = ours::uandle_close(m_iommu);
             m_iommu = ours::Uandle::Invalid;
         }
     }
@@ -312,7 +315,7 @@ class DmaRegion final {
             // The region was never mapped: m_vma must go back to Invalid, or
             // the destructor unmaps an address that is not ours.
             region.m_vma = ours::Uandle::Invalid;
-            auto _ = ours::handle_close(vmo);
+            auto _ = ours::uandle_close(vmo);
             return ustl::err(pinned);
         }
         auto const mapped =
@@ -320,7 +323,7 @@ class DmaRegion final {
                           bytes, &region.m_virt);
         // The mapping holds the pages; the VMO handle's job is done either
         // way.
-        auto _ = ours::handle_close(vmo);
+        auto _ = ours::uandle_close(vmo);
         if (mapped != ours::Status::Ok) {
             auto _ = ours::pmt_unpin(region.m_pmt);
             region.m_pmt = ours::Uandle::Invalid;
@@ -376,12 +379,14 @@ class DmaRegion final {
     ours::Uandle m_pmt = ours::Uandle::Invalid;
 };
 
-/// The interrupt idiom: map on the root, create on the root, close the root,
-/// because the interrupt object holds the line for as long as it lives.
+/// The interrupt idiom: map on the root, create an interrupt object handle on
+/// the root, close the root, because the interrupt handle holds the physical
+/// line exclusively for as long as it lives.
 namespace irq {
-    /// Takes the line |source| of |domain| names, through |irq_root|, and hands
-    /// back the interrupt object. On success the root is closed -- the caller's
-    /// ladder holds it otherwise, and its destructor owns it from there.
+    /// Claims exclusive ownership of the line |source| of |domain| names
+    /// through |irq_root| and hands back its interrupt handle. On success the
+    /// root is closed -- the caller's ladder holds it otherwise, and its
+    /// destructor owns it from there.
     [[nodiscard]]
     inline auto take(ours::Uandle const irq_root, u32 const domain, u32 const source,
                      ours::InterruptOptions const options)
@@ -391,13 +396,13 @@ namespace irq {
             status != ours::Status::Ok) {
             return ustl::err(status);
         }
-        auto interrupt = ours::Uandle::Invalid;
-        if (auto const status = ours::interrupt_create(irq_root, number, options, &interrupt);
+        auto irq_handle = ours::Uandle::Invalid;
+        if (auto const status = ours::interrupt_create(irq_root, number, options, &irq_handle);
             status != ours::Status::Ok) {
             return ustl::err(status);
         }
-        auto _ = ours::handle_close(irq_root);
-        return ustl::ok(interrupt);
+        auto _ = ours::uandle_close(irq_root);
+        return ustl::ok(irq_handle);
     }
 } // namespace irq
 } // namespace ddk

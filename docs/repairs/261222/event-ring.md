@@ -1,0 +1,61 @@
+# event-ring outstanding repairs
+
+## 2. `uandle_mint` copies a handle that lacks `Rights::Duplicate`
+
+**Severity**
+Low: the copy gains no right and keeps the badge, so it is revoked with its source.
+
+**Symptom**
+Read from the code, no test written. `uandle_mint(h, Rights::SameRights, 0)` yields a second handle with the rights of `h`, whether or not `h` holds `Duplicate`; `uandle_duplicate(h)` refuses the same with `AccessDenied`.
+
+**Cause**
+`EventBroker::grant_cap`, which `mint_handle` calls with one domain for source and destination, requires no right of the source within a domain, and `Capability::attenuate` asks for `Mint` only when the badge is not zero.
+
+**Change**
+Require `Rights::Duplicate` for a mint within a process. `.agents/tasks/capability-merge/DESIGN.md` moves mint to the object layer and has to keep this rule.
+
+**Reference**
+None, this project's own design.
+
+**Acceptance**
+A kernel test: a mint from a handle without `Duplicate` answers `AccessDenied`.
+
+## 3. `uandle_revoke` asks for no right
+
+**Severity**
+Low: the holder of a badged handle can end its own badge's session, including the copy the server kept.
+
+**Symptom**
+Read from the code, no test written. Any holder of a badged handle may revoke the badge.
+
+**Cause**
+`EventBroker::revoke_handle` resolves a badged target with `Rights::None`.
+
+**Change**
+Require `Rights::Destroy` on the handle passed to `uandle_revoke`, as decided on 2026-12-22 (D3 of `.agents/tasks/capability-merge/DESIGN.md`).
+
+**Reference**
+None, this project's own design.
+
+**Acceptance**
+A kernel test: a revoke through a handle without `Destroy` answers `AccessDenied`.
+
+## 4. A send through a handle looks it up again for every change of handle
+
+**Severity**
+Medium: about 11% on a call through an endpoint and 35% on the two-worker fan-in, emulated; step 2b puts every ring send on the same path.
+
+**Symptom**
+`ipc.bench`, `docs/perf/261222/endpoint-object.md`: `1-msg-channel-call` 2.83 to 3.15 us, `2-worker-mpmc-fan-in` 1.48 to 2.00 us.
+
+**Cause**
+`EventBroker::resolve_endpoint` takes the handle table's mutex and two references for each run of entries through one handle, and `commit_fast_inline_run` ends a run where the handle changes. For a domain that is no process it takes `m_lock` as well.
+
+**Change**
+Not decided. Candidates: find a process's table without `m_lock` or a reference; keep the last few targets for a whole `ring_enter`, so that a run need not end at a new handle; a lookup without the mutex (`docs/perf/261222/handle-lookup.md`). Measured in instructions: the lookup is about 250 a time, cutting runs 135 a call on the fan-in, the benchmark's extra lock 49 (`docs/perf/261222/endpoint-object.md`).
+
+**Reference**
+None, this project's own design.
+
+**Acceptance**
+`ipc.bench` before and after on the two endpoint cases, and no change on the six others.

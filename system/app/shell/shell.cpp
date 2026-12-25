@@ -319,42 +319,42 @@ auto start_with_library(Launcher const &launcher, ours::Uandle const job,
 
     auto const started = launch_program(launcher, job, path, bootstrap_there);
     if (started.is_err()) {
-        auto _ = ours::handle_close(bootstrap);
+        auto _ = ours::uandle_close(bootstrap);
         return ustl::err(started.unwrap_err());
     }
     auto const child = started.unwrap();
 
     u8 message[512];
     u32 length = 0;
-    u32 const infos[] = {ours::handle_info(ours::HandleType::VmaRoot, 0),
-                         ours::handle_info(ours::HandleType::ProcSelf, 0)};
+    u32 const infos[] = {ours::uandle_info(ours::HandleType::VmaRoot, 0),
+                         ours::uandle_info(ours::HandleType::ProcSelf, 0)};
     if (auto const status = ours::encode_process_args(message, infos, args, {}, {}, &length);
         status != Status::Ok) {
         report("shell: encoding program processargs = ", status);
-        auto _ = ours::handle_close(bootstrap);
-        auto _ = ours::handle_close(child.root_vma);
-        auto _ = ours::handle_close(child.process);
+        auto _ = ours::uandle_close(bootstrap);
+        auto _ = ours::uandle_close(child.root_vma);
+        auto _ = ours::uandle_close(child.process);
         return ustl::err(status);
     }
     // The program's handle to itself: a duplicate with every right, since
     // this keeps |child.process| to wait for it.
     auto self = ours::Uandle::Invalid;
-    if (auto const status = ours::handle_duplicate(child.process, ours::Rights::SameRights, &self);
+    if (auto const status = ours::uandle_duplicate(child.process, ours::Rights::SameRights, &self);
         status != Status::Ok) {
         report("shell: duplicating the program's process handle = ", status);
-        auto _ = ours::handle_close(bootstrap);
-        auto _ = ours::handle_close(child.root_vma);
-        auto _ = ours::handle_close(child.process);
+        auto _ = ours::uandle_close(bootstrap);
+        auto _ = ours::uandle_close(child.root_vma);
+        auto _ = ours::uandle_close(child.process);
         return ustl::err(status);
     }
 
     ours::Uandle handles[] = {child.root_vma, self};
     auto const written = ours::channel_write(bootstrap, ours::ChannelWriteOptions::None, message,
                                              length, handles, static_cast<u32>(std::size(handles)));
-    auto _ = ours::handle_close(bootstrap);
+    auto _ = ours::uandle_close(bootstrap);
     if (written != Status::Ok) {
         report("shell: writing program processargs = ", written);
-        auto _ = ours::handle_close(child.process);
+        auto _ = ours::uandle_close(child.process);
         return ustl::err(written);
     }
     return ustl::ok(child.process);
@@ -416,7 +416,7 @@ auto launch_command(Starter const &starter, ours::Uandle const job,
                 {"shell: ", args[0], " exited with ", ort::signed_decimal(info.return_code, code)});
         }
     }
-    auto _ = ours::handle_close(process);
+    auto _ = ours::uandle_close(process);
 }
 
 auto split_words(char *const line, std::string_view *const words, usize const capacity) -> usize {
@@ -706,7 +706,7 @@ auto main(int, char **) -> int {
 
     auto shell_job = ours::Uandle::Invalid;
     if (job != ours::Uandle::Invalid) {
-        if (auto const status = ours::handle_duplicate(job, ours::Rights::SameRights, &shell_job);
+        if (auto const status = ours::uandle_duplicate(job, ours::Rights::SameRights, &shell_job);
             status != ours::Status::Ok) {
             report("shell: duplicating job for the command shell = ", status);
         }
@@ -758,10 +758,10 @@ auto main(int, char **) -> int {
 
     if (debug_resource == ours::Uandle::Invalid) {
         if (launcher.executable != ours::Uandle::Invalid) {
-            auto _ = ours::handle_close(launcher.executable);
+            auto _ = ours::uandle_close(launcher.executable);
         }
         if (shell_job != ours::Uandle::Invalid) {
-            auto _ = ours::handle_close(shell_job);
+            auto _ = ours::uandle_close(shell_job);
         }
         return 0;
     }
@@ -781,10 +781,10 @@ auto main(int, char **) -> int {
     }
     auto const result = interactive_shell(debug_resource, vma, shell_job, starter);
     if (launcher.executable != ours::Uandle::Invalid) {
-        auto _ = ours::handle_close(launcher.executable);
+        auto _ = ours::uandle_close(launcher.executable);
     }
     if (shell_job != ours::Uandle::Invalid) {
-        auto _ = ours::handle_close(shell_job);
+        auto _ = ours::uandle_close(shell_job);
     }
     return result;
 }

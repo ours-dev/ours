@@ -15,7 +15,7 @@
 #include <ours/types.hpp>
 
 /// The three system calls the Loop makes -- port_wait, object_wait_async and
-/// handle_close -- answered on the host by a model small enough to read in
+/// uandle_close -- answered on the host by a model small enough to read in
 /// one sitting. fake_kernel.cpp defines ours::port_wait() and the other two
 /// under the vDSO's own symbol names (<ours/vdso.hpp>), so the Loop's source
 /// is compiled unchanged and simply links against these instead. A call the
@@ -36,7 +36,7 @@
 /// is there, Readable while messages are queued, PeerClosed once the peer is
 /// gone. A test moves them with write(), read() and close_peer().
 namespace fake {
-/// One handle_close call: what it was given and what it answered.
+/// One uandle_close call: what it was given and what it answered.
 struct Close {
     ours::Uandle handle;
     ours::Status status;
@@ -130,7 +130,7 @@ class Kernel final {
         -> ours::Status;
     auto object_wait_async(ours::Uandle handle, ours::Uandle port, u64 key, ours::Signals signals,
                            ours::WaitAsyncOptions options) -> ours::Status;
-    auto handle_close(ours::Uandle handle) -> ours::Status;
+    auto uandle_close(ours::Uandle handle) -> ours::Status;
 
   private:
     struct Armed {

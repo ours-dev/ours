@@ -26,7 +26,7 @@ Loop::~Loop() {
         }
     }
     // The port is the Loop's.
-    auto _ = ours::handle_close(m_port);
+    auto _ = ours::uandle_close(m_port);
 }
 
 auto Loop::add(ours::Uandle const handle, ours::Signals const signals, Waiter &waiter)

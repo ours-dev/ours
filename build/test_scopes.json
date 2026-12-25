@@ -206,10 +206,24 @@
         "system/public/"
       ],
       "suites": [
+        "EventRing",
+        "HandleRevoke",
         "Ioport",
         "Port",
         "Resource",
         "ThreadJoin"
+      ]
+    },
+    {
+      "name": "event_ring",
+      "paths": [
+        "kernel/lib/ecs_cap/",
+        "kernel/lib/event_ring_k/",
+        "system/lib/event_ring/"
+      ],
+      "suites": [
+        "EventRing",
+        "HandleRevoke"
       ]
     },
     {

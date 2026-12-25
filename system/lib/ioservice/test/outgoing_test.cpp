@@ -571,7 +571,7 @@ TEST_F(OutgoingTest, ClientGoneReleasesTheConnection) {
     for (auto round = usize{0}; round <= ioservice::Outgoing::MAX_CONNECTIONS; ++round) {
         auto const [client, server] = channel();
         ASSERT_EQ(outgoing().serve(server), Status::Ok);
-        EXPECT_EQ(ours::handle_close(client), Status::Ok);
+        EXPECT_EQ(ours::uandle_close(client), Status::Ok);
         run();
         EXPECT_FALSE(fake::kernel().is_open(server));
     }
@@ -913,7 +913,7 @@ TEST_F(OutgoingTest, ThirtyTwoConnectionsRunOutWithNoResourceOnTheOpensChannel) 
                                        "\"export/data\": NoResource\n"});
 
     // A client that goes frees its connection for the next Open.
-    EXPECT_EQ(ours::handle_close(entries.front().client), Status::Ok);
+    EXPECT_EQ(ours::uandle_close(entries.front().client), Status::Ok);
     run();
     EXPECT_EQ(open_through(directory, "export/data", READABLE_DIRECTORY).status, Status::Ok);
     EXPECT_EQ(open_through(directory, "export/data", READABLE_DIRECTORY).status,
@@ -2071,7 +2071,7 @@ TEST_F(OutgoingTest, AConnectionThatEndsTellsTheHandlerOnce) {
     ASSERT_EQ(entry.status, Status::Ok);
     EXPECT_TRUE(handler.releases.empty());
 
-    EXPECT_EQ(ours::handle_close(entry.client), Status::Ok);
+    EXPECT_EQ(ours::uandle_close(entry.client), Status::Ok);
     run();
     ASSERT_EQ(handler.releases.size(), 1u);
     EXPECT_EQ(handler.releases[0].value, 9u);

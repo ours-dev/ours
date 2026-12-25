@@ -552,7 +552,7 @@ TEST_F(RegistryTest, ForwardToDeadPublisherReadsPeerClosed) {
 
     // The publisher's outgoing goes away: its serving end closes, and the
     // mount's directory end loses its peer.
-    EXPECT_EQ(ours::handle_close(publisher.served), Status::Ok);
+    EXPECT_EQ(ours::uandle_close(publisher.served), Status::Ok);
 
     // The death watcher fires on the directory's PeerClosed: the mount is
     // taken back out BEFORE any client walks to the leaf -- the leaf is
@@ -594,7 +594,7 @@ TEST_F(RegistryTest, ForwardToDeadPublisherReadsPeerClosed) {
                                  static_cast<u32>(read_handles.size()), &num_bytes, &num_handles),
               Status::Ok);
     for (auto index = u32{0}; index < num_handles; ++index) {
-        auto _ = ours::handle_close(read_handles[index]);
+        auto _ = ours::uandle_close(read_handles[index]);
     }
     auto const epitaph = wire::decode_epitaph(
         wire::Message{.bytes = std::span{bytes}.first(num_bytes), .handles = {}});
@@ -736,7 +736,7 @@ TEST_F(RegistryTest, PublishOnClosedConnectionReadsPeerClosed) {
     // the test's to close -- the connection it names never comes to be.
     EXPECT_EQ(open_on_directory("svc/ours.dev.Registry", prot::io::Flags::ProtocolService, ends[1]),
               Status::Ok);
-    EXPECT_EQ(ours::handle_close(ends[1]), Status::Ok);
+    EXPECT_EQ(ours::uandle_close(ends[1]), Status::Ok);
     auto client = prot::dev::Client{ends[0]};
     auto granted = std::array<char, 8>{};
     auto const spare = channel();
@@ -772,7 +772,7 @@ TEST_F(RegistryTest, PublishThenCloseEarlyStillMountsAndKeepsServing) {
                                   static_cast<u32>(built->bytes.size()), handles.data(), 1),
               Status::Ok);
     // Gone before the pump runs: the answer has no reader to reach.
-    EXPECT_EQ(ours::handle_close(ends[0]), Status::Ok);
+    EXPECT_EQ(ours::uandle_close(ends[0]), Status::Ok);
     run();
 
     // The mount happened all the same, and keeps what it took.
@@ -869,7 +869,7 @@ TEST_F(RegistryTest, UnpublishTakesTheLeafBackOut) {
                                  static_cast<u32>(read_handles.size()), &num_bytes, &num_handles),
               Status::Ok);
     for (auto index = u32{0}; index < num_handles; ++index) {
-        auto _ = ours::handle_close(read_handles[index]);
+        auto _ = ours::uandle_close(read_handles[index]);
     }
     auto const message = wire::Message{.bytes = std::span{bytes}.first(num_bytes), .handles = {}};
     auto const epitaph = wire::decode_epitaph(message);
@@ -963,7 +963,7 @@ TEST_F(RegistryTest, PublisherExitAfterExplicitUnmountFreesNothingTwice) {
 
     // The publisher's exit fires the watcher on the freed mount: the second
     // report is a no-op, and the registry answers the next publish.
-    EXPECT_EQ(ours::handle_close(publisher.served), Status::Ok);
+    EXPECT_EQ(ours::uandle_close(publisher.served), Status::Ok);
     run();
     EXPECT_FALSE(mounts()[0].used);
 
@@ -1032,7 +1032,7 @@ TEST_F(RegistryTest, ClientDeathBetweenRequestAndReply) {
                                   request->bytes.data(), static_cast<u32>(request->bytes.size()),
                                   nullptr, 0),
               Status::Ok);
-    EXPECT_EQ(ours::handle_close(unpublish_ends[0]), Status::Ok);
+    EXPECT_EQ(ours::uandle_close(unpublish_ends[0]), Status::Ok);
     run();
     EXPECT_FALSE(mounts()[0].used);
 

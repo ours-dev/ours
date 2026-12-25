@@ -69,7 +69,7 @@ namespace {
 
     auto close_if_valid(Uandle &handle) -> void {
         if (handle != Uandle::Invalid) {
-            auto _ = ours::handle_close(handle); // cleanup in test teardown
+            auto _ = ours::uandle_close(handle); // cleanup in test teardown
             handle = Uandle::Invalid;
         }
     }
@@ -153,7 +153,7 @@ namespace {
                         ours::channel_write(end0, ChannelWriteOptions::None, PAYLOAD.data(),
                                             static_cast<u32>(PAYLOAD.size()), nullptr, 0),
                         Status::Ok);
-        r.expect_status("close writer", ours::handle_close(end0), Status::Ok);
+        r.expect_status("close writer", ours::uandle_close(end0), Status::Ok);
         end0 = Uandle::Invalid;
 
         // Queued message must still be readable after peer closes.
@@ -187,7 +187,7 @@ namespace {
                             ours::channel_write(end1, ChannelWriteOptions::None, PAYLOAD.data(),
                                                 static_cast<u32>(PAYLOAD.size()), &carried0, 1),
                             Status::PeerClosed);
-            r.expect_status("consumed handle is already closed", ours::handle_close(carried0),
+            r.expect_status("consumed handle is already closed", ours::uandle_close(carried0),
                             Status::BadHandle);
             close_if_valid(carried1);
         }
@@ -320,7 +320,7 @@ namespace {
 
         // Closing end0 must cancel end0's armed wait silently and trigger
         // PeerClosed on end1.
-        r.expect_status("close end0", ours::handle_close(end0), Status::Ok);
+        r.expect_status("close end0", ours::uandle_close(end0), Status::Ok);
         end0 = Uandle::Invalid;
 
         auto packet = PortPacket{};
@@ -340,15 +340,15 @@ namespace {
 
     auto test_handle_close_invalid_and_double_close(CaseRunner &r) -> void {
         // Closing Uandle::Invalid is a defined no-op returning Ok.
-        r.expect_status("close Invalid", ours::handle_close(Uandle::Invalid), Status::Ok);
+        r.expect_status("close Invalid", ours::uandle_close(Uandle::Invalid), Status::Ok);
 
         auto port = Uandle::Invalid;
         if (!r.expect_status("port_create", ours::port_create(PortCreateOptions::None, &port),
                              Status::Ok)) {
             return;
         }
-        r.expect_status("first close", ours::handle_close(port), Status::Ok);
-        r.expect_status("double close returns BadHandle", ours::handle_close(port),
+        r.expect_status("first close", ours::uandle_close(port), Status::Ok);
+        r.expect_status("double close returns BadHandle", ours::uandle_close(port),
                         Status::BadHandle);
     }
 

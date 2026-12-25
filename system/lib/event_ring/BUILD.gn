@@ -1,0 +1,32 @@
+import("//build/cpp/cpp_interface.gni")
+
+# Unified shared-memory submission/completion EventRing headers for userspace
+# and kernel consumers. Exposes only `ours::Uandle` and `ours::Rights` with
+# zero dependency on kernel capability-table headers.
+cpp_interface("headers") {
+  public = [
+    "include/event_ring/descriptor.hpp",
+    "include/event_ring/mapped_ring.hpp",
+    "include/event_ring/ring_buffer.hpp",
+    "include/event_ring/ring_client.hpp",
+  ]
+  public_deps = [ "//system/public" ]
+  visibility = [ "*" ]
+}
+
+# Host-side in-memory simulation router used exclusively by host unit tests and
+# host microbenchmarks.
+cpp_interface("router") {
+  testonly = true
+  public = [ "include/event_ring/router.hpp" ]
+  public_deps = [
+    ":headers",
+    "//kernel/lib/ecs_cap:headers",
+  ]
+  visibility = [ "*" ]
+}
+
+group("tests") {
+  testonly = true
+  public_deps = [ "test:event_ring($host_toolchain)" ]
+}
