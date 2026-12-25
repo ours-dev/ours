@@ -1,223 +1,65 @@
-executable("binary") {
-  testonly = true
-  sources = [ "binary_test.cpp" ]
-  deps = [ "//system/lib/eftl:eftl" ]
-  visibility = [ "*" ]
+# Copyright 2026 The Ours Authors. All rights reserved.
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+# Passing eftl host unit tests wired into //:host_tests.
+_eftl_tests = [
+  "binary",
+  "binary-stream",
+  "checked-reader",
+  "compressed-section",
+  "dynamic-section",
+  "gnu-hash",
+  "gnu-stack",
+  "interpreter",
+  "layout",
+  "load",
+  "load-policy",
+  "mapped-memory",
+  "native-image",
+  "note-section",
+  "relocation-section",
+  "relro",
+  "section",
+  "section-group",
+  "symbol",
+  "sysv-hash",
+  "tls-template",
+  "version-binding",
+  "version-definition",
+  "version-requirement",
+  "version-symbol",
+  "view",
+]
+
+# Pre-existing broken eftl tests (bitrot while unwired; tracked in T-0002 and
+# intentionally left out of :tests until their C++ code is fixed):
+#   compile failures: dynamic-linkage, dynamic-relocation, elf-parser
+#   runtime failures: dynamic-image (exit 30), gnu-property (exit 1), relocations (exit 51)
+_eftl_quarantined_tests = [
+  "dynamic-image",
+  "dynamic-linkage",
+  "dynamic-relocation",
+  "elf-parser",
+  "gnu-property",
+  "relocations",
+]
+
+if (is_host_toolchain) {
+  foreach(_name, _eftl_tests + _eftl_quarantined_tests) {
+    _stem = string_replace(_name, "-", "_")
+    host_test(_name) {
+      sources = [ "${_stem}_test.cpp" ]
+      deps = [ "//system/lib/eftl:eftl" ]
+      visibility = [ "*" ]
+    }
+  }
 }
 
-executable("binary-stream") {
+group("tests") {
   testonly = true
-  sources = [ "binary_stream_test.cpp" ]
-  deps = [ "//system/lib/eftl:eftl" ]
-  visibility = [ "*" ]
-}
-
-executable("checked-reader") {
-  testonly = true
-  sources = [ "checked_reader_test.cpp" ]
-  deps = [ "//system/lib/eftl:eftl" ]
-  visibility = [ "*" ]
-}
-
-executable("compressed-section") {
-  testonly = true
-  sources = [ "compressed_section_test.cpp" ]
-  deps = [ "//system/lib/eftl:eftl" ]
-  visibility = [ "*" ]
-}
-
-executable("dynamic-section") {
-  testonly = true
-  sources = [ "dynamic_section_test.cpp" ]
-  deps = [ "//system/lib/eftl:eftl" ]
-  visibility = [ "*" ]
-}
-
-executable("dynamic-image") {
-  testonly = true
-  sources = [ "dynamic_image_test.cpp" ]
-  deps = [ "//system/lib/eftl:eftl" ]
-  visibility = [ "*" ]
-}
-
-executable("dynamic-linkage") {
-  testonly = true
-  sources = [ "dynamic_linkage_test.cpp" ]
-  deps = [ "//system/lib/eftl:eftl" ]
-  visibility = [ "*" ]
-}
-
-executable("dynamic-relocation") {
-  testonly = true
-  sources = [ "dynamic_relocation_test.cpp" ]
-  deps = [ "//system/lib/eftl:eftl" ]
-  visibility = [ "*" ]
-}
-
-executable("elf-parser") {
-  testonly = true
-  sources = [ "elf_parser_test.cpp" ]
-  deps = [ "//system/lib/eftl:eftl" ]
-  visibility = [ "*" ]
-}
-
-executable("gnu-hash") {
-  testonly = true
-  sources = [ "gnu_hash_test.cpp" ]
-  deps = [ "//system/lib/eftl:eftl" ]
-  visibility = [ "*" ]
-}
-
-executable("gnu-property") {
-  testonly = true
-  sources = [ "gnu_property_test.cpp" ]
-  deps = [ "//system/lib/eftl:eftl" ]
-  visibility = [ "*" ]
-}
-
-executable("gnu-stack") {
-  testonly = true
-  sources = [ "gnu_stack_test.cpp" ]
-  deps = [ "//system/lib/eftl:eftl" ]
-  visibility = [ "*" ]
-}
-
-executable("interpreter") {
-  testonly = true
-  sources = [ "interpreter_test.cpp" ]
-  deps = [ "//system/lib/eftl:eftl" ]
-  visibility = [ "*" ]
-}
-
-executable("layout") {
-  testonly = true
-  sources = [ "layout_test.cpp" ]
-  deps = [ "//system/lib/eftl:eftl" ]
-  visibility = [ "*" ]
-}
-
-executable("load") {
-  testonly = true
-  sources = [ "load_test.cpp" ]
-  deps = [ "//system/lib/eftl:eftl" ]
-  visibility = [ "*" ]
-}
-
-executable("load-policy") {
-  testonly = true
-  sources = [ "load_policy_test.cpp" ]
-  deps = [ "//system/lib/eftl:eftl" ]
-  visibility = [ "*" ]
-}
-
-executable("mapped-memory") {
-  testonly = true
-  sources = [ "mapped_memory_test.cpp" ]
-  deps = [ "//system/lib/eftl:eftl" ]
-  visibility = [ "*" ]
-}
-
-executable("native-image") {
-  testonly = true
-  sources = [ "native_image_test.cpp" ]
-  deps = [ "//system/lib/eftl:eftl" ]
-  visibility = [ "*" ]
-}
-
-executable("note-section") {
-  testonly = true
-  sources = [ "note_section_test.cpp" ]
-  deps = [ "//system/lib/eftl:eftl" ]
-  visibility = [ "*" ]
-}
-
-executable("relocation-section") {
-  testonly = true
-  sources = [ "relocation_section_test.cpp" ]
-  deps = [ "//system/lib/eftl:eftl" ]
-  visibility = [ "*" ]
-}
-
-executable("relro") {
-  testonly = true
-  sources = [ "relro_test.cpp" ]
-  deps = [ "//system/lib/eftl:eftl" ]
-  visibility = [ "*" ]
-}
-
-executable("relocations") {
-  testonly = true
-  sources = [ "relocations_test.cpp" ]
-  deps = [ "//system/lib/eftl:eftl" ]
-  visibility = [ "*" ]
-}
-
-executable("section") {
-  testonly = true
-  sources = [ "section_test.cpp" ]
-  deps = [ "//system/lib/eftl:eftl" ]
-  visibility = [ "*" ]
-}
-
-executable("section-group") {
-  testonly = true
-  sources = [ "section_group_test.cpp" ]
-  deps = [ "//system/lib/eftl:eftl" ]
-  visibility = [ "*" ]
-}
-
-executable("symbol") {
-  testonly = true
-  sources = [ "symbol_test.cpp" ]
-  deps = [ "//system/lib/eftl:eftl" ]
-  visibility = [ "*" ]
-}
-
-executable("sysv-hash") {
-  testonly = true
-  sources = [ "sysv_hash_test.cpp" ]
-  deps = [ "//system/lib/eftl:eftl" ]
-  visibility = [ "*" ]
-}
-
-executable("tls-template") {
-  testonly = true
-  sources = [ "tls_template_test.cpp" ]
-  deps = [ "//system/lib/eftl:eftl" ]
-  visibility = [ "*" ]
-}
-
-executable("version-definition") {
-  testonly = true
-  sources = [ "version_definition_test.cpp" ]
-  deps = [ "//system/lib/eftl:eftl" ]
-  visibility = [ "*" ]
-}
-
-executable("version-binding") {
-  testonly = true
-  sources = [ "version_binding_test.cpp" ]
-  deps = [ "//system/lib/eftl:eftl" ]
-  visibility = [ "*" ]
-}
-
-executable("version-requirement") {
-  testonly = true
-  sources = [ "version_requirement_test.cpp" ]
-  deps = [ "//system/lib/eftl:eftl" ]
-  visibility = [ "*" ]
-}
-
-executable("version-symbol") {
-  testonly = true
-  sources = [ "version_symbol_test.cpp" ]
-  deps = [ "//system/lib/eftl:eftl" ]
-  visibility = [ "*" ]
-}
-
-executable("view") {
-  testonly = true
-  sources = [ "view_test.cpp" ]
-  deps = [ "//system/lib/eftl:eftl" ]
-  visibility = [ "*" ]
+  deps = []
+  foreach(_name, _eftl_tests) {
+    deps += [ ":$_name($host_toolchain)" ]
+  }
 }

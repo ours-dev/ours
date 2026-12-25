@@ -13,6 +13,7 @@ import("//build/config/compiler/compiler.gni")
 import("//build/config/cxx_version.gni")
 import("//build/config/ours/variants.gni")
 import("//build/cpp/cpp_interface.gni")
+import("//build/testing/host_test.gni")
 
 declare_args() {
   # The target OS for the build.
@@ -235,6 +236,10 @@ set_defaults("static_library") {
 }
 
 set_defaults("executable") {
+  configs = default_executable_configs
+}
+
+set_defaults("host_test") {
   configs = default_executable_configs
 }
 

@@ -1,6 +1,5 @@
 # Compatibility labels for the pre-canonicalized products path.  New build
 # definitions should use //kernel/bin.
-import("//build/toolchain/toolchain_environment.gni")
 import("//kernel/kernel_executable.gni")
 
 assert(toolchain_environment == "kernel")

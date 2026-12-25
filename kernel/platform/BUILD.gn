@@ -1,4 +1,3 @@
-import("//build/cpp/cpp_interface.gni")
 import("//build/ours/cpu.gni")
 
 # Stable platform seam used by the kernel executable. Architecture-specific

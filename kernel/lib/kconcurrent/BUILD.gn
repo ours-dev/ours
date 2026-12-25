@@ -1,5 +1,3 @@
-import("//build/cpp/cpp_interface.gni")
-
 # The kernel specialization of //system/lib/concurrent.
 #
 # The framework half is environment-free on purpose -- it builds and is tested

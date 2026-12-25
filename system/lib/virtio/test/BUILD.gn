@@ -2,12 +2,10 @@
 # bring-up and submit paths against a fake device -- a Ports
 # implementation backed by arrays, whose reads answer and whose stores can
 # act, as the device answers its registers.
-executable("virtio") {
-  testonly = true
+host_test("virtio") {
   sources = [ "virtio_test.cpp" ]
   deps = [
     "//system/lib/virtio",
-    "//vendor/googletest:gtest",
     "//vendor/googletest:gtest_main",
   ]
   visibility = [ "*" ]

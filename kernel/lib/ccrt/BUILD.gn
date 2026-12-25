@@ -1,4 +1,3 @@
-import("//build/cpp/cpp_interface.gni")
 import("//build/ours/cpu.gni")
 
 cpp_interface("headers") {

@@ -4,13 +4,19 @@
 #
 #   kernel_test("scheduler") {
 #     sources = [ "scheduler_test.cpp" ]
-#     deps = [ ... header targets the test includes ... ]
+#     deps = [ ... extra header targets beyond the kernel test defaults ... ]
 #   }
 #
 # The test sources need only the headers of what they use: the kernel they are
-# linked into already carries the implementations.
+# linked into already carries the implementations.  Common kernel header deps
+# are added automatically unless `use_default_deps = false`.
 template("kernel_test") {
   assert(defined(invoker.sources), "kernel_test($target_name) requires sources")
+
+  _use_defaults = true
+  if (defined(invoker.use_default_deps)) {
+    _use_defaults = invoker.use_default_deps
+  }
 
   source_set(target_name) {
     testonly = true
@@ -25,5 +31,15 @@ template("kernel_test") {
       deps = []
     }
     deps += [ "//kernel/lib/ktest:headers" ]
+    if (_use_defaults) {
+      deps += [
+        "//kernel/lib/heap:headers",
+        "//kernel/lib/user_copy:headers",
+        "//kernel/mm:headers",
+        "//kernel/object:headers",
+        "//system/lib/logz4:headers",
+        "//system/lib/ustl:headers",
+      ]
+    }
   }
 }

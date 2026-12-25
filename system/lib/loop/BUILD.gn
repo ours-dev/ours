@@ -1,5 +1,3 @@
-import("//build/cpp/cpp_interface.gni")
-
 # One port and a fixed table of wait slots, through which a single-threaded
 # server waits on many handles at once (<loop/loop.hpp>).
 #

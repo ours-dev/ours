@@ -1,5 +1,3 @@
-import("//build/cpp/cpp_interface.gni")
-
 # The typed system-call entry points. The generated shims unpack the register
 # frame into these signatures, which is the seam that keeps the handlers
 # themselves free of any arch detail. The declarations are generated too, from

@@ -2,8 +2,6 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-import("//build/cpp/cpp_interface.gni")
-
 # The volume group's on-disk metadata and the extent mapping: how logical
 # volumes address physical ones, linear and striped. A PV is extents; an
 # LV is a mapping -- segments naming (pv, first extent, count) -- and the

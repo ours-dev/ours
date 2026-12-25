@@ -12,26 +12,52 @@ import("rust_executable.gni")
 import("rust_library.gni")
 import("rust_test.gni")
 
-# Library half: exercises the rust_rlib tool.
-rust_library("rust-smoke-lib") {
-  visibility = [ ":*" ]
-  crate_root = "rust-smoke-lib.rs"
+if (is_host_toolchain) {
+  # Library half: exercises the rust_rlib tool.
+  rust_library("rust-smoke-lib") {
+    visibility = [ ":*" ]
+    crate_root = "rust-smoke-lib.rs"
+  }
+
+  # Binary half: exercises the rust_bin tool and the --extern wiring from
+  # the rlib above.
+  rust_executable("rust-toolchain-smoke-test") {
+    testonly = true
+    visibility = [
+      ":tests",
+      "//:*",
+    ]
+    crate_root = "rust-smoke-test.rs"
+    deps = [ ":rust-smoke-lib" ]
+    metadata = {
+      ours_host_tests = [
+        {
+          gtest = false
+          label = get_label_info(":rust-toolchain-smoke-test",
+                                 "label_with_toolchain")
+          output = rebase_path("$target_out_dir/rust-toolchain-smoke-test",
+                               root_build_dir)
+          toolchain = current_toolchain
+        },
+      ]
+    }
+  }
+
+  # Unit-test half: exercises rust_test()'s --test harness wiring.
+  rust_test("rust-smoke-unit") {
+    visibility = [
+      ":tests",
+      "//:*",
+    ]
+    crate_root = "rust-smoke-unit.rs"
+    deps = [ ":rust-smoke-lib" ]
+  }
 }
 
-# Binary half: exercises the rust_bin tool and the --extern wiring from
-# the rlib above.  Built on demand; also part of the default build's
-# smoke set (see //BUILD.gn).
-rust_executable("rust-toolchain-smoke-test") {
+group("tests") {
   testonly = true
-  visibility = [ "//:*" ]
-  crate_root = "rust-smoke-test.rs"
-  deps = [ ":rust-smoke-lib" ]
-}
-
-# Unit-test half: exercises rust_test()'s --test harness wiring.
-rust_test("rust-smoke-unit") {
-  testonly = true
-  visibility = [ "//:*" ]
-  crate_root = "rust-smoke-unit.rs"
-  deps = [ ":rust-smoke-lib" ]
+  public_deps = [
+    ":rust-smoke-unit($host_toolchain)",
+    ":rust-toolchain-smoke-test($host_toolchain)",
+  ]
 }

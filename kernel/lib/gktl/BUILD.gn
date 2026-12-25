@@ -1,5 +1,3 @@
-import("//build/cpp/cpp_interface.gni")
-
 source_set("gktl") {
   sources = [
     "src/command.cpp",
@@ -35,33 +33,32 @@ cpp_interface("headers") {
 # main() like //system/lib/concurrent's chain-lock-test. The options builder
 # is likewise kernel-header-free, so its grammar and rejection shapes run
 # under googletest on the build machine, the way ktest's own grammar does.
-executable("defer-test") {
-  testonly = true
-  sources = [ "test/defer_test.cpp" ]
-  deps = [ ":headers" ]
-}
+if (is_host_toolchain) {
+  host_test("defer-test") {
+    sources = [ "test/defer_test.cpp" ]
+    deps = [ ":headers" ]
+  }
 
-executable("options-test") {
-  testonly = true
-  sources = [
-    "test/options_test.cpp",
-    "test/report_test.cpp",
-  ]
-  deps = [
-    ":headers",
+  host_test("options-test") {
+    sources = [
+      "test/options_test.cpp",
+      "test/report_test.cpp",
+    ]
+    deps = [
+      ":headers",
 
-    # The reporting half prints through the log, so its cases drive the
-    # library the kernel commands print with.
-    "//system/lib/logz4",
-    "//vendor/googletest:gtest",
-    "//vendor/googletest:gtest_main",
-  ]
+      # The reporting half prints through the log, so its cases drive the
+      # library the kernel commands print with.
+      "//system/lib/logz4",
+      "//vendor/googletest:gtest_main",
+    ]
+  }
 }
 
 group("tests") {
   testonly = true
   deps = [
-    ":defer-test",
-    ":options-test",
+    ":defer-test($host_toolchain)",
+    ":options-test($host_toolchain)",
   ]
 }

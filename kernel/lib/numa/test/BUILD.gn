@@ -12,13 +12,11 @@ group("tests") {
   ]
 }
 
-executable("topology") {
-  testonly = true
+host_test("topology") {
   sources = [ "topology_test.cpp" ]
 
   deps = [
     "//kernel/lib/numa",
-    "//vendor/googletest:gtest",
     "//vendor/googletest:gtest_main",
   ]
   visibility = [ "*" ]
@@ -27,13 +25,11 @@ executable("topology") {
 # The ordering derivation is a pure function of the distance matrix, which is
 # the whole reason it belongs here rather than in the page allocator: on the
 # host it can be fed a matrix and checked, with no node, zone or CPU in sight.
-executable("fallback_order") {
-  testonly = true
+host_test("fallback_order") {
   sources = [ "fallback_order_test.cpp" ]
 
   deps = [
     "//kernel/lib/numa",
-    "//vendor/googletest:gtest",
     "//vendor/googletest:gtest_main",
   ]
   visibility = [ "*" ]

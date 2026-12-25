@@ -2,8 +2,6 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-import("//build/cpp/cpp_interface.gni")
-
 # The block-driver library: what a block device driver subclasses so that its
 # author writes the hardware and nothing else. The server parks each request
 # in a slot -- the parked channel, txid and extent -- and answers it when the

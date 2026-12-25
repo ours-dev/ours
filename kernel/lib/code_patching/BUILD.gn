@@ -1,5 +1,3 @@
-import("//build/cpp/cpp_interface.gni")
-
 # The extraction and hermetic-alternative build templates live in
 # code_patching.gni.  Runtime headers are in include/.
 source_set("code_patching") {

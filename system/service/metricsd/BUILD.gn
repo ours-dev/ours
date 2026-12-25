@@ -2,8 +2,6 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-import("//build/cpp/cpp_interface.gni")
-
 # metricsd core registry logic: syscall-free SoA producer table for
 # ours.metrics.Registry and ours.metrics.Query.
 cpp_interface("headers") {
@@ -16,14 +14,14 @@ cpp_interface("headers") {
   visibility = [ "*" ]
 }
 
-executable("registry_test") {
-  testonly = true
-  sources = [ "test/registry_test.cpp" ]
-  deps = [
-    ":headers",
-    "//vendor/googletest:gtest",
-    "//vendor/googletest:gtest_main",
-  ]
+if (is_host_toolchain) {
+  host_test("registry_test") {
+    sources = [ "test/registry_test.cpp" ]
+    deps = [
+      ":headers",
+      "//vendor/googletest:gtest_main",
+    ]
+  }
 }
 
 group("tests") {

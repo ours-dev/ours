@@ -1,5 +1,3 @@
-import("//build/cpp/cpp_interface.gni")
-
 # What runs before a program's main and after it: reading the processargs
 # message the process was started with, holding its startup handles until
 # they are claimed, and the call into main.

@@ -3,12 +3,10 @@
 
 # The page rule View::from() enforces (bootfs::ALIGNMENT), each refusal on a
 # Builder image with one entry edited, and a Builder round trip.
-executable("view") {
-  testonly = true
+host_test("view") {
   sources = [ "view_test.cpp" ]
   deps = [
     "//system/lib/bootfs",
-    "//vendor/googletest:gtest",
     "//vendor/googletest:gtest_main",
   ]
   visibility = [ "*" ]

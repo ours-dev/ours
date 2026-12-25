@@ -1,5 +1,4 @@
 import("//build/config/link_config.gni")
-import("//build/cpp/cpp_interface.gni")
 import("//build/ours/cpu.gni")
 import("kernel_elf_interp.gni")
 import("phys_executable.gni")

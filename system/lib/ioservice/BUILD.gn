@@ -1,5 +1,3 @@
-import("//build/cpp/cpp_interface.gni")
-
 # An ours.io server for read-only trees (component-framework design,
 # "ioservice"): pseudo-directories, VMO files and services, the connection
 # table, the Open checks and the handlers. Its core takes a message and answers

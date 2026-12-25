@@ -1,5 +1,3 @@
-import("//build/cpp/cpp_interface.gni")
-
 # ours.examples.echo -- the protocol //examples/echo provides and the routing
 # checks call -- encoded and decoded by hand on //system/lib/wire, as the
 # ours.* codecs under //system/lib are (component-framework design D20).

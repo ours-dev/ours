@@ -2,15 +2,13 @@
 # they exercise the library's own logic rather than anything that needs a
 # booted kernel: a BlockServer over the fake kernel, driven one encoded
 # message at a time, its parked requests completed by the test.
-executable("block_server") {
-  testonly = true
+host_test("block_server") {
   sources = [ "block_server_test.cpp" ]
   deps = [
     "//system/lib/block-server",
     "//system/lib/ioservice:outgoing",
     "//system/lib/protocols",
     "//system/lib/testing/fake_kernel",
-    "//vendor/googletest:gtest",
     "//vendor/googletest:gtest_main",
   ]
   visibility = [ "*" ]

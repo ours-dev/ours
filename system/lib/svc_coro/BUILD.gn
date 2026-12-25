@@ -1,5 +1,3 @@
-import("//build/cpp/cpp_interface.gni")
-
 # Zero-legacy user-space service runtime: compile-time NTTP RpcMethod
 # contracts, pointer-free StateVault crash-reattach shared pages, and fixed
 # slab-allocated C++20 stackless coroutines driven by EventRing completions.

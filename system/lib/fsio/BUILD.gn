@@ -1,6 +1,3 @@
-import("//build/cpp/cpp_interface.gni")
-import("//build/toolchain/toolchain_environment.gni")
-
 # The client side of a process's namespace (component-framework design, the
 # fsio object): the namespace table and path cleaning, and the ours.io calls
 # a program makes through them.

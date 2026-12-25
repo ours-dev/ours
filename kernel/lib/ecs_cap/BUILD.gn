@@ -1,5 +1,3 @@
-import("//build/cpp/cpp_interface.gni")
-
 # Pure ECS object pools, hierarchical quota pools with contiguous O(N)
 # revocation, and badged 32-byte capabilities. Header-only and syscall-free so
 # the exact same code builds in the kernel and runs specification tests on the

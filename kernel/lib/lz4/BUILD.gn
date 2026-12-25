@@ -1,5 +1,3 @@
-import("//build/cpp/cpp_interface.gni")
-
 cpp_interface("headers") {
   public = [ "include/lz4/lz4.hpp" ]
   public_deps = [ "//system/public" ]

@@ -1,5 +1,3 @@
-import("//build/cpp/cpp_interface.gni")
-
 # The scheduling domains of a CPU: the nested sets of CPUs it looks at for
 # work, nearest first, built from a table of nodes. Pure and header only, so
 # it builds in the host toolchain too, where its tests run.

@@ -1,5 +1,3 @@
-import("//build/cpp/cpp_interface.gni")
-
 # The panic crash record: a CRC-checked record in a byte region that outlives
 # a warm reset. Only the format: the kernel finds the region and passes it in
 # as bytes, so the library builds for the host test as it is.
@@ -19,4 +17,9 @@ cpp_interface("headers") {
     "//system/lib/ustl:headers",
     "//system/public",
   ]
+}
+
+group("tests") {
+  testonly = true
+  public_deps = [ "test:crashlog($host_toolchain)" ]
 }

@@ -1,0 +1,26 @@
+# Copyright 2026 The Ours Authors. All rights reserved.
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+# kernel_bench() — an in-kernel console benchmark source_set linked through
+# //benches/kernel:commands.  Defaults the shared benchmark/kernel header deps
+# and visibility.
+template("kernel_bench") {
+  assert(defined(invoker.sources),
+         "kernel_bench($target_name) requires sources")
+
+  source_set(target_name) {
+    sources = invoker.sources
+    visibility = [ "//benches/kernel:*" ]
+    deps = [
+      "//benches/kernel:bench",
+      "//kernel/lib/gktl",
+      "//kernel/mm:headers",
+      "//kernel/object:headers",
+      "//system/lib/logz4:headers",
+    ]
+    if (defined(invoker.deps)) {
+      deps += invoker.deps
+    }
+  }
+}

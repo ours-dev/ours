@@ -1,5 +1,3 @@
-import("//build/cpp/cpp_interface.gni")
-
 # High-level userspace RAII ring and synchronous RPC client helpers over
 # `<ours/event_ring.hpp>`.
 cpp_interface("headers") {

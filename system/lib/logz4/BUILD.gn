@@ -1,5 +1,3 @@
-import("//build/cpp/cpp_interface.gni")
-
 cpp_interface("headers") {
   public = [
     "include/logz4/filter.hpp",
@@ -27,14 +25,15 @@ source_set("logz4") {
   visibility = [ "*" ]
 }
 
-executable("logz4-test") {
-  testonly = true
-  sources = [ "test/logz4_test.cpp" ]
-  deps = [ ":logz4" ]
-  defines = [ "KERNEL_DEBUG_LEVEL=1" ]
+if (is_host_toolchain) {
+  host_test("logz4-test") {
+    sources = [ "test/logz4_test.cpp" ]
+    deps = [ ":logz4" ]
+    defines = [ "KERNEL_DEBUG_LEVEL=1" ]
+  }
 }
 
 group("tests") {
   testonly = true
-  deps = [ ":logz4-test" ]
+  deps = [ ":logz4-test($host_toolchain)" ]
 }

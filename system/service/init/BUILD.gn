@@ -2,7 +2,7 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-import("//build/cpp/cpp_interface.gni")
+import("//build/cpp/generated_header.gni")
 import("//system/user_executable.gni")
 
 # How an `ours.autorun.boot` value splits into argv
@@ -64,8 +64,8 @@ if (is_user_toolchain) {
   # root routes with, so the two cannot disagree. component_builtins.py
   # imports component_manifest.py for the name and rights rules, so a change
   # to either reruns the action.
-  action("builtins.gen") {
-    visibility = [ ":builtins" ]
+  generated_header("builtins") {
+    visibility = [ ":*" ]
     script = "//system/component_builtins.py"
     sources = [ "builtins.json" ]
     inputs = [ "//system/component_manifest.py" ]
@@ -76,19 +76,6 @@ if (is_user_toolchain) {
       "--output",
       rebase_path(outputs[0], root_build_dir),
     ]
-  }
-
-  config("builtins.config") {
-    visibility = [ ":builtins" ]
-    include_dirs = [ target_gen_dir ]
-  }
-
-  # The include path and the edge that orders the root's compiles after the
-  # generator, together, as :programs does.
-  group("builtins") {
-    visibility = [ ":*" ]
-    public_deps = [ ":builtins.gen" ]
-    public_configs = [ ":builtins.config" ]
   }
 
   user_executable("init") {

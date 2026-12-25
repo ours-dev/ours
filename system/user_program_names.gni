@@ -2,6 +2,7 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
+import("//build/cpp/generated_header.gni")
 import("//system/user_executable.gni")
 
 # user_program_names() -- a C++ header naming the programs a program starts.
@@ -46,7 +47,6 @@ template("user_program_names") {
   _main_target = target_name
   _json_target = "$target_name.json"
   _gen_target = "$target_name.gen"
-  _config_target = "$target_name.config"
   _json = "$target_gen_dir/$target_name.json"
   _header = "$target_gen_dir/$target_name.hpp"
 
@@ -70,9 +70,12 @@ template("user_program_names") {
     outputs = [ _json ]
   }
 
-  action(_gen_target) {
-    forward_variables_from(invoker, [ "testonly" ])
-    visibility = [ ":$_main_target" ]
+  generated_header(_main_target) {
+    forward_variables_from(invoker,
+                           [
+                             "testonly",
+                             "visibility",
+                           ])
     script = "//system/user_program_names.py"
     sources = [ _json ]
     outputs = [ _header ]
@@ -84,22 +87,5 @@ template("user_program_names") {
       user_program_dir,
     ]
     deps = [ ":$_json_target" ]
-  }
-
-  config(_config_target) {
-    visibility = [ ":$_main_target" ]
-    include_dirs = [ target_gen_dir ]
-  }
-
-  # The include path and the edge that orders the consumer's compiles after
-  # the generator, together, as //system/public:vdso_decls does.
-  group(_main_target) {
-    forward_variables_from(invoker,
-                           [
-                             "testonly",
-                             "visibility",
-                           ])
-    public_deps = [ ":$_gen_target" ]
-    public_configs = [ ":$_config_target" ]
   }
 }

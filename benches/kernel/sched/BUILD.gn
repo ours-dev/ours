@@ -1,79 +1,28 @@
-# `steal.bench`: where threads end up, and how much work gets done, under each
-# work-stealing setting, run on the dbg image's console. Linked through
-# //benches/kernel:commands.
-source_set("steal-bench") {
-  sources = [ "steal_bench.cpp" ]
-  deps = [
-    "//benches/kernel:bench",
-    "//kernel/lib/gktl",
-    "//kernel/lib/sched_domain:headers",
-    "//kernel/mm:headers",
-    "//kernel/object:headers",
-    "//system/lib/logz4:headers",
-  ]
-  visibility = [ "//benches/kernel:*" ]
-}
+import("../kernel_bench.gni")
 
-# `inversion.bench`: how long a high-priority thread waits for a Mutex held by
-# a low-priority one while medium-priority threads keep the CPU busy. Linked
-# through //benches/kernel:commands.
-source_set("inversion-bench") {
-  sources = [ "inversion_bench.cpp" ]
-  deps = [
-    "//benches/kernel:bench",
-    "//kernel/lib/gktl",
-    "//kernel/lib/heap:headers",
-    "//kernel/mm:headers",
-    "//kernel/object:headers",
-    "//system/lib/logz4:headers",
-  ]
-  visibility = [ "//benches/kernel:*" ]
-}
+if (is_kernel) {
+  kernel_bench("steal-bench") {
+    sources = [ "steal_bench.cpp" ]
+    deps = [ "//kernel/lib/sched_domain:headers" ]
+  }
 
-# `waitkey.bench`: how long a high-priority thread waits for a Mutex whose
-# holder waits for another one behind other waiters, the order a wait queue
-# wakes its waiters in. Linked through //benches/kernel:commands.
-source_set("waitkey-bench") {
-  sources = [ "waitkey_bench.cpp" ]
-  deps = [
-    "//benches/kernel:bench",
-    "//kernel/lib/gktl",
-    "//kernel/lib/heap:headers",
-    "//kernel/mm:headers",
-    "//kernel/object:headers",
-    "//system/lib/logz4:headers",
-  ]
-  visibility = [ "//benches/kernel:*" ]
-}
+  kernel_bench("inversion-bench") {
+    sources = [ "inversion_bench.cpp" ]
+    deps = [ "//kernel/lib/heap:headers" ]
+  }
 
-# `switch.bench`: what one yield costs with another thread of the CPU waiting
-# for it, the scheduler's own path and nothing around it. Linked through
-# //benches/kernel:commands.
-source_set("switch-bench") {
-  sources = [ "switch_bench.cpp" ]
-  deps = [
-    "//benches/kernel:bench",
-    "//kernel/lib/gktl",
-    "//kernel/lib/heap:headers",
-    "//kernel/mm:headers",
-    "//kernel/object:headers",
-    "//system/lib/logz4:headers",
-  ]
-  visibility = [ "//benches/kernel:*" ]
-}
+  kernel_bench("waitkey-bench") {
+    sources = [ "waitkey_bench.cpp" ]
+    deps = [ "//kernel/lib/heap:headers" ]
+  }
 
-# `slice.bench`: how long a thread of a busy CPU waits for its turn, how late a
-# sleeper of that CPU wakes, and what the turns cost. Linked through
-# //benches/kernel:commands.
-source_set("slice-bench") {
-  sources = [ "slice_bench.cpp" ]
-  deps = [
-    "//benches/kernel:bench",
-    "//kernel/lib/gktl",
-    "//kernel/lib/heap:headers",
-    "//kernel/mm:headers",
-    "//kernel/object:headers",
-    "//system/lib/logz4:headers",
-  ]
-  visibility = [ "//benches/kernel:*" ]
+  kernel_bench("switch-bench") {
+    sources = [ "switch_bench.cpp" ]
+    deps = [ "//kernel/lib/heap:headers" ]
+  }
+
+  kernel_bench("slice-bench") {
+    sources = [ "slice_bench.cpp" ]
+    deps = [ "//kernel/lib/heap:headers" ]
+  }
 }

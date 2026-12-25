@@ -6,8 +6,7 @@
 # host-friendly arch include set, mirroring the kernel/lib/arch smoke-test
 # convention.
 
-executable("frame-buddy-smoke") {
-  testonly = true
+host_test("frame-buddy-smoke") {
   defines = [ "MM_NUMA=1" ]
   sources = [
     "//kernel/mm/frame_buddy.cpp",
@@ -35,8 +34,7 @@ executable("frame-buddy-smoke") {
   visibility = [ "*" ]
 }
 
-executable("protection-ranges-smoke") {
-  testonly = true
+host_test("protection-ranges-smoke") {
   sources = [
     "//kernel/mm/protection_ranges.cpp",
     "protection_ranges_smoke.cpp",
@@ -59,9 +57,7 @@ executable("protection-ranges-smoke") {
   visibility = [ "*" ]
 }
 
-executable("alloc-request-smoke") {
-  testonly = true
-
+host_test("alloc-request-smoke") {
   # resolve_request() is inline in priv/alloc_request.hpp, so there is no mm
   # source to compile: the header is deliberately thin enough to reach from
   # here, pulling in neither <ours/cpu.hpp> nor <ours/mm/types.hpp>.
@@ -95,9 +91,7 @@ executable("alloc-request-smoke") {
   visibility = [ "*" ]
 }
 
-executable("admission-smoke") {
-  testonly = true
-
+host_test("admission-smoke") {
   # The admission arithmetic is inline in priv/admission.hpp, which includes
   # nothing but ours/types.hpp, so there is no mm source to compile.
   sources = [ "admission_smoke.cpp" ]
@@ -114,8 +108,7 @@ executable("admission-smoke") {
   visibility = [ "*" ]
 }
 
-executable("address-smoke") {
-  testonly = true
+host_test("address-smoke") {
   sources = [ "address_smoke.cpp" ]
   include_dirs = [
     "//kernel/include",
@@ -132,8 +125,7 @@ executable("address-smoke") {
   ]
 }
 
-executable("vm-page-list-smoke") {
-  testonly = true
+host_test("vm-page-list-smoke") {
   sources = [ "vm_page_list_smoke.cpp" ]
   include_dirs = [ "//kernel/include" ]
   configs += [ "//kernel/mm:headers.config" ]
@@ -148,8 +140,7 @@ executable("vm-page-list-smoke") {
   visibility = [ "*" ]
 }
 
-executable("protection-ranges-pbt") {
-  testonly = true
+host_test("protection-ranges-pbt") {
   sources = [
     "//kernel/mm/protection_ranges.cpp",
     "protection_ranges_pbt.cpp",
@@ -164,7 +155,6 @@ executable("protection-ranges-pbt") {
     "//system/lib/testing/pbt",
     "//system/lib/ustl:headers",
     "//system/public",
-    "//vendor/googletest:gtest",
     "//vendor/googletest:gtest_main",
   ]
   visibility = [ "*" ]

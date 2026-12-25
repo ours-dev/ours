@@ -2,7 +2,6 @@
 # packages, validation, and product images) stays in the dedicated templates
 # and product targets rather than being exposed through these configs.
 
-import("//build/config/compiler/clang.gni")
 import("//build/config/current_target_tuple.gni")
 import("//build/ours/cpu.gni")
 import("//kernel/kernel_params.gni")

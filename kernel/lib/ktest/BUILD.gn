@@ -1,5 +1,3 @@
-import("//build/cpp/cpp_interface.gni")
-
 # The kernel-facing test interface: the KTEST declaration, the EXPECT/ASSERT
 # assertions, the selection grammar and the `ktest` console command. It is a
 # layer over the hsien runtime (//system/lib/hsien), which owns the records,

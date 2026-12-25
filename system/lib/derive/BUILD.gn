@@ -1,5 +1,3 @@
-import("//build/cpp/cpp_interface.gni")
-
 cpp_interface("headers") {
   public = [
     "include/derive/debug.hpp",
@@ -9,8 +7,4 @@ cpp_interface("headers") {
 
 group("derive") {
   public_deps = [ ":headers" ]
-}
-
-group("tests") {
-  testonly = true
 }

@@ -1,5 +1,3 @@
-import("//build/cpp/cpp_interface.gni")
-
 # Fixed-point arithmetic for the scheduler: exact ratios, defined rounding,
 # no floating point. Header-only -- every operation is constexpr and there is
 # nothing to link, so there is no source_set here.

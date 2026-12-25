@@ -1,5 +1,3 @@
-import("//build/cpp/cpp_interface.gni")
-
 # The kernel's measurement counters as the two VMOs a program reads them
 # through (<ours/counters.hpp>): the counts of every CPU, and the descriptors
 # that name them. It builds mm objects and knows nothing of dispatchers, handles

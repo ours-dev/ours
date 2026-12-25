@@ -1,9 +1,0 @@
-# Copyright 2026 The Ours Authors. All rights reserved.
-# Use of this source code is governed by a BSD-style license that can be
-# found in the LICENSE file.
-
-# Compatibility shim: `toolchain_environment` and its five mutually-exclusive
-# predicates (`in_default_toolchain`, `is_host_toolchain`, `is_user_toolchain`,
-# `is_kernel`, `is_phys`) are now declared directly in
-# //build/config/BUILDCONFIG.gn and available in every BUILD.gn without an
-# import.  Existing imports of this file are removed in Wave 5.

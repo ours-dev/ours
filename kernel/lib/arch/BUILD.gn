@@ -1,5 +1,3 @@
-import("//build/cpp/cpp_interface.gni")
-
 # Generic paging and register interfaces.  Architecture directories provide
 # the architecture-specific paging dispatcher and PTE flag conversion.
 cpp_interface("headers") {
@@ -44,40 +42,48 @@ cpp_interface("headers") {
   ]
 }
 
-executable("x86-paging-smoke") {
-  testonly = true
-  sources = [ "test/x86_paging_smoke.cpp" ]
-  deps = [
-    ":headers",
-    "//kernel/arch/x86:headers",
-  ]
+if (is_host_toolchain) {
+  host_test("x86-paging-smoke") {
+    sources = [ "test/x86_paging_smoke.cpp" ]
+    deps = [
+      ":headers",
+      "//kernel/arch/x86:headers",
+    ]
+  }
+
+  host_test("x86-system-smoke") {
+    sources = [ "test/x86_system_smoke.cpp" ]
+    deps = [
+      ":headers",
+      "//kernel/arch/x86:headers",
+    ]
+  }
+
+  host_test("cpu-mask-smoke") {
+    sources = [ "test/cpu_mask_smoke.cpp" ]
+    include_dirs = [ "//kernel/include" ]
+    defines = [ "MP_MAX_CPUS=16" ]
+    deps = [
+      "//system/lib/ustl:headers",
+      "//system/public",
+    ]
+  }
+
+  host_test("x86-feature-smoke") {
+    sources = [ "test/x86_feature_smoke.cpp" ]
+    deps = [
+      ":headers",
+      "//kernel/arch/x86:headers",
+    ]
+  }
 }
 
-executable("x86-system-smoke") {
+group("tests") {
   testonly = true
-  sources = [ "test/x86_system_smoke.cpp" ]
   deps = [
-    ":headers",
-    "//kernel/arch/x86:headers",
-  ]
-}
-
-executable("cpu-mask-smoke") {
-  testonly = true
-  sources = [ "test/cpu_mask_smoke.cpp" ]
-  include_dirs = [ "//kernel/include" ]
-  defines = [ "MP_MAX_CPUS=16" ]
-  deps = [
-    "//system/lib/ustl:headers",
-    "//system/public",
-  ]
-}
-
-executable("x86-feature-smoke") {
-  testonly = true
-  sources = [ "test/x86_feature_smoke.cpp" ]
-  deps = [
-    ":headers",
-    "//kernel/arch/x86:headers",
+    ":cpu-mask-smoke($host_toolchain)",
+    ":x86-feature-smoke($host_toolchain)",
+    ":x86-paging-smoke($host_toolchain)",
+    ":x86-system-smoke($host_toolchain)",
   ]
 }

@@ -1,5 +1,3 @@
-import("//build/cpp/cpp_interface.gni")
-
 declare_args() {
   # P2996-capable compiler used by the optional annotation scan action.
   hsien_annotation_compiler = ""

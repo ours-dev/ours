@@ -1,4 +1,3 @@
-import("//build/toolchain/toolchain_environment.gni")
 import("//system/component_manifest.gni")
 import("//system/user_executable.gni")
 

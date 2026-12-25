@@ -1,5 +1,3 @@
-import("//build/cpp/cpp_interface.gni")
-
 # The line typed at the console, and how long it may be. Pure, so it builds in
 # the host toolchain too, where its tests run.
 cpp_interface("line_buffer") {

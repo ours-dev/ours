@@ -4,12 +4,10 @@
 # depends on nothing but <ours/types.hpp>, and the CopyAllowed concept in
 # <user_copy/copy_allowed.hpp>, whose cases are static_asserts and so are
 # checked by building this target.
-executable("user_copy") {
-  testonly = true
+host_test("user_copy") {
   sources = [ "user_copy_test.cpp" ]
   deps = [
     "//kernel/lib/user_copy:headers",
-    "//vendor/googletest:gtest",
     "//vendor/googletest:gtest_main",
   ]
   visibility = [ "*" ]
