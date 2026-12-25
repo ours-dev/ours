@@ -25,15 +25,13 @@ group("default") {
     "//tests/hermetic-smoke:hermetic($user_toolchain)",
     "//tests/hermetic-smoke:ifs-stub.stub($user_toolchain)",
 
-    # C++-free smoke of the product() assembly engine; exercises the
-    # product-level cmdline/bootfs injection + product_info.json that the
-    # bringup product itself leaves empty.
+    # C++-free smoke of kernel_image() + product() assembly and metadata-derived
+    # product_info.json generation without compiling kernel C++.
     "//tests/product-smoke:product_smoke",
 
-    # The phys boot chain assembled around a stand-in kernel.  vmours does
-    # not build yet, so this is what keeps physload, the physboot module and
-    # the packaging path exercised end to end on every default build; see
-    # //kernel/tests/fake-kernel/README.md.
+    # Minimal phys-only handoff smoke image (physload + physboot around
+    # //kernel/tests/fake-kernel, without vmours or userspace). Isolates phys
+    # boot-chain regressions from kernel regressions.
     "//kernel/products/image/fake",
 
     # The x86 GRUB-facing artifact: parses Multiboot2, loads physload out of

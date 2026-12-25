@@ -2,135 +2,34 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-# kernel.dev.dbg_1 内核镜像（带单测的调试镜像，有内核
-# shell；dev 的对照）。
+# kernel.dev.dbg_1 — test-capable debug image (kernel shell, DEBUG_ASSERT,
+# ktest). Built against dbg.1 (KERNEL_DEBUG_LEVEL=1).
 #
-# 同
-# //kernel/products/image/kernel.dev/：镜像本体定义在这里，产品只选择。
-#
-# 产物：$root_out_dir/kernel.dev.dbg_1.obi（默认扁平输出在 out
-# 根）。
+# Output: $root_out_dir/kernel.dev.dbg_1.obi
 
-import("//build/config/ours/variants.gni")
-import("//build/obi/kernel_cmdline.gni")
-import("//build/obi/kernel_image.gni")
-import("//build/obi/kernel_package.gni")
-import("//build/obi/user_bootfs.gni")
-import("//kernel/kernel_params.gni")
+import("../dev_image.gni")
 
-kernel_package("ours") {
-  visibility = [
-    ":*",
-    "//products/*",
-  ]
-
-  # The test-capable kernel is testonly, and this image is the one that can run
-  # the tests: its cmdline starts the kernel shell, and dbg.1 turns on the
-  # assertions a test has to fail under.
+dev_kernel_image("dev.dbg_1") {
   testonly = true
-  prefix = ""
-  deps = [
-    "..:common_package_items",
+  kernel_testonly = true
+  output_name = "kernel.dev.dbg_1"
+  kernel_binary = "vmours.with-tests"
+  switchset = "dbg.1"
 
-    # dbg.1, not dbg.0 -- the whole point of this image is the diagnostics
-    # kernel_debug_level 1 turns on (KERNEL_DEBUG_LEVEL=1, and with it
-    # DEBUG_ASSERT and logz4's Debug/Trace levels).
-    # Built against dbg.0 it was a byte-for-byte policy twin of kernel.dev.
-    #
-    # The suffix is empty unless the build selected one variant by name
-    # (`./ours configure --variant coverage-kernel`), in which case this kernel,
-    # the one with a console to ask for the result, is built in that variant's
-    # toolchain.
-    "//kernel/products/bin:vmours.with-tests(//build/switch/set/dbg.1:kernel_${target_cpu}.dbg.1${ours_variant_suffix})",
+  # userboot hands the root job and BootFS directly to the console shell.
+  # fault_probe exercises syscall fault/kill paths under DEBUG_ASSERT.
+  user_programs = [
+    "//system/app/shell",
+    "//kernel/lib/syscall/test/fault_probe",
+    "//system/service/kv_vault",
   ]
-}
 
-# The BootFS user space boots from, a StorageBootFs item of its own
-# (//kernel/user_bootfs.gni), which userboot unpacks and hands on.
-user_bootfs("bootfs") {
-  visibility = [ ":*" ]
-  deps = [
-    # The program userboot starts in this image: the console's shell. Not in
-    # the shared parts, because which program runs is the image's choice --
-    # declared here, and named by userboot.next in the cmdline below. The
-    # toolchain suffix keeps it from being built as a -mcmodel=kernel "user
-    # program" in the kernel toolchain.
-    "//system/app/shell($user_toolchain)",
-
-    # lib/syscall's test: the program the shell starts and watches die, one
-    # probe at a time (system/app/shell/shell_tests.cpp, run_probes()). Here
-    # only: this is the image whose shell holds the root job, and the one
-    # with DEBUG_ASSERT on, so the kill path runs under every assertion it
-    # has.
-    "//kernel/lib/syscall/test/fault_probe($user_toolchain)",
-    "//kernel/lib/userabi/vdso($user_toolchain)",
-    "//system/service/kv_vault($user_toolchain)",
-  ]
-}
-
-# The image-level kernel cmdline. `userboot.next=bin/shell` names the program
-# userboot starts next.
-#
-# The first user process is always userboot (kernel.select.userboot is left
-# at its default). It hands the root job and the BootFS on to the shell, so
-# the shell starts with exactly what it had when the kernel started it
-# directly. The mechanism is described at the same place in
-# //kernel/products/image/dev.
-#
-# The value is a file name in the user BootFS, not a label: user_executable()
-# installs shell as `bin/shell` (//system/user_executable.gni), one bare file
-# rather than a `shell/` subtree since a user program has no code-patches.
-#
-# `kernel.shell=true`: the kernel shell is off by default (see
-# //kernel/products/image/dev), and this image had it before the option
-# existed, so it keeps it.
-kernel_cmdline("cmdline") {
-  visibility = [
-    ":*",
-    "//products/*",
-  ]
-  args = [
+  cmdline_args = [
     "userboot.next=bin/shell",
     "kernel.shell=true",
 
-    # 16 KiB at 64 MiB for the panic crash record. Phys reserves it on every
-    # boot; it lies above the range OVMF unpacks its DXE volume into on each
-    # boot (from 9 MiB) and far below the top of RAM, where OVMF keeps its own
-    # memory. See .agents/tasks/archive/2610/panic-crashlog/DESIGN.md.
-    "kernel.crashlog=0x4000@0x4000000",
-
-    # A panic resets the machine once its report and crash record are out,
-    # so that the next boot reports the record. Only here: the dev image
-    # halts on a panic, as every image did before the option. Under
-    # `./ours qemu` the reset ends QEMU unless REBOOT=1.
+    # Reset on panic once the crash record is written so the next boot reports
+    # it (dev halts instead). Under `./ours qemu` this exits unless REBOOT=1.
     "kernel.panic.reboot=true",
-  ]
-
-  # Each CPU's tick device runs one-shot (time_oneshot,
-  # //kernel/kernel_params.gni). On unless the build turns it off.
-  if (time_oneshot) {
-    args += [ "kernel.time.oneshot=true" ]
-  }
-}
-
-kernel_image("dev.dbg_1") {
-  visibility = [ "//products/*" ]
-
-  # It packages the testonly test-capable kernel, which is the point of this
-  # image: the kernel shell runs `ktest` here.
-  testonly = true
-
-  # See //kernel/products/image/dev: the documented name is
-  # kernel.dev.dbg_1.obi.
-  output_name = "kernel.dev.dbg_1"
-
-  # Same topology fix as //kernel/products/image/dev: physload has to be item
-  # 0 for obit's --bootable check, and physboot has to name the phys toolchain.
-  deps = [
-    ":bootfs",
-    ":cmdline",
-    ":ours",
-    "//kernel/phys:physload($phys_toolchain)",
-    "//kernel/phys/image/physboot($phys_toolchain)",
   ]
 }

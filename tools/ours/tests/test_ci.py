@@ -163,8 +163,16 @@ class ArtifactsTest(unittest.TestCase):
         self.out = self.base / "out"
         self.dest = self.base / "artifacts"
         self.out.mkdir()
-        (self.out / "product_info.json").write_text(json.dumps(
-            [{"kernel_images": [{"output_name": "dev"}, {"output_name": "dev.dbg_1"}]}]))
+        (self.out / "product_info.json").write_text(json.dumps([
+            {"name": "bringup", "cpu": "x86", "output_dir": ""},
+            {"image": "kernel.dev", "obi": "kernel.dev.obi",
+             "debug_manifest": "kernel.dev.debug.json",
+             "label": "//kernel/products/image/dev:dev"},
+            {"image": "kernel.dev.dbg_1", "obi": "kernel.dev.dbg_1.obi",
+             "debug_manifest": "kernel.dev.dbg_1.debug.json",
+             "label": "//kernel/products/image/dev.dbg_1:dev.dbg_1"},
+            {"bootshim": ci.SHIM, "cpu": "x86"},
+        ]))
         for name in ("dev", "dev.dbg_1"):
             (self.out / f"kernel.{name}.obi").write_bytes(b"obi " + name.encode())
             (self.out / f"kernel.{name}.debug.json").write_text(json.dumps(

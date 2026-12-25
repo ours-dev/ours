@@ -445,10 +445,9 @@ template("component_manifest") {
       ":$_tree_target",
     ]
 
-    # The file a BootFS takes from this target, as generated_resource()
-    # names one (//build/dist/generated_resource.gni). The barrier keeps the
-    # walk out of the JSON targets above: the children they reach are this
-    # template's group's deps already.
+    # The compiled manifest entry collected by fini_manifest() into BootFS.
+    # The barrier keeps the walk out of the JSON targets above: the children
+    # they reach are this template's group's deps already.
     metadata = {
       distribution_entries = [
         {

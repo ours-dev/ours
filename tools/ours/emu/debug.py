@@ -119,7 +119,10 @@ def resolve(out: Path, product: str, arch: str, switchset: str) -> tuple[Path, P
     if not info_path.exists():
         die(f"no {info_path} -- run 'prebuilt/gn/gn gen {out}' first")
 
-    info = json.loads(info_path.read_text())[0]
+    records = json.loads(info_path.read_text())
+    info = next((r for r in records if "name" in r), None)
+    if info is None:
+        die(f"{info_path} has no product record -- run 'prebuilt/gn/gn gen {out}' first")
     if info["name"] != product:
         die(f"{out} was generated for product '{info['name']}', not '{product}'",
             f"re-run:  ./ours configure {product}.{arch}")
@@ -128,7 +131,7 @@ def resolve(out: Path, product: str, arch: str, switchset: str) -> tuple[Path, P
     # is a dependency of //:default, not of any product -- and two images can
     # share a switchset, so narrowing by the product first is what makes the
     # switchset a unique key rather than an ambiguous one.
-    owned = {normalise(k["package"]) for k in info["kernel_images"]}
+    owned = {normalise(r["label"]) for r in records if "obi" in r}
 
     # Everything the directory describes, then the product's share of it. Both
     # are kept: an image outside the product is not a candidate, but knowing it

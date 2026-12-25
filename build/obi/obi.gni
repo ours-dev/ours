@@ -29,8 +29,10 @@ import("//build/obi/obi_input.gni")
 #   metadata, testonly, visibility (optional).
 #
 # Notes:
-#   * obi() produces only the .obi: obit can write neither a .json content
-#     listing nor a depfile yet (that would be a C++ change, out of scope).
+#   * obi() writes a depfile (`$_obi.d`) via pack_action.py listing the .rsp,
+#     every --files FINI manifest, every `dest=src` payload inside those
+#     manifests, and every container/executable input, so Ninja rebuilds the
+#     .obi whenever any packed input file changes.
 #   * obi() self-registers as an input to another obi() through
 #     obi_input_args metadata, so an obi() can be a direct dep of another
 #     obi() (nested containers without an explicit obi_input(container=...)).
@@ -101,10 +103,13 @@ template("obi") {
     ]
     sources = [ _rsp ]
     outputs = [ _obi ]
+    depfile = "$_obi.d"
     script = "//build/obi/pack_action.py"
     args = [
       "--obit",
       rebase_path(_obit, root_build_dir),
+      "--depfile",
+      rebase_path(depfile, root_build_dir),
       "@" + rebase_path(_rsp, root_build_dir),
       "--output",
       rebase_path(_obi, root_build_dir),
@@ -132,22 +137,18 @@ template("obi") {
   group(_main_target) {
     forward_variables_from(invoker,
                            [
+                             "data_deps",
                              "testonly",
                              "visibility",
                            ])
     public_deps = [ ":$_pack_target" ]
 
     # The caller's metadata goes here, on the one public target, and nowhere
-    # else. It used to be forwarded into both the rsp generated_file and the
-    # pack action above, which meant every key a caller declared was collected
-    # TWICE by any walk that reached this image -- both of those targets are on
-    # the path from a dependent down to the deps. Nothing noticed while the
-    # only callers declared keys nobody walked; the first one that did got
-    # every row doubled.
-    #
-    # obi's own obi_input_args self-registration stays on the pack action,
-    # because that is the target whose output the entry names.
+    # else (putting it on _rsp_target or _pack_target would double-collect it).
+    # Restrict obi_input_args walks to :$_pack_target so caller data_deps (such
+    # as kernel_image()'s .debug manifest) never leak into a containing obi().
     metadata = {
+      obi_input_args_barrier = [ ":$_pack_target" ]
       if (defined(invoker.metadata)) {
         forward_variables_from(invoker.metadata, "*")
       }

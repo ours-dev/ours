@@ -170,8 +170,8 @@ Layer 3  tools/ours/ & build/verify/
 | Decision | Options | Recommendation | User's prediction | Decided |
 |---|---|---|---|---|
 | Hermetic/IFS (S1), Rust (S2), GCC/restat/LTO (S3) scaffolding | A: Delete unused scaffolding / B: Retain and fix bugs + isolate cleanly | B (once confirmed intentional) | Retain for upcoming work | B — 2026-12-25 |
-| `kernel/products/image/fake` (S4) in `//:default` | A: Remove obsolete `fake` image from `//:default` / B: Keep `fake` but drop unused `common_package_items` (`userboot`/`vdso`) and fix stale comment | A (once `vmours` boots every commit) or B if fast phys-only smoke desired | Open (defer to Wave 2/4) | |
-| `product.gni` inline-image branch & `resource.gni` (S5) | A: Keep minimal `resource()` (fix depfiles, delete buggy `resource_group`/`resource_tree`) and drop unused inline-image branch in `product.gni` / B: Keep both smoke-tested | A | Open (defer to Wave 4) | |
+| `kernel/products/image/fake` (S4) in `//:default` | A: Remove obsolete `fake` image from `//:default` / B: Keep `fake` but drop unused `common_package_items` (`userboot`/`vdso`) and fix stale comment | A (once `vmours` boots every commit) or B if fast phys-only smoke desired | Open (defer to Wave 2/4) | B — 2026-12-25 |
+| `product.gni` inline-image branch & `resource.gni` (S5) | A: Keep minimal `resource()` (fix depfiles, delete buggy `resource_group`/`resource_tree`) and drop unused inline-image branch in `product.gni` / B: Keep both smoke-tested | A | Open (defer to Wave 4) | A — 2026-12-25 |
 | `kernel/products/image/dev` under `select_variant` | A: Apply `${ours_variant_suffix}` to `dev` (same as `dev.dbg_1`, fixing `kernel-ubsan` on `rel`) / B: Only apply for non-coverage variants | A (verify `coverage-kernel` compiles on `vmours` too) | Open (confirm in Wave 1) | A — 2026-12-25 (verified `ubsan-trap` build+boot & `coverage-kernel` `gn gen`) |
 
 ## Testing and verification

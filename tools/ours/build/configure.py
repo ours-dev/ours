@@ -92,7 +92,7 @@ DEFAULT_PRODUCT = "bringup"
 # these instead of re-deriving names from labels keeps one source of truth:
 # whatever the build decided the image carries is what gets checked.
 OURS_IMAGE_RSP = "//kernel/products/image/dev:_obi.dev.rsp"
-OURS_IMAGE_BOOTFS = "//kernel/products/image/dev:bootfs_dist_generate"
+OURS_IMAGE_BOOTFS = "//kernel/products/image/dev:bootfs_generate"
 AUTORUN_ENTRY = "--entry=ours.autorun.boot="
 
 # An autorun command is spliced into the kernel command line, where whitespace
