@@ -21,10 +21,8 @@ source_set("namespace") {
 # get_backing_memory, close, install, which binds the NsDir handles the process
 # was started with, and export_namespace and spawn, which hand the namespace on
 # through ours.process.Launcher. They make system calls and take startup
-# handles from the runtime, so they exist only in the user toolchains. Keyed on
-# is_host_toolchain as well, since toolchain_environment reads "user" in the
-# host toolchain too (see //system/lib/ort).
-if (!is_host_toolchain && toolchain_environment == "user") {
+# handles from the runtime, so they exist only in the user toolchains.
+if (is_user_toolchain) {
   source_set("fsio") {
     sources = [ "src/fsio.cpp" ]
     public_deps = [

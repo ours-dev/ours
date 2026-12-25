@@ -1,0 +1,7 @@
+--- !ifs-v1
+IfsVersion:      3.0
+SoName:          libsmoke_ifs.so
+Target:          {}
+Symbols:
+  - { Name: smoke_ifs_symbol, Type: Func }
+...

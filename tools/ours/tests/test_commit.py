@@ -89,6 +89,7 @@ class Needs(unittest.TestCase):
             "tools/ours/perf/ab.py": TOOLS,
             "tools/ours/check/run.py": TOOLS,
             "tools/ours/ci.py": TOOLS,
+            "tools/ours/ticket/store.py": TOOLS,
             ".github/workflows/ci.yaml": TOOLS,
             ".githooks/pre-commit": TOOLS,
             "tools/ours/test/run.py": EVERYTHING,

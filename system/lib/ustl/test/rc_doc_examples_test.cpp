@@ -120,60 +120,25 @@ auto disposer_class() -> void {
     assert(MemCache::FREED == 1); // 自定义回收优先于 delete
 }
 
-// ==== 模式 D2：set_deallocate（§6）====
-struct Cacheable: ustl::RefCounted<Cacheable> {
-    using ustl::RefCounted<Cacheable>::set_deallocate;
-    ~Cacheable() {
-        ++DESTROYED;
-    }
-};
-int RECLAIMED = 0;
-
-auto disposer_instance() -> void {
-    DESTROYED = 0;
-    RECLAIMED = 0;
-    auto *raw = new Cacheable();
-    raw->set_deallocate([](void *) noexcept { ++RECLAIMED; });
-    {
-        auto c = ustl::Rc<Cacheable>::adopt(raw);
-    }
-    assert(DESTROYED == 1);
-    assert(RECLAIMED == 1);
-}
-
-// ==== 模式 E：checked downcast（§6）====
-class VmAreaOrMapping: public ustl::RefCounted<VmAreaOrMapping> {
+// ==== 模式 E：向上转型（§6）====
+class BaseObj: public ustl::RefCounted<BaseObj> {
   public:
-    static constexpr std::uintptr_t TYPE_TAG = 1;
-    [[nodiscard]]
-    auto rc_type_tag() const noexcept -> std::uintptr_t override {
-        return TYPE_TAG;
-    }
-    virtual ~VmAreaOrMapping() = default;
+    virtual ~BaseObj() = default;
 };
-class VmArea final: public VmAreaOrMapping {
+class DerivedObj final: public BaseObj {
   public:
-    static constexpr std::uintptr_t TYPE_TAG = 2;
-    [[nodiscard]]
-    auto rc_type_tag() const noexcept -> std::uintptr_t override {
-        return TYPE_TAG;
-    }
-    ~VmArea() override {
+    ~DerivedObj() override {
         ++DESTROYED;
     }
 };
 
-auto downcast_checked() -> void {
+auto upcast_example() -> void {
     DESTROYED = 0;
-    ustl::Rc<VmAreaOrMapping> aom = ustl::Rc<VmArea>::adopt(new VmArea());
-    if (auto area = ustl::downcast<VmArea>(aom)) {
-        assert(area);
-    }
-    assert(!ustl::downcast<VmArea>(ustl::Rc<VmAreaOrMapping>::adopt(new VmAreaOrMapping())));
-    // 向上转型永远安全
-    ustl::Rc<VmArea> area = ustl::Rc<VmArea>::adopt(new VmArea());
-    ustl::Rc<VmAreaOrMapping> base = ustl::upcast<VmAreaOrMapping>(std::move(area));
+    ustl::Rc<DerivedObj> derived = ustl::Rc<DerivedObj>::adopt(new DerivedObj());
+    ustl::Rc<BaseObj> base = ustl::upcast<BaseObj>(std::move(derived));
     assert(base);
+    base = nullptr;
+    assert(DESTROYED == 1);
 }
 
 } // namespace
@@ -184,7 +149,6 @@ auto main() -> int {
     singleton();
     weak_cache();
     disposer_class();
-    disposer_instance();
-    downcast_checked();
+    upcast_example();
     return 0;
 }

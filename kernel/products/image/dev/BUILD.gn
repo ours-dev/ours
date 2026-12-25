@@ -2,75 +2,44 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-# dev 内核镜像（无单测的开发内核）。
+# kernel.dev — production kernel image without kernel tests (dbg.0).
 #
-# 一个镜像 = 一个子目录， 内含
-# kernel_package（内核存储块，按 switchset
-# 工具链编译内核可执行文件）+ kernel_cmdline（镜像级
-# cmdline）+ kernel_image（组装产物）。产品
-# （//products/<name>.gni）只按 label 选择，不在这里实例化。
-#
-# 产物：$root_out_dir/kernel.dev.obi（默认扁平输出在 out 根）。
+# Output: $root_out_dir/kernel.dev.obi
 
-import("//build/obi/kernel_cmdline.gni")
 import("//build/product/ours_args.gni")
-import("//kernel/kernel_image.gni")
-import("//kernel/kernel_package.gni")
-import("//kernel/kernel_params.gni")
-import("//kernel/user_bootfs.gni")
 import("//system/component_manifest.gni")
+import("../dev_image.gni")
+import("root_manifest.gni")
 
-# The user programs this image carries: its boot flow first, then whatever
-# the build adds through `ours.with` (//build/product/ours_args.gni;
-# ./ours configure --with).
-#
-# The boot flow is this image's own and is not a per-build choice -- userboot
-# starts init, init starts what meta/root.cm names -- so that what boots
-# does not depend on how the build was configured. `ours.with` adds to this
-# list and never replaces it: a program it names is built and packaged, and
-# runs when something running starts it.
+# The user programs this image carries: its boot flow first, then whatever the
+# build adds through `ours.with` (//build/product/ours_args.gni; `./ours
+# configure --with`). `ours.with` adds to this list and never replaces it.
 _user_programs = [
-  # The first system service and the root of the component tree. It is what
-  # userboot starts in this image (userboot.next in the cmdline below), and
-  # it starts the components meta/root.cm names (root.cm below), which bring
-  # their own programs into the BootFS.
+  # First system service and root of the component tree (started by userboot via
+  # userboot.next; starts the components declared in meta/root.cm).
   "//system/service/init",
 
-  # The composing server (macro-fs design): its tree mounts the built-in
-  # `boot` at the entry `boot`, and exposes the tree as the directory `vfs`,
-  # which root.cm offers to routing_checks and the shell.
+  # Composing VFS server (mounts built-in `boot`, exposes `vfs`).
   "//system/service/fshost",
 
-  # The sampling profiler, which the shell starts in its checks
-  # (check_profile()); it reaches the Sampling resource through the
-  # namespace the shell hands on. Not a component, so root.cm does not bring
-  # it.
+  # Sampling profiler launched by shell checks (not a component).
   "//examples/profile",
 
-  # The userspace driver of QEMU's virtio block device (storage-layer plan),
-  # which the root starts with the MmIo resource offered below.
+  # Userspace virtio block driver.
   "//system/driver/virtio-blk",
 
-  # The bus rescan the shell runs (`pci-rescan nvme|virtio`): it sends
-  # Control.Rescan to a resident driver's control, whose reply says whether
-  # the machine gained a device. Not a component, so root.cm does not bring
-  # it; the shell's namespace carries both controls.
+  # Bus rescan CLI (`pci-rescan nvme|virtio`), launched by shell.
   "//system/app/pci-rescan",
 
-  # Standalone EventRing + svc_coro capability-actor service exercised across
-  # processes by check_kv_vault_multiprocess() in shell_tests.cpp.
+  # Standalone EventRing + svc_coro capability-actor service.
   "//system/service/kv_vault",
 
-  # The logical volume layer (the LVM round): it scans the block devices
-  # routed to it for PV headers, assembles the volume group, and serves
-  # the group's logical volume as ours.block.Block for the filesystem.
+  # Logical volume layer serving ours.block.Block for btreefs.
   "//system/service/volume-manager",
 ]
 
 if (defined(ours.with)) {
-  # A program already in the boot flow is skipped rather than listed twice,
-  # so naming one in --with is harmless instead of a duplicate-dependency
-  # error.
+  # Skip programs already in the boot flow so naming one in --with is harmless.
   foreach(program, ours.with) {
     if (filter_include(_user_programs, [ program ]) == []) {
       _user_programs += [ program ]
@@ -78,668 +47,32 @@ if (defined(ours.with)) {
   }
 }
 
-# The root manifest, meta/root.cm (component-framework design D5): the
-# component tree init grows from on this image. It has children and no
-# program. The root starts them in this order, one after another:
-#   - routing_checks, the root's on-target test, which uses the built-in
-#     `boot` the four ways offered here: whole with rx*, renamed with `as` and
-#     r*, through a subdir of its own use, and once through an offer narrower
-#     than its use, which the root answers AccessDenied; and the built-in
-#     protocols ours.process.Launcher, ours.resource.Debug and
-#     ours.resource.Sampling through its /svc, with ours.resource.Irq and
-#     ours.resource.Ioport, the roots of the
-#     interrupt lines and the I/O ports, which only it and pc-ps2 are offered;
-#   - echo (//examples/echo), which provides ours.examples.echo.Echo, and
-#     which routing_checks reaches under another name through an offer from
-#     its sibling: the route through echo's expose and into its outgoing
-#     directory;
-#   - files (//examples/files), which provides three directories, docs, slow
-#     and ghost, and routing_checks reaches seven ways through offers from its
-#     sibling: whole, through a subdirectory, through an offer that asks more
-#     than files' expose states, through an expose that asks more than the
-#     declaration allows, a directory the program does not serve, a
-#     subdirectory that is a file, and slow, whose Read the provider answers a
-#     turn of the Loop later; and, last, through files' service node `stop`,
-#     which makes files exit, so that the provider-exit case runs;
-#   - shell, the serial console's shell, with /boot rx* and the same three
-#     protocols: it runs its commands through the Launcher, reads the
-#     console with the resource ours.resource.Debug gives it, and holds
-#     ours.resource.Sampling for the profiler it starts
-#     (//system/app/shell's shell.cm);
-#   - pc-ps2, the PS/2 keyboard driver (//system/driver/pc-ps2), with
-#     ours.resource.Irq and ours.resource.Ioport, and ours.acpi.Route from
-#     acpi-route: it asks the route service which GSI the keyboard's ISA IRQ
-#     is on, takes that interrupt line and the i8042's ports, and logs each
-#     key;
-#   - acpi-route, the ACPI route service (//system/service/acpi-route), which
-#     holds the machine's ACPI tables (the built-in ours.boot.Acpi, a
-#     read-only VMO) and nothing else, and provides ours.acpi.Route: which GSI
-#     an ISA interrupt arrives on, and where a PCI segment's configuration
-#     space is. routing_checks and pc-ps2 ask it;
-#   - counters, the counters service (//system/service/counters), which holds
-#     the kernel's counters (the built-in ours.boot.Counters, two read-only
-#     VMOs) and nothing else, and provides them as the directory `counters`:
-#     a file a counter, a directory a group. counters_checks and the shell are
-#     offered it, and read it through their namespaces.
 component_manifest("root.cm") {
   visibility = [ ":*" ]
-
-  # The root's own capabilities, the file init builds its BUILTINS list from:
-  # with it the build checks that a route ending at a built-in ends at the
-  # protocol the use asked for, as it checks one ending at a child.
-  builtins = "//system/service/init/builtins.json"
-  children = [
-    {
-      name = "routing_checks"
-      manifest = "//system/service/init/test/routing_checks:routing_checks.cm"
-      startup = "eager"
-    },
-    {
-      name = "echo"
-      manifest = "//examples/echo:echo.cm"
-      startup = "eager"
-    },
-    {
-      name = "fshost"
-      manifest = "//system/service/fshost:fshost.cm"
-      startup = "eager"
-    },
-    {
-      name = "memfs"
-      manifest = "//system/service/memfs:memfs.cm"
-      startup = "eager"
-    },
-    {
-      name = "btreefs"
-      manifest = "//system/service/btreefs:btreefs.cm"
-      startup = "eager"
-    },
-    {
-      name = "files"
-      manifest = "//examples/files:files.cm"
-      startup = "eager"
-    },
-    {
-      name = "shell"
-      manifest = "//system/app/shell:shell.cm"
-      startup = "eager"
-    },
-    {
-      name = "pc-ps2"
-      manifest = "//system/driver/pc-ps2:pc-ps2.cm"
-      startup = "eager"
-    },
-    {
-      name = "acpi-route"
-      manifest = "//system/service/acpi-route:acpi-route.cm"
-      startup = "eager"
-    },
-    {
-      name = "counters"
-      manifest = "//system/service/counters:counters.cm"
-      startup = "eager"
-    },
-    {
-      name = "counters_checks"
-      manifest = "//system/service/counters:counters_checks.cm"
-      startup = "eager"
-    },
-    {
-      name = "syscall_contract"
-      manifest = "//system/lib/testing/contract:syscall_contract.cm"
-      startup = "eager"
-    },
-    {
-      name = "device-registry"
-      manifest = "//system/service/device-registry:device-registry.cm"
-      startup = "eager"
-    },
-    {
-      name = "virtio-blk"
-      manifest = "//system/driver/virtio-blk:virtio-blk.cm"
-      startup = "eager"
-    },
-    {
-      name = "nvme"
-      manifest = "//system/driver/nvme:nvme.cm"
-      startup = "eager"
-    },
-    {
-      name = "volume-manager"
-      manifest = "//system/service/volume-manager:volume-manager.cm"
-      startup = "eager"
-    },
-  ]
-  manifest = {
-    offer = [
-      # /boot, to fshost -- whose tree mounts it -- and, for routing_checks,
-      # through its own use's subdir, /bin.
-      {
-        directory = "boot"
-        from = "parent"
-        to = [
-          "#routing_checks",
-          "#fshost",
-          "#shell",
-        ]
-        rights = [ "rx*" ]
-      },
-
-      # fshost's tree, as two views of the same mounts, each offered under
-      # the name `vfs` so a component's manifest cannot tell which it holds:
-      # the shell gets `all`, with the writable `tmp` mount, and
-      # routing_checks gets `ro`, where `tmp` does not exist.
-      {
-        directory = "all"
-        from = "#fshost"
-        as = "vfs"
-        to = [ "#shell" ]
-        rights = [
-          "rx*",
-          "w*",
-        ]
-      },
-      {
-        directory = "ro"
-        from = "#fshost"
-        as = "vfs"
-        to = [ "#routing_checks" ]
-        rights = [ "rx*" ]
-      },
-
-      # memfs's tree, to fshost alone, which mounts it at `tmp`.
-      {
-        directory = "tmp"
-        from = "#memfs"
-        to = [ "#fshost" ]
-        rights = [ "rw*" ]
-      },
-
-      # The logical volume's protocol, to the filesystem: the volume
-      # manager serves the group's LV as ours.block.Block, and the volume
-      # laid on it is the LV's own -- the filesystem's logical addressing
-      # ends here, at the mapping, not at a disk.
-      {
-        protocol = "ours.block.Block"
-        from = "#volume-manager"
-        to = [ "#btreefs" ]
-      },
-
-      # The filesystem's tree, to fshost -- which mounts it at `disk` -- and
-      # to routing_checks, which creates, writes and reads back a file on it
-      # directly. Nothing offers it where there is no disk: btreefs exits
-      # having served nothing, and the routes answer NotFound.
-      {
-        directory = "disk"
-        from = "#btreefs"
-        to = [
-          "#fshost",
-          "#routing_checks",
-        ]
-        rights = [ "rw*" ]
-      },
-
-      # fshost's admin protocol, to routing_checks: the mount check hands it
-      # the disk's directory and asks for it at another name in the tree.
-      {
-        protocol = "ours.fshost.Admin"
-        from = "#fshost"
-        to = [ "#routing_checks" ]
-      },
-
-      # The writable view, to routing_checks under its own name: the mount
-      # check must see a mount appear at run time, and its `/vfs` is the
-      # read-only view on purpose.
-      {
-        directory = "all"
-        from = "#fshost"
-        to = [ "#routing_checks" ]
-        as = "vfs-all"
-        rights = [
-          "rx*",
-          "w*",
-        ]
-      },
-
-      # The same directory under another name, with fewer rights.
-      {
-        directory = "boot"
-        from = "parent"
-        to = "#routing_checks"
-        as = "boot-r"
-        rights = [ "r*" ]
-      },
-
-      # r* where the use asks rx*: the route answers AccessDenied here.
-      {
-        directory = "boot"
-        from = "parent"
-        to = "#routing_checks"
-        as = "denied"
-        rights = [ "r*" ]
-      },
-
-      # The root's built-in protocols, which routing_checks and shell reach
-      # through their /svc. routing_checks' ours.test.Unoffered is offered by
-      # nobody.
-      {
-        protocol = [
-          "ours.process.Launcher",
-          "ours.resource.Debug",
-          "ours.resource.Sampling",
-        ]
-        from = "parent"
-        to = [
-          "#routing_checks",
-          "#shell",
-        ]
-      },
-
-      # The root job, to the shell, whose namespace the profiler it starts
-      # inherits: what that profiler enumerates processes under and binds a
-      # debugger exception channel to.
-      {
-        protocol = [ "ours.kernel.RootJob" ]
-        from = "parent"
-        to = [ "#shell" ]
-      },
-
-      # The roots of the interrupt lines and the I/O ports, to the keyboard
-      # driver, and to routing_checks, which takes a line and a port with
-      # them as a driver would. The root asks nothing else of a component
-      # that reaches them: routing is the only gate, so a component holds
-      # them only if an offer here leads to it.
-      {
-        protocol = [
-          "ours.resource.Irq",
-          "ours.resource.Ioport",
-        ]
-        from = "parent"
-        to = [
-          "#routing_checks",
-          "#pc-ps2",
-          "#virtio-blk",
-        ]
-      },
-
-      # The root of the physical address space, to routing_checks -- it reads
-      # what the resource is and probes the host bridge -- to the block
-      # device driver, whose windows onto its device come through it, and to
-      # the NVMe driver, whose register file is an MMIO BAR.
-      {
-        protocol = [ "ours.resource.Mmio" ]
-        from = "parent"
-        to = [
-          "#routing_checks",
-          "#virtio-blk",
-          "#nvme",
-        ]
-      },
-
-      # The IOMMU resource, to routing_checks -- which makes an IOMMU, a BTI
-      # and pins with it, as a bus driver would -- and to the block device
-      # driver, whose rings and buffers the device reaches through its pins,
-      # and to the NVMe driver, whose queues are pinned the same way.
-      {
-        protocol = [ "ours.resource.Iommu" ]
-        from = "parent"
-        to = [
-          "#routing_checks",
-          "#virtio-blk",
-          "#nvme",
-        ]
-      },
-
-      # The block device driver's protocol, from the sibling that exposes
-      # it: routing_checks reads a block through it when the image carries a
-      # disk, and finds the route answer NotFound when it does not.
-      {
-        protocol = "ours.block.Block"
-        from = "#volume-manager"
-        to = [ "#routing_checks" ]
-      },
-
-      # The NVMe driver's protocol, the same one the virtio driver speaks,
-      # under the name that says which disk answers: both components expose
-      # ours.block.Block, and a root offer names each connection's device.
-      {
-        protocol = "ours.block.Block"
-        from = "#nvme"
-        to = [ "#routing_checks" ]
-        as = "ours.block.Nvme"
-      },
-
-      # The block devices as potential PVs, to the volume-manager: one
-      # offer per driver, each under the name its manifest's use names.
-      # A device without a PV header is skipped by the scan; a disk this
-      # machine does not carry is a route that answers NotFound.
-      {
-        protocol = "ours.block.Block"
-        from = "#virtio-blk"
-        to = [ "#volume-manager" ]
-        as = "ours.block.Pv"
-      },
-      {
-        protocol = "ours.block.Block"
-        from = "#nvme"
-        to = [ "#volume-manager" ]
-        as = "ours.block.Pv2"
-      },
-
-      # The device registry's publish protocol, to the drivers that put their
-      # devices in its tree. Publishing is the one power it grants: naming a
-      # class and a number, and handing over the server end of a directory.
-      {
-        protocol = "ours.dev.Registry"
-        from = "#device-registry"
-        to = [
-          "#virtio-blk",
-          "#nvme",
-          "#routing_checks",
-        ]
-      },
-
-      # The resident drivers' controls, to the shell, whose `pci-rescan`
-      # command reaches them through the namespace it hands on: the rescan
-      # asks a driver to look at the bus again, and the reply says whether
-      # the machine gained a device.
-      {
-        protocol = "ours.nvme.Control"
-        from = "#nvme"
-        to = [ "#shell" ]
-      },
-      {
-        protocol = "ours.virtio.Control"
-        from = "#virtio-blk"
-        to = [ "#shell" ]
-      },
-
-      # The keys, to the shell, which takes them beside the serial console.
-      {
-        protocol = "ours.input.Keyboard"
-        from = "#pc-ps2"
-        to = [ "#shell" ]
-      },
-
-      # The device tree itself, to routing_checks, which enumerates it and
-      # opens the leaves it finds: r* is enumerate and read, what a tree walk
-      # needs, and no more.
-      {
-        directory = "dev"
-        from = "#device-registry"
-        to = [ "#routing_checks" ]
-        rights = [ "r*" ]
-      },
-
-      # The machine's ACPI tables, to the route service, which answers from
-      # them, and to routing_checks, which reads the directory and checks every
-      # table's checksum. Nothing else is offered them.
-      {
-        protocol = [ "ours.boot.Acpi" ]
-        from = "parent"
-        to = [
-          "#routing_checks",
-          "#acpi-route",
-        ]
-      },
-
-      # The kernel's counters, the counts and the descriptors that name them,
-      # to routing_checks, which reads both, and to the counters service, which
-      # serves them as a directory. A component that was offered this could
-      # read every measurement the kernel keeps; nothing else is.
-      {
-        protocol = [ "ours.boot.Counters" ]
-        from = "parent"
-        to = [
-          "#routing_checks",
-          "#counters",
-        ]
-      },
-
-      # The counters service's directory, to the program that checks it from
-      # a client's side and to the shell, whose `stats` shows it: r*, the
-      # whole tree.
-      {
-        directory = "counters"
-        from = "#counters"
-        to = [
-          "#counters_checks",
-          "#shell",
-        ]
-        rights = [ "r*" ]
-      },
-
-      # The route service's protocol, from the child that exposes it, to
-      # routing_checks, which asks it every ISA number and the ECAM window and
-      # checks the answers against what QEMU's tables say, to pc-ps2, which
-      # asks it which GSI the keyboard's ISA IRQ arrives on, and to
-      # virtio-blk, which asks it where the ECAM window is.
-      {
-        protocol = [ "ours.acpi.Route" ]
-        from = "#acpi-route"
-        to = [
-          "#routing_checks",
-          "#pc-ps2",
-          "#virtio-blk",
-          "#nvme",
-        ]
-      },
-
-      # echo's protocol, from the sibling that exposes it, renamed on the
-      # way: echo serves it as ours.examples.echo.Echo, and routing_checks
-      # finds it at /svc/ours.test.Echo.
-      {
-        protocol = "ours.examples.echo.Echo"
-        from = "#echo"
-        to = "#routing_checks"
-        as = "ours.test.Echo"
-      },
-
-      # files' directories, from the sibling that exposes them, each under
-      # the name routing_checks uses it by. Three of these routes work and
-      # three fail on purpose; the build warns for the two that fail by
-      # rights (system/component_manifest.py), and each use is explained
-      # where routing_checks declares it
-      # (//system/service/init/test/routing_checks).
-      #
-      # docs, r*: the whole tree.
-      {
-        directory = "docs"
-        from = "#files"
-        to = "#routing_checks"
-        as = "files"
-        rights = [ "r*" ]
-      },
-
-      # docs-sub, r*: files exposes it with the subdirectory `sub`, so only
-      # nested.txt is there.
-      {
-        directory = "docs-sub"
-        from = "#files"
-        to = "#routing_checks"
-        as = "files-sub"
-        rights = [ "r*" ]
-      },
-
-      # rx* where files' expose of `docs` states r*: the route answers
-      # AccessDenied at files, at its expose, and the entry arrives closed.
-      {
-        directory = "docs"
-        from = "#files"
-        to = "#routing_checks"
-        as = "files-denied"
-        rights = [ "rx*" ]
-      },
-
-      # docs-wide, rx*, exposed over a declaration of r*: the expose is as
-      # wide as this offer and the use, and the declaration holds less. The
-      # route answers AccessDenied at files, at its declaration.
-      {
-        directory = "docs-wide"
-        from = "#files"
-        to = "#routing_checks"
-        as = "files-wide"
-        rights = [ "rx*" ]
-      },
-
-      # slow, r*: declared by files and served through a handler node, whose
-      # Read waits a turn of the Loop before it is answered.
-      {
-        directory = "slow"
-        from = "#files"
-        to = "#routing_checks"
-        rights = [ "r*" ]
-      },
-
-      # ghost, r*: declared by files and exposed, but its program serves
-      # nothing at the declared path, so the root's Open reaches files and
-      # files' server answers NotFound.
-      {
-        directory = "ghost"
-        from = "#files"
-        to = "#routing_checks"
-        rights = [ "r*" ]
-      },
-
-      # docs again, r*, with the subdir `hello.txt`: a route that works, and
-      # whose joined path ends at a file. The root's Open says it wants a
-      # directory (PROTOCOL_DIRECTORY), so files' server answers NotDir
-      # instead of opening the file for the entry.
-      {
-        directory = "docs"
-        from = "#files"
-        to = "#routing_checks"
-        as = "files-file"
-        rights = [ "r*" ]
-        subdir = "hello.txt"
-      },
-    ]
-  }
+  forward_variables_from(root_manifest, "*")
 }
 
-# The kernel storage block: the shared recipe plus the production kernel built
-# in dbg.0. The kernel tests live in the dbg_1 image instead, whose kernel has
-# the console and the assertions a test run needs. prefix="" keeps the flat
-# BootFS namespace, so the kernel lands at vmours/image.elf and friends.
-kernel_package("ours") {
-  visibility = [
-    ":*",
-    "//products/*",
-  ]
-
-  prefix = ""
-  deps = [
-    "..:common_package_items",
-    "//kernel/products/bin:vmours(//build/switch/set/dbg.0:kernel_${target_cpu}.dbg.0)",
-  ]
+_extra_cmdline = []
+if (defined(ours.autorun)) {
+  # Trailing position guarantees init picks this `ours.autorun.boot` last.
+  _autorun = ours.autorun
+  _extra_cmdline += [ "ours.autorun.boot=$_autorun" ]
 }
 
-# The BootFS user space boots from, a StorageBootFs item of its own
-# (//kernel/user_bootfs.gni): the user programs and the vDSO they bind
-# against, and meta/root.cm with every manifest and program of its tree, the
-# shell's among them. userboot unpacks it and hands it on; the kernel never
-# reads it.
-user_bootfs("bootfs") {
-  visibility = [ ":*" ]
+dev_kernel_image("dev") {
   testonly = true
-  deps = [
-    ":root.cm",
-    "//kernel/lib/userabi/vdso(//build/toolchain/ours:user-${target_cpu})",
-  ]
+  output_name = "kernel.dev"
+  kernel_binary = "vmours"
+  switchset = "dbg.0"
+  bootfs_deps = [ ":root.cm" ]
+  user_programs = _user_programs
 
-  # The toolchain suffix is added here, once: without it a program would be
-  # built in the kernel toolchain as a -mcmodel=kernel "user program". So the
-  # list above takes plain labels, and a label that already names a toolchain
-  # is rejected rather than suffixed a second time into something GN cannot
-  # parse.
-  foreach(program, _user_programs) {
-    assert(get_label_info(program, "toolchain") == current_toolchain,
-           "ours.with takes plain labels without a toolchain suffix: $program")
-    deps += [ "$program(//build/toolchain/ours:user-${target_cpu})" ]
-  }
-}
-
-# The image-level kernel cmdline. `userboot.next` names the program userboot
-# starts next: init, which takes the root job userboot hands it and starts the
-# components of meta/root.cm under it, the shell among them
-# (docs/design/261004/component-framework.md). Fixed here rather than
-# taken from a build argument: the boot flow belongs to the image (see
-# _user_programs at the top of this file).
-#
-# The first user process is always userboot -- kernel.select.userboot is left
-# unset, so it takes its default -- and init no longer runs in its place. The
-# kernel does not parse `userboot.next`: it forwards every `userboot.*` token
-# as an environment string in userboot's processargs
-# (collect_user_options() in kernel/lib/userabi/src/userboot.cpp), and
-# the userboot program reads it (kernel/lib/userabi/userboot/userboot.cpp).
-# Without this line userboot only says hello and halts.
-#
-# The value is a file name in the user BootFS, not a label: user_executable()
-# installs init as `bin/init` (//system/user_executable.gni), one bare file
-# rather than an `init/` subtree since a user program has no code-patches.
-#
-# `kernel.shell=true` would start the kernel shell on COM1 (the option is
-# off by default; see ours::boot::BootOptions::shell()). This image leaves it
-# off: its COM1 belongs to the user shell the root starts. dev.dbg_1 is the
-# image with the kernel shell (kernel/lib/kshell/README.md).
-kernel_cmdline("cmdline") {
-  visibility = [
-    ":*",
-    "//products/*",
-  ]
-  args = [
+  # userboot launches init, which starts meta/root.cm (including the user shell
+  # on COM1); the kernel shell stays off here (dev.dbg_1 enables it).
+  cmdline_args = [
     "userboot.next=bin/init",
     "kernel.shell=false",
     "kernel.debug_read=true",
-
-    # 16 KiB at 64 MiB for the panic crash record. Phys reserves it on every
-    # boot; it lies above the range OVMF unpacks its DXE volume into on each
-    # boot (from 9 MiB) and far below the top of RAM, where OVMF keeps its own
-    # memory. See .agents/tasks/archive/2610/panic-crashlog/DESIGN.md.
-    "kernel.crashlog=0x4000@0x4000000",
   ]
-
-  # Each CPU's tick device runs one-shot (time_oneshot,
-  # //kernel/kernel_params.gni). On unless the build turns it off.
-  if (time_oneshot) {
-    args += [ "kernel.time.oneshot=true" ]
-  }
-
-  # A build's own program to run once the shell is up (ours.autorun,
-  # //build/product/ours_args.gni). Last, because init takes the last
-  # `ours.autorun.boot` it sees, so an entry here overrides any the image might
-  # carry in future rather than being overridden by it.
-  if (defined(ours.autorun)) {
-    _autorun = ours.autorun
-    args += [ "ours.autorun.boot=$_autorun" ]
-  }
-}
-
-# dev 镜像：physload 以 stripped ELF 进入 OBI item 0（x86 boot shim
-# 从容器 里加载它）；GRUB 双文件流程的 physload.bin
-# 仍照常发布。rsp 顺序 = kernel_image deps 的后序 DFS，physload
-# 声明在首位即 item 0（--bootable 在打包期断言该拓扑）。
-kernel_image("dev") {
-  visibility = [ "//products/*" ]
-  testonly = true
-
-  # The artifact everything else already calls it: //BUILD.gn,
-  # products/README.md, products/bringup/BUILD.gn and the comment above all say
-  # kernel.dev.obi, but without this the image took its basename from the target
-  # name and landed at dev.obi.
-  output_name = "kernel.dev"
-
-  # Order is the OBI topology, and physload was missing from it entirely --
-  # the comment above already described the intended shape, but item 0 came
-  # out as the kernel-storage block and obit's --bootable check rejected it.
-  # physboot also needs the phys toolchain spelled out, or it resolves in the
-  # kernel toolchain and lands at a different path than the packer expects.
-  # This mirrors //kernel/products/image/fake, which builds.
-  deps = [
-    ":bootfs",
-    ":cmdline",
-    ":ours",
-    "//kernel/phys:physload(//build/switch/set/phys.dbg_0:kernel.phys_${target_cpu}.phys.dbg_0)",
-    "//kernel/phys/image/physboot(//build/switch/set/phys.dbg_0:kernel.phys_${target_cpu}.phys.dbg_0)",
-  ]
+  extra_cmdline_args = _extra_cmdline
 }

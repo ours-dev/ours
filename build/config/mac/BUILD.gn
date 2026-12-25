@@ -1,0 +1,32 @@
+# Copyright 2026 The Ours Authors. All rights reserved.
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+# macOS host SDK and static libc++ runtime configs.  No-ops on non-macOS hosts.
+
+import("//build/config/compiler/clang.gni")
+
+# The vendored llvm-23 release on macOS carries no default sysroot, so host
+# compilations need an explicit -isysroot to locate platform C headers.
+config("mac_host_sysroot") {
+  if (mac_sdk_path != "") {
+    cflags = [
+      "-isysroot",
+      mac_sdk_path,
+    ]
+    ldflags = cflags
+  }
+}
+
+# Link a macOS host executable against the static libc++/libc++abi from the
+# same Clang release as its headers, keeping weak C++ definitions unexported
+# so dyld cannot merge them with /usr/lib/libc++.1.dylib.
+config("mac_host_libcxx") {
+  if (mac_host_libcxx_archives != []) {
+    ldflags = [
+      "-nostdlib++",
+      "-Wl,-no_exported_symbols",
+    ]
+    libs = mac_host_libcxx_archives
+  }
+}

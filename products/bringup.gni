@@ -2,61 +2,24 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-# 产品定义：bringup（最小可启动镜像集合）。
+# Product definition: bringup (minimal bootable kernel image collection).
 #
-# 对标 Fuchsia products/<name>.gni：声明"产品包含什么 +
-# 什么策略"。本 scope 是 //products/bringup/BUILD.gn 中 product()
-# 模板的输入，由 product() 一次性
-# 装配出该产品的全部产物（镜像 .obi + product_info.json）。
-# 选择：./ours configure bringup.<arch> 或 args.gn: ours_product = "bringup"
+# Consumed by //products/bringup/BUILD.gn via product().  Each image owns its
+# own switchset, cmdline, BootFS, and output filename under
+# //kernel/products/image/; this file only selects which images and bootshim
+# belong to the product.
 #
-# 本产品选择两个内核镜像（镜像本体定义在
-# kernel/products/image/，对标 Fuchsia
-# zircon/kernel/image/$name）：
-#   kernel.dev      —— the production kernel, no tests (loaded with physload in the two-file flow)
-#   kernel.dev.dbg_1 —— the test-capable debug image: kernel shell, assertions, kernel tests
-# 内核可执行文件在镜像定义处的 dbg.0 switchset
-# 工具链下编译；cmdline 为空，维持 phys 侧默认启动行为（如
-# KASLR 默认禁用，见 kernel/phys/boot-options.cpp）。
+#   kernel.dev       — production kernel, no kernel tests (dbg.0)
+#   kernel.dev.dbg_1 — debug/test kernel with shell, assertions, ktest (dbg.1)
 product = {
   name = "bringup"
 
   kernel_images = [
-    {
-      # dev: the production kernel. The image itself (kernel_package +
-      # cmdline + kernel_image + physboot dependencies) is defined in
-      # //kernel/products/image/dev; this list only selects the label.
-      image = "//kernel/products/image/dev"
-    },
-    {
-      # dbg_1: the test-capable debug image (the counterpart of dev): kernel
-      # shell, assertions and the kernel tests.
-      image = "//kernel/products/image/dev.dbg_1"
-    },
+    "//kernel/products/image/dev",
+    "//kernel/products/image/dev.dbg_1",
   ]
 
-  # 产品级内核 cmdline（注入到每个镜像）；空 = 不附加。
-  kernel_cmdline = []
-
-  # 产品级 BOOTFS 资源（resource() 目标 label）；空 = 无。
-  bootfs = []
-
-  # 内核编译策略（//build/switch/set/<name> 下的 switchset 名）。
-  switchset = "dbg.0"
-
-  # 输出目录：默认空 = 直接落在 $root_out_dir（对标 Fuchsia 的
-  # bringup.zbi
-  # 在 out 根，无产品名子目录）；如需子目录可显式设
-  # output_dir。
-
-  # 打包策略（透传给 kernel_image；实际压缩由 obi 决定）
-  compressed = "lz4"
-
-  # 架构约束：空 = 任意 arch 可构建（bootable 校验交给镜像）
-  boards = []
-
-  # 声明性策略字段（实际编译策略由 switchset 决定，写入
-  # product_info）
-  debug_level = 0
-  unit_tests_enabled = false
+  if (target_cpu == "x86") {
+    bootshim = "//kernel/arch/x86/phys/bootshim:bootshim($phys_toolchain)"
+  }
 }

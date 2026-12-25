@@ -9,7 +9,3 @@ if (toolchain_environment == "kernel") {
     public_deps = [ "//kernel/platform:headers" ]
   }
 }
-
-group("kernel-tests") {
-  testonly = true
-}

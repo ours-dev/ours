@@ -4,7 +4,11 @@ Each task gets its own directory, `.agents/tasks/<topic>/`, where `<topic>` is l
 
 Copy the skeleton for the kind you are writing and keep its headings and their order. A section with nothing to say gets the word "None", not a deleted heading, because a missing section reads as forgotten.
 
-Every document starts with an H1 of the form `# <topic>: one line`, where `<topic>` is the directory name, then the `**Date**` line, then `**Status**` for DESIGN (`Proposed` | `Accepted` | `Superseded`) and PLAN (`Proposed` | `In Progress` | `Done` | `Dropped`).
+Every document starts with an H1 of the form `# <topic>: one line`, where `<topic>` is the directory name, then the `**Date**` line, then the `**Status**` line for DESIGN and PLAN.
+
+`**Status**` is one of `Proposed` | `Accepted` | `Implemented` | `Abandoned`.
+
+A design that a later one replaces keeps its text and says `Superseded by <path>`.
 
 A design that has been accepted and should outlive the task moves to `docs/design/<YYMMDD>/<topic>.md`, using the DESIGN skeleton.
 
@@ -87,7 +91,7 @@ Build, tests, boot and measurements, with the numbers. Say "not measured" for an
 Where the result differs from DESIGN.md or PLAN.md, and why. Write "None" if it does not.
 
 ## Found along the way
-Problems noticed or fixed in passing. Unfixed ones go to `docs/repairs/`; give the path.
+Problems noticed or fixed in passing. Unfixed ones get a ticket (`./ours ticket new`); give its number.
 
 ## Not done
 What was deferred, and where it is recorded.

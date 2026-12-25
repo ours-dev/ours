@@ -117,7 +117,7 @@ namespace {
             handle->is_revoked() || !handle->has_rights(Rights::Read)) {
             return false;
         }
-        return handle->dispatcher()->rc_type_tag() == VmoDispatcher::TYPE_TAG;
+        return handle->dispatcher()->is<VmoDispatcher>();
     }
 
     template <Scheme S>
@@ -137,7 +137,7 @@ namespace {
             }
             if (slot.table == PINNED_TABLE &&
                 (slot.rights & static_cast<u32>(Rights::Read)) != 0u) {
-                found = slot.object.downcast<VmoDispatcher>();
+                found = Dispatcher::downcast<VmoDispatcher>(slot.object);
             }
             slot.unpin();
             return static_cast<bool>(found);

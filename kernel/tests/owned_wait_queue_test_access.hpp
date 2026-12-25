@@ -7,6 +7,9 @@
 #include <ours/task/owned_wait_queue.hpp>
 #include <ours/task/thread.hpp>
 
+#include <kconcurrent/chain_lock_transaction.hpp>
+#include <ustl/option.hpp>
+
 namespace ours::task {
 /// Names what OwnedWaitQueue keeps private, for the tests.
 struct OwnedWaitQueueTestAccess {
@@ -23,6 +26,37 @@ struct OwnedWaitQueueTestAccess {
         }
         Guard<sync::ChainSpinLock, lockdep::IrqSave> const guard{owner->get_pi_lock()};
         queue.reset_owner();
+    }
+
+    /// Parks |curr|, the running thread, on |queue| and nothing more: its edge is not added and
+    /// the owner is not touched, so a wake has nothing to take back but the thread itself. The
+    /// tests park this way to build a chain whose edges they add by hand. It takes its locks as
+    /// OwnedWaitQueue::park_and_assign_owner() does and gives way to an older walk the same way.
+    TA_NO_THREAD_SAFETY_ANALYSIS
+    static auto park_without_edge(OwnedWaitQueue &queue, Thread *curr,
+                                  time::Deadline const &deadline, Interruptible interruptible)
+        -> Status {
+        using Transaction = kconcurrent::ChainLockTransaction;
+        using sync::ChainGuard;
+
+        queue.verify_owned();
+        auto const attempt =
+            [&]() TA_NO_THREAD_SAFETY_ANALYSIS -> Transaction::Result<ustl::Option<Status>> {
+            ChainGuard const pi_guard{curr->get_pi_lock().lock()};
+            ChainGuard queue_guard{queue.get_lock().lock(), ChainGuard::DEFER};
+            if (!queue_guard.acquire_or_backoff()) {
+                return Transaction::Action::Backoff;
+            }
+            Transaction::finalize();
+
+            auto const status = queue.park_thread_preamble_locked(
+                curr, deadline, ThreadSignals::None, interruptible);
+            if (Status::Ok != status) {
+                return ustl::some(status);
+            }
+            return ustl::none();
+        };
+        return OwnedWaitQueue::park(curr, deadline, attempt);
     }
 
     template <typename Node>

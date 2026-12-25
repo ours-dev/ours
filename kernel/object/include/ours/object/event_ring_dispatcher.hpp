@@ -34,7 +34,6 @@ class EventRingDispatcher final: public EventRingDispatcherBase {
     using Self = EventRingDispatcher;
 
   public:
-    static constexpr auto TYPE_TAG = type_tag(ObjectType::EventRing);
     using TeardownFn = auto (*)(void *context, u64 ring_id) -> void;
 
     [[nodiscard]]
@@ -61,21 +60,23 @@ class EventRingDispatcher final: public EventRingDispatcherBase {
     }
 
     [[nodiscard]]
-    auto related_koid() const -> KoId override {
+    auto related_koid() const -> KoId {
         return m_endpoint ? m_endpoint->koid() : 0;
     }
 
     [[nodiscard]]
-    auto mint_target() -> ustl::Arc<Dispatcher> override {
+    auto mint_target() -> ustl::Arc<Dispatcher> {
         return m_endpoint;
     }
 
-    auto on_zero_handles() -> void override;
+    auto on_zero_handles() -> void;
 
   private:
+    friend class Dispatcher;
+
     EventRingDispatcher(u64 ring_id, ustl::Arc<EndpointDispatcher> endpoint,
                         ustl::Arc<mm::VmObject> vmo, TeardownFn teardown, void *context);
-    ~EventRingDispatcher() override;
+    ~EventRingDispatcher();
 
     auto teardown_once() -> void;
 

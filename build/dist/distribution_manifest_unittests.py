@@ -32,6 +32,7 @@ sys.path.append(
     )
 )
 import distribution_manifest as dm
+import expand_and_find_conflicting_dist_entries as expand_cli
 
 Entry = dm.Entry
 
@@ -524,6 +525,54 @@ class TestExpandManifest(unittest.TestCase):
             expected_error += "   - source=%s label=//src/foo2\n" % file2_path
 
             self.assertEqual(error, expected_error)
+
+
+class TestExpandCliToFini(unittest.TestCase):
+    def test_writes_sorted_fini_with_prefix_and_depfile(self):
+        with tempfile.TemporaryDirectory() as tmpdirname:
+            inner = os.path.join(tmpdirname, "inner.dist")
+            with open(inner, "w", encoding="utf-8") as f:
+                json.dump(
+                    [{"destination": "b.txt", "source": "src/b.txt"}], f
+                )
+            partial = os.path.join(tmpdirname, "partial.json")
+            with open(partial, "w", encoding="utf-8") as f:
+                json.dump(
+                    [
+                        {
+                            "destination": "a.txt",
+                            "source": "src/a.txt",
+                            "label": "//a",
+                        },
+                        {"file": inner, "label": "//inner"},
+                    ],
+                    f,
+                )
+            out_fini = os.path.join(tmpdirname, "out.fini")
+            depfile = os.path.join(tmpdirname, "out.fini.d")
+
+            rc = expand_cli.main(
+                [
+                    "--input",
+                    partial,
+                    "--output",
+                    out_fini,
+                    "--depfile",
+                    depfile,
+                    "--prefix",
+                    "pkg/",
+                ]
+            )
+            self.assertEqual(rc, 0)
+            with open(out_fini, "r", encoding="utf-8") as f:
+                self.assertEqual(
+                    f.read(), "pkg/a.txt=src/a.txt\npkg/b.txt=src/b.txt\n"
+                )
+            with open(depfile, "r", encoding="utf-8") as f:
+                dep_text = f.read()
+            self.assertTrue(dep_text.startswith(f"{out_fini}: "))
+            self.assertIn(partial, dep_text)
+            self.assertIn(inner, dep_text)
 
 
 # NOTE(ours): there are no tests for ELF DT_NEEDED verification

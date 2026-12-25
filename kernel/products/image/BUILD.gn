@@ -17,11 +17,7 @@
 #   first user program).
 
 group("common_package_items") {
-  visibility = [
-    "./*",
-    "//products/*",
-    "//tests/*",
-  ]
+  visibility = [ "./*" ]
 
   # userboot is user-space payload every image carries, so it hangs off the
   # shared part rather than being declared again in each image -- which is
@@ -41,7 +37,7 @@ group("common_package_items") {
   # a copy of the sample program, and which one to run was left for the
   # kernel to guess from the package.
   deps = [
-    "//kernel/lib/userabi/userboot(//build/toolchain/ours:user-${target_cpu})",
-    "//kernel/lib/userabi/vdso(//build/toolchain/ours:user-${target_cpu})",
+    "//kernel/lib/userabi/userboot($user_toolchain)",
+    "//kernel/lib/userabi/vdso($user_toolchain)",
   ]
 }

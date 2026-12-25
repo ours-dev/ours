@@ -37,8 +37,6 @@ class VmaDispatcher final: public VmaDispatcherBase {
     using Base = VmaDispatcherBase;
 
   public:
-    static constexpr auto TYPE_TAG = type_tag(ObjectType::Vma);
-
     /// What map() made: the address it landed at, and the mapping itself.
     ///
     /// The mapping is what undo_map() takes down when the caller cannot
@@ -203,16 +201,12 @@ class VmaDispatcher final: public VmaDispatcherBase {
     }
 
   private:
-    /// RefCounted::destroy() calls ~Self() when the last reference goes, so
-    /// the destructor is reachable from the base rather than from callers.
-    friend class ustl::RefCounted<Dispatcher, ustl::sync::ThreadSafePolicy>;
+    /// Dispatcher::rc_destroy() calls ~Self() when the last reference goes, so
+    /// the destructor stays private to callers.
+    friend class Dispatcher;
 
     explicit VmaDispatcher(ustl::Arc<mm::VmArea> vma);
-
-    /// `final`, because Dispatcher's destructor is virtual: without it this
-    /// silently overrides rather than saying so, and nothing would catch a
-    /// later signature change that stopped overriding.
-    ~VmaDispatcher() final;
+    ~VmaDispatcher();
 
     ustl::Arc<mm::VmArea> m_vma;
 };

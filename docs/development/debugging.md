@@ -36,8 +36,7 @@
 才存在，没跑的话脚本会直接把这条命令告诉你。
 
 `fake`（`//kernel/tests/fake-kernel` 那条 phys 链）**不属于任何产品**——它是 `//:default`
-的直接依赖——所以三层选择够不着它。何况它现在也起不来：physboot 报
-`Invalid kernel package: 4`，见 `docs/repairs/260909/products.md`。
+的直接依赖——所以三层选择够不着它。
 
 调试面板的下拉框里另有一个 `Kernel: attach to a QEMU I started myself`，用于终端里已经
 跑着 `./ours debug` 的场合，它不重启 QEMU。
@@ -270,7 +269,6 @@ MAX_CPU 是 16，每个可能的 CPU 都有 unit，但只有上线过的才构�
 | `Parked with no wait queue` | 没人会唤醒它 |
 | `effective weight is 0` | `avg_vruntime()` 会除以它（`profiles.hpp:20-27`） |
 | `sp is outside its own kernel stack` | 栈溢出/损坏（运行中的线程不查，真值在寄存器里） |
-| `curr/last/wake_cpu all 0` | 见 `docs/repairs/260910/task-sched.md` |
 
 **故意不报的**：`m_runqueue_state.m_transient_state` 长期是 `Rescheduling`。
 `context.hpp:129-136` 自己记着这是已知缺陷（`Rescheduling` 永远不会被清、`DequeueDelayed`

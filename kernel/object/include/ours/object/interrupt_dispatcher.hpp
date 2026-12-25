@@ -79,8 +79,6 @@ class InterruptDispatcher: public InterruptDispatcherBase {
     using Self = InterruptDispatcher;
 
   public:
-    static constexpr auto TYPE_TAG = type_tag(ObjectType::Interrupt);
-
     /// Takes the next interrupt, waiting for one if none is pending, and writes the time it arrived
     /// to |out_timestamp|. Cancelled once the object is destroyed, before or during the wait;
     /// BadState while the interrupt is bound to a port, and while another thread waits on it (from
@@ -193,7 +191,7 @@ class InterruptDispatcher: public InterruptDispatcherBase {
     /// line is let go of here rather than when the last reference drops.
     /// This is what hands a line back when the driver holding it dies. It
     /// goes through destroy().
-    auto on_zero_handles() -> void final;
+    auto on_zero_handles() -> void;
 
     enum class InterleavePoint : u8 {
         BeforeCompletion,
@@ -217,8 +215,17 @@ class InterruptDispatcher: public InterruptDispatcherBase {
     };
     USTL_ENABLE_INNER_ENUM_BITMASK(Flags);
 
-    explicit InterruptDispatcher(Flags flags);
-    ~InterruptDispatcher() override = default;
+    /// Hardware-line callbacks supplied by each interrupt kind. Stored as a static
+    /// ops pointer rather than virtual methods so InterruptDispatcher stays
+    /// non-polymorphic and keeps Dispatcher at offset 0 for RefCounted::reclaim().
+    struct BackendOps {
+        auto (*unmask)(InterruptDispatcher *) -> void;
+        auto (*unregister)(InterruptDispatcher *) -> void;
+        auto (*destroy)(InterruptDispatcher *) noexcept -> void;
+    };
+
+    InterruptDispatcher(Flags flags, BackendOps const &ops);
+    ~InterruptDispatcher() = default;
 
     /// The line behind the interrupt fired: called by a physical kind's
     /// handler, in interrupt context, under the line's lock (L1). It records
@@ -247,33 +254,21 @@ class InterruptDispatcher: public InterruptDispatcherBase {
     [[nodiscard]]
     TA_EXCLUDES(m_spinlock) auto deferred_work_complete() -> bool;
 
-    /// The four operations on what stands behind the interrupt, each kind's
-    /// own. A virtual interrupt has nothing to do in any of them.
-    ///   - mask_interrupt(): stop what stands behind the interrupt from
-    ///     raising it. destroy() calls it before it lets the line go.
-    ///   - unmask_interrupt(): the object owes nothing more for the
-    ///     interrupts it has delivered, so what stands behind it may raise
-    ///     the next one. Called by ack() as it moves to Idle, and by a wait
-    ///     in NeedAck that finds nothing pending, as that wait is the ack;
-    ///     never while the object is still owed an ack. A virtual interrupt
-    ///     raises Idle here.
-    ///   - deactivate_interrupt() and unregister_interrupt_handler(): tear
-    ///     down, from destroy().
+    /// Hardware-line teardown and completion hooks, forwarded through m_ops
+    /// without a vtable:
+    ///   - unmask_interrupt(): the object owes nothing more for the interrupts
+    ///     it has delivered, so what stands behind it may raise the next one.
+    ///     A virtual interrupt raises Idle here.
+    ///   - unregister_interrupt_handler(): detaches the line on destroy(); a
+    ///     no-op for a virtual interrupt.
     ///
-    /// None is called with m_spinlock held, nor from handle_interrupt(). A
-    /// physical line's unmask_interrupt() takes the line's lock (L1), which
-    /// a dispatch holds while the handler takes m_spinlock, and its
-    /// unregister_interrupt_handler() waits on that lock for a dispatch in
-    /// flight. TA_EXCLUDES has the thread-safety analysis refuse a call made
-    /// under m_spinlock, since no lock checker sees L1.
+    /// Neither is called with m_spinlock held, nor from handle_interrupt().
+    /// TA_EXCLUDES has the thread-safety analysis refuse a call made under
+    /// m_spinlock, since no lock checker sees L1.
     TA_EXCLUDES(m_spinlock)
-    virtual auto mask_interrupt() -> void = 0;
+    auto unmask_interrupt() -> void;
     TA_EXCLUDES(m_spinlock)
-    virtual auto unmask_interrupt() -> void = 0;
-    TA_EXCLUDES(m_spinlock)
-    virtual auto deactivate_interrupt() -> void = 0;
-    TA_EXCLUDES(m_spinlock)
-    virtual auto unregister_interrupt_handler() -> void = 0;
+    auto unregister_interrupt_handler() -> void;
 
     /// Makes the Idle signal of a virtual interrupt say what the state says:
     /// up unless the object is owed an ack (Triggered, NeedAck). Nothing for a
@@ -292,6 +287,11 @@ class InterruptDispatcher: public InterruptDispatcherBase {
     auto sync_signals() -> void;
 
   private:
+    friend class Dispatcher;
+
+    /// Destroys the concrete interrupt kind selected by Flags::Virtual.
+    auto destroy_self() noexcept -> void;
+
     TA_EXCLUDES(m_spinlock) auto run_interleave_hook(InterleavePoint point) -> void;
 
     /// Where the interrupt is in its life:
@@ -375,6 +375,7 @@ class InterruptDispatcher: public InterruptDispatcherBase {
     lockdep::Lock<sync::SpinLock> m_spinlock{lockdep::lock_class<struct InterruptDispatcherLock>()};
     /// Fixed when the object is made, so read without m_spinlock.
     Flags const m_flags;
+    BackendOps const *const m_ops;
     State m_state TA_GUARDED(m_spinlock) = State::Idle;
     /// Set by begin_wait() when it gives no answer, cleared by park() when the
     /// park returns; never set while bound. Only compared, never followed:

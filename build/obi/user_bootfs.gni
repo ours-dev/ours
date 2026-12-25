@@ -1,0 +1,40 @@
+# Copyright 2026 The Ours Authors. All rights reserved.
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+import("//build/obi/obi_input.gni")
+
+# user_bootfs() — the BootFS userspace boots from, as a StorageBootFs item.
+#
+# Every file of everything in deps goes in at the path its distribution
+# entries name, with no prefix, LZ4-compressed.  Also publishes its partial
+# manifest path via `user_bootfs_manifest` metadata so tools can inspect the
+# image's BootFS contents right after `gn gen`.
+#
+# Parameters:
+#   deps (required)     — the user programs and files, in the user toolchain.
+#   testonly, visibility
+template("user_bootfs") {
+  assert(defined(invoker.deps), "user_bootfs($target_name) requires `deps`")
+
+  obi_input(target_name) {
+    forward_variables_from(invoker,
+                           [
+                             "deps",
+                             "testonly",
+                             "visibility",
+                           ])
+    prefix = ""
+    compressed = "lz4"
+    metadata = {
+      user_bootfs_manifest = [
+        {
+          bootfs_manifest =
+              rebase_path("$target_gen_dir/$target_name.fini.partial",
+                          root_build_dir)
+          label = get_label_info(":$target_name", "label_no_toolchain")
+        },
+      ]
+    }
+  }
+}

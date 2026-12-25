@@ -1,4 +1,4 @@
-import("//kernel/kernel_package.gni")
+import("//build/obi/kernel_package.gni")
 
 kernel_package("physboot") {
   # 产品的镜像配方（product() 的 extra_deps）把 physboot
@@ -27,5 +27,5 @@ kernel_package("physboot") {
   # carry the strip step that produces the packaged artifact. Depending on
   # `.module` directly yielded an empty manifest and the module silently
   # never reached the BootFS.
-  deps = [ "//kernel/phys:physboot(//build/switch/set/phys.dbg_0:kernel.phys_$current_cpu.phys.dbg_0)" ]
+  deps = [ "//kernel/phys:physboot($phys_toolchain)" ]
 }

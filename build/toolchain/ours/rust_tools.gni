@@ -1,0 +1,52 @@
+# Copyright 2026 The Ours Authors. All rights reserved.
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+import("//build/config/compiler/rust.gni")
+
+# Declarative table of the five Rust GN toolchain tools (`rust_bin`,
+# `rust_rlib`, `rust_staticlib`, `rust_cdylib`, `rust_macro`).  Consumed by
+# `ours_toolchain()` inside its `toolchain()` block via `foreach`, since GN
+# does not allow template invocations nested inside `toolchain()`.
+ours_rust_tool_specs = [
+  {
+    name = "rust_bin"
+    extra_flags = ""
+    output_prefix = ""
+    default_output_extension = ""
+    outputs = [ "{{output_dir}}/{{target_output_name}}" ]
+    is_runtime = true
+  },
+  {
+    name = "rust_rlib"
+    extra_flags = ""
+    output_prefix = "lib"
+    default_output_extension = ".rlib"
+    outputs = [ "{{output_dir}}/{{target_output_name}}{{output_extension}}" ]
+    is_runtime = false
+  },
+  {
+    name = "rust_staticlib"
+    extra_flags = ""
+    output_prefix = "lib"
+    default_output_extension = ".a"
+    outputs = [ "{{output_dir}}/{{target_output_name}}{{output_extension}}" ]
+    is_runtime = false
+  },
+  {
+    name = "rust_cdylib"
+    extra_flags = ""
+    output_prefix = "lib"
+    default_output_extension = ".so"
+    outputs = [ "{{output_dir}}/{{target_output_name}}{{output_extension}}" ]
+    is_runtime = false
+  },
+  {
+    name = "rust_macro"
+    extra_flags = " --extern proc_macro"
+    output_prefix = "lib"
+    default_output_extension = ".so"
+    outputs = [ "{{output_dir}}/{{target_output_name}}{{output_extension}}" ]
+    is_runtime = false
+  },
+]

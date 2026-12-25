@@ -2,7 +2,71 @@
 #include <ours/task/thread.hpp>
 #include <ours/task/wait_queue.hpp>
 
+#include <kconcurrent/chain_lock_transaction.hpp>
+
 namespace ours::task {
+
+TA_NO_THREAD_SAFETY_ANALYSIS
+auto WaitQueue::park_thread(Thread *thread, time::Deadline deadline, ThreadSignals sigmask,
+                            Interruptible interruptible, ParkCheck const &check) -> Status {
+    verify_type(Type::Plain);
+
+    using Transaction = kconcurrent::ChainLockTransaction;
+    using sync::ChainGuard;
+
+    auto const attempt =
+        [&]() TA_NO_THREAD_SAFETY_ANALYSIS -> Transaction::Result<ustl::Option<Status>> {
+        ChainGuard const pi_guard{thread->get_pi_lock().lock()};
+        ChainGuard queue_guard{get_lock().lock(), ChainGuard::DEFER};
+        if (!queue_guard.acquire_or_backoff()) {
+            return Transaction::Action::Backoff;
+        }
+        Transaction::finalize();
+
+        if (check) {
+            if (auto const answer = check(); answer.is_some()) {
+                return ustl::some(*answer);
+            }
+        }
+
+        // TimeOut here for a deadline already passed, before anything is queued: a wait
+        // with a past deadline is a poll.
+        auto const status = park_thread_preamble_locked(thread, deadline, sigmask, interruptible);
+        if (Status::Ok != status) {
+            return ustl::some(status);
+        }
+        return ustl::none();
+    };
+    return park(thread, deadline, attempt);
+}
+
+/// Removes the head waiter and returns its thread. The queue lock is already
+/// held; the four callers differ only in what they do afterwards.
+auto WaitQueue::dequeue_front_locked(Status status) -> Thread * {
+    auto &waiter = *m_waiters.begin();
+
+    [[maybe_unused]]
+    auto const dequeued = dequeue_waiter_locked(waiter, status);
+    DEBUG_ASSERT(dequeued);
+    return Thread::of(&waiter);
+}
+
+auto WaitQueue::wake_dequeued_thread(Thread *thread, Status status) -> void {
+    // The waker takes the woken thread's PI lock: unsleep() ends in
+    // Scheduler::unpark_thread(), which requires it (it changes the thread's
+    // state and queues it, reading its scheduling context, which that lock
+    // guards). Until this Guard
+    // existed the wake ran with no lock on |thread| at all, racing a
+    // suspend_or_kill() that reads state() under the same lock.
+    //
+    // Lock order: PI lock outside, queue lock inside -- the queue lock was
+    // dropped by the caller before it got here, so nothing is inverted.
+    // Preemption is disabled as well as interrupts, as every other holder of
+    // a PI lock around the unpark does (Thread::resume()): the thread being
+    // woken must not preempt us while we still hold its lock.
+    Guard<sync::ChainSpinLock, IrqSaveAndPreemptDisable> guard{thread->get_pi_lock()};
+    wake_dequeued_thread_locked(thread, status);
+}
 
 auto WaitQueue::notify_one(Status status) -> void {
     verify_type(Type::Plain);

@@ -2,9 +2,8 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
+import("//build/elf/elf_binary.gni")
 import("//build/toolchain/c_utils.gni")
-import("//build/toolchain/toolchain_environment.gni")
-import("//kernel/phys/kernel_elf_binary.gni")
 
 assert(
     toolchain_environment == "user",
@@ -23,7 +22,7 @@ assert(
 # why //system:user.config no longer carries the static-PIE link policy; it
 # moved to //system:user.executable, which the toolchain applies to
 # executables only.
-kernel_elf_binary("vdso") {
+elf_binary("vdso") {
   # Public, because this is the system ABI: every user_executable() links
   # against the `.binary` subtarget's output to have its imports checked
   # (//system/user_executable.gni), and //kernel/products/image packages the
@@ -37,15 +36,10 @@ kernel_elf_binary("vdso") {
 
   # Swap the executable link policy for the shared-object one. The subtraction
   # is possible because the toolchain puts the label in
-  # default_executable_configs directly, which kernel_elf_binary()'s
+  # default_executable_configs directly, which elf_binary()'s
   # set_defaults() forwards here.
   configs -= [ "//system:user.executable" ]
   configs += [ "//system:user.shared" ]
-
-  # No .code-patches section: that is a kernel-side facility, and asking for
-  # one would only add an empty file to the package. With patches off the ELF
-  # is installed as a bare `vdso` file rather than a `vdso/` subtree.
-  has_patches = false
 
   # It goes into both BootFS items of an image. In the kernel package the
   # kernel lays out the one vDSO VMO from it (lay_out_vdso()), which every

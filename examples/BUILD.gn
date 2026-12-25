@@ -23,10 +23,10 @@
 group("examples") {
   visibility = [ "//*" ]
   deps = [
-    "echo:echo_server(//build/toolchain/ours:user-$current_cpu)",
-    "files:files_server(//build/toolchain/ours:user-$current_cpu)",
-    "profile(//build/toolchain/ours:user-$current_cpu)",
     ":hello",
+    "echo:echo_server($user_toolchain)",
+    "files:files_server($user_toolchain)",
+    "profile($user_toolchain)",
   ]
 }
 
@@ -35,7 +35,7 @@ group("examples") {
 # so that the chapter's answer stays true; no image starts it.
 group("hello") {
   deps = [
-    "hello:hello.cm(//build/toolchain/ours:user-$current_cpu)",
-    "hello:hello_server(//build/toolchain/ours:user-$current_cpu)",
+    "hello:hello.cm($user_toolchain)",
+    "hello:hello_server($user_toolchain)",
   ]
 }

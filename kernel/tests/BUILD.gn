@@ -550,6 +550,11 @@ kernel_test("vma_wx") {
   deps = _HEADER_DEPS
 }
 
+kernel_test("dispatcher") {
+  sources = [ "dispatcher_test.cpp" ]
+  deps = _HEADER_DEPS
+}
+
 kernel_test("event_ring") {
   sources = [ "event_ring_test.cpp" ]
   deps = _HEADER_DEPS + [ "//kernel/lib/event_ring_k:headers" ]
@@ -560,6 +565,7 @@ kernel_test("event_ring") {
 source_set("kernel.tests") {
   testonly = true
   deps = [
+    ":dispatcher",
     ":dpc",
     ":event_ring",
     ":framework",

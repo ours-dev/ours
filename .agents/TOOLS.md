@@ -23,6 +23,9 @@ manual scans. Run any Python script with `--help` for exact flags.
   product and target CPU (also wires `ccache`).
 - `./ours worktree` — Create an isolated git worktree under
   `.worktrees/`, ready to build.
+- `./ours ticket` — Numbered problem tickets every worktree shares: who
+  is on what, in which worktree and branch, and by when. `list`, `new`,
+  `claim`, `done`; `--help` for the rest.
 - `./ours ci` — Reproduce the full CI check locally (formatting,
   lints, script unit tests, build, dual-image boot, and tests).
 - `./ours setup hooks` — Enable the repository's git hooks in the

@@ -729,13 +729,9 @@ MemCache::MemCache(char const *name, usize size, usize align, Options options)
     , m_alloc_flags()
     // std::array of raw pointers: without this the entries are indeterminate,
     // and ~MemCache walks every one of them and frees it.
-    , m_node_caches{} {
-    // Every MemCache instance's storage comes from the self-cache, so the
-    // refcount machinery must reclaim it there instead of `delete`.
-    set_deallocate(&Self::reclaim_storage);
-}
+    , m_node_caches{} {}
 
-auto MemCache::reclaim_storage(void *pointer) noexcept -> void {
+auto MemCache::Disposer::operator()(MemCache *const pointer) const noexcept -> void {
     SELF_CACHE->free(pointer);
 }
 

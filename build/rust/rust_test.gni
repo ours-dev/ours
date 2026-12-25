@@ -21,10 +21,17 @@ template("rust_test") {
       rustflags += invoker.rustflags
     }
     forward_variables_from(invoker,
+                           [
+                             "testonly",
+                             "visibility",
+                           ])
+    forward_variables_from(invoker,
                            "*",
                            [
                              "output_type",
                              "rustflags",
+                             "testonly",
+                             "visibility",
                            ])
   }
 }

@@ -2,67 +2,66 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-# C++-free smoke test for the product() assembly engine (//build/product).
+# C++-free smoke test for the kernel_image() + product() assembly pipeline
+# (//build/obi + //build/product).
 #
-# bringup 产品刻意保持 cmdline/bootfs 为空（维持 phys
-# 侧默认启动行为），所以 product() 的 v2
-# 注入能力在这里用一个"假内核"产品来验证 ——
-# 不编译任何内核 C++，只走完整的装配流水线：
+# Assembles a non-bootable OBI container from plain resource() payloads
+# (cmdline + kernel-storage + user bootfs) and wraps it with product(),
+# exercising full OBI packing, depfile generation, .debug.json, and
+# metadata-derived product_info.json without compiling any kernel C++.
 #
-#   gn gen out/smoke --args='target_cpu="x86"'
-#   ninja -C out/smoke //tests/product-smoke:product_smoke
-#   obit list out/smoke/product-smoke/smoke.obi
-#
-# 期望产物：
-#   out/smoke/product-smoke/smoke.obi
-#      ├── [CONF] cmdline  ← 产品级 kernel_cmdline 已注入
-#      ├── [KSTR] kernel   ← 假内核存储块（resource → distribution_entries）
-#      └── [BTSF] bootfs   ← 产品级 bootfs 资源已注入
-#   out/smoke/product-smoke/product_info.json
-#
-# 与真实产品的差异：kernel_images[].package 指向本地 resource()
-# 组（发出
-# distribution_entries 即可被 kernel_package
-# 收集），而不是内核可执行文件。
+#   ninja -C out/bringup.x86 tests/product-smoke:product_smoke
+#   obit list out/bringup.x86/product-smoke/smoke.obi
 
+import("//build/obi/kernel_cmdline.gni")
+import("//build/obi/kernel_image.gni")
+import("//build/obi/kernel_package.gni")
 import("//build/obi/resource.gni")
+import("//build/obi/user_bootfs.gni")
 import("//build/product/product.gni")
 
-# ---- 假"内核存储"载荷 ----
-# resource() 发出 distribution_entries，kernel_package() 把它们收进
-# kernel-storage 的压缩 BootFS 块 —— 无需任何内核 C++。
 resource("fake_kernel") {
   sources = [ "fake-kernel.txt" ]
   outputs = [ "vmours" ]
 }
 
-group("fake_pkg") {
+kernel_package("smoke_pkg") {
+  visibility = [ ":*" ]
+  prefix = "ours"
   deps = [ ":fake_kernel" ]
 }
 
-# ---- 产品级 BOOTFS 资源（注入到每个镜像的 BootFS 根） ----
+kernel_cmdline("smoke_cmdline") {
+  visibility = [ ":*" ]
+  args = [
+    "aslr.disabled=1",
+    "log.level=2",
+  ]
+}
+
 resource("bootfs_data") {
   sources = [ "bootfs-extra.txt" ]
   outputs = [ "data/bootfs-extra.txt" ]
 }
 
-# ---- 冒烟产品：单镜像 + 产品级 cmdline + 产品级 bootfs ----
-# bootable=false：假"内核"是存储载荷而非
-# ELF，产物是纯容器（只有 CONF/KSTR/BTSF 三项），不满足 obit
-# --bootable 的启动拓扑（item 0 必须 是 Executable
-# 入口），所以跳过该校验。
+user_bootfs("smoke_bootfs") {
+  visibility = [ ":*" ]
+  deps = [ ":bootfs_data" ]
+}
+
+kernel_image("smoke") {
+  visibility = [ ":*" ]
+  output_name = "smoke"
+  product_dir = "product-smoke"
+  bootable = false
+  deps = [
+    ":smoke_bootfs",
+    ":smoke_cmdline",
+    ":smoke_pkg",
+  ]
+}
+
 product("product_smoke") {
-  kernel_images = [
-    {
-      output_name = "smoke"
-      package = "//tests/product-smoke:fake_pkg"
-      bootable = false
-    },
-  ]
-  kernel_cmdline = [
-    "aslr.disabled=1",
-    "log.level=2",
-  ]
-  bootfs = [ ":bootfs_data" ]
+  kernel_images = [ ":smoke" ]
   output_dir = "product-smoke"
 }

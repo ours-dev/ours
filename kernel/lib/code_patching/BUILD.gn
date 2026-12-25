@@ -18,22 +18,52 @@ cpp_interface("headers") {
   ]
 }
 
-source_set("self-test") {
-  testonly = true
-  public_deps = [ ":headers" ]
+# Hermetic code blob: a single, position-independent leaf routine linked
+# into an ELF whose loadable image contains only code (and, when explicitly
+# allowed, read-only data).  The linker script enforces the closed-world
+# constraints used by kernel code-patching alternatives.
+config("hermetic_code_blob") {
+  configs = [
+    ":hermetic_freestanding_pic",
+    ":hermetic_no_startup",
+    ":hermetic_no_runtime",
+    ":hermetic_linker_policy",
+    ":hermetic_linker_script",
+  ]
 }
 
+config("hermetic_freestanding_pic") {
+  cflags = [
+    "-ffreestanding",
+    "-fPIE",
+  ]
+  asmflags = cflags
+}
+
+config("hermetic_no_startup") {
+  ldflags = [ "-nostartfiles" ]
+}
+
+config("hermetic_no_runtime") {
+  ldflags = [
+    "-nolibc",
+    "-nostdlib++",
+    "-unwindlib=none",
+  ]
+}
+
+config("hermetic_linker_policy") {
+  ldflags = [
+    "-Wl,--no-dynamic-linker",
+    "-Wl,--no-eh-frame-hdr",
+    "-Wl,--build-id=none",
+    "-Wl,--no-pie",
+  ]
+}
+
+config("hermetic_linker_script") {
+  inputs = [ "hermetic-code-blob.ld" ]
+  ldflags = [ "-Wl,-T," + rebase_path(inputs[0], root_build_dir) ]
+}
 # To run the assembly macro tests manually:
 #   kernel/lib/code_patching/test/run_tests.sh
-
-foreach(test_target,
-        [
-          "tests",
-          "kernel-tests",
-          "phys-tests",
-          "boot_tests",
-        ]) {
-  group(test_target) {
-    testonly = true
-  }
-}

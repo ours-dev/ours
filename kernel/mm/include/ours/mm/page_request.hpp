@@ -39,7 +39,7 @@ class PageProvider: public ustl::RefCounted<PageProvider, ustl::sync::ThreadSafe
     using Self = PageProvider;
 
   public:
-    ~PageProvider() override = default;
+    virtual ~PageProvider() = default;
 
     /// An id chosen by whoever made the provider, so that it can tell later
     /// that a VMO's pages come from one of its own: a pager, the koid of its
@@ -412,7 +412,7 @@ class PageSource final: public ustl::RefCounted<PageSource, ustl::sync::ThreadSa
     friend class ustl::RefCounted<PageSource, ustl::sync::ThreadSafePolicy>;
 
     explicit PageSource(ustl::Arc<PageProvider> provider);
-    ~PageSource() override;
+    ~PageSource();
 
     auto wait_on_request(PageRequest *request, bool suspendable) -> Status;
     auto cancel_request(PageRequest *request) -> void;

@@ -260,24 +260,25 @@ def collect(out: Path, dest: Path) -> list[str]:
     dest.mkdir(parents=True)
     missing: list[str] = []
     info = out / "product_info.json"
-    products = json.loads(info.read_text(encoding="utf-8")) if info.is_file() else []
-    if not products:
+    records = json.loads(info.read_text(encoding="utf-8")) if info.is_file() else []
+    if not records:
         missing.append(str(info))
-    for product in products:
-        for image in product.get("kernel_images", []):
-            name = image["output_name"]
-            copy(out / f"kernel.{name}.obi", dest / f"kernel.{name}.obi", missing)
-            listing = out / f"kernel.{name}.debug.json"
-            copy(listing, dest / listing.name, missing)
-            if not listing.is_file():
-                continue
-            # One record names the image itself ("obi", "image", "label"); every
-            # other names an unstripped ELF that went into it.
-            for entry in json.loads(listing.read_text(encoding="utf-8")):
-                if "debug" in entry:
-                    copy(out / entry["debug"], dest / "debug" / entry["debug"], missing)
+    for image in (r for r in records if "obi" in r):
+        obi_rel = Path(image["obi"])
+        copy(out / obi_rel, dest / obi_rel.name, missing)
+        listing = out / image["debug_manifest"]
+        copy(listing, dest / listing.name, missing)
+        if not listing.is_file():
+            continue
+        # One record names the image itself ("obi", "image", "label"); every
+        # binary record names an unstripped ELF ("debug") that went into it.
+        for entry in json.loads(listing.read_text(encoding="utf-8")):
+            if "debug" in entry:
+                copy(out / entry["debug"], dest / "debug" / entry["debug"], missing)
     # Not an image, but nothing boots without it (`./ours qemu`).
-    copy(out / SHIM, dest / "bootshim", missing)
+    shim_record = next((r for r in records if "bootshim" in r), None)
+    shim_rel = shim_record["bootshim"] if shim_record else SHIM
+    copy(out / shim_rel, dest / "bootshim", missing)
     logs = log_directory("ours-verify", out.resolve())
     for log in sorted(logs.glob("*.log")) if logs.is_dir() else []:
         copy(log, dest / "logs" / log.name, missing)

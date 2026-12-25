@@ -169,7 +169,7 @@ auto vmo_replace_as_executable(ours::Uandle const vmo, ours::Uandle const vmex,
     if (!original) {
         return Status::BadHandle;
     }
-    if (!original->dispatcher().downcast<VmoDispatcher>()) {
+    if (!original->dispatcher()->is<VmoDispatcher>()) {
         return Status::BadHandle;
     }
 

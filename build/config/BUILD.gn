@@ -1,21 +1,19 @@
-# Copyright 2025 The Ours Authors. All rights reserved.
+# Copyright 2026 The Ours Authors. All rights reserved.
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-# Build configuration for the Ours microkernel.
-# This file defines GN configs used across all target types.
-# Configs are layered in this order:
-#   prefix_configs -> common_binary_configs -> variant configs -> executable configs
+# Core compiler, diagnostic, warning, path, frame-pointer, visibility, and
+# architecture baseline configs.  Domain-specific configs live in sibling
+# packages:
+#   //build/config/link  — linker GC, PIE/static, build-id, ICF, hermetic link
+#   //build/config/mac   — macOS host SDK & static libc++
+#   //build/config/pools — Ninja concurrency pools
 #
-# Organization rule: each config expresses exactly ONE concern.  Composite
-# configs (e.g. :compiler, :default_warnings, :hermetic_code_blob) exist
-# only to aggregate single-concern configs, never to declare flags of
-# their own.  Compiler-specific flags are guarded by is_clang/is_gcc (see
-# //build/config/compiler/compiler.gni).
+# Organization rule: each config expresses one concern and holds zero
+# references to //kernel/* or //system/*.
 
 import("//build/config/compiler/clang.gni")
 import("//build/config/cxx_version.gni")
-import("//build/toolchain/toolchain_environment.gni")
 
 # --- Language standard ---
 
@@ -24,7 +22,7 @@ config("language") {
   cflags_cc = [ "-std=c++$ours_cxx_version" ]
 }
 
-# --- Exception & RTTI ---
+# --- Exception, RTTI & stack protector ---
 
 config("no_exceptions") {
   cflags_cc = [ "-fno-exceptions" ]
@@ -36,35 +34,29 @@ config("no_rtti") {
   ldflags = cflags_cc
 }
 
+config("no_stack_protector") {
+  cflags = [ "-fno-stack-protector" ]
+}
+
 # --- Compiler identification ---
-# Aggregate entry: diagnostics colors + C ABI conformance + (kernel) the
-# freestanding libc++ include wiring.  Referenced by BUILDCONFIG.gn.
 
 config("compiler") {
   configs = [
     ":color_diagnostics",
     ":no_common",
   ]
-  if (is_kernel) {
+  if (is_freestanding_kernel) {
     configs += [ ":freestanding_libcxx_include" ]
   }
 }
 
-# Reject tentative definitions with distinct addresses in different
-# translation units (C89 common symbols).
+# Reject tentative definitions with distinct addresses in different TUs.
 config("no_common") {
   cflags = [ "-fno-common" ]
 }
 
-# Freestanding libc++ wiring: the Ours-site libc++ config macros and, when a
-# prebuilt Clang is active, its libc++ headers in place of the host
-# installation's.
-#
-# It was called kernel_libcxx_include while the kernel and phys environments
-# were the only freestanding ones. They are not any more -- //system:user.config
-# needs exactly this, because a user program has no host libc++ either, and the
-# host's headers answer `#error "No thread API"` the moment anything includes
-# <cstddef>. Nothing about the contents was ever kernel-specific.
+# Freestanding libc++ wiring: site config macros and prebuilt libc++ headers
+# in place of the host installation's.
 config("freestanding_libcxx_include") {
   if (is_clang) {
     include_dirs = [ "//build/config/clang/include" ]
@@ -78,55 +70,11 @@ config("freestanding_libcxx_include") {
   }
 }
 
-# The host toolchain's sysroot, applied only inside the host toolchain
-# context (see is_host_toolchain in BUILDCONFIG.gn, next to host-prelude).
-#
-# The vendored llvm-23 release used on a macOS host (see clang.gni) carries
-# no default sysroot the way the dev container's apt-installed llvm-22
-# does, so without this, host tools like obit fail to compile: libc++'s
-# <cstdio> can't find the platform's own <wchar.h>, and symbols like
-# mbstate_t silently drop through using_if_exists instead of erroring
-# where the actual problem is.
-config("mac_host_sysroot") {
-  if (mac_sdk_path != "") {
-    cflags = [
-      "-isysroot",
-      mac_sdk_path,
-    ]
-    ldflags = cflags
-  }
-}
-
-# A macOS host executable's C++ runtime: the static libc++ and libc++abi of
-# the compiler's own release in place of the system's /usr/lib/libc++.1.dylib
-# (see mac_host_libcxx_archives in clang.gni for why). -nostdlib++ stops the
-# driver adding -lc++; the archives go in as ordinary inputs, so the linker
-# pulls in only the members a tool uses.
-#
-# Linking the archives is not enough on its own. System libraries load
-# libc++.1.dylib into every process anyway, and dyld merges a C++ weak
-# definition (an inline function or template instantiation, such as
-# basic_filebuf's virtual functions) that the executable exports with the
-# same-named one in a loaded dylib, so a tool ends up running half its
-# iostreams on each runtime: a locale its own copy allocated is freed by the
-# system's. -no_exported_symbols keeps every definition inside the
-# executable, which then binds only to itself. Host executables only
-# (BUILDCONFIG.gn), since a shared library has to export.
-config("mac_host_libcxx") {
-  if (mac_host_libcxx_archives != []) {
-    ldflags = [
-      "-nostdlib++",
-      "-Wl,-no_exported_symbols",
-    ]
-    libs = mac_host_libcxx_archives
-  }
-}
-
 config("color_diagnostics") {
   if (is_clang) {
     cflags = [ "-fcolor-diagnostics" ]
     asmflags = cflags
-    if (is_kernel) {
+    if (is_freestanding_kernel) {
       ldflags = [ "-Wl,--color-diagnostics" ]
     }
   } else {
@@ -135,49 +83,11 @@ config("color_diagnostics") {
   }
 }
 
-# --- Optimization levels ---
-
-config("default_optimize") {
-  configs = [ ":optimize_moderate" ]
-}
-
-config("optimize_none") {
-  cflags = [ "-O0" ]
-  ldflags = cflags
-}
-
-config("optimize_debug") {
-  cflags = [ "-Og" ]
-  ldflags = cflags
-}
+# --- Optimization & debug info ---
 
 config("optimize_moderate") {
   cflags = [ "-O2" ]
   ldflags = cflags
-}
-
-config("optimize_size") {
-  cflags = [ "-Oz" ]
-  ldflags = cflags
-}
-
-config("optimize_speed") {
-  cflags = [ "-O3" ]
-  ldflags = cflags
-}
-
-# --- Debug info ---
-
-config("default_debuginfo") {
-  configs = [ ":debuginfo_debug" ]
-}
-
-config("debuginfo_none") {
-  cflags = [ "-g0" ]
-}
-
-config("debuginfo_backtrace") {
-  cflags = [ "-g1" ]
 }
 
 config("debuginfo_debug") {
@@ -185,8 +95,6 @@ config("debuginfo_debug") {
 }
 
 # --- Warnings ---
-# Aggregate entry split by intent: baseline set, strict opt-ins, and
-# policy-approved suppressions.
 
 config("default_warnings") {
   configs = [
@@ -196,7 +104,6 @@ config("default_warnings") {
   ]
 }
 
-# The baseline warning set every language front end agrees on.
 config("warn_common") {
   cflags = [
     "-Wall",
@@ -204,7 +111,6 @@ config("warn_common") {
   ]
 }
 
-# Stricter diagnostics the kernel opts into beyond the baseline.
 config("warn_strict") {
   cflags = [
     "-Wconversion",
@@ -213,9 +119,6 @@ config("warn_strict") {
   ]
 }
 
-# Accepted-by-policy exceptions to the strict set above.  Every entry
-# should be justifiable: unused parameters in interface implementations,
-# sign conversions inside comparison-heavy code.
 config("warn_suppress") {
   cflags = [
     "-Wno-sign-conversion",
@@ -228,38 +131,15 @@ config("werror") {
   asmflags = [ "-Wa,--fatal-warnings" ]
 }
 
-# --- Paths ---
+# --- Deterministic & relative paths (shared ccache across worktrees) ---
 
 config("relative_paths") {
   cflags = [
     "-fmacro-prefix-map=//=",
-
-    # Record "." as the compilation directory in the debug info, in place of
-    # the absolute path of the build directory the compiler ran in. Every
-    # other path in a compile command is already relative to that directory
-    # (../../kernel/...), so with this the same source and flags give the same
-    # object in any worktree, which is what lets a compiler cache hand one
-    # worktree's object to another. A debugger then resolves the relative
-    # source paths against the build directory: tools/ours/emu/lldb_ours.py maps
-    # them for lldb.
     "-ffile-compilation-dir=.",
-
-    # Name sources in the debug info relative to the checkout root
-    # (kernel/top/panic.cpp), not to the build directory
-    # (../../kernel/top/panic.cpp). A debugger started in a checkout's root
-    # then reads that checkout's own files. Relative to the build directory,
-    # ../.. from a checkout under .worktrees/ is the project root, and a
-    # debugger tries a relative path against its working directory before
-    # any mapping, so it would read the project root's copy instead. The
-    # second prefix catches the paths the compiler spells with a leading
-    # "./", such as include directories. Objects stay the same in every
-    # worktree: the prefix removed is the same everywhere.
     "-fdebug-prefix-map=../../=",
     "-fdebug-prefix-map=./../../=",
   ]
-
-  # Assembly gets no -g today, so it has no paths to record; the flags are
-  # here so that the day it does, it records them as C and C++ do.
   asmflags = [
     "-ffile-compilation-dir=.",
     "-fdebug-prefix-map=../../=",
@@ -270,19 +150,15 @@ config("relative_paths") {
 # --- Frame pointers ---
 
 config("default_frame_pointers") {
-  if (!is_host_toolchain && toolchain_environment == "user") {
+  if (is_user_toolchain) {
     configs = [ ":frame_pointers_in_leaves" ]
   } else {
     configs = [ ":frame_pointers" ]
   }
 }
 
-# User code keeps a frame in leaf functions too. The sampling profiler walks
-# user stacks by frame pointers (sampler::walk_frame_pointers()), and a leaf
-# without a frame of its own hides its caller from every sample taken in it.
-# It costs a leaf call two or three instructions; the user chose to keep the
-# frames for good (2026-10-07) rather than only in a profiling build. Kernel
-# stacks are unwound through .eh_frame and keep the default.
+# User code keeps a frame pointer in leaf functions too so the sampling
+# profiler can walk user stacks without .eh_frame.
 config("frame_pointers_in_leaves") {
   cflags = [
     "-fno-omit-frame-pointer",
@@ -299,11 +175,6 @@ config("frame_pointers") {
   ldflags = cflags
 }
 
-config("no_frame_pointers") {
-  cflags = [ "-fomit-frame-pointer" ]
-  ldflags = cflags
-}
-
 # --- Symbol visibility ---
 
 config("symbol_visibility_hidden") {
@@ -314,25 +185,6 @@ config("symbol_visibility_hidden") {
   asmflags = cflags
 }
 
-# --- Dead code elimination ---
-
-config("default_linker_gc") {
-  configs = [ ":linker_gc" ]
-}
-
-config("linker_gc") {
-  configs = [ ":linker_gc_compile" ]
-  ldflags = [ "-Wl,--gc-sections" ]
-}
-
-config("linker_gc_compile") {
-  cflags = [
-    "-fdata-sections",
-    "-ffunction-sections",
-  ]
-  ldflags = cflags
-}
-
 # --- Include directories ---
 
 config("default_include_dirs") {
@@ -340,91 +192,6 @@ config("default_include_dirs") {
     "//",
     root_gen_dir,
   ]
-  if (is_kernel) {
-    configs = [ "//system/lib/libc:headers.after" ]
-  }
-}
-
-# --- Executable linking ---
-
-config("executable_config") {
-  ldflags = [
-    "-nostartfiles",
-    "-nolibc",
-    "-Wl,--no-dynamic-linker",
-  ]
-  if (is_clang) {
-    # The Clang driver needs an explicit opt-out from its default C++
-    # standard library; GCC links none unless asked.
-    ldflags += [ "-nostdlib++" ]
-  }
-}
-
-config("default_libs") {
-  # Kernel links against nothing — all symbols must be provided by the
-  # kernel's own code (including compiler builtins resolved through
-  # libclang_rt).
-}
-
-# Content-derived ELF identity used by symbol and artifact indexing tools.
-config("build_id") {
-  ldflags = [ "-Wl,--build-id=sha1" ]
-}
-
-# Hermetic code blob: a single, position-independent leaf routine linked
-# into an ELF whose loadable image contains only code (and, when
-# explicitly allowed, read-only data).  The linker script enforces the
-# closed-world constraints used by kernel code patching alternatives.
-# Aggregate entry; each concern below is independently reusable.
-config("hermetic_code_blob") {
-  configs = [
-    ":hermetic_freestanding_pic",
-    ":hermetic_no_startup",
-    ":hermetic_no_runtime",
-    ":hermetic_linker_policy",
-    ":hermetic_linker_script",
-  ]
-}
-
-# Freestanding compilation as position-independent code.
-config("hermetic_freestanding_pic") {
-  cflags = [
-    "-ffreestanding",
-    "-fPIE",
-  ]
-  asmflags = cflags
-}
-
-# No startup files: the blob defines its own entry points.
-config("hermetic_no_startup") {
-  ldflags = [ "-nostartfiles" ]
-}
-
-# No runtime dependencies of any kind: no libc, no C++ runtime, no unwind.
-config("hermetic_no_runtime") {
-  ldflags = [
-    "-nolibc",
-    "-nostdlib++",
-    "-unwindlib=none",
-  ]
-}
-
-# Closed-world image policy: no dynamic linker, no exception tables, no
-# build ID, and a non-PIE image (the blob's loader applies its own
-# relocation policy).
-config("hermetic_linker_policy") {
-  ldflags = [
-    "-Wl,--no-dynamic-linker",
-    "-Wl,--no-eh-frame-hdr",
-    "-Wl,--build-id=none",
-    "-Wl,--no-pie",
-  ]
-}
-
-# The linker script that constrains the loadable image.
-config("hermetic_linker_script") {
-  inputs = [ "hermetic-code-blob.ld" ]
-  ldflags = [ "-Wl,-T," + rebase_path(inputs[0], root_build_dir) ]
 }
 
 # --- Template backtrace limit ---
@@ -435,133 +202,19 @@ config("no_template_backtrace_limit") {
   }
 }
 
-# --- Identical Code Folding ---
-
-config("icf") {
-  # Only apply ICF when optimizing (not at -O0 or -Og).
-  configs = [ ":icf_link" ]
-}
-
-config("icf_link") {
-  # --icf is lld-only; GNU ld has no equivalent.
-  if (is_clang) {
-    ldflags = [ "-Wl,--icf=all" ]
-  }
-}
-
-# --- Kernel-specific ---
-
-config("kernel") {
-  configs = [ ":no_stack_protector" ]
-}
-
-config("no_stack_protector") {
-  cflags = [ "-fno-stack-protector" ]
-}
-
 # --- Thread safety annotations ---
 
 config("thread_safety_annotations") {
   if (is_clang) {
     cflags_cc = [
       "-Wno-thread-safety-attributes",
-
-      # Turn the analysis on. The TA_* annotations were documentation until
-      # 2026-08-30: they were spelled everywhere Scheduler and WaitQueue
-      # declare a locking contract, but nothing checked a single one of them.
-      #
-      # And it is an error, since 2026-09-03. The backlog the switch-on
-      # surfaced (219 warnings, mostly two root causes: Guard and the lock
-      # classes carried no annotations at all, and TA_REQUIRES(get_lock())
-      # never matched a Guard{m_lock}) was worked down to zero -- the record
-      # is docs/changes/260903/thread-safety.md. From here a wrong or missing
-      # annotation fails the build, which is the only state in which the
-      # annotations stay true: a warning nobody is required to fix is
-      # documentation again. Where the analysis genuinely cannot follow a
-      # lock (context-switch hand-off, a lock reached through a pointer the
-      # header cannot name) the code says so with TA_NO_THREAD_SAFETY_ANALYSIS
-      # or a TA_ASSERT assert_held(), and the reason is written next to it.
       "-Wthread-safety",
     ]
   }
 }
 
-# --- Release/Debug ---
-
-config("release") {
-  defines = [ "NDEBUG=1" ]
-}
-
-config("debug") {
-}
-
 # --- CPU architecture baseline ---
-# Delegates to the arch-specific config at //build/config/$current_cpu
 
 config("cpu_baseline") {
   configs = [ "//build/config/$current_cpu:$current_cpu" ]
-}
-
-# --- Freestanding kernel environment ---
-# This is applied as a prefix_config on kernel toolchains to ensure
-# the kernel's own include paths come before compiler-provided ones.
-
-config("freestanding") {
-  cflags = [ "-ffreestanding" ]
-  ldflags = cflags
-}
-
-config("no-pie-link") {
-  ldflags = [ "-Wl,--no-pie" ]
-}
-
-# Relocatable image: lld emits an ET_DYN with R_*_RELATIVE relocations for
-# every absolute pointer, which is what a loader that places the image at a
-# runtime-chosen address (the kernel's KASLR load, physload's module loader)
-# applies. Pair with :static-link for the freestanding static-PIE shape.
-config("pie-link") {
-  ldflags = [ "-Wl,--pie" ]
-}
-
-config("pic-link") {
-  ldflags = [ "-Wl,--pic" ]
-}
-
-config("static-link") {
-  ldflags = [ "-static" ]
-}
-
-# ---- Concurrency pools ----
-# Used by toolchain link/compile tools for memory-intensive actions
-# (see //build/toolchain/concurrent_jobs.gni).  Depths are computed from
-# host memory at gen time; the exec_script probe and the pools are only
-# defined in the default toolchain, because the pools must exist exactly
-# once for the whole build.
-if (current_toolchain == default_toolchain) {
-  import("//build/toolchain/default_concurrent_jobs.gni")
-
-  pool("local") {
-    depth = default_concurrent_jobs.local
-  }
-
-  # For actions that consume exceptionally large amounts of memory
-  # (the largest LTO link actions may fall into this category).
-  pool("highmem") {
-    depth = default_concurrent_jobs.highmem
-  }
-}
-
-# ---- Hermetic link support ----
-# Reject undefined symbols at link time (used by hermetic_source_set).
-config("symbol_no_undefined") {
-  ldflags = [ "-Wl,--no-undefined" ]
-}
-
-config("ifs-as-needed") {
-  # Directory holding no-link-input stub files for ifs_shared_library()
-  # `.as-needed` subtargets (see //build/toolchain/ifs_shared_library.gni).
-  # The dir is anchored on the DEFAULT toolchain's root gen dir because the
-  # stubs are generated once per build and reused across toolchains.
-  lib_dirs = [ get_label_info(".($default_toolchain)", "root_gen_dir") +
-               "/ifs-as-needed" ]
 }

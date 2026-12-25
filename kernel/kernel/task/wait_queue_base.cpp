@@ -65,40 +65,6 @@ auto WaitQueueBase::as_owned(Self *const queue) -> OwnedWaitQueue * {
     return static_cast<OwnedWaitQueue *>(queue);
 }
 
-TA_NO_THREAD_SAFETY_ANALYSIS
-auto WaitQueueBase::park_thread(Thread *thread, time::Deadline deadline, ThreadSignals sigmask,
-                                Interruptible interruptible, ParkCheck const &check) -> Status {
-    m_canary.verify<Self>();
-
-    using Transaction = kconcurrent::ChainLockTransaction;
-    using sync::ChainGuard;
-
-    auto const attempt =
-        [&]() TA_NO_THREAD_SAFETY_ANALYSIS -> Transaction::Result<ustl::Option<Status>> {
-        ChainGuard const pi_guard{thread->get_pi_lock().lock()};
-        ChainGuard queue_guard{m_lock.lock(), ChainGuard::DEFER};
-        if (!queue_guard.acquire_or_backoff()) {
-            return Transaction::Action::Backoff;
-        }
-        Transaction::finalize();
-
-        if (check) {
-            if (auto const answer = check(); answer.is_some()) {
-                return ustl::some(*answer);
-            }
-        }
-
-        // TimeOut here for a deadline already passed, before anything is queued: a wait
-        // with a past deadline is a poll.
-        auto const status = park_thread_preamble_locked(thread, deadline, sigmask, interruptible);
-        if (Status::Ok != status) {
-            return ustl::some(status);
-        }
-        return ustl::none();
-    };
-    return park(thread, deadline, attempt);
-}
-
 auto WaitQueueBase::park_thread_preamble_locked(Thread *thread, time::Deadline deadline,
                                                 ThreadSignals sigmask, Interruptible interruptible,
                                                 WaiterState::Place const *const place) -> Status {
@@ -250,33 +216,6 @@ auto WaitQueueBase::dequeue_waiter_locked(WaiterState &waiter, Status status) ->
     waiter.m_waitqueue = nullptr;
     waiter.m_blocked_status = status;
     return true;
-}
-
-/// Removes the head waiter and returns its thread. The queue lock is already
-/// held; the four callers differ only in what they do afterwards.
-auto WaitQueueBase::dequeue_front_locked(Status status) -> Thread * {
-    auto &waiter = *m_waiters.begin();
-    auto _ = m_waiters.erase(m_waiters.iterator_to(waiter));
-    waiter.m_waitqueue = nullptr;
-    waiter.m_blocked_status = status;
-    return Thread::of(&waiter);
-}
-
-auto WaitQueueBase::wake_dequeued_thread(Thread *thread, Status status) -> void {
-    // The waker takes the woken thread's PI lock: unsleep() ends in
-    // Scheduler::unpark_thread(), which requires it (it changes the thread's
-    // state and queues it, reading its scheduling context, which that lock
-    // guards). Until this Guard
-    // existed the wake ran with no lock on |thread| at all, racing a
-    // suspend_or_kill() that reads state() under the same lock.
-    //
-    // Lock order: PI lock outside, queue lock inside -- the queue lock was
-    // dropped by the caller before it got here, so nothing is inverted.
-    // Preemption is disabled as well as interrupts, as every other holder of
-    // a PI lock around the unpark does (Thread::resume()): the thread being
-    // woken must not preempt us while we still hold its lock.
-    Guard<sync::ChainSpinLock, IrqSaveAndPreemptDisable> guard{thread->get_pi_lock()};
-    wake_dequeued_thread_locked(thread, status);
 }
 
 auto WaitQueueBase::wake_dequeued_thread_locked(Thread *thread, Status status) -> void {

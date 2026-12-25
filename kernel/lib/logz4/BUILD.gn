@@ -1,11 +1,4 @@
-import("//build/cpp/cpp_interface.gni")
 import("//build/ours/cpu.gni")
-
-# Compatibility alias: existing :headers deps pick up the system core
-# include path instead of the deleted kernel-side copies.
-group("headers") {
-  public_deps = [ "//system/lib/logz4:headers" ]
-}
 
 # Kernel-only glue: serial sink, emergency_write, clock/cpu. phys images
 # link //system/lib/logz4 directly and must not pull this target in — it
@@ -16,10 +9,10 @@ source_set("logz4") {
   public_deps = [ "//system/lib/logz4" ]
   deps = [
     # ours/task/thread.hpp holds a sampler::StackSampleRequest.
-    "//kernel/lib/sampler:request",
     "//kernel/arch/$ours_cpu:headers",
     "//kernel/lib/arch:headers",
     "//kernel/lib/gktl:headers",
+    "//kernel/lib/sampler:request",
     "//kernel/mm:headers",
   ]
   visibility = [ "*" ]

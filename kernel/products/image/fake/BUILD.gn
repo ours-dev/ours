@@ -2,56 +2,38 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-# The fake kernel image: the phys boot chain assembled around
-# //kernel/tests/fake-kernel instead of vmours.
+# Minimal phys-only handoff smoke image: the real phys boot chain (physload +
+# physboot + OBI packaging) assembled around //kernel/tests/fake-kernel instead
+# of vmours, with no userspace payload.
 #
-# Everything below the kernel is the real thing -- the same physload, the
-# same physboot module, the same packaging path as //kernel/products/image/dev.
-# Only the payload differs, which is what makes this image a test of the
-# chain rather than of the kernel:
+# Kept alongside //kernel/products/image/dev so phys regressions can be
+# isolated from vmours and userspace regressions:
 #
 #   ninja -C out/bringup.x86 kernel/products/image/fake:fake
 #   obit list out/bringup.x86/fake.obi
-#   qemu-system-x86_64 -kernel ... -serial stdio     # expect "[fake-kernel] handoff ok"
-#
-# It exists because vmours does not build yet.  When it does, this image
-# stays useful: a failure here is in phys, a failure there is in the kernel.
+#   IMAGE=out/bringup.x86/fake.obi ./ours qemu   # expect "[fake-kernel] handoff ok"
 
 import("//build/obi/kernel_cmdline.gni")
-import("//kernel/kernel_image.gni")
-import("//kernel/kernel_package.gni")
+import("//build/obi/kernel_image.gni")
+import("//build/obi/kernel_package.gni")
 
-# The kernel storage block.  prefix = "" for the same reason as the dev
-# image: BootFS is a flat namespace and the GN target name is not a path
-# component, so the payload lands at fake-kernel/image.elf.
+# Kernel storage block carrying only fake-kernel (no userboot or vDSO, since
+# fake-kernel halts immediately after verifying the phys handoff).
 kernel_package("fake-kernel") {
-  visibility = [
-    ":*",
-    "//products/*",
-  ]
+  visibility = [ ":*" ]
   testonly = true
   prefix = ""
-  deps = [
-    "..:common_package_items",
-    "//kernel/tests/fake-kernel:fake-kernel(//build/switch/set/dbg.0:kernel_${target_cpu}.dbg.0)",
-  ]
+  deps = [ "//kernel/tests/fake-kernel:fake-kernel(//build/switch/set/dbg.0:kernel_${target_cpu}.dbg.0)" ]
 }
 
-# `kernel.name` is what makes this image work without a single conditional
-# in phys: physboot resolves the kernel image directory by name, and this is
-# the one place that name differs from the default.
+# `kernel.name` directs physboot to the fake-kernel directory inside kernel
+# storage without any conditional logic in phys.
 kernel_cmdline("cmdline") {
-  visibility = [
-    ":*",
-    "//products/*",
-  ]
+  visibility = [ ":*" ]
   args = [ "kernel.name=fake-kernel" ]
 }
 
 kernel_image("fake") {
-  # Also visible to //:default -- unlike the product images, this one is a
-  # test fixture that the default build runs directly rather than something
-  # a product selects.
   visibility = [
     "//:*",
     "//products/*",
@@ -60,13 +42,10 @@ kernel_image("fake") {
   testonly = true
   output_name = "fake"
 
-  # Order is the OBI topology: physload is item 0 (--bootable asserts it),
-  # then the image-level cmdline, then the two packages that merge into the
-  # single kernel-storage item.
   deps = [
-    "//kernel/phys:physload(//build/switch/set/phys.dbg_0:kernel.phys_${target_cpu}.phys.dbg_0)",
     ":cmdline",
     ":fake-kernel",
-    "//kernel/phys/image/physboot(//build/switch/set/phys.dbg_0:kernel.phys_${target_cpu}.phys.dbg_0)",
+    "//kernel/phys:physload($phys_toolchain)",
+    "//kernel/phys/image/physboot($phys_toolchain)",
   ]
 }

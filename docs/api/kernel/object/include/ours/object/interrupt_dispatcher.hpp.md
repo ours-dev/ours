@@ -210,7 +210,7 @@ one. Cancelled once destroyed.
 ## ours::object::InterruptDispatcher::on_zero_handles
 
 ```cpp
-auto on_zero_handles() -> void final;
+auto on_zero_handles() -> void;
 ```
 
 The last handle is gone, so nothing can wait or ack any more: the line is let go

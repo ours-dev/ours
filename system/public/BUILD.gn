@@ -4,30 +4,44 @@
 # products can depend on :public to propagate the same include directory.
 import("public_headers.gni")
 
-source_set("public") {
-  public = ours_public_headers
+if (!in_default_toolchain) {
+  source_set("public") {
+    public = ours_public_headers
 
-  # This target indexes and publishes headers only.  Do not attach implicit
-  # compile or link inputs from the consuming toolchain's defaults.
-  configs = []
-  public_configs = [ ":public.config" ]
+    # This target indexes and publishes headers only.  Do not attach implicit
+    # compile or link inputs from the consuming toolchain's defaults.
+    configs = []
+    public_configs = [ ":public.config" ]
 
-  # rights.hpp and signals.hpp spell their bitmask operators with
-  # USTL_ENABLE_ENUM_BITMASK, which needs only <type_traits> and <utility>.
-  # They were always written that way; the ustl include path simply never had
-  # to reach a user program until <ours/vdso.hpp> started naming Signals in
-  # ours_object_wait_one(). Exported rather than hand-copied, so that the
-  # operators on an ABI enum are the same ones the kernel compiles against.
-  public_deps = [
-    ":kernel_version($default_toolchain)",
-    ":vdso_decls",
-    "//system/lib/ustl:headers",
-  ]
+    # rights.hpp and signals.hpp spell their bitmask operators with
+    # USTL_ENABLE_ENUM_BITMASK, which needs only <type_traits> and <utility>.
+    # They were always written that way; the ustl include path simply never had
+    # to reach a user program until <ours/vdso.hpp> started naming Signals in
+    # ours_object_wait_one(). Exported rather than hand-copied, so that the
+    # operators on an ABI enum are the same ones the kernel compiles against.
+    public_deps = [
+      ":kernel_version($default_toolchain)",
+      ":vdso_decls",
+      "//system/lib/ustl:headers",
+    ]
+  }
 }
 
 config("public.config") {
   visibility = [ "*" ]
   include_dirs = [ "." ]
+}
+
+# Global C++ integer/type aliases (<ours/prelude.hpp>) relied on by
+# system/public/ours/* headers across host, user, kernel, and phys builds.
+# Applied via cflags_cc so C translation units compile untouched.
+config("prelude.cc") {
+  visibility = [ "*" ]
+  inputs = [ "//kernel/include/ours/prelude.hpp" ]
+  cflags_cc = [
+    "-include",
+    rebase_path(inputs[0], root_build_dir),
+  ]
 }
 
 # The system-call ABI, generated from one description (design 4.7).

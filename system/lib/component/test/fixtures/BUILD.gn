@@ -716,9 +716,8 @@ component_manifest("bare.cm") {
 # The program provider.cm, consumer.cm, user.cm, leaf.cm, store.cm and
 # reader.cm name. Built, so that the template's install-name lookup runs
 # against a real user_executable(), and never packaged or run. User toolchain
-# only, like the runtime; the host toolchain reads "user" too, hence the second
-# test (see //system/lib/ort/test).
-if (!is_host_toolchain && toolchain_environment == "user") {
+# only, like the runtime.
+if (is_user_toolchain) {
   import("//system/user_executable.gni")
 
   user_executable("fixture_program") {

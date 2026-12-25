@@ -60,10 +60,7 @@ group("tests") {
   deps = [ ":handler" ]
 }
 
-if (!is_host_toolchain) {
-  assert(toolchain_environment == "user",
-         "counters must be built in a //build/toolchain/ours:user-* toolchain")
-
+if (is_user_toolchain) {
   # The program (src/counters.cpp): maps the two VMOs, builds the tree of
   # names, serves the directory `counters` from its outgoing directory on a
   # Loop, and exits when the kernel's counters are not usable.

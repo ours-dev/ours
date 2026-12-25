@@ -28,23 +28,20 @@ if (toolchain_environment == "kernel.phys") {
     ]
     configs += [
       "//kernel/arch/riscv:abi",
-      "//build/config:freestanding",
-      "//build/config:static-link",
-      "//build/config:no-pie-link",
+      "//build/config/link:freestanding",
+      "//build/config/link:static-link",
+      "//build/config/link:no-pie-link",
       ":entry.link",
     ]
     ldflags = [ "-nostdlib" ]
   }
 } else if (current_toolchain == default_toolchain) {
   group("entry") {
-    public_deps = [ ":entry(//build/toolchain/ours:kernel-phys-riscv)" ]
+    public_deps =
+        [ ":entry(//build/switch/set/phys.dbg_0:kernel.phys_riscv.phys.dbg_0)" ]
   }
 }
 
 cpp_interface("headers") {
   public = []
-}
-
-group("tests") {
-  testonly = true
 }

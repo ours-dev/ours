@@ -1,5 +1,10 @@
 # Repair item template
 
+No new items are added under `docs/repairs/`: a new problem is a ticket
+(`./ours ticket new`), and the file given to its `--detail` uses the fields
+below. This page says how the items already here are laid out, for taking one
+(`new --from`) and removing it once it is fixed.
+
 `docs/repairs/<YYMMDD>/<MODULE>.md` lists only what is **not fixed yet**: one numbered item per problem, most severe first. A new file starts with the H1 `# <MODULE> outstanding repairs`, where `<MODULE>` is the file name without `.md`.
 
 Each item must be claimable on its own: someone should be able to take item 3 without doing item 1 first. If an item does depend on another, say so in its Cause.
@@ -8,7 +13,7 @@ When an item is fixed, delete it from this file and append an entry to `docs/cha
 
 A field with nothing to say gets the word "None", not a deleted heading.
 
-Items written before this template was written are in Chinese and use labels such as 现象, 严重程度, 原因, 改法, 参照, 验收. They are not rewritten; new items use the labels below, even when they are added to an older file.
+Items written before this template was written are in Chinese and use labels such as 现象, 严重程度, 原因, 改法, 参照, 验收. They are not rewritten.
 
 ---
 

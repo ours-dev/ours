@@ -153,16 +153,16 @@ auto task_kill(ours::Uandle const task) -> Status {
         return status;
     }
 
-    auto process = object.downcast<object::ProcessDispatcher>();
+    auto *const process = object->as_mut<object::ProcessDispatcher>();
     auto const thread_or_job =
-        object.downcast<object::ThreadDispatcher>() || object.downcast<object::JobDispatcher>();
-    if (!process && !thread_or_job) {
+        object->is<object::ThreadDispatcher>() || object->is<object::JobDispatcher>();
+    if (process == nullptr && !thread_or_job) {
         return Status::BadType;
     }
     if ((rights & Rights::Destroy) != Rights::Destroy) {
         return Status::AccessDenied;
     }
-    if (!process) {
+    if (process == nullptr) {
         return Status::NotSupported;
     }
 

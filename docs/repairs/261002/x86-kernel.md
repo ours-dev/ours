@@ -19,23 +19,3 @@ Zircon `x86_bootstrap16_acquire()` and `x86_bootstrap16_release()` (`zircon/kern
 
 **Acceptance**
 After boot, a query of the kernel address space at `BOOTSTRAP16_BUFFER_BASE` and at the GDT's physical address finds nothing; both images boot with all CPUs.
-
-## 2. The trampoline's GDT copy is placed by pointer arithmetic on the wrong type
-
-**Severity**
-Low: on a path no boot takes today.
-
-**Symptom**
-Latent. When the kernel GDT lies above 4 GiB, the copy meant to sit just after the trampoline data is placed far beyond it, and the ASSERT that it fits in the buffer fires.
-
-**Cause**
-`bootstrap_data + sizeof(*bootstrap_data)` (`bootstrap.cpp:71`) advances a `BootstrapData *` by `sizeof(BootstrapData)` elements, not bytes. The normal path never reaches it: the GDT is page-aligned in the kernel image (`gdt.S`), below 4 GiB. Even with the arithmetic fixed the copy path would still fail, because `gdt_start` is only 16-byte aligned and the identity `map()` at `bootstrap.cpp:110` needs a page-aligned address.
-
-**Change**
-Compute the address in bytes and page-align the copy, or drop the copy path if the GDT can be guaranteed below 4 GiB.
-
-**Reference**
-None, this project's own code.
-
-**Acceptance**
-A boot with the GDT forced above 4 GiB (or a host test of the address computation) reaches every AP.

@@ -8,10 +8,11 @@ import("//build/ours/cpu.gni")
 import("//kernel/kernel_params.gni")
 
 config("headers") {
-  include_dirs = [
-    "//kernel/include",
-    "//system/public",
+  configs = [
+    "//system/public:public.config",
+    "//system/lib/libc:headers.after",
   ]
+  include_dirs = [ "//kernel/include" ]
   inputs = [ "//kernel/include/ours/prelude.hpp" ]
   cflags = [
     "-include",
@@ -19,31 +20,41 @@ config("headers") {
   ]
 }
 
-config("host-prelude") {
-  # Host-built C++（如 obit）会 include system/public/ours/*
-  # 头，这些头依赖 prelude.hpp
-  # 定义的全局整数别名（u8/u32/usize/...）。内核工具链通过上面的
-  # config("headers") 强制 -include prelude；host 工具链的 C++
-  # 目标需要同样的 prelude（仅 cflags_cc：prelude 是 C++
-  # 头，不能喂给 C 编译）。
-  inputs = [ "//kernel/include/ours/prelude.hpp" ]
-  cflags_cc = [
-    "-include",
-    rebase_path(inputs[0], root_build_dir),
+# Broadly-included kernel/system header search paths applied as prefix_configs
+# by kernel switchset toolchains. Kept in one kernel-owned entry point so
+# //build/switch/ does not hardcode individual kernel module directories.
+config("kernel.headers") {
+  configs = [
+    "//kernel/lib/arch:headers.config",
+    "//kernel/lib/gktl:headers.config",
+    "//kernel/arch/$ours_cpu:headers.config",
+    "//kernel/arch/$ours_cpu/kernel:headers.config",
+    "//kernel/mm:headers.config",
+    "//kernel/platform:headers.config",
+    "//system/lib/ustl:headers.config",
+    "//system/lib/ffl:headers.config",
+    "//system/lib/lockdep:lockdep.config",
+    "//system/lib/concurrent:headers.config",
+    "//kernel/lib/kconcurrent:headers.config",
+    "//system/lib/logz4:headers.config",
+    "//kernel/lib/ktl:headers.config",
+    "//kernel/lib/mtl:headers.config",
   ]
+  if (ours_cpu == "x86") {
+    configs += [ "//kernel/arch/x86/lib/page_tables:page_tables.config" ]
+  }
 }
 
 config("standalone") {
   configs = [
-    "//build/config:freestanding",
-    ":debug-only-unwind-tables",
+    "//build/config/link:freestanding",
     ":kernel-heap-alignment",
     ":static-pic-link",
   ]
 }
 
 config("static-pic-link") {
-  configs = [ "//build/config:static-link" ]
+  configs = [ "//build/config/link:static-link" ]
 
   # The compiler runtime is a link input, not a driver option. clang emits
   # calls into it -- __udivti3 and friends, today from libc++'s std::format,
@@ -85,7 +96,14 @@ declare_args() {
 
 config("unwind-tables") {
   if (kernel_unwind_tables_enabled) {
+    inputs = [ "//kernel/debug_frame.S" ]
     cflags = [ "-fasynchronous-unwind-tables" ]
+    asmflags = [
+      "-include",
+      rebase_path(inputs[0], root_build_dir),
+    ]
+  } else {
+    configs = [ ":debug-only-unwind-tables" ]
   }
 }
 
@@ -173,6 +191,7 @@ config("kernel.config") {
   configs = [
     ":headers",
     ":standalone",
+    ":unwind-tables",
     ":kernel_debug",
     ":kernel_stack",
     ":lockdep",
@@ -204,7 +223,7 @@ config("kernel.link") {
   # table, vtables, string tables) needs an R_X86_64_RELATIVE relocation for
   # ElfImage::relocate() to apply. ET_EXEC would bake link-time addresses,
   # which is exactly how the first global constructor jumped to address 0x3020.
-  configs = [ "//build/config:pie-link" ]
+  configs = [ "//build/config/link:pie-link" ]
   inputs = [ "//kernel/kernel.ld" ]
   ldflags = [
     "-Wl,-T," + rebase_path(inputs[0], root_build_dir),

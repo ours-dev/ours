@@ -228,7 +228,7 @@ auto pmt_unpin(ours::Uandle const pmt) -> Status {
         status != Status::Ok) {
         return status;
     }
-    closed->dispatcher().downcast<PmtDispatcher>()->unpin();
+    closed->dispatcher()->as_mut<PmtDispatcher>()->unpin();
     return Status::Ok;
 }
 
