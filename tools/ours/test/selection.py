@@ -77,6 +77,19 @@ def ktest_lines(patterns: list[str], limit: int) -> list[list[str]]:
     return groups
 
 
+def all_but(skip: list[str], kernel: list[str], limit: int) -> tuple[list[str], int]:
+    """The `ktest sel=` lines of |limit| characters that run every test of
+    |kernel| but those |skip| names, and how many they run. The shell takes one
+    short line and an exclusion cannot be split over two, so what runs is named:
+    a suite none of which is left out as `Suite.*`."""
+    left = [test for test in kernel
+            if not any(glob(name, test) or glob(name + "/*", test) for name in skip)]
+    partial = {test.split(".")[0] for test in kernel if test not in left}
+    patterns = [test if (suite := test.split(".")[0]) in partial else f"{suite}.*" for test in left]
+    groups = ktest_lines(list(dict.fromkeys(patterns)), limit)
+    return ["ktest sel=" + ":".join(group) for group in groups], len(left)
+
+
 def select(names: list[str], host: list[tuple[str, str]], cases: dict[str, list[str]],
            kernel: list[str], line_limit: int | None = None) -> Selection:
     """What |names| mean among the host programs |host| (label, file), the
@@ -160,6 +173,14 @@ def output_of(command: list[str], cwd: Path) -> str:
     return done.stdout
 
 
+def image_tests(root: Path, out: Path) -> list[str]:
+    """The kernel tests linked into the dbg image built in |out|."""
+    nm = sorted(root.glob("prebuilt/clang/*/bin/llvm-nm"))
+    if not nm:
+        raise RuntimeError("no llvm-nm: expected prebuilt/clang/*/bin/llvm-nm")
+    return kernel_tests(output_of([str(nm[-1]), "-S", "-C", str(out / KERNEL_ELF)], root))
+
+
 def discover(root: Path, out: Path, names: list[str]):
     """The arguments of select() after |names|: asked of the built tree in
     |out|, and only as far as the names need."""
@@ -177,8 +198,4 @@ def discover(root: Path, out: Path, names: list[str]):
 
     with concurrent.futures.ThreadPoolExecutor(8) as pool:
         cases = dict(pool.map(listed, programs))
-    nm = sorted(root.glob("prebuilt/clang/*/bin/llvm-nm"))
-    if not nm:
-        raise RuntimeError("no llvm-nm: expected prebuilt/clang/*/bin/llvm-nm")
-    symbols = output_of([str(nm[-1]), "-S", "-C", str(out / KERNEL_ELF)], root)
-    return host, cases, kernel_tests(symbols)
+    return host, cases, image_tests(root, out)

@@ -14,6 +14,7 @@
     ./ours test --list        name the profiles and sets
     ./ours test --repeat 20   up to 20 runs, stopping at the first that fails
     ./ours test --smp 1       the machine: also --mem, --numa, --disk, ...
+    ./ours commit [-m MSG]    check, test what the changes call for, commit
     ./ours check [--fix]      format, clang-tidy, documents and comments of
                               the files you changed; `--base REV` for commits
     ./ours coverage           what the tests reach
@@ -105,6 +106,7 @@ FORWARDS = {
     ("fmt", "cpp"): ("check.format", ("cpp",)),
     ("fmt", "gn"): ("check.format", ("gn",)),
     ("ci",): ("ci", ()),
+    ("commit",): ("commit", ()),
     ("docs",): ("check.api_docs", ()),
     ("worktree",): ("setup.worktree", ()),
 }

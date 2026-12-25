@@ -1,15 +1,35 @@
 ---
 name: verify
-description: Build the ours kernel and boot both dev images in QEMU to prove a change works, and debug a boot that fails (breakpoints and backtraces through the lldb MCP server). Use after any change to kernel, phys, userboot, init, shell or build files, before every commit, whenever the user says verify, build and boot, "验证一下", "跑一下", "启动看看", or asks whether something still boots, and when a boot panics, asserts or hangs ("panic 了", "卡住了", "看下调用栈"). A clean compile is not verification in this repo.
+description: Build the ours kernel and boot both dev images in QEMU to prove a change works, and debug a boot that fails (breakpoints and backtraces through the lldb MCP server). Use after any change to kernel, phys, userboot, init, shell or build files, before every commit (`./ours commit`), whenever the user says verify, build and boot, "验证一下", "跑一下", "启动看看", or asks whether something still boots, and when a boot panics, asserts or hangs ("panic 了", "卡住了", "看下调用栈"). A clean compile is not verification in this repo.
 ---
 
 # Verify an ours change
 
-Done means it builds, the host tests pass, **both** images boot, the shell
-finishes its self-checks, and the kernel's tests pass. "It compiles" is not
-done, and neither is booting one image.
+A booted change is done when it builds, the host tests pass, **both** images
+boot, the shell finishes its self-checks, and the kernel's tests pass. "It
+compiles" is not done, and neither is booting one image. How much of that a
+commit has to run follows from what it changes.
 
-## Run it
+## What to run
+
+| When | Command |
+|---|---|
+| while changing code | `./ours test 'Steal.*'`: the tests by name |
+| to commit | `./ours commit -m MSG PATH...` |
+| before merging into the baseline | `./ours commit --full` |
+
+`./ours commit` runs `./ours check`, then what the changed files call for:
+only the layout test for documents and comments, the unit tests for tools, and
+for anything a boot depends on `./ours test` without the kernel tests in
+`slow_ktests` of `build/profiles.json`, except those of a suite a changed file
+defines. It repeats neither over content that has passed. So do not run
+`./ours test` or `./ours check` just before it, and do not add `git add` or
+`git commit` after it. `--plan` says what it would run. A change to what a slow
+test covers, made outside the test's file, is first caught by `--full`: name
+that suite in `./ours test` when you know of one. A new kernel test that takes
+over a second goes into `slow_ktests`.
+
+## The whole check
 
 From the repo root:
 
@@ -53,7 +73,7 @@ under it and kept in the log (see "Reading a lockup report" below). A boot
 already quiet when its timeout comes is let run until it is NMI'd.
 
 Names after the flags run only those tests, for the loop while a change is
-being made; the check before a commit is the whole run, without names.
+being made; `./ours commit` decides what a commit needs.
 
 ```bash
 ./ours test 'Steal.*'                          # Suite.Case
@@ -68,7 +88,7 @@ nothing fails the run before anything runs.
 
 Flags: `--out out/<dir>` (configured automatically if new), `--no-build`,
 `--only dbg|rel`, `--timeout N`, `--no-tests` (skip the host and kernel tests,
-for a loop of boots only; never for the check before a commit).
+for a loop of boots only; a run with it is not remembered as a pass).
 
 `--repeat N` runs the tests, named or all of them, up to N times after one
 build and stops at the first run that fails, so the logs left are that run's.

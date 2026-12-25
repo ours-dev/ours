@@ -34,6 +34,9 @@ manual scans. Run any Python script with `--help` for exact flags.
   machine, build or set of `build/profiles.json`, `--list` for their names),
   `coverage`, `package`, and the commands that run one script, listed by
   `./ours --help`. A new script gets a command there.
+- `./ours commit [-m MSG] [PATH...]` — What a commit needs: `check`, then
+  the tests the changed files call for, then the commit. `--full` before
+  merging.
 - `./ours test` — Standard verification:
   build, host tests, dual-image QEMU boot (`dbg` + `rel`), and `ktest all`.
   `./ours test NAME...` runs only the tests named (`Suite.Case` or a host
