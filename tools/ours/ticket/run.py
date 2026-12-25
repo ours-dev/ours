@@ -6,6 +6,7 @@
     ./ours ticket list [--all]      overdue first, then what waits on you
     ./ours ticket show T-0001
     ./ours ticket new --title T --module M --severity S [--detail FILE]
+    ./ours ticket new --from docs/repairs/<date>/<module>.md#<number or title>
     ./ours ticket claim T-0001      take it: this worktree and branch
     ./ours ticket note T-0001 "..." progress; keeps the claim
     ./ours ticket release T-0001
@@ -20,6 +21,11 @@ A command that changes a ticket needs to know who you are: --agent
 agents/<tool>/<session>, or OURS_AGENT. A claim another agent has not touched
 for 48 hours, or one the deadline passed under, can be claimed over. A done
 ticket stays listed until the newest baseline/* branch has a commit naming it.
+
+New problems are opened as tickets. An older one, still in docs/repairs/,
+becomes a ticket when somebody takes it (`new --from`); the commit that fixes
+it deletes it there. --from takes the title, the severity and the text from the
+item, and the module from the file's name; the options override them.
 
 The tickets are files on the `tickets` branch, which nobody checks out.
 Design: .agents/tasks/ticket-system/DESIGN.md.
@@ -36,7 +42,7 @@ from datetime import date, datetime
 from pathlib import Path
 
 from ..common.gitdiff import git_env
-from . import model, store
+from . import model, repairs, store
 
 @dataclass(frozen=True)
 class Fix:
@@ -168,16 +174,59 @@ def message(ticket: model.Ticket) -> str:
     return f"{ticket.name} {entry.action} by {entry.agent}\n"
 
 
+def take_item(args: argparse.Namespace) -> tuple[str, str]:
+    """Fills from the item |args.from_| names what the options leave unsaid;
+    returns its `source` and its text."""
+    name, separator, key = args.from_.partition("#")
+    if not separator or not key:
+        raise model.Refused(f"name the item too: {args.from_}#<number or start of its title>")
+    top = Path(git("rev-parse", "--show-toplevel", cwd=args.cwd)).resolve()
+    # A path from the top of the repository, or from where the command runs.
+    path = next((p.resolve() for p in (top / name, args.cwd / name) if p.is_file()), None)
+    if path is None or not path.is_relative_to(top / repairs.DIRECTORY):
+        raise model.Refused(f"{name} is not a file under {repairs.DIRECTORY}")
+    found = repairs.find(path.read_text(), key)
+    if len(found) != 1:
+        titles = "".join(f"\n    {item.title}" for item in found)
+        raise model.Refused(f"{key} names {len(found)} items in {name}"
+                            + (f"; name one by the start of its title:{titles}" if found else ""))
+    item = found[0]
+    args.title = args.title or item.title
+    args.module = args.module or path.stem
+    args.severity = args.severity or item.severity
+    if not args.severity:
+        raise model.Refused("the item states no severity: give --severity")
+    return f"{path.relative_to(top).as_posix()}#{item.heading}", item.body
+
+
+def same_item(one: str, other: str) -> bool:
+    """Whether two `source`s are one item. By title, not number: that stays
+    when a file's items are renumbered."""
+    (path, _, heading), (path_b, _, heading_b) = one.partition("#"), other.partition("#")
+    return (path, repairs.title_of(heading)) == (path_b, repairs.title_of(heading_b))
+
+
 def new(tree: store.Store, args: argparse.Namespace) -> None:
-    detail = Path(args.detail).read_text() if args.detail else ""
+    if args.from_:
+        source, detail = take_item(args)
+    else:
+        source, detail = None, ""
+        unsaid = [f"--{key}" for key in ("title", "module", "severity") if not getattr(args, key)]
+        if unsaid:
+            raise model.Refused(f"a new ticket needs {', '.join(unsaid)}, or --from")
+    if args.detail:
+        detail = Path(args.detail).read_text()
 
     def change(files):
         number = int(files.get("NEXT", "1"))
         if file_of(number) in files:
             raise model.Refused(f"NEXT says {number}, but {file_of(number)} exists; "
                                 "a number is never used twice, so NEXT has to be put right")
+        for ticket in tickets(files):
+            if source and ticket.source and same_item(ticket.source, source):
+                raise model.Refused(f"{ticket.name} is this item already, {ticket.state}")
         ticket = model.open_ticket(number, args.title, args.module, args.severity, detail,
-                                   None, args.agent, args.now)
+                                   source, args.agent, args.now)
         return {**written(files, ticket), "NEXT": f"{number + 1}\n"}, message(ticket), ticket
 
     ticket = tree.transact(change)
@@ -277,9 +326,11 @@ def parser() -> argparse.ArgumentParser:
     commands.add_parser("show", help="one ticket and its history").add_argument("ticket")
 
     opening = commands.add_parser("new", parents=[agent], help="open a ticket")
-    opening.add_argument("--title", required=True)
-    opening.add_argument("--module", required=True)
-    opening.add_argument("--severity", required=True, choices=model.SEVERITIES)
+    opening.add_argument("--from", dest="from_", metavar="FILE#ITEM",
+                         help="an item of docs/repairs/")
+    opening.add_argument("--title")
+    opening.add_argument("--module")
+    opening.add_argument("--severity", choices=model.SEVERITIES)
     opening.add_argument("--detail", metavar="FILE", help="symptom, cause, change, acceptance")
 
     for name in CHANGES:

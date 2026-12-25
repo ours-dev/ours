@@ -486,5 +486,119 @@ class Finishing(CommandLine):
         self.merge_into_baseline(second)
         self.assertNotIn("T-0001", self.ok("list", now=START + 2 * DAY))
 
+REPAIRS = """\
+# mm outstanding repairs
+
+## 1. The first thing is wrong
+
+**Severity**
+High, it loses data.
+
+**Symptom**
+Broken.
+
+```text
+## 9. not an item
+```
+
+---
+
+## 10. Second: a thing
+
+**严重程度**：中。原因如下。
+
+## 10. Third thing, same number
+
+**Symptom**
+No severity.
+
+## A thing without a number
+
+**Severity**
+Low.
+"""
+
+
+class Import(CommandLine):
+    """`new --from` turns an item of docs/repairs/ into a ticket."""
+
+    FILE = "docs/repairs/261107/mm.md"
+
+    def setUp(self):
+        super().setUp()
+        (self.repo / self.FILE).parent.mkdir(parents=True)
+        (self.repo / self.FILE).write_text(REPAIRS)
+
+    def take(self, key, *more, **options):
+        return self.ticket("new", "--from", f"{self.FILE}#{key}", *more, **options)
+
+    def test_an_item_becomes_a_ticket(self):
+        self.assertEqual(self.take("1")[0], 0)
+        ticket = self.stored()
+        self.assertEqual((ticket.title, ticket.module, ticket.severity, ticket.source),
+                         ("The first thing is wrong", "mm", "High",
+                          f"{self.FILE}#1. The first thing is wrong"))
+        self.assertTrue(ticket.detail.startswith("**Severity**"))
+        self.assertIn("## 9. not an item", ticket.detail)
+        self.assertTrue(ticket.detail.endswith("```"), ticket.detail)
+        self.assertEqual((self.repo / self.FILE).read_text(), REPAIRS)
+
+    def test_one_item_gets_one_ticket(self):
+        self.take("1")
+        (self.repo / self.FILE).write_text(REPAIRS.replace("## 1. The", "## 3. The"))
+        for key in ("3", "The first"):
+            status, _, err = self.take(key)
+            self.assertEqual(status, 1, key)
+            self.assertIn("T-0001", err)
+
+    def test_a_number_used_twice_asks_for_the_title(self):
+        status, _, err = self.take("10")
+        self.assertEqual(status, 1)
+        self.assertIn("Second: a thing", err)
+        self.assertIn("Third thing", err)
+        self.assertEqual(self.take("Second")[0], 0)
+        self.assertEqual(self.stored().severity, "Medium")
+
+    def test_an_item_with_no_severity_needs_one(self):
+        status, _, err = self.take("Third")
+        self.assertEqual(status, 1)
+        self.assertIn("--severity", err)
+        self.assertEqual(self.take("Third", "--severity", "Low")[0], 0)
+
+    def test_an_item_with_no_number_is_named_by_its_title(self):
+        self.assertEqual(self.take("A thing", "--module", "x86")[0], 0)
+        self.assertEqual((self.stored().title, self.stored().module),
+                         ("A thing without a number", "x86"))
+
+    def test_the_path_is_the_repositorys_wherever_the_command_runs(self):
+        below = self.repo / "docs"
+        self.assertEqual(self.take("1", cwd=below)[0], 0)
+        self.assertEqual(self.stored().source.partition("#")[0], self.FILE)
+
+    def test_what_is_not_an_item_is_refused(self):
+        (self.repo / "docs/other.md").write_text(REPAIRS)
+        for source in (f"{self.FILE}#7", f"{self.FILE}#T", self.FILE, "docs/other.md#1",
+                       "docs/repairs/none.md#1"):
+            status, _, err = self.ticket("new", "--from", source)
+            self.assertEqual(status, 1, source)
+            self.assertTrue(err.startswith("ticket: "), err)
+        self.assertIn("no open tickets", self.ok("list"))
+
+    def test_without_from_a_title_module_and_severity_are_needed(self):
+        status, _, err = self.ticket("new", "--title", "t")
+        self.assertEqual(status, 1)
+        self.assertIn("--module", err)
+        self.assertIn("--severity", err)
+
+    def test_two_processes_take_one_item(self):
+        cli = Path(__file__).resolve().parents[1] / "cli.py"
+        children = [subprocess.Popen(
+            [sys.executable, str(cli), "ticket", "new", "--from", f"{self.FILE}#1", "--agent", agent],
+            cwd=self.repo, env=git_env(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            for agent in (ME, OTHER)]
+        results = [(*child.communicate(), child.returncode) for child in children]
+        self.assertEqual(sorted(result[2] for result in results), [0, 1], results)
+        self.assertEqual(sorted(store.Store(self.repo).read()), ["BOARD.md", "NEXT", "T/0001.md"])
+
 if __name__ == "__main__":
     unittest.main()
