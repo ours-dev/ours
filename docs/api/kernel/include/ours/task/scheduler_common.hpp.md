@@ -23,36 +23,6 @@ constexpr auto priority_to_weight(usize priority) -> Weight;
 
 HIGHEST_PRIORITY is the table's last index, so the range is closed at both ends.
 
-## ours::task::to_virtual_time
-
-```cpp
-[[nodiscard]]
-FORCE_INLINE
-constexpr auto to_virtual_time(SchedDuration const real, Weight const weight) -> SchedDuration;
-```
-
-The virtual time a thread of |weight| is charged for |real| of CPU time. The
-Fair discipline hands out equal virtual time, and virtual time is real time
-divided by weight: a heavier thread's clock runs slower, so equal clocks mean it
-was given more real time. The scale is anchored at MID_WEIGHT, the weight whose
-clock reads real time; DEFAULT_PRIORITY is one step below it, so a default
-thread's clock runs 1.225 times as fast as the wall clock. Divides where
-`weighted_offset()` multiplies; they are not interchangeable.
-
-## ours::task::to_real_time
-
-```cpp
-[[nodiscard]]
-FORCE_INLINE
-constexpr auto to_real_time(SchedDuration const virtual_time, Weight const weight)
-    -> SchedDuration;
-```
-
-The CPU time a thread of |weight| has to be charged for its virtual time to
-advance by |virtual_time|: the least that does, so a request timed with it is
-spent when the time is up. The inverse of `to_virtual_time()`, through the same
-ratio, up to about 39 hours of CPU time.
-
 ## ours::task::weighted_offset
 
 ```cpp
@@ -61,12 +31,13 @@ FORCE_INLINE
 constexpr auto weighted_offset(SchedDuration const offset, Weight const weight) -> WeightedTime;
 ```
 
-A thread's term in the run queue's weighted sum: |offset|, how far its virtual
-time stands from the queue's zero, times its weight. The sum over the queue
-divided by the sum of the weights is the weighted mean offset, which decides
-eligibility. The unit is weight times time, never converted back with
-`to_virtual_time()`; the product is exact, so a term can be taken out of the
-sum, or the sum moved to another zero, without a remainder.
+A thread's term in the run queue's weighted sum: |offset| from the queue's zero
+times |weight|.
+
+**Behavior**
+
+the unit is weight times virtual time, and the product is exact so a term can be
+removed from the sum or shifted to another zero without remainder.
 
 ## ours::task::weighted_mean_offset
 
@@ -78,8 +49,12 @@ constexpr auto weighted_mean_offset(WeightedTime const sum, Weight const weight_
 ```
 
 The weighted mean of the offsets whose weighted sum is |sum| and whose weights
-add up to |weight_sum|, rounded down to a nanosecond: down, so a thread placed
-at the mean passes the eligibility test, which compares against the exact mean.
+total |weight_sum|, rounded down to a nanosecond.
+
+**Behavior**
+
+rounding down ensures a thread placed at the mean passes the eligibility test,
+which compares against the exact mean.
 
 ## ours::task::placement_lag
 

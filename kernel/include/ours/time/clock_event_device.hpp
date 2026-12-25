@@ -99,16 +99,23 @@ class ClockEventDevice {
     /// Configure the clock event device with the specified frequency and delta ticks.
     auto configure(usize frequency, Ticks min_delta, Ticks max_delta) -> void;
 
-    /// Arms the device to interrupt at |expiry|. |late| says what happens when that cannot be done
-    /// as asked (see LateDeadline); it defaults to Force, which every caller but
-    /// TickDevice::handle_periodic_event wants.
-    auto program_event(TimePoint<> expiry, LateDeadline late = LateDeadline::Force) -> Status;
+    /// Arms the device to interrupt at |expiry| under the missed-deadline policy |late|, measuring
+    /// relative ticks from |reading| when |reading| differs from `TimePoint<>::min()`.
+    ///
+    /// Returns:
+    ///   - Status::Ok: the device accepted the programmed countdown or deadline.
+    ///   - Status::BadState: the device is in `Mode::Shutdown`.
+    ///   - Status::TimeOut: |expiry| had passed under `LateDeadline::Reject`, or retries failed.
+    auto program_event(TimePoint<> expiry, LateDeadline late = LateDeadline::Force,
+                       TimePoint<> reading = TimePoint<>::min()) -> Status;
 
-    /// Arms the device for |expiry|, or parks it when |expiry| is INFINITE_TIME: a device in
-    /// Oneshot mode is stopped (Mode::OneshotStopped), one already stopped or not one-shot is left
-    /// alone, and a stopped device is woken first when there is a deadline. The step the CPU's own
-    /// tick device and a broadcast group share, for a device not in Periodic mode.
-    auto arm_or_park(TimePoint<> expiry) -> Status;
+    /// Arms the device for |expiry| using |reading| when supplied, or parks an active one-shot
+    /// device in `Mode::OneshotStopped` when |expiry| is `INFINITE_TIME`.
+    ///
+    /// Returns:
+    ///   - Status::Ok: the device was armed or parked.
+    ///   - Other status: mode switching or event programming failed.
+    auto arm_or_park(TimePoint<> expiry, TimePoint<> reading = TimePoint<>::min()) -> Status;
 
     /// Switch the clock event device to a new state and modify its work mode.
     auto switch_mode(Mode target) -> Status;

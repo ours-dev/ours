@@ -37,10 +37,6 @@ class Observer {
 // FairRunQueue itself -- all of Fair's per-CPU state -- is declared in
 // fair.hpp and held directly by the per-CPU RunQueue.
 
-auto FairRunQueue::term_of(SchedulerState &object) const -> WeightedTime {
-    return weighted_offset(object.vruntime() - zero_vruntime_, object.weight());
-}
-
 auto FairRunQueue::dequeue_object(SchedulerState &object) -> void {
     (void)queue_.erase(queue_.iterator_to(object));
 
@@ -53,15 +49,6 @@ auto FairRunQueue::enqueue_object(SchedulerState &object) -> void {
 
     weight_sum_ += object.weight();
     total_vruntime_ += term_of(object);
-}
-
-auto FairRunQueue::sums() const -> Sums {
-    auto terms = Sums{total_vruntime_, weight_sum_};
-    if (current_ && current_->runqueue_state().is_active()) {
-        terms.total += term_of(*current_);
-        terms.weight += current_->weight();
-    }
-    return terms;
 }
 
 /// RelativeWeightedOwnedVirtualTime(i) = Weight(i) * (OwnedVirtualTime(i) - ZeroVirtualTime);
@@ -99,94 +86,6 @@ auto FairRunQueue::avg_vruntime() -> SchedDuration {
     return zero_vruntime_;
 }
 
-/// First, `IdealServiceVirtualTime` is same to all task.
-///
-/// Lag(i) = IdealServiceTime - OwnedServiceTime(i)
-///        = Weight(i) * (IdealServiceVirtualTime - OwnedServiceVirtualTime(i))
-///
-/// Out of \Sum Lag(i) = \Sum Weight(i) * (`IdealServiceVirtualTime` - OwnedServiceVirtualTime(i))
-///                    = \Sum Weight(i) * (`IdealServiceVirtualTime` - OwnedServiceVirtualTime(i))
-///                    = TotalWeight * `IdealServiceVirtualTime` - \Sum Weight(i) * OwnedServiceVirtualTime(i)
-///                    = TotalWeight * `IdealServiceVirtualTime` - WeightedOwnedVirtualTimeSum
-///                    = 0
-/// ctx `IdealServiceVirtualTime` = WeightedOwnedVirtualTimeSum / TotalWeight
-///                              = WeightedAverageOwnedVirtualTime
-///
-/// When the lag of a task is greater than or equal to zero, it is eligible,
-/// otherwise ineligible.
-///
-/// The code tests it as `WeightedOwnedVirtualTimeSum >= Weight * (OwnedVirtualTime(i)
-/// - ZeroVirtualTime)` with TotalWeight in the place of Weight, the running thread
-/// counted in the sum and in the weight, without the division.
-auto FairRunQueue::is_eligible(SchedulerState const &object) const -> bool {
-    auto const terms = sums();
-    return offset_is_eligible(terms.total, terms.weight, object.vruntime() - zero_vruntime_);
-}
-
-/// Stateless: implements the EEVDF algorithm only. All per-CPU state lives
-/// in FairRunQueue (fair.hpp), held by the per-CPU RunQueue -- one shared Fair
-/// instance serves every CPU, fetching the queue from the RunQueue it is handed.
-class Fair final {
-    using Self = Fair;
-
-  public:
-    auto enqueue_thread(RunQueue &, Thread *, EnqueueOptions) -> Status;
-    auto dequeue_thread(RunQueue &, Thread *, DequeueOptions) -> Status;
-
-    auto yield_thread(RunQueue &, Thread *) -> void;
-    auto yield_to_thread(RunQueue &, Thread *, Thread *) -> Status;
-
-    auto evaluate_next_thread(RunQueue &, Thread *) -> Thread *;
-    auto put_prev_thread(RunQueue &, Thread *) -> void;
-    auto set_next_thread(RunQueue &, Thread *) -> void;
-    auto slice_left(RunQueue &, Thread *) -> SchedDuration;
-
-    auto update_thread(RunQueue &, Thread *curr) -> void;
-
-    auto on_thread_init(RunQueue &, Thread *) -> void;
-    auto on_thread_dead(RunQueue &, Thread *) -> void;
-    auto on_thread_unpark(RunQueue &, Thread *) -> void;
-    auto on_thread_tick(RunQueue &, Thread *, bool queued) -> void;
-
-    [[nodiscard]]
-    auto evaluate_preempt(RunQueue &, Thread *curr, Thread *thread, ustl::Option<Weight> old_weight)
-        -> bool;
-
-    /// Not the migrate_thread/select_target_cpu of the Schedule interface --
-    /// Fair's versions need the per-CPU RunQueue that only this discipline's
-    /// callers have on hand. Signatures differ, so the Scheduler uses the
-    /// interface defaults; Fair's migrate/select_target are for in-discipline
-    /// callers only.
-    auto migrate_thread(RunQueue &, Thread *, CpuNum) -> Status;
-    auto select_target_cpu(RunQueue &, Thread *) -> CpuNum;
-
-    auto override_thread_base_profile(RunQueue &, Thread *, BaseProfile const &) -> Status;
-
-    [[nodiscard]]
-    auto num_queued(RunQueue &runtime) const -> usize {
-        return runtime.queue<Discipline::Normal>().num_queued();
-    }
-
-  private:
-    auto try_to_delay_dequeue(RunQueue &, SchedulerState &, DequeueOptions) -> bool;
-
-    auto adjust_vlag(RunQueue &runtime, SchedulerState &object, EnqueueOptions) -> void;
-
-    auto update_vlag(RunQueue &runtime, SchedulerState &object) -> void;
-
-    auto set_next_object(RunQueue &runtime, SchedulerState &object) -> void;
-
-    static auto start_request(SchedulerState &object) -> void;
-
-    static auto resume_request(SchedulerState &object) -> void;
-
-    static auto owed_limit(SchedulerState const &object) -> WeightedTime;
-
-    static auto take_owed(SchedulerState &object, bool is_alone) -> WeightedTime;
-
-    auto collect_debt(RunQueue &runtime) -> void;
-};
-
 /// Starts a request of |object| where its virtual time stands now: one slice of
 /// service, due when the virtual time has advanced by as much. A request starts
 /// when the thread is placed in the queue, unless it was taken out only to be
@@ -197,7 +96,7 @@ class Fair final {
 FORCE_INLINE
 auto Fair::start_request(SchedulerState &object) -> void {
     object.m_fair.vdeadline =
-        object.m_fair.vruntime + to_virtual_time(object.m_timeslice.length(), object.weight());
+        object.m_fair.vruntime + object.m_timeslice.length() / object.weight();
 }
 
 /// Goes on with the request |object| had when it left the queue, from where its
@@ -206,19 +105,18 @@ auto Fair::start_request(SchedulerState &object) -> void {
 /// up to a nanosecond: a request that is not spent does not end by being moved.
 FORCE_INLINE
 auto Fair::resume_request(SchedulerState &object) -> void {
-    auto const left = SchedDuration((object.m_fair.request_left / object.weight()).ceiling());
+    auto const left = SchedDuration{object.m_fair.request_left.div_ceil(object.weight())};
     object.m_fair.vdeadline = object.m_fair.vruntime + left;
 }
 
 /// How many of its own requests a thread may be owed, or owe, when it is placed.
 constexpr i64 MAX_LAG_REQUESTS = 2;
 
-/// The most service |object| may be owed, or owe, when it is placed. A request is
-/// one slice of service at every weight, and MID_WEIGHT's lag for it is the slice
-/// itself.
+/// The most service |object| may be owed, or owe, when it is placed: two slices of
+/// service at MID_WEIGHT.
 FORCE_INLINE
 auto Fair::owed_limit(SchedulerState const &object) -> WeightedTime {
-    return weighted_offset(object.m_timeslice.length() * MAX_LAG_REQUESTS, MID_WEIGHT);
+    return WeightedTime{object.m_timeslice.length() * MAX_LAG_REQUESTS};
 }
 
 /// The service |object| is owed as it is placed, given what it left the queue
@@ -301,12 +199,11 @@ auto Fair::update_vlag(RunQueue &runtime, SchedulerState &object) -> void {
 /// thread has been queued beside it: it is placed again where it stands, owing
 /// what it does. Whether it then loses the CPU is for the reschedule that
 /// follows a wakeup to say.
+FORCE_INLINE
 auto Fair::collect_debt(RunQueue &runtime) -> void {
     auto &ctx = runtime.current()->scheduler_state();
-    if (ctx.discipline() != Discipline::Normal || !ctx.runqueue_state().is_active()) {
-        return;
-    }
-    if (ctx.m_fair.debt_aside == WeightedTime{0} ||
+    if (ctx.m_fair.debt_aside == WeightedTime{0} || ctx.discipline() != Discipline::Normal ||
+        !ctx.runqueue_state().is_active() ||
         ctx.m_profile.inherited.inherited_weight != Weight{0}) {
         return;
     }
@@ -317,26 +214,16 @@ auto Fair::collect_debt(RunQueue &runtime) -> void {
     ctx.runqueue_state().on_enqueue();
 }
 
-auto Fair::update_thread(RunQueue &runtime, Thread *curr) -> void {
+auto Fair::update_thread(RunQueue &runtime, Thread *curr, SchedDuration const elapsed) -> void {
     runtime.queue<Discipline::Normal>().verify();
 
-    // No early return on a zero interval: charge_current() already declines to
-    // move the mark then, adding zero is a no-op, and the deadline test below
-    // still has to run -- a thread whose request is already spent must be
-    // preempted on this tick whether or not the clock advanced since the last.
-    auto const elapsed = runtime.charge_current();
-
     auto &ctx = curr->scheduler_state();
+    if (elapsed > SchedDuration{0}) {
+        ctx.m_fair.vruntime += elapsed / ctx.weight();
+    }
 
-    ctx.m_exec_runtime += elapsed;
-    ctx.m_fair.vruntime += to_virtual_time(elapsed, ctx.weight());
-
-    // Both sides are read on the virtual clock: vdeadline is some vruntime plus
-    // one or more requests, so whatever offset vruntime started from cancels, and
-    // the test holds once about one request of real time has been charged since
-    // vdeadline was last set (about, because the weight scaling truncates).
-    // exec_runtime() is the other clock, which does not start where vruntime does
-    // and is not scaled by the weight.
+    // Compare on the virtual clock: vdeadline is vruntime plus at least one request,
+    // so any starting offset cancels once one request of weighted time has elapsed.
     if (ctx.m_fair.vruntime >= ctx.virtual_deadline()) {
         runtime.mark_preempt_pending();
 
@@ -366,10 +253,9 @@ auto Fair::try_to_delay_dequeue(RunQueue &runtime, SchedulerState &ctx, DequeueO
 auto Fair::dequeue_thread(RunQueue &runtime, Thread *thread, DequeueOptions options) -> Status {
     auto &rq = runtime.queue<Discipline::Normal>();
     rq.verify();
+    DEBUG_ASSERT(runtime.is_current_charged());
 
-    auto const current_thread = runtime.current();
-    auto const is_current_thread = thread == current_thread;
-    update_thread(runtime, current_thread);
+    auto const is_current_thread = thread == runtime.current();
 
     auto &ctx = thread->scheduler_state();
     if constexpr (SCHED_DELAY_DEQUEUE) {
@@ -391,68 +277,21 @@ auto Fair::dequeue_thread(RunQueue &runtime, Thread *thread, DequeueOptions opti
 auto Fair::enqueue_thread(RunQueue &runtime, Thread *thread, EnqueueOptions options) -> Status {
     auto &rq = runtime.queue<Discipline::Normal>();
     rq.verify();
-
-    auto const current_thread = runtime.current();
-    auto const is_current_thread = thread == current_thread;
+    DEBUG_ASSERT(runtime.is_current_charged());
 
     auto &ctx = thread->scheduler_state();
+    adjust_vlag(runtime, ctx, options);
 
-    if (is_current_thread) {
-        adjust_vlag(runtime, ctx, options);
-    }
-
-    update_thread(runtime, current_thread);
-
-    if (!is_current_thread) {
-        adjust_vlag(runtime, ctx, options);
-    }
-
-    if (!is_current_thread) {
+    if (thread != runtime.current()) {
         rq.enqueue_object(ctx);
         rq.inc_queued();
-    }
-    ctx.runqueue_state().on_enqueue();
-
-    if (!is_current_thread) {
+        ctx.runqueue_state().on_enqueue();
         collect_debt(runtime);
+    } else {
+        ctx.runqueue_state().on_enqueue();
     }
 
     return Status::Ok;
-}
-
-auto Fair::on_thread_tick(RunQueue &runtime, Thread *curr, bool queued) -> void {
-    runtime.queue<Discipline::Normal>().verify();
-    update_thread(runtime, curr);
-
-    if (queued) {
-        curr->preemption_state().add_pending();
-    }
-}
-
-auto Fair::on_thread_init(RunQueue &runtime, Thread *thread) -> void {
-    runtime.queue<Discipline::Normal>().verify();
-    [[maybe_unused]]
-    auto &ctx = thread->scheduler_state();
-}
-
-auto Fair::on_thread_dead(RunQueue &runtime, Thread *thread) -> void {
-    runtime.queue<Discipline::Normal>().verify();
-    [[maybe_unused]]
-    auto &ctx = thread->scheduler_state();
-}
-
-/// The thread has just been made runnable again. By the time this runs
-/// Scheduler::unpark() has already enqueued it, so placement -- the vlag
-/// compensation in adjust_vlag() -- is done; what is left is the bookkeeping
-/// that only the wakeup path knows.
-auto Fair::on_thread_unpark(RunQueue &runtime, Thread *thread) -> void {
-    runtime.queue<Discipline::Normal>().verify();
-
-    // Where the wakeup landed. Nothing else records this, and it is what a
-    // future select_target_cpu() needs to keep a woken thread near the cpu
-    // that woke it rather than scattering it across the machine.
-    thread->scheduler_state().m_wake_cpu = runtime.cpu();
-    thread->scheduler_state().m_fair.is_awaiting_first_run = true;
 }
 
 /// In order to provide latency guarantees for different request sizes
@@ -468,22 +307,20 @@ auto Fair::on_thread_unpark(RunQueue &runtime, Thread *thread) -> void {
 auto Fair::evaluate_next_thread(RunQueue &runtime, Thread *curr) -> Thread * {
     auto &rq = runtime.queue<Discipline::Normal>();
     rq.verify();
+    DEBUG_ASSERT(runtime.is_current_charged());
 
-    // The running thread is charged before the walk. The scheduler picks before
-    // put_prev_thread() charges it, so otherwise the mean holds it up to a slice
-    // behind the waiters, who were charged in full when they last stopped: a
-    // waiter is then ahead of the mean, ineligible, and the running thread is
-    // picked again for another whole slice.
+    // RunQueueGuard already charged |curr| on taking the lock, so the mean reflects what it ran.
     auto &curr_entity = curr->scheduler_state();
     auto const wants_to_run_on =
         curr_entity.discipline() == Discipline::Normal && curr_entity.runqueue_state().is_active();
-    if (wants_to_run_on) {
-        update_thread(runtime, curr);
+    if (rq.empty()) {
+        return wants_to_run_on ? curr : nullptr;
     }
 
+    auto const terms = rq.sums();
     auto iter = rq.begin();
     for (auto const last = rq.end(); iter != last; ++iter) {
-        if (rq.is_eligible(*iter)) {
+        if (rq.is_eligible(*iter, terms)) {
             break;
         }
     }
@@ -495,52 +332,11 @@ auto Fair::evaluate_next_thread(RunQueue &runtime, Thread *curr) -> Thread * {
         return nullptr;
     }
 
-    if (wants_to_run_on && !curr_entity.m_fair.has_yielded && rq.is_eligible(curr_entity) &&
+    if (wants_to_run_on && !curr_entity.m_fair.has_yielded && rq.is_eligible(curr_entity, terms) &&
         curr_entity.virtual_deadline() <= iter->virtual_deadline()) {
         return curr;
     }
     return Thread::of(&*iter);
-}
-
-auto Fair::put_prev_thread(RunQueue &runtime, Thread *prev) -> void {
-    auto &rq = runtime.queue<Discipline::Normal>();
-    rq.verify();
-
-    auto &ctx = prev->scheduler_state();
-
-    // |prev| is still active on this queue: deactivate_thread() did not remove it,
-    // so charge it as the running thread before it is enqueued again.
-    auto const active = ctx.runqueue_state().is_active();
-    if (active) {
-        update_thread(runtime, prev);
-    }
-    rq.clear_current();
-    if (active) {
-        rq.enqueue_object(ctx);
-    }
-}
-
-auto Fair::set_next_object(RunQueue &runtime, SchedulerState &ctx) -> void {
-    auto &rq = runtime.queue<Discipline::Normal>();
-    rq.verify();
-
-    // Dequeue only when still marked active so set_next_object() cannot dequeue twice.
-    if (ctx.runqueue_state().is_active()) {
-        rq.dequeue_object(ctx);
-    }
-    rq.set_current(ctx);
-    ctx.m_fair.is_awaiting_first_run = false;
-    ctx.m_fair.has_yielded = false;
-}
-
-/// The preemption deadline that ends the slice is set by the scheduler after
-/// this, from slice_left() (Scheduler::set_next_thread()), so Fair arms no timer
-/// of its own.
-auto Fair::set_next_thread(RunQueue &runtime, Thread *next) -> void {
-    runtime.queue<Discipline::Normal>().verify();
-
-    auto &ctx = next->scheduler_state();
-    set_next_object(runtime, ctx);
 }
 
 /// Until the request of |next| is spent, or sooner, until a waiting thread would
@@ -568,8 +364,14 @@ auto Fair::slice_left(RunQueue &runtime, Thread *next) -> SchedDuration {
     rq.verify();
 
     auto &ctx = next->scheduler_state();
+    auto left = (ctx.m_fair.vdeadline - ctx.m_fair.vruntime).mul_ceil(ctx.weight());
+    if (rq.empty()) {
+        return left;
+    }
+
     // The thread switched to becomes the current one after this.
     auto const had_the_cpu = next == runtime.current();
+    auto const terms = rq.sums();
 
     // Of those that count, the first to be owed service: among the ones that win as
     // soon as they are, and among the ones that also have to wait for |next| to owe.
@@ -582,7 +384,7 @@ auto Fair::slice_left(RunQueue &runtime, Thread *next) -> SchedDuration {
         return first;
     };
     for (auto const &waiting: rq) {
-        auto const is_owed = rq.is_eligible(waiting);
+        auto const is_owed = rq.is_eligible(waiting, terms);
         if (had_the_cpu || (waiting.m_fair.is_awaiting_first_run && !is_owed)) {
             if (waiting.virtual_deadline() < ctx.virtual_deadline()) {
                 earlier = first_of(earlier, waiting);
@@ -595,19 +397,17 @@ auto Fair::slice_left(RunQueue &runtime, Thread *next) -> SchedDuration {
         }
     }
 
-    auto const sum = rq.total_vruntime();
-    auto const weights = rq.total_weight();
+    auto const zero = rq.zero_vruntime();
     auto const until_owed = [&](SchedulerState const &waiting) {
-        return time_until_eligible(sum, weights, waiting.vruntime() - rq.zero_vruntime(),
+        return time_until_eligible(terms.total, terms.weight, waiting.vruntime() - zero,
                                    ctx.weight());
     };
-    auto left = to_real_time(ctx.m_fair.vdeadline - ctx.m_fair.vruntime, ctx.weight());
     if (earlier != nullptr) {
         left = std::min(left, until_owed(*earlier));
     }
     if (later != nullptr) {
         auto const until_next_owes =
-            time_until_ineligible(sum, weights, ctx.vruntime() - rq.zero_vruntime(), ctx.weight());
+            time_until_ineligible(terms.total, terms.weight, ctx.vruntime() - zero, ctx.weight());
         left = std::min(left, std::max(until_owed(*later), until_next_owes));
     }
     return left;
@@ -629,115 +429,16 @@ auto Fair::slice_left(RunQueue &runtime, Thread *next) -> SchedDuration {
 auto Fair::yield_thread(RunQueue &runtime, Thread *curr) -> void {
     auto &rq = runtime.queue<Discipline::Normal>();
     rq.verify();
+    DEBUG_ASSERT(runtime.is_current_charged());
 
-    // Nothing else to yield to; charging time and moving the deadline would
-    // only penalise |curr| when no other thread could take the CPU.
+    // Nothing waits in the queue, so keep the current request.
     if (!rq.num_queued()) {
         return;
     }
 
-    // Charge what it has used so far, so the deadline is pushed out from an
-    // up-to-date vruntime rather than a stale one.
-    update_thread(runtime, curr);
-
     auto &ctx = curr->scheduler_state();
     start_request(ctx);
     ctx.m_fair.has_yielded = true;
-
-    runtime.mark_preempt_pending();
-}
-
-auto Fair::yield_to_thread(RunQueue &runtime, Thread *curr, Thread *next) -> Status {
-    runtime.queue<Discipline::Normal>().verify();
-
-    update_thread(runtime, curr);
-    runtime.nominate(next);
-    return Status::Ok;
-}
-
-/// Yes for a thread that came: the pick is how this CPU learns of a new waiter, which moves the
-/// time the running thread has to give way (slice_left()).
-///
-/// By the pick made now, for a change that can put a waiting thread ahead: of a
-/// waiting thread that got heavier, if it is the one picked, and of the running
-/// thread when it got lighter, if another one is. A thread's deadline comes
-/// nearer when it gets heavier and moves away when it gets lighter, and what it
-/// is owed changes only as others begin or cease to wait for it (take_owed()).
-///
-/// For a change the other way the pick is not asked, as it could still name a
-/// waiting thread. A running thread goes on after it has come to owe service, to
-/// the end of its request, while others that are owed some wait for their turn
-/// (slice_left()). A pick in the middle of that ends the turn, whatever the
-/// change was, and the owner of a lock would lose the CPU by being hurried on.
-///
-/// The change moves the mean as well, which can make a third thread the pick.
-/// That one waits for the next reschedule.
-auto Fair::evaluate_preempt(RunQueue &runtime, Thread *curr, Thread *thread,
-                            ustl::Option<Weight> const old_weight) -> bool {
-    if (!old_weight) {
-        return true;
-    }
-    auto const weight = thread->scheduler_state().weight();
-    if (thread == curr) {
-        return weight < *old_weight && evaluate_next_thread(runtime, curr) != curr;
-    }
-    return weight > *old_weight && evaluate_next_thread(runtime, curr) == thread;
-}
-/// Changes |thread|'s base profile.
-///
-/// A queued thread's position depends on its weight, so the weight cannot be
-/// changed in place: the thread comes off the runqueue, the profile changes,
-/// and it goes back on. That is the same dance Scheduler::Pi::common() does
-/// around a priority-inheritance change, for the same reason.
-///
-/// TODO(SmallHuaZi): fold the new base into the effective profile through
-/// EffectiveProfile::notify_base_profile_overrided(), which is still empty, so
-/// this path reorders the thread before the weight changes. Profile::
-/// recompute_effective_profile() is declared without a definition; wire that
-/// before switching this call site to it.
-auto Fair::override_thread_base_profile(RunQueue &runtime, Thread *thread,
-                                        BaseProfile const &profile) -> Status {
-    if (profile.discipline != Discipline::Normal) {
-        // A different discipline is a different schedule's thread; moving it
-        // is the Scheduler's job, not ours.
-        return Status::Unsupported;
-    }
-
-    auto &rq = runtime.queue<Discipline::Normal>();
-    rq.verify();
-
-    auto &ctx = thread->scheduler_state();
-    auto const queued = ctx.runqueue_state().is_active();
-    if (queued) {
-        update_thread(runtime, thread);
-        update_vlag(runtime, ctx);
-        rq.dequeue_object(ctx);
-        rq.dec_queued();
-    }
-
-    ctx.m_profile.base = profile;
-    ctx.m_profile.effective.notify_base_profile_overrided();
-
-    if (queued) {
-        // Re-place it: adjust_vlag() recomputes vruntime and vdeadline from the
-        // weight it now has, which is the whole point of the round trip.
-        adjust_vlag(runtime, ctx, EnqueueOptions::Restore);
-        rq.enqueue_object(ctx);
-        rq.inc_queued();
-    }
-
-    return Status::Ok;
-}
-
-/// The one object of the discipline, and the reference the Scheduler is given to
-/// it. Fair is defined in this file, so the reference is made here, where the
-/// class is complete (Scheduler::schedule_of()).
-namespace {
-    constinit Fair FAIR_SCHEDULE;
-} // namespace
-
-auto fair_schedule() -> ustl::Ref<Schedule> {
-    return ustl::Ref<Schedule>{FAIR_SCHEDULE};
 }
 
 } // namespace ours::task

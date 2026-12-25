@@ -546,27 +546,24 @@ auto Thread::erase_from_global_list_locked() -> void {
 }
 
 auto Thread::Current::preempt() -> void {
-    auto const current_thread = Thread::Current::get();
+    auto *const current_thread = Thread::Current::get();
     current_thread->m_canary.verify<Thread>();
+    auto &preemption_state = current_thread->preemption_state();
 
-    // Interrupts and preemption both off across reschedule_common(): that is
-    // the state it requires. No lock: a running thread stays running.
+    // reschedule_common() consumes any local pending request before returning with interrupts still
+    // disabled, so releasing the preemption count needs no second flush.
     arch::AutoInterruptDisabler const no_interrupts;
-    AutoPreemptDisabler const no_preemption;
+    preemption_state.disable_preemption();
     Scheduler::preempt(current_thread);
+    preemption_state.enable_preemption_delay_resched();
 }
 
 auto Thread::Current::reschedule() -> void {
-    auto const current_thread = Thread::Current::get();
+    auto *const current_thread = Thread::Current::get();
     current_thread->m_canary.verify<Thread>();
 
-    // Whether this context may give up the CPU is decided *before* the guard
-    // below changes it: the guard disables interrupts and preemption, so a
-    // check made after it would always say "no". It used to live inside
-    // Scheduler::reschedule(), behind the guard, and once the guard
-    // really disabled interrupts the idle loop asked to reschedule forever
-    // and was refused forever. A caller that is not preemptible gets the
-    // request recorded instead, to be paid when it enables preemption.
+    // Check preemptibility before disabling interrupts and preemption; non-preemptible callers
+    // record the request to be paid when preemption is re-enabled.
     auto &preemption_state = current_thread->preemption_state();
     if (!preemption_state.is_preemption_enabled() || arch::irqs_disabled()) {
         preemption_state.add_pending();
@@ -574,26 +571,34 @@ auto Thread::Current::reschedule() -> void {
     }
 
     arch::AutoInterruptDisabler const no_interrupts;
-    AutoPreemptDisabler const no_preemption;
+    preemption_state.disable_preemption();
     Scheduler::reschedule(current_thread);
+    preemption_state.enable_preemption_delay_resched();
 }
 
 auto Thread::Current::yield() -> void {
-    auto const current_thread = Thread::Current::get();
+    auto *const current_thread = Thread::Current::get();
     current_thread->m_canary.verify<Thread>();
+    auto &preemption_state = current_thread->preemption_state();
 
     arch::AutoInterruptDisabler const no_interrupts;
-    AutoPreemptDisabler const no_preemption;
+    preemption_state.disable_preemption();
     Scheduler::yield_thread(current_thread);
+    preemption_state.enable_preemption_delay_resched();
 }
 
 auto Thread::Current::yield_to(Self *next) -> Status {
-    auto const current_thread = Thread::Current::get();
+    auto *const current_thread = Thread::Current::get();
     current_thread->m_canary.verify<Thread>();
+    auto &preemption_state = current_thread->preemption_state();
 
+    // A rejected directed yield skips reschedule_common(), so enable_preemption() flushes any
+    // slice-expiry pending bit set while charging under the run queue lock.
     arch::AutoInterruptDisabler const no_interrupts;
-    AutoPreemptDisabler const no_preemption;
-    return Scheduler::yield_to_thread(current_thread, next);
+    preemption_state.disable_preemption();
+    auto const status = Scheduler::yield_to_thread(current_thread, next);
+    preemption_state.enable_preemption();
+    return status;
 }
 
 auto Thread::Current::migrate_to(CpuNum dest) -> void {

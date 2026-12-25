@@ -12,35 +12,46 @@
 using namespace arch;
 
 namespace ours::task {
-namespace {
-    auto swap_gsbase_and_fsbase(VirtAddr new_gsbase, VirtAddr new_fsbase, VirtAddr *old_gs_base,
-                                VirtAddr *old_fs_base) -> void {
-        if (FEATURE_HAS_FSGSBASE) {
-            *old_fs_base = VirtAddr{read_fsbase<usize>()};
-        } else {
-            *old_fs_base = VirtAddr{MsrIo::read<usize>(MsrRegAddr::IA32FsBase)};
-        }
-
-        if (FEATURE_HAS_FSGSBASE) {
-            write_fsbase(new_fsbase);
-            *old_gs_base = exchange_gsbase_after_swap(new_gsbase);
-        } else {
-            MsrIo::write(MsrRegAddr::IA32FsBase, std::to_underlying(new_fsbase));
-
-            *old_gs_base = VirtAddr{MsrIo::read<usize>(MsrRegAddr::IA32KernelGsBase)};
-            MsrIo::write(MsrRegAddr::IA32KernelGsBase, std::to_underlying(new_gsbase));
-        }
-    }
-} // namespace
-
 auto X86Thread::switch_thread(Thread *prev, Thread *next) -> void {
     auto &prev_arch = prev->m_arch_thread;
     auto &next_arch = next->m_arch_thread;
 
     x86_set_tss_sp(next->kernel_stack().top());
 
-    swap_gsbase_and_fsbase(next_arch.m_gs_base, next_arch.m_fs_base, &prev_arch.m_gs_base,
-                           &prev_arch.m_fs_base);
+    // Kernel threads never enter ring 3, so user FS and GS bases only need saving when leaving a
+    // user thread and loading when entering one.
+    auto const save_prev = static_cast<bool>(prev->m_user_thread);
+    auto const load_next = static_cast<bool>(next->m_user_thread);
+    if (save_prev || load_next) {
+        if (FEATURE_HAS_FSGSBASE) {
+            if (save_prev) {
+                prev_arch.m_fs_base = VirtAddr{read_fsbase<usize>()};
+            }
+            if (load_next) {
+                write_fsbase(next_arch.m_fs_base);
+            }
+            if (save_prev && load_next) {
+                prev_arch.m_gs_base = exchange_gsbase_after_swap(next_arch.m_gs_base);
+            } else if (save_prev) {
+                swap_gs();
+                prev_arch.m_gs_base = VirtAddr{read_gsbase<usize>()};
+                swap_gs();
+            } else {
+                swap_gs();
+                write_gsbase(next_arch.m_gs_base);
+                swap_gs();
+            }
+        } else {
+            if (save_prev) {
+                prev_arch.m_fs_base = VirtAddr{MsrIo::read<usize>(MsrRegAddr::IA32FsBase)};
+                prev_arch.m_gs_base = VirtAddr{MsrIo::read<usize>(MsrRegAddr::IA32KernelGsBase)};
+            }
+            if (load_next) {
+                MsrIo::write(MsrRegAddr::IA32FsBase, std::to_underlying(next_arch.m_fs_base));
+                MsrIo::write(MsrRegAddr::IA32KernelGsBase, std::to_underlying(next_arch.m_gs_base));
+            }
+        }
+    }
 
     // The assembly is handed two stack slots and nothing else. Keeping it
     // ignorant of Thread's layout is deliberate: context.S would otherwise

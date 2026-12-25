@@ -58,16 +58,19 @@ class TimerQueue: public mm::CpuLocal::Current<TimerQueue> {
     ///   - The number of timers that expired.
     auto run_expired_timers() -> usize;
 
-    /// Sets this CPU's preemption deadline, the end of the running thread's slice, and arms the
-    /// device for it if it is now the earliest thing on the queue; INFINITE_TIME empties the slot,
-    /// for a CPU running its idle thread. Called by the scheduler each time it picks a thread
-    /// (Scheduler::set_slice_deadline()), on this CPU, with interrupts off and its run queue lock
-    /// held.
+    /// Sets this CPU's preemption deadline to |deadline| and arms the tick device when it becomes
+    /// the earliest event on the queue.
     ///
-    /// A refusal by the device is counted and passed on by a timer IPI to this CPU, whose handler
-    /// runs the queue once interrupts are back on and calls notify_refusal(): the answer takes
-    /// locks of its own, which must not nest inside the run queue lock.
-    auto set_preemption_deadline(TimePoint<> deadline) -> void;
+    /// Behavior: `INFINITE_TIME` clears the preemption slot while the CPU runs its idle thread.
+    /// When |reading| differs from `TimePoint<>::min()`, device programming measures the countdown
+    /// from |reading| instead of sampling `SteadyClock` again. Device refusals trigger a
+    /// self-directed timer IPI once interrupts return so device replacement never nests inside the
+    /// run queue lock.
+    ///
+    /// Pre:
+    ///   - Called on this CPU's queue with interrupts disabled.
+    auto set_preemption_deadline(TimePoint<> deadline, TimePoint<> reading = TimePoint<>::min())
+        -> void;
 
     /// Arms the tick device for the earliest deadline from scratch, forgetting what it was thought
     /// to be armed for. For the moment the device goes from a mode that ignores the queue's
@@ -235,7 +238,7 @@ class TimerQueue: public mm::CpuLocal::Current<TimerQueue> {
     /// the next call tries again, and raises m_refused for notify_refusal(). Only for the current
     /// CPU's queue.
     TA_REQUIRES(m_lock)
-    auto reprogram_locked() -> void;
+    auto reprogram_locked(TimePoint<> reading = TimePoint<>::min()) -> void;
 
     /// Tells the tick device that it refused a deadline, if it did since the last time. Called by
     /// whoever reprogrammed, after dropping the lock: the answer is a device swap, which takes

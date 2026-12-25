@@ -1,0 +1,19 @@
+# elf: out/bringup.x86/kernel_x86.dbg.0/obj/kernel/products/bin/vmours
+# within: ours::task::
+case,metric,unit,value
+yield,code bytes,bytes,4705
+yield,functions,functions,19
+yield,indirect,calls,12
+yield,external,callees,10
+preempt,code bytes,bytes,8034
+preempt,functions,functions,23
+preempt,indirect,calls,18
+preempt,external,callees,10
+park,code bytes,bytes,4599
+park,functions,functions,18
+park,indirect,calls,12
+park,external,callees,10
+unpark,code bytes,bytes,2179
+unpark,functions,functions,8
+unpark,indirect,calls,5
+unpark,external,callees,7

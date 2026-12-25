@@ -24,7 +24,7 @@ namespace {
     /// scheduler's own, the one Fair places a thread with, so the key means the same to every
     /// discipline.
     auto finish_of(SchedTime const arrived, Weight const weight) -> SchedTime {
-        return arrived + to_virtual_time(scheduling_period(), weight);
+        return arrived + scheduling_period() / weight;
     }
 } // namespace
 

@@ -76,7 +76,7 @@ namespace {
     constexpr usize LATE_TRIALS_ALLOWED = 2;
 
     constexpr auto LIGHT = task::priority_to_weight(task::DEFAULT_PRIORITY);
-    constexpr auto WHOLE_REQUEST = task::to_virtual_time(SchedulerTestAccess::LONG_SLICE, LIGHT);
+    constexpr auto WHOLE_REQUEST = SchedulerTestAccess::LONG_SLICE / LIGHT;
     /// What has to be used of a request, and left of it, for a new one to be told from it.
     constexpr SchedDuration ENOUGH = task::to_sched_duration(Milliseconds(2));
     /// A deadline is in whole nanoseconds, and going back to the lighter weight scales the rounding
@@ -271,8 +271,7 @@ namespace {
             farthest_off = std::max(farthest_off, (after.left - as_much).absolute());
             is_judged = is_judged && after.is_found && after.switches == before.switches;
         }
-        auto const run_between = task::to_virtual_time(
-            task::to_sched_duration(SteadyClock::now() - charged_from), LIGHT);
+        auto const run_between = task::to_sched_duration(SteadyClock::now() - charged_from) / LIGHT;
         if (!is_judged || run_between > ENOUGH / 4) {
             return;
         }
@@ -451,7 +450,7 @@ namespace {
 
         auto const finished = finish(c);
         ASSERT_TRUE(started, "every thread starts");
-        EXPECT_EQ(farthest.raw(), task::to_virtual_time(task::scheduling_period(), LIGHT).raw(),
+        EXPECT_EQ(farthest.raw(), (task::scheduling_period() / LIGHT).raw(),
                   "a whole request is the scheduling period at the thread's weight");
         ASSERT_TRUE(finished, "every thread stops; leaking the case");
     }

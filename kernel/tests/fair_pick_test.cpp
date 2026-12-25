@@ -72,8 +72,8 @@ namespace {
     constexpr usize SAMPLES_FOR_A_TURN = 2000;
 
     /// What a request comes to in the virtual time of the threads that never stop.
-    constexpr SchedDuration REQUEST = task::to_virtual_time(
-        SchedulerTestAccess::LONG_SLICE, task::priority_to_weight(task::DEFAULT_PRIORITY));
+    constexpr SchedDuration REQUEST =
+        SchedulerTestAccess::LONG_SLICE / task::priority_to_weight(task::DEFAULT_PRIORITY);
     /// The running thread is owed half a request at the start of its turn. The least is far more
     /// than a trial's steps take, and with the most it owes well before its request is over.
     constexpr SchedDuration OWED_AT_LEAST = REQUEST / 3;
@@ -320,9 +320,8 @@ namespace {
             auto const lag = task::WeightedTime(after.lag) * after.total_weight /
                              (after.total_weight - after.weight);
             trial.until_it_owes =
-                Duration(task::to_real_time(SchedDuration(lag.ceiling()), after.weight).raw());
-            trial.until_request_ends =
-                Duration(task::to_real_time(after.request_left, after.weight).raw());
+                Duration(SchedDuration(lag.ceiling()).mul_ceil(after.weight).raw());
+            trial.until_request_ends = Duration(after.request_left.mul_ceil(after.weight).raw());
         }
 
         if (yields) {

@@ -2765,7 +2765,7 @@ namespace {
         auto const started = time::SteadyClock::now();
         while (!timed_out(started)) {
             running = SchedulerTestAccess::running(SPINNERS_CPU);
-            if (task::to_real_time(running.lag, running.weight) >= OWED_AT_THE_START) {
+            if (running.lag.mul_ceil(running.weight) >= OWED_AT_THE_START) {
                 return true;
             }
             auto _ = Thread::Current::sleep_for(POLL_INTERVAL, task::Interruptible::No);

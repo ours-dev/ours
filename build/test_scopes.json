@@ -185,7 +185,6 @@
         "kernel/driver/clock/",
         "kernel/driver/include/ours/driver/i8253.hpp",
         "kernel/include/ours/time/",
-        "kernel/kernel/task/sched_clock.cpp",
         "kernel/kernel/time/"
       ],
       "suites": [

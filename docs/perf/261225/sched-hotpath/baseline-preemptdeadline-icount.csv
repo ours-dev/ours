@@ -1,0 +1,431 @@
+case,metric,unit,value
+hand-off,deadline sets,per switch,1.000
+hand-off,device writes,per switch,1.000
+hand-off,time,ns/switch,6103.875
+hand-off,deadline sets,per switch,1.000
+hand-off,device writes,per switch,1.000
+hand-off,time,ns/switch,6103.875
+hand-off,deadline sets,per switch,1.000
+hand-off,device writes,per switch,1.000
+hand-off,time,ns/switch,6103.875
+hand-off,deadline sets,per switch,1.000
+hand-off,device writes,per switch,1.000
+hand-off,time,ns/switch,6103.875
+hand-off,deadline sets,per switch,1.000
+hand-off,device writes,per switch,1.000
+hand-off,time,ns/switch,6103.875
+hand-off,deadline sets,per switch,1.000
+hand-off,device writes,per switch,1.000
+hand-off,time,ns/switch,6103.850
+hand-off,deadline sets,per switch,1.000
+hand-off,device writes,per switch,1.000
+hand-off,time,ns/switch,6103.875
+hand-off,deadline sets,per switch,1.000
+hand-off,device writes,per switch,1.000
+hand-off,time,ns/switch,6103.875
+hand-off,deadline sets,per switch,1.000
+hand-off,device writes,per switch,1.000
+hand-off,time,ns/switch,6103.875
+hand-off,deadline sets,per switch,1.000
+hand-off,device writes,per switch,1.000
+hand-off,time,ns/switch,6103.875
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+now(),time,ns/call,242.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+lock,time,ns/call,131.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set same,time,ns/call,239.000
+set new,time,ns/call,682.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000
+set new,time,ns/call,681.000

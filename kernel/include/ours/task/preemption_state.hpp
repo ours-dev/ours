@@ -6,13 +6,12 @@
 #include <ours/assert.hpp>
 #include <ours/chrono.hpp>
 #include <ours/compiler.hpp>
-#include <ours/cpu.hpp>
 #include <ours/cpu_mask.hpp>
+#include <ours/mm/cpu_local.hpp>
 #include <ours/types.hpp>
 
 #include <atomic>
 
-#include <ustl/bitfields.hpp>
 #include <ustl/limits.hpp>
 #include <ustl/util/noncopyable.hpp>
 
@@ -20,50 +19,52 @@ namespace ours::task {
 /// TODO(SmallHuaZi): From per thread to per scheduler.
 class PreemptionState {
     using Self = PreemptionState;
+    static_assert(MAX_CPU <= 64, "pending preemption mask fits in one 64-bit word");
 
   public:
-    PreemptionState() : m_counter(), m_pendings() {
-        m_counter.set<Tag::NoReschedEager>(true);
-        m_counter.set<Tag::NoReschedPreempt>(true);
-    }
+    PreemptionState() = default;
 
     ~PreemptionState() = default;
 
-    /// Enabled iff no disable count is outstanding and no timeslice extension is in force.
+    /// Whether preemption is enabled: no disable count is held and no timeslice extension is
+    /// active.
     ///
-    /// Behavior: the word also packs the two NoResched flags, which say nothing about whether
-    /// preemption is allowed and are left out: NoReschedPreempt is clear while a request this CPU
-    /// made for itself is pending, and nothing clears NoReschedEager. There is no interrupt or NMI
-    /// term: an interrupt handler is covered by the two disable counts irq::enter_trap() raises,
-    /// and an NMI takes no bookkeeping by design (see Tag).
+    /// Behavior: m_counter packs only the two disable counts and the timeslice-extension bit, so
+    /// zero is the exact enabled state. Interrupt handlers raise both disable counts in
+    /// irq::enter_trap(), and NMIs touch no PreemptionState bookkeeping.
+    [[nodiscard]]
     FORCE_INLINE
     auto is_preemption_enabled() const -> bool {
-        return preemption_disabled_count() == 0 && eager_resched_disabled_count() == 0 &&
-               !m_counter.get<Tag::TimesliceExtension>();
+        return m_counter == 0;
     }
 
     FORCE_INLINE
     auto enable_eager_reschedule() -> void {
-        auto const old_state = m_counter.sub<Tag::EagerReschedDisabledCounter>(1);
-        if (old_state > 1) {
+        DEBUG_ASSERT(eager_resched_disabled_count() > 0);
+        m_counter -= EAGER_STEP;
+        if ((m_counter & EAGER_MASK) != 0) {
             return;
         }
 
-        if (is_preemption_enabled()) {
-            flush_pending_local();
+        if (m_pendings.load(std::memory_order_relaxed) != 0) [[unlikely]] {
+            if (m_counter == 0) {
+                flush_pending_local();
+            }
+            flush_pending_remote();
         }
-        flush_pending_remote();
     }
 
     FORCE_INLINE
     auto disable_eager_reschedule() -> void {
-        m_counter.add<Tag::EagerReschedDisabledCounter>(1);
+        DEBUG_ASSERT(eager_resched_disabled_count() < MAX_COUNT_VALUE);
+        m_counter += EAGER_STEP;
     }
 
     FORCE_INLINE
     auto enable_preemption() -> void {
-        m_counter.sub<Tag::PreemptionDisabledCounter>(1);
-        if (is_preemption_enabled()) {
+        DEBUG_ASSERT(preemption_disabled_count() > 0);
+        m_counter -= PREEMPT_STEP;
+        if (m_counter == 0 && m_pendings.load(std::memory_order_relaxed) != 0) [[unlikely]] {
             flush_pending_local();
         }
     }
@@ -71,61 +72,75 @@ class PreemptionState {
     FORCE_INLINE
     auto enable_preemption_delay_resched() -> void {
         DEBUG_ASSERT(preemption_disabled_count() > 0);
-        m_counter.sub<Tag::PreemptionDisabledCounter>(1);
+        m_counter -= PREEMPT_STEP;
     }
 
     FORCE_INLINE
     auto disable_preemption() -> void {
         DEBUG_ASSERT(preemption_disabled_count() < MAX_COUNT_VALUE);
-        m_counter.add<Tag::PreemptionDisabledCounter>(1);
+        m_counter += PREEMPT_STEP;
     }
 
     FORCE_INLINE
-    auto add_pending(CpuMask mask = CpuMask::of(Cpu::id())) -> void {
-        if (mask.test(Cpu::id())) {
-            m_counter.set<Tag::NoReschedPreempt>(false);
-        }
+    auto add_pending() -> void {
+        m_pendings.fetch_or(u64{1} << mm::CpuLocal::current_cpu(), std::memory_order_relaxed);
+    }
 
-        m_pendings.store(m_pendings.load() | mask);
+    FORCE_INLINE
+    auto add_pending(CpuNum const cpu) -> void {
+        m_pendings.fetch_or(u64{1} << cpu, std::memory_order_relaxed);
+    }
+
+    FORCE_INLINE
+    auto add_pending(CpuMask const mask) -> void {
+        m_pendings.fetch_or(mask.to_u64(), std::memory_order_relaxed);
     }
 
     FORCE_INLINE
     auto clear_pending() -> void {
-        m_counter.set<Tag::NoReschedPreempt>(1);
-        m_counter.set<Tag::NoReschedEager>(1);
-        m_pendings.store(CpuMask());
+        m_pendings.store(0, std::memory_order_relaxed);
     }
 
+    [[nodiscard]]
     FORCE_INLINE
     auto preemption_disabled_count() const -> u8 {
-        return m_counter.get<Tag::PreemptionDisabledCounter>();
+        return static_cast<u8>(m_counter & PREEMPT_MASK);
     }
 
+    [[nodiscard]]
     FORCE_INLINE
     auto eager_resched_disabled_count() const -> u8 {
-        return m_counter.get<Tag::EagerReschedDisabledCounter>();
+        return static_cast<u8>((m_counter & EAGER_MASK) >> EAGER_SHIFT);
     }
 
+    /// Whether a reschedule request is pending for the calling CPU on this state.
+    [[nodiscard]]
     FORCE_INLINE
     auto has_preempt_request() const -> bool {
-        return !m_counter.get<Tag::NoReschedPreempt>();
+        auto const pending = m_pendings.load(std::memory_order_relaxed);
+        return pending != 0 && ((pending >> mm::CpuLocal::current_cpu()) & u64{1}) != 0;
     }
 
-    /// Consumes the local CPU's pending preemption: clears its bit in the mask and the request
-    /// flag, and says whether there was one. The two live apart (add_pending() sets both), so
-    /// clearing the mask bit alone would leave has_preempt_request() true forever. The answer goes
-    /// to the caller, who owns the preemption.
+    /// Whether a reschedule request for |cpu| is queued in this state.
+    [[nodiscard]]
+    FORCE_INLINE
+    auto has_pending(CpuNum const cpu) const -> bool {
+        return ((m_pendings.load(std::memory_order_relaxed) >> cpu) & u64{1}) != 0;
+    }
+
+    /// Consumes the calling CPU's pending preemption bit and reports whether it was set.
     [[nodiscard]]
     FORCE_INLINE
     auto take_pending_local() -> bool {
-        auto const this_cpu = Cpu::id();
-        auto const pending = m_pendings.load();
-        if (!pending.test(this_cpu)) {
+        auto const pending = m_pendings.load(std::memory_order_relaxed);
+        if (pending == 0) [[likely]] {
             return false;
         }
-        m_pendings.store(pending & ~CpuMask::of(this_cpu));
-        m_counter.set<Tag::NoReschedPreempt>(true);
-        return true;
+        auto const bit = u64{1} << mm::CpuLocal::current_cpu();
+        if ((pending & bit) == 0) {
+            return false;
+        }
+        return (m_pendings.fetch_and(~bit, std::memory_order_relaxed) & bit) != 0;
     }
 
     /// Holds off preemption of this thread until cancel_timeslice_extension().
@@ -141,63 +156,47 @@ class PreemptionState {
     FORCE_INLINE
     auto ignore_local_pending() -> void {}
 
-    auto flush_pending_remote() -> void;
+    FORCE_INLINE
+    auto flush_pending_remote() -> void {
+        if (m_pendings.load(std::memory_order_relaxed) != 0) [[unlikely]] {
+            flush_pending_remote_slow();
+        }
+    }
 
     constexpr static auto MAX_COUNT_VALUE = ustl::NumericLimits<u8>::max();
 
   private:
     USTL_NO_MOVEABLE_AND_COPYABLE(PreemptionState);
 
+    static constexpr auto PREEMPT_MASK = u32{0xFF};
+    static constexpr auto PREEMPT_STEP = u32{1};
+    static constexpr auto EAGER_SHIFT = usize{8};
+    static constexpr auto EAGER_MASK = u32{0xFF} << EAGER_SHIFT;
+    static constexpr auto EAGER_STEP = u32{1} << EAGER_SHIFT;
+    static constexpr auto TIMESLICE_EXT_BIT = u32{1} << 16;
+
+    [[nodiscard]]
     FORCE_INLINE
     auto raw_value() const -> u32 {
-        return m_counter.into<u32>();
+        return m_counter;
     }
 
     auto flush_pending() -> void;
 
     auto flush_pending_local() -> void;
 
-    /// The word keeps no interrupt nesting counts:
-    ///
-    ///  - The IRQ preamble already raises both disable counts, so is_preemption_enabled() is false
-    ///    for the whole handler; that question needs only the disable counts and the timeslice
-    ///    extension.
-    ///  - Nothing needs a nesting count's other uses: no deferred work runs on interrupt exit, and
-    ///    one preamble serves every vector, #PF included, so a count there could not tell a page
-    ///    fault from a device interrupt.
-    ///  - The NMI path does none of arch_handle_exception()'s bookkeeping: an NMI lands anywhere,
-    ///    halfway through the IRQ preamble included, and must not touch the state beneath it.
-    ///
-    /// Nesting belongs to the CPU, not the thread: while any handler is on the stack the thread
-    /// cannot switch, and the disable counts already nest, so only the outermost exit takes a
-    /// pending preemption. "Is this CPU handling an interrupt" is answered per CPU by
-    /// irq::current_frame(), which entry sets and exit restores; logz4 and the sampling profiler
-    /// read it.
-    enum class Tag {
-        PreemptionDisabledCounter,
-        EagerReschedDisabledCounter,
+    auto flush_pending_remote_slow() -> void;
 
-        NoReschedPreempt,
-        NoReschedEager,
-        TimesliceExtension,
-    };
+    /// Local-CPU disable state: bits 0..7 preemption disable count, bits 8..15 eager-reschedule
+    /// disable count, bit 16 timeslice extension. Zero means preemption is enabled. Interrupt
+    /// handlers raise both counts in irq::enter_trap(), and NMIs leave this word untouched.
+    u32 m_counter{0};
 
-    template <Tag Id, usize Bits, typename Type>
-    using Field = ustl::Field<ustl::bitfields::Id<Id>, ustl::bitfields::Bits<Bits>,
-                              ustl::bitfields::Type<Type>>;
+    std::atomic<Duration> m_timeslice_extension{};
 
-    using BitField = ustl::BitFields<Field<Tag::PreemptionDisabledCounter, 8, u8>,   // Bits 0..7
-                                     Field<Tag::EagerReschedDisabledCounter, 8, u8>, // Bits 8..15
-                                     Field<Tag::NoReschedPreempt, 1, bool>,          // Bit 16
-                                     Field<Tag::NoReschedEager, 1, bool>,            // Bit 17
-                                     Field<Tag::TimesliceExtension, 1, bool>         // Bit 18
-                                     >;
-    BitField m_counter;
-
-    std::atomic<Duration> m_timeslice_extension;
-
-    /// CPUs whose current threads need a pending reschedule.
-    std::atomic<CpuMask> m_pendings;
+    /// Bitmask of CPUs with a pending reschedule recorded on this thread's state.
+    std::atomic<u64> m_pendings{0};
+    static_assert(std::atomic<u64>::is_always_lock_free);
 };
 } // namespace ours::task
 

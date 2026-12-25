@@ -134,6 +134,49 @@ static_assert([] {
 // A whole number reads the same on either side.
 static_assert((i64{3} * Whole{4}).raw() == (Whole{4} * i64{3}).raw());
 
+// Directional cross-format scaling: floor and ceiling bracket exact products,
+// and agree on exact ones, across positive, negative and zero operands.
+static_assert(Whole{1000}.mul_floor(Frac::from_ratio(1, 4)).raw() == 250);
+static_assert(Whole{1000}.mul_ceil(Frac::from_ratio(1, 4)).raw() == 250);
+static_assert(Whole{1}.mul_floor(Frac::from_ratio(1, 4)).raw() == 0);
+static_assert(Whole{1}.mul_ceil(Frac::from_ratio(1, 4)).raw() == 1);
+static_assert(Whole{-1}.mul_floor(Frac::from_ratio(1, 4)).raw() == -1);
+static_assert(Whole{-1}.mul_ceil(Frac::from_ratio(1, 4)).raw() == 0);
+static_assert(Whole{0}.mul_ceil(Frac::from_ratio(3, 4)).raw() == 0);
+
+// Same-format whole-number quotients: no intermediate fractional shift, and
+// negative sub-unit remainders still floor to -1 instead of truncating to 0.
+static_assert(Frac::from_ratio(7, 2).div_floor(Frac{1}) == 3);
+static_assert(Frac::from_ratio(7, 2).div_ceil(Frac{1}) == 4);
+static_assert(Frac::from_ratio(-7, 2).div_floor(Frac{1}) == -4);
+static_assert(Frac::from_ratio(-7, 2).div_ceil(Frac{1}) == -3);
+static_assert(Frac::from_raw(-1).div_floor(Frac{2}) == -1);
+static_assert(Frac::from_raw(-1).div_ceil(Frac{2}) == 0);
+static_assert(Frac{1}.div_floor(Frac{0}) == Frac::Format::MAX);
+static_assert(Frac{-1}.div_floor(Frac{0}) == Frac::Format::MIN);
+
+// Cross-format operator/ agrees across the 64-bit fast-path threshold (2^47).
+static_assert((Whole{1'000'000} / Frac::from_ratio(1, 4)).raw() == 4'000'000);
+static_assert((Whole{-1'000'000} / Frac::from_ratio(1, 4)).raw() == -4'000'000);
+static_assert((Whole{1'000'000'000'000'000} / Frac{20}).raw() == 50'000'000'000'000);
+
+static_assert(
+    [] {
+        for (i64 const raw_w: {i64{1}, i64{2540}, i64{53499}, i64{65536}, i64{1'375'731}}) {
+            auto const w = Frac::from_raw(raw_w);
+            for (i64 const span:
+                 {i64{1}, i64{2}, i64{997}, i64{8'000'000}, i64{3'600'000'000'000}}) {
+                auto const v = Whole{span};
+                auto const real = v.mul_ceil(w);
+                if ((real / w).raw() < span || ((real - Whole{1}) / w).raw() >= span) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }(),
+    "mul_ceil() must be the minimal exact inverse of operator/");
+
 // --- mul_shr --------------------------------------------------------------
 //
 // The two variants differ only in the discarded bits, and that difference is
@@ -142,6 +185,10 @@ static_assert((i64{3} * Whole{4}).raw() == (Whole{4} * i64{3}).raw());
 constexpr auto R3122 = ffl::reciprocal<u64>(3122, 32);
 static_assert(ffl::mul_shr<u64>(1000 * 3122, R3122, 32) == 999);
 static_assert(ffl::mul_shr_round<u64>(1000 * 3122, R3122, 32) == 1000);
+static_assert(ffl::mul_shr_ceil<u64>(1000 * 3122, R3122, 32) == 1000);
+static_assert(ffl::mul_shr_ceil<i64>(-1, 1, 16) == 0);
+static_assert(ffl::mul_shr_ceil<i64>(-65536, 1, 16) == -1);
+static_assert(ffl::mul_shr_ceil<i64>(-65537, 1, 16) == -1);
 static_assert(ffl::mul_shr_round<u64>(1000 * 820, ffl::reciprocal<u64>(1024, 32), 32) == 801);
 static_assert(ffl::mul_shr_round<u64>(5, 7, 0) == 35);
 

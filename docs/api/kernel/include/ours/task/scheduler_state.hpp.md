@@ -56,6 +56,36 @@ anything else wants the copying form. It is an atomic cell because secondaries
 publish themselves into Cpu's Online mask from their own bring-up path, so a
 plain reference would race.
 
+## ours::task::CpuAffinity::hard_mask
+
+```cpp
+[[nodiscard]]
+FORCE_INLINE
+auto hard_mask() const -> CpuMask;
+```
+
+The current hard-affinity mask.
+
+## ours::task::CpuAffinity::hard_allows
+
+```cpp
+[[nodiscard]]
+FORCE_INLINE
+auto hard_allows(CpuNum const cpu) const -> bool;
+```
+
+Whether the hard-affinity mask includes |cpu|.
+
+## ours::task::CpuAffinity::hard_intersects
+
+```cpp
+[[nodiscard]]
+FORCE_INLINE
+auto hard_intersects(CpuMask const &mask) const -> bool;
+```
+
+Whether the hard-affinity mask shares at least one CPU with |mask|.
+
 ## ours::task::Placement
 
 ```cpp
@@ -138,12 +168,14 @@ FORCE_INLINE
 auto vruntime() const -> SchedDuration;
 ```
 
-This thread's virtual clock, the one Fair's run queue measures its average, lag
-and eligibility on: the real time it has been charged, scaled by its weight
-(`to_virtual_time()`), from the queue's average less its `placement_lag()` when
-it was last placed (`Fair::adjust_vlag()`). An accessor because `FairRunQueue`
-is not a friend. Not comparable with `exec_runtime()`: that starts at zero and
-is not scaled by the weight.
+The virtual clock on which Fair's run queue measures average, lag and
+eligibility.
+
+**Behavior**
+
+advances by real execution time divided by weight, starting from the queue's
+average less `placement_lag()` when placed (`Fair::adjust_vlag()`). Not
+comparable with `exec_runtime()`, which starts at zero and is unscaled.
 
 ## ours::task::SchedulerState::exec_runtime
 

@@ -4,11 +4,14 @@
 #define OURS_TASK_FAIR_HPP 1
 
 #include <ours/compiler.hpp>
+#include <ours/status.hpp>
+#include <ours/task/scheduler_common.hpp>
 #include <ours/task/scheduler_state.hpp>
 #include <ours/task/scheduler_types.hpp>
 
 #include <gktl/canary.hpp>
 #include <ustl/collections/intrusive/set.hpp>
+#include <ustl/option.hpp>
 
 namespace ours::task {
 /// Fair (EEVDF) discipline's per-CPU run queue -- all of the Fair
@@ -70,12 +73,48 @@ class FairRunQueue {
         return avg_vruntime() - object.vruntime();
     }
 
+    /// The weighted sum and combined weight of what is in the mean: the tree and any active
+    /// running thread.
+    struct Sums {
+        WeightedTime total;
+        Weight weight;
+    };
+
+    /// Whether no thread waits in the tree.
+    [[nodiscard]]
+    FORCE_INLINE
+    auto empty() const -> bool {
+        return queue_.empty();
+    }
+
+    /// The weighted sum and combined weight of the tree and any active running thread.
+    [[nodiscard]]
+    FORCE_INLINE
+    auto sums() const -> Sums {
+        auto terms = Sums{total_vruntime_, weight_sum_};
+        if (current_ != nullptr && current_->runqueue_state().is_active()) {
+            terms.total += term_of(*current_);
+            terms.weight += current_->weight();
+        }
+        return terms;
+    }
+
+    /// Whether |object| is owed service against a precomputed |terms| snapshot.
+    [[nodiscard]]
+    FORCE_INLINE
+    auto is_eligible(SchedulerState const &object, Sums const &terms) const -> bool {
+        return offset_is_eligible(terms.total, terms.weight, object.vruntime() - zero_vruntime_);
+    }
+
     /// Whether |object| is owed service: its lag is not negative.
     ///
-    /// The sum and the weights it is tested against are `sums()`, the same pair
-    /// `avg_vruntime()` uses, so the running thread is in both.
+    /// Behavior: compares against `sums()`, the same pair `avg_vruntime()` uses, so the running
+    /// thread is included in both.
     [[nodiscard]]
-    auto is_eligible(SchedulerState const &object) const -> bool;
+    FORCE_INLINE
+    auto is_eligible(SchedulerState const &object) const -> bool {
+        return is_eligible(object, sums());
+    }
 
     /// The weights of what is in the mean: the tree and the running thread.
     FORCE_INLINE
@@ -142,17 +181,12 @@ class FairRunQueue {
     }
 
   private:
-    /// The weighted sum and the weights of what is in the mean: the tree, and
-    /// the running thread while it is active.
-    struct Sums {
-        WeightedTime total;
-        Weight weight;
-    };
-    [[nodiscard]]
-    auto sums() const -> Sums;
-
     /// |object|'s term in the weighted sum, see weighted_offset().
-    auto term_of(SchedulerState &object) const -> WeightedTime;
+    [[nodiscard]]
+    FORCE_INLINE
+    auto term_of(SchedulerState const &object) const -> WeightedTime {
+        return weighted_offset(object.vruntime() - zero_vruntime_, object.weight());
+    }
 
     /// Moves the zero by |delta|, and the sum of the tree with it.
     auto update_zero_vruntime(SchedDuration const delta) -> void;
@@ -179,6 +213,79 @@ class FairRunQueue {
     /// keeps them small.
     SchedDuration zero_vruntime_;
     usize m_num_queued = 0;
+};
+
+/// Stateless EEVDF scheduling algorithm for Discipline::Normal.
+///
+/// Per-CPU state lives in FairRunQueue on the owning RunQueue, and per-thread state lives in
+/// SchedulerState::m_fair.
+class Fair final {
+  public:
+    /// Places |thread| into |runtime|'s Fair queue with |options|.
+    ///
+    /// Returns:
+    ///   - Status::Ok: |thread| joined the discipline as active.
+    static auto enqueue_thread(RunQueue &runtime, Thread *thread, EnqueueOptions options) -> Status;
+
+    /// Removes |thread| from |runtime|'s Fair queue according to |options|.
+    ///
+    /// Returns:
+    ///   - Status::Ok: |thread| left the discipline.
+    ///   - Status::Delayed: an ineligible sleeper stayed queued under delayed dequeue.
+    static auto dequeue_thread(RunQueue &runtime, Thread *thread, DequeueOptions options) -> Status;
+
+    /// Selects the earliest-deadline eligible thread on |runtime|, considering |curr|.
+    ///
+    /// Returns:
+    ///   - Non-null: the thread chosen to run next, which may be |curr|.
+    ///   - Null: no active Normal thread is runnable on |runtime|.
+    [[nodiscard]]
+    static auto evaluate_next_thread(RunQueue &runtime, Thread *curr) -> Thread *;
+
+    /// Computes the remaining real execution time before |next| must yield or be re-evaluated on
+    /// |runtime|.
+    [[nodiscard]]
+    static auto slice_left(RunQueue &runtime, Thread *next) -> SchedDuration;
+
+    /// Charges |elapsed| of real execution time to |curr| on |runtime| and renews spent requests.
+    static auto update_thread(RunQueue &runtime, Thread *curr, SchedDuration elapsed) -> void;
+
+    /// Forfeits the remainder of |curr|'s request on |runtime| and defers |curr| behind eligible
+    /// waiters.
+    static auto yield_thread(RunQueue &runtime, Thread *curr) -> void;
+
+    /// Nominates |next| to run at the upcoming pick on |runtime| on behalf of |curr|.
+    ///
+    /// Returns:
+    ///   - Status::Ok: |next| was recorded as nominated.
+    [[nodiscard]]
+    static auto yield_to_thread(RunQueue &runtime, Thread *curr, Thread *next) -> Status;
+
+    /// Reports whether |thread|'s arrival or reweight from |old_weight| preempts |curr| on
+    /// |runtime|.
+    [[nodiscard]]
+    static auto evaluate_preempt(RunQueue &runtime, Thread *curr, Thread *thread,
+                                 ustl::Option<Weight> old_weight) -> bool;
+
+    /// Returns |prev| from the CPU slot back to |runtime|'s waiting tree if still active.
+    static auto put_prev_thread(RunQueue &runtime, Thread *prev) -> void;
+
+    /// Installs |next| as |runtime|'s active running thread, removing it from the waiting tree.
+    static auto set_next_thread(RunQueue &runtime, Thread *next) -> void;
+
+    /// Records wakeup placement metadata on |thread| after enqueue into |runtime|.
+    static auto on_thread_unpark(RunQueue &runtime, Thread *thread) -> void;
+
+  private:
+    static auto try_to_delay_dequeue(RunQueue &runtime, SchedulerState &ctx, DequeueOptions options)
+        -> bool;
+    static auto adjust_vlag(RunQueue &runtime, SchedulerState &ctx, EnqueueOptions options) -> void;
+    static auto update_vlag(RunQueue &runtime, SchedulerState &object) -> void;
+    static auto start_request(SchedulerState &object) -> void;
+    static auto resume_request(SchedulerState &object) -> void;
+    static auto owed_limit(SchedulerState const &object) -> WeightedTime;
+    static auto take_owed(SchedulerState &object, bool is_alone) -> WeightedTime;
+    static auto collect_debt(RunQueue &runtime) -> void;
 };
 
 } // namespace ours::task

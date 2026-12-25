@@ -3,7 +3,6 @@
 #include <ours/cpu.hpp>
 #include <ours/task/auto_preempt_disabler.hpp>
 #include <ours/task/balancer.hpp>
-#include <ours/task/schedule.hpp>
 #include <ours/task/scheduler.hpp>
 #include <ours/task/steal_policy.hpp>
 #include <ours/task/thread.hpp>
@@ -63,13 +62,19 @@ auto Scheduler::Balancer::first_of_tiers(CpuMask const &among, F ask) const
 }
 
 auto Scheduler::Balancer::balance_if_due() -> void {
+    if (!StealPolicy::enabled()) {
+        return;
+    }
     auto const period = StealPolicy::balance_period();
+    if (period.count() == 0) {
+        return;
+    }
     auto const now = time::SteadyClock::now();
-    if (period.count() == 0 || now < m_next_balance) {
+    if (now < m_next_balance) {
         return;
     }
     m_next_balance = now + period;
-    auto _ = steal_work(Cpu::id(), Cpu::online_mask());
+    auto _ = steal_work(mm::CpuLocal::current_cpu(), Cpu::online_mask());
 }
 
 auto Scheduler::Balancer::select_target_cpu(Thread *thread) -> CpuNum {
@@ -77,24 +82,14 @@ auto Scheduler::Balancer::select_target_cpu(Thread *thread) -> CpuNum {
 
     auto &se = thread->scheduler_state();
 
-    // Only ask a discipline that is implemented. "No discipline" and "the discipline has no
-    // preference" want the same answer, and the fallback below already is that answer.
-    auto target_cpu = INVALID_CPU_NUM;
-    if (auto const schedule = se.schedule_or_null()) {
-        target_cpu = schedule->select_target_cpu(thread, Cpu::online_mask());
-    }
-    if (target_cpu != INVALID_CPU_NUM) {
-        return target_cpu;
-    }
-
     // Where the thread's caches are warmest. One that never ran has no such CPU, and its memory was
     // written by whoever is placing it.
-    auto const from = thread->is_state_initial() ? Cpu::id() : se.curr_cpu();
+    auto const from = thread->is_state_initial() ? mm::CpuLocal::current_cpu() : se.curr_cpu();
     auto &affinity = se.cpu_affinity();
 
     // The Active mask first: with_target_rq() selects again until it locks a scheduler that takes
     // the thread, so choosing an inactive CPU over and over could livelock it.
-    target_cpu = pick_near(from, affinity.get_available_mask(Scheduler::peek_active_mask()));
+    auto target_cpu = pick_near(from, affinity.get_available_mask(Scheduler::peek_active_mask()));
     if (target_cpu != INVALID_CPU_NUM) {
         return target_cpu;
     }

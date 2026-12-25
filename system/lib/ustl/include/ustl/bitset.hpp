@@ -47,6 +47,14 @@ class BitSet final {
         trim();
     }
 
+    /// The raw 64-bit word holding all bits of a single-word BitSet.
+    [[nodiscard]]
+    constexpr auto to_u64() const noexcept -> Word
+        requires(WORD_COUNT == 1)
+    {
+        return m_words[0];
+    }
+
     [[nodiscard]]
     static constexpr auto of(Size index) noexcept -> BitSet {
         BitSet result;

@@ -7,7 +7,6 @@
 #include <ours/cpu.hpp>
 #include <ours/cpu_mask.hpp>
 #include <ours/sync/types.hpp>
-#include <ours/task/schedule.hpp>
 #include <ours/task/scheduler_common.hpp>
 #include <ours/task/scheduler_profiles.hpp>
 #include <ours/task/scheduler_types.hpp>
@@ -78,6 +77,27 @@ class CpuAffinity {
     FORCE_INLINE
     auto set_affinity_hard_shared(std::atomic<CpuMask> const &affinity_mask) -> void {
         m_hard_affinity = &affinity_mask;
+    }
+
+    /// The current hard-affinity mask.
+    [[nodiscard]]
+    FORCE_INLINE
+    auto hard_mask() const -> CpuMask {
+        return m_hard_affinity->load(std::memory_order_relaxed);
+    }
+
+    /// Whether the hard-affinity mask includes |cpu|.
+    [[nodiscard]]
+    FORCE_INLINE
+    auto hard_allows(CpuNum const cpu) const -> bool {
+        return hard_mask().test(cpu);
+    }
+
+    /// Whether the hard-affinity mask shares at least one CPU with |mask|.
+    [[nodiscard]]
+    FORCE_INLINE
+    auto hard_intersects(CpuMask const &mask) const -> bool {
+        return (hard_mask() & mask).any();
     }
 
     [[nodiscard]]
@@ -243,7 +263,6 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
         , m_runqueue_hook()
         , m_metrics()
         , m_profile(profile)
-        , m_schedule(find_schedule(profile.discipline))
         // Zero, which is also a CPU's number: a thread never placed is told by its Initial state
         // (Balancer::select_target_cpu()), not by these fields.
         , m_last_cpu()
@@ -265,11 +284,11 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
         return m_fair.vdeadline;
     }
 
-    /// This thread's virtual clock, the one Fair's run queue measures its average, lag and
-    /// eligibility on: the real time it has been charged, scaled by its weight
-    /// (`to_virtual_time()`), from the queue's average less its `placement_lag()` when it was
-    /// last placed (`Fair::adjust_vlag()`). An accessor because `FairRunQueue` is not a friend. Not
-    /// comparable with `exec_runtime()`: that starts at zero and is not scaled by the weight.
+    /// The virtual clock on which Fair's run queue measures average, lag and eligibility.
+    ///
+    /// Behavior: advances by real execution time divided by weight, starting from the queue's
+    /// average less `placement_lag()` when placed (`Fair::adjust_vlag()`). Not comparable with
+    /// `exec_runtime()`, which starts at zero and is unscaled.
     [[nodiscard]]
     FORCE_INLINE
     auto vruntime() const -> SchedDuration {
@@ -284,8 +303,9 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
         return m_exec_runtime;
     }
 
+    [[nodiscard]]
     FORCE_INLINE
-    auto weight() -> Weight {
+    auto weight() const -> Weight {
         return m_profile.effective.weight;
     }
 
@@ -345,20 +365,6 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
     friend class task::OwnedWaitQueue;
     friend struct SchedulerTestAccess;
 
-    /// Dispatch requires an implementation of the effective discipline.
-    FORCE_INLINE
-    auto required_schedule() const -> ustl::Ref<Schedule> {
-        DEBUG_ASSERT(m_schedule, "No schedule for discipline[{}]",
-                     std::to_underlying(discipline()));
-        return m_schedule;
-    }
-
-    /// Placement and runtime accounting can skip an unimplemented discipline.
-    FORCE_INLINE
-    auto schedule_or_null() const -> ustl::Ref<Schedule> {
-        return m_schedule;
-    }
-
     /// Recompute off the run queue: both the weight and the discipline can change.
     ///
     /// Pre:
@@ -367,7 +373,6 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
     auto recompute_profile() -> void {
         DEBUG_ASSERT(!m_runqueue_state.is_active(), "new profile for an enqueued thread");
         m_profile.recompute_effective_profile();
-        m_schedule = find_schedule(discipline());
     }
 
     struct Metrics {
@@ -413,8 +418,6 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
 
     Profile m_profile;
 
-    /// Cached implementation of the effective discipline, refreshed by recompute_profile().
-    ustl::Ref<Schedule> m_schedule;
     CpuNum m_last_cpu;
     Placement m_placement;
     CpuNum m_wake_cpu;

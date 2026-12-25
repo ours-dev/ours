@@ -50,6 +50,21 @@ constexpr auto mul_shr_round(T lhs, T rhs, usize shift) -> T {
     return clamping_cast<T>((product + half) >> static_cast<Wider<T>>(shift));
 }
 
+/// The product `(lhs * rhs) >> shift`, formed in a wider type and rounded up.
+///
+/// Behavior: a shift of zero discards nothing and performs no rounding.
+template <typename T>
+[[nodiscard]]
+constexpr auto mul_shr_ceil(T lhs, T rhs, usize shift) -> T {
+    auto const product = static_cast<Wider<T>>(lhs) * static_cast<Wider<T>>(rhs);
+    if (shift == 0) {
+        return clamping_cast<T>(product);
+    }
+
+    auto const bias = (static_cast<Wider<T>>(1) << static_cast<Wider<T>>(shift)) - 1;
+    return clamping_cast<T>((product + bias) >> static_cast<Wider<T>>(shift));
+}
+
 /// The reciprocal `2^shift / value`, for use as `mul_shr`'s right operand.
 ///
 /// Meant for constant evaluation: the division is the thing being moved off

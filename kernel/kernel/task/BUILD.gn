@@ -36,7 +36,6 @@ source_set("scheduler") {
   sources = [
     "balancer.cpp",
     "fair.cpp",
-    "sched_clock.cpp",
     "scheduler.cpp",
     "scheduler_domains.cpp",
     "scheduler_features.cpp",

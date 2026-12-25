@@ -511,7 +511,7 @@ def cpus(debugger: lldb.SBDebugger, command: str, exe_ctx: lldb.SBExecutionConte
                 notes.append(f"scheduler {bad}")
             queue = sched.GetChildMemberWithName("m_run_queue")
             queued = _shown(_word(_child(queue, "m_normal_queue", "m_num_queued")))
-            total = _fixed(queue.GetChildMemberWithName("m_total_weight"))
+            total = _fixed(sched.GetChildMemberWithName("m_total_weight"))
             weight = "?" if total is None else f"{total:.4f}"
             current = _word(queue.GetChildMemberWithName("m_curr_thread"))
             if current is None:

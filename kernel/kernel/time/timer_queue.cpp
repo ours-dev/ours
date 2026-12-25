@@ -87,7 +87,7 @@ auto TimerQueue::earliest_deadline_locked() const -> TimePoint<> {
     return std::min(deadline, m_preemption_deadline);
 }
 
-auto TimerQueue::reprogram_locked() -> void {
+auto TimerQueue::reprogram_locked(TimePoint<> const reading) -> void {
     DEBUG_ASSERT(this == &TimerQueue::get(), "Reprogramming another CPU's tick device");
 
     auto const deadline = earliest_deadline_locked();
@@ -99,7 +99,7 @@ auto TimerQueue::reprogram_locked() -> void {
     // In Periodic mode this is a no-op and the tick runs us anyway; in
     // Oneshot mode INFINITE_TIME parks the device. See TickDevice.
     TIMER_QUEUE_PROGRAMS.add(1);
-    auto const status = TickDevice::Current::get().program_event(deadline);
+    auto const status = TickDevice::Current::get().program_event(deadline, reading);
     if (Status::Ok != status) {
         // The device did not take the deadline, so it may be unarmed or armed for an older one;
         // saying it was armed for |deadline| would make the next reprogram for that deadline a
@@ -160,15 +160,16 @@ auto TimerQueue::num_runs(CpuNum const cpu) -> u64 {
     return static_cast<u64>(TIMER_QUEUE_RUNS.get(cpu));
 }
 
-auto TimerQueue::set_preemption_deadline(TimePoint<> const deadline) -> void {
+auto TimerQueue::set_preemption_deadline(TimePoint<> const deadline, TimePoint<> const reading)
+    -> void {
     m_canary.verify<Self>();
     DEBUG_ASSERT(this == &TimerQueue::get(), "Setting another CPU's preemption deadline");
 
     TIMER_QUEUE_PREEMPTION_DEADLINE_SETS.add(1);
     {
-        Guard<sync::SpinLock, IrqSave> guard(m_lock);
+        Guard<sync::SpinLock, sync::NoIrqSave> guard(m_lock);
         m_preemption_deadline = deadline;
-        reprogram_locked();
+        reprogram_locked(reading);
     }
 
     // A refusal cannot be passed on here: the caller holds the run queue lock, and the answer swaps
@@ -178,8 +179,8 @@ auto TimerQueue::set_preemption_deadline(TimePoint<> const deadline) -> void {
     // soon as interrupts are back on: its handler runs the queue, which reprograms and passes the
     // refusal on with no lock held. Read with interrupts off, so nothing on this CPU takes the flag
     // between here and the send.
-    if (m_refused.load(std::memory_order_relaxed)) {
-        IpiService::send_event(Cpu::id(), IpiEvent::Timer);
+    if (m_refused.load(std::memory_order_relaxed)) [[unlikely]] {
+        IpiService::send_event(mm::CpuLocal::current_cpu(), IpiEvent::Timer);
     }
 }
 

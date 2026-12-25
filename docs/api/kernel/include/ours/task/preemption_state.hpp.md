@@ -14,21 +14,39 @@ TODO(SmallHuaZi): From per thread to per scheduler.
 ## ours::task::PreemptionState::is_preemption_enabled
 
 ```cpp
+[[nodiscard]]
 FORCE_INLINE
 auto is_preemption_enabled() const -> bool;
 ```
 
-Enabled iff no disable count is outstanding and no timeslice extension is in
-force.
+Whether preemption is enabled: no disable count is held and no timeslice
+extension is active.
 
 **Behavior**
 
-the word also packs the two NoResched flags, which say nothing about whether
-preemption is allowed and are left out: NoReschedPreempt is clear while a
-request this CPU made for itself is pending, and nothing clears NoReschedEager.
-There is no interrupt or NMI term: an interrupt handler is covered by the two
-disable counts irq::enter_trap() raises, and an NMI takes no bookkeeping by
-design (see Tag).
+m_counter packs only the two disable counts and the timeslice-extension bit, so
+zero is the exact enabled state. Interrupt handlers raise both disable counts in
+irq::enter_trap(), and NMIs touch no PreemptionState bookkeeping.
+
+## ours::task::PreemptionState::has_preempt_request
+
+```cpp
+[[nodiscard]]
+FORCE_INLINE
+auto has_preempt_request() const -> bool;
+```
+
+Whether a reschedule request is pending for the calling CPU on this state.
+
+## ours::task::PreemptionState::has_pending
+
+```cpp
+[[nodiscard]]
+FORCE_INLINE
+auto has_pending(CpuNum const cpu) const -> bool;
+```
+
+Whether a reschedule request for |cpu| is queued in this state.
 
 ## ours::task::PreemptionState::take_pending_local
 
@@ -38,10 +56,8 @@ FORCE_INLINE
 auto take_pending_local() -> bool;
 ```
 
-Consumes the local CPU's pending preemption: clears its bit in the mask and the
-request flag, and says whether there was one. The two live apart (add_pending()
-sets both), so clearing the mask bit alone would leave has_preempt_request()
-true forever. The answer goes to the caller, who owns the preemption.
+Consumes the calling CPU's pending preemption bit and reports whether it was
+set.
 
 ## ours::task::PreemptionState::set_timeslice_extension
 

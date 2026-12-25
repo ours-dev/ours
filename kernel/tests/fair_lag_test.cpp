@@ -273,8 +273,7 @@ namespace {
         auto const before = read_lags();
         set_priority(thread, to);
         auto const after = read_lags();
-        auto const run_between = task::to_virtual_time(
-            task::to_sched_duration(SteadyClock::now() - charged_from), LIGHT);
+        auto const run_between = task::to_sched_duration(SteadyClock::now() - charged_from) / LIGHT;
 
         WeightChange change;
         auto const lag = lag_in(before, thread);

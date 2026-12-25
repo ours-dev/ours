@@ -21,7 +21,6 @@
 #include <arch/spin_hint.hpp>
 #include <gktl/canary.hpp>
 #include <ustl/chrono/duration.hpp>
-#include <ustl/dyn.hpp>
 #include <ustl/function/function.hpp>
 #include <ustl/option.hpp>
 
@@ -31,10 +30,7 @@ class PullBudget;
 } // namespace sched_domain
 
 namespace ours::task {
-/// The reference to the Fair discipline, made in fair.cpp where the class is
-/// complete.
-auto fair_schedule() -> ustl::Ref<Schedule>;
-
+template <typename Option = IrqSave>
 class RunQueueGuard;
 
 /// The core scheduler per cpu.
@@ -45,7 +41,6 @@ class Scheduler {
     /// Scheduling mode.
     // [[=derive(Debug)]]
     enum class Mode {
-        Idle,
         Regular,
         Preempt,
         /// The caller gives the CPU up and stays runnable (Schedule's yield_thread).
@@ -224,7 +219,7 @@ class Scheduler {
     [[nodiscard]]
     FORCE_INLINE
     auto num_runnable() const -> usize {
-        return m_run_queue.num_runnable();
+        return m_num_runnable.load(std::memory_order_relaxed);
     }
 
     /// The combined weight of the threads counted by num_runnable().
@@ -233,7 +228,7 @@ class Scheduler {
     [[nodiscard]]
     FORCE_INLINE
     auto load() const -> Weight {
-        return m_run_queue.total_weight();
+        return m_total_weight.load(std::memory_order_relaxed);
     }
 
     FORCE_INLINE
@@ -263,6 +258,7 @@ class Scheduler {
 
   private:
     friend class Thread::Current;
+    template <typename>
     friend class RunQueueGuard;
     /// The tests' reading of a CPU's queue and placing of its threads, under its
     /// run queue lock (kernel/tests/scheduler_test_access.hpp).
@@ -326,10 +322,10 @@ class Scheduler {
     /// |f| takes a RunQueueGuard &, whose scheduler() is that CPU's. The analysis does not follow a
     /// lock into a lambda, so an |f| that needs the lock starts with
     /// m_run_queue.m_rqlock.assert_held().
-    template <typename F>
+    template <typename Option = IrqSave, typename F>
     static auto with_target_rq(Thread *thread, CpuNum first, F f) -> CpuNum;
 
-    template <typename F>
+    template <typename Option = sync::NoIrqSave, typename F>
     static auto with_thread_rq(Thread &thread, F f) -> void;
 
     /// Moves threads that wait in |source|'s queue to this one, as far as |budget_for| allows.
@@ -430,7 +426,7 @@ class Scheduler {
     /// Returns:
     ///   - Never null: the idle thread when nothing else is runnable, and for the transition.
     TA_REQUIRES(get_lock())
-    auto pick_next_thread(Thread *curr) -> Thread *;
+    auto pick_next_thread(Thread *curr, bool is_blocking) -> Thread *;
 
     /// Picks the next thread and, when it is not |curr|, hands the CPU over to it: |curr| is put
     /// back and the next one taken up.
@@ -450,8 +446,20 @@ class Scheduler {
     TA_REQUIRES(get_lock())
     auto set_slice_deadline(Thread *thread) -> void;
 
+    TA_REQUIRES(get_lock())
+    auto set_preemption_deadline(SchedDuration delta) -> void;
+
+    TA_REQUIRES(get_lock())
+    auto clear_preemption_deadline() -> void;
+
+    TA_REQUIRES(get_lock())
+    auto account_enqueue(Weight weight) -> void;
+
+    TA_REQUIRES(get_lock())
+    auto account_dequeue(Weight weight) -> void;
+
     /// Finishes moves deferred until the previous thread is off its stack.
-    TA_EXCLUDES(m_run_queue.m_migrating_threads_lock)
+    TA_EXCLUDES(m_migrating_threads_lock)
     auto drain_migrations() -> void;
 
     /// Selects and locks a destination after the source lock has been released.
@@ -476,16 +484,30 @@ class Scheduler {
     auto set_state(State state, bool on) -> void;
 
     TA_REQUIRES(get_lock())
-    auto put_prev_thread(Thread *thread) -> void;
+    auto put_prev_thread(Thread *thread, bool is_blocking) -> void;
 
     TA_REQUIRES(get_lock())
     auto set_next_thread(Thread *thread) -> void;
 
     gktl::Canary m_canary{this};
     RunQueue m_run_queue;
+
+    // The run queue lock serializes writers. Unlocked readers (Balancer) need independent hints.
+    std::atomic<Weight> m_total_weight{};
+    std::atomic<usize> m_num_runnable{};
+    static_assert(decltype(m_total_weight)::is_always_lock_free);
+    static_assert(decltype(m_num_runnable)::is_always_lock_free);
+
+    Thread *m_prev_thread;
     usize m_num_switches;
 
     Thread *m_idle_thread;
+
+    /// Held with interrupts off, like m_rqlock. Guards running threads that left this CPU and wait
+    /// until switch_context() switches off their stacks before drain_migrations() re-places them.
+    lockdep::Lock<sync::SpinLock> m_migrating_threads_lock{
+        lockdep::lock_class<struct MigratingThreadsLock>()};
+    Thread::MigratingList m_migrating_threads;
 
     static constexpr auto NUM_STATE = std::to_underlying(State::Count);
     static inline std::array<std::atomic<CpuMask>, NUM_STATE> STATES{};
@@ -507,6 +529,7 @@ inline auto Scheduler::of(CpuNum cpu) -> Scheduler & {
 ///
 /// Every change to what a run queue holds or to its order is made under one of these, so the
 /// running thread is charged for what it ran before anything moves.
+template <typename Option>
 class TA_SCOPED_CAPABILITY RunQueueGuard {
   public:
     TA_NO_THREAD_SAFETY_ANALYSIS
@@ -531,17 +554,19 @@ class TA_SCOPED_CAPABILITY RunQueueGuard {
     USTL_NO_MOVEABLE_AND_COPYABLE(RunQueueGuard);
 
     Scheduler &m_scheduler;
-    Guard<sync::SpinLock, IrqSave> m_guard;
+    Guard<sync::SpinLock, Option> m_guard;
 };
 
-template <typename F>
+RunQueueGuard(Scheduler &) -> RunQueueGuard<IrqSave>;
+
+template <typename Option, typename F>
 auto Scheduler::with_thread_rq(Thread &thread, F f) -> void {
     auto &state = thread.scheduler_state();
     for (;;) {
         auto const cpu = state.curr_cpu();
         auto &self = of(cpu);
         {
-            RunQueueGuard guard{self};
+            RunQueueGuard<Option> guard{self};
             // A thread that is Migrating is on no queue and still names the CPU it left. That
             // window is the two locks of a move, which no thread waits for while it is in it.
             auto const at = state.placement();

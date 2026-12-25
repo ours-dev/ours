@@ -68,7 +68,6 @@
 #include <ours/task/idle_thread.hpp>
 #include <ours/task/schedule.hpp>
 #include <ours/task/scheduler.hpp>
-#include <ours/task/scheduler_features.hpp>
 #include <ours/task/scheduler_state.hpp>
 #include <ours/task/thread.hpp>
 #include <ours/time/clock.hpp>
@@ -89,18 +88,6 @@
 using ours::sync::SpinLock;
 
 namespace ours::task {
-auto find_schedule(Discipline const discipline) -> ustl::Ref<Schedule> {
-    switch (discipline) {
-        case Discipline::Normal:
-            // Fair is defined in fair.cpp, and the reference is made there.
-            return fair_schedule();
-        case Discipline::Deadline:
-        case Discipline::Count:
-            break;
-    }
-    return {};
-}
-
 namespace {
     GKTL_COUNTER(SCHEDULE_IDLE_PAST, "schedule.idle_past");
     GKTL_COUNTER(SCHEDULE_PREEMPT_PAST, "schedule.preempt_past");
@@ -156,8 +143,6 @@ auto Scheduler::on_thread_init(Thread *thread, BaseProfile const &profile, CpuNu
 
         auto &self = of(target_cpu);
         self.m_canary.verify<Self>();
-
-        thread->scheduler_state().required_schedule()->on_thread_init(self.m_run_queue, thread);
     }
 }
 
@@ -178,38 +163,30 @@ auto Scheduler::init_first_thread(Thread *thread, CpuNum cpunum) -> void {
     context.m_on_cpu.store(true, std::memory_order_relaxed);
     context.m_last_cpu = cpunum;
 
-    // The discipline is told of it again: spawn_etc() told it once already, through
-    // on_thread_init().
-    context.required_schedule()->on_thread_init(self.m_run_queue, thread);
-
     // No switch has made this thread the current one, so it is installed here: its slice clock
     // starts now, and the idle thread becomes the one pick_next_thread() falls back to.
     self.m_run_queue.m_curr_thread = thread;
-    self.m_run_queue.m_curr_started_time = self.m_run_queue.m_clock_source.update_clock();
+    self.m_run_queue.m_curr_started_time = self.m_run_queue.update_clock();
     if (thread->is_idle_thread()) {
         self.m_idle_thread = thread;
     }
 }
 
 auto Scheduler::on_thread_dead(Thread *thread) -> void {
-    [[maybe_unused]]
-    auto &ctx = thread->scheduler_state();
-    // ctx.required_schedule()->on_thread_dead(m_run_queue, thread);
+    (void)thread;
 }
 
-template <typename F>
+template <typename Option, typename F>
 auto Scheduler::with_target_rq(Thread *thread, CpuNum const first, F f) -> CpuNum {
     for (auto cpu = first;; cpu = Balancer::select_target_cpu(thread)) {
         auto &self = of(cpu);
         self.m_canary.verify<Self>();
 
-        RunQueueGuard guard{self};
+        RunQueueGuard<Option> guard{self};
         // Refused only while some active CPU may run the thread, which the next selection then
         // names, so this ends.
-        if (self.is_state_active() || thread->scheduler_state()
-                                          .cpu_affinity()
-                                          .get_available_mask(peek_active_mask())
-                                          .none()) {
+        if (self.is_state_active() ||
+            !thread->scheduler_state().cpu_affinity().hard_intersects(peek_active_mask())) {
             f(guard);
             return cpu;
         }
@@ -219,9 +196,9 @@ auto Scheduler::with_target_rq(Thread *thread, CpuNum const first, F f) -> CpuNu
 auto Scheduler::place_woken_thread(Thread *thread, UnparkOptions const options, CpuMask &pending)
     -> CpuNum {
     wait_until_off_cpu(*thread);
-    auto const first =
-        !!(options & UnparkOptions::ThisCpu) ? Cpu::id() : Balancer::select_target_cpu(thread);
-    return with_target_rq(thread, first, [thread, &pending](RunQueueGuard &guard) {
+    auto const first = !!(options & UnparkOptions::ThisCpu) ? mm::CpuLocal::current_cpu()
+                                                            : Balancer::select_target_cpu(thread);
+    return with_target_rq<sync::NoIrqSave>(thread, first, [thread, &pending](auto &guard) {
         auto &target = guard.scheduler();
         target.m_run_queue.m_rqlock.assert_held();
         thread->get_pi_lock().assert_held();
@@ -232,7 +209,8 @@ auto Scheduler::place_woken_thread(Thread *thread, UnparkOptions const options, 
         thread->set_state_ready();
         target.attach_thread(thread, EnqueueOptions::WakeUp);
         pending |= target.reschedule_targets(*thread, pending);
-        thread->scheduler_state().required_schedule()->on_thread_unpark(target.m_run_queue, thread);
+        Schedule::on_thread_unpark(thread->scheduler_state().discipline(), target.m_run_queue,
+                                   thread);
     });
 }
 
@@ -258,19 +236,24 @@ auto Scheduler::unpark_thread(Thread::UnparkList threads, UnparkOptions const op
 }
 
 auto Scheduler::reschedule_mask(CpuMask const &mask) -> void {
-    auto const cpu = Cpu::id();
+    if (mask.none()) {
+        return;
+    }
+
+    auto const cpu = mm::CpuLocal::current_cpu();
     auto const need_preempt = mask.test(cpu);
 
-    auto const current_thread = Thread::Current::get();
+    auto *const current_thread = Thread::Current::get();
     current_thread->m_canary.verify<Thread>();
 
     auto &preemption_state = current_thread->preemption_state();
     if (preemption_state.eager_resched_disabled_count() == 0) {
-        // The eager reschedule is enabled, so let's trigger the remote scheduler
-        // to handle them.
-        IpiService::send_resched(mask);
+        auto remote = mask;
+        remote.set(cpu, false);
+        if (remote.any()) {
+            IpiService::send_resched(remote);
+        }
     } else {
-        // Disabled, delay it until reaching the nearest preemption occasion.
         preemption_state.add_pending(mask);
     }
 
@@ -281,7 +264,7 @@ auto Scheduler::reschedule_mask(CpuMask const &mask) -> void {
     // Only asked for here, never performed: a caller may hold a PI lock (Thread::resume()) or be a
     // timer's handler in interrupt context, and neither may switch. It is paid at the next
     // preemption point (enable_preemption()), and the idle loop looks at the run queue by itself.
-    preemption_state.add_pending();
+    preemption_state.add_pending(cpu);
 }
 
 INIT_CODE
@@ -343,15 +326,18 @@ auto Scheduler::set_cpu_affinity(Thread *thread, CpuMask const &affinity, CpuAff
 
     // The caller is running here and the request above sends this CPU no interrupt. Cpu::id() may
     // be stale by the time it is used, and then the reschedule finds nothing to move.
-    if (thread == Thread::Current::get() && is_misplaced(*thread, Cpu::id())) {
+    if (thread == Thread::Current::get() && is_misplaced(*thread, mm::CpuLocal::current_cpu())) {
         Thread::Current::reschedule();
     }
 }
 
+FORCE_INLINE
 auto Scheduler::is_misplaced(Thread &thread, CpuNum const cpu) -> bool {
-    auto &affinity = thread.scheduler_state().cpu_affinity();
-    return affinity.get_available_mask(CpuMask::of(cpu)).none() &&
-           !affinity.get_available_mask(peek_active_mask()).none();
+    auto const hard = thread.scheduler_state().cpu_affinity().hard_mask();
+    if (hard.test(cpu)) [[likely]] {
+        return false;
+    }
+    return (hard & peek_active_mask()).any();
 }
 
 auto Scheduler::enforce_affinity(Thread *thread) -> void {
@@ -364,7 +350,7 @@ auto Scheduler::enforce_affinity(Thread *thread) -> void {
     bool was_queued = false;
     auto running_on = INVALID_CPU_NUM;
     CpuMask pending;
-    with_thread_rq(*thread, [thread, &was_queued, &running_on, &pending](RunQueueGuard &guard) {
+    with_thread_rq(*thread, [thread, &was_queued, &running_on, &pending](auto &guard) {
         auto &from = guard.scheduler();
         from.m_run_queue.m_rqlock.assert_held();
         auto const here = from.m_run_queue.m_which_cpu;
@@ -400,12 +386,12 @@ auto Scheduler::enforce_affinity(Thread *thread) -> void {
 
 auto Scheduler::kick_thread(Thread &thread) -> void {
     auto cpu = INVALID_CPU_NUM;
-    with_thread_rq(thread, [&thread, &cpu](RunQueueGuard &) {
+    with_thread_rq(thread, [&thread, &cpu](auto &) {
         if (thread.is_state_running()) {
             cpu = thread.curr_cpu();
         }
     });
-    if (cpu != INVALID_CPU_NUM && cpu != Cpu::id()) {
+    if (cpu != INVALID_CPU_NUM && cpu != mm::CpuLocal::current_cpu()) {
         IpiService::send_event(cpu, IpiEvent::Interrupt);
     }
 }
@@ -413,8 +399,8 @@ auto Scheduler::kick_thread(Thread &thread) -> void {
 auto Scheduler::drain_migrations() -> void {
     Thread::MigratingList migrating_threads;
     {
-        Guard<SpinLock, IrqSave> guard{m_run_queue.m_migrating_threads_lock};
-        m_run_queue.m_migrating_threads.swap(migrating_threads);
+        Guard<SpinLock, sync::NoIrqSave> guard{m_migrating_threads_lock};
+        m_migrating_threads.swap(migrating_threads);
     }
 
     CpuMask pending;
@@ -428,7 +414,7 @@ auto Scheduler::drain_migrations() -> void {
 
 auto Scheduler::finish_migration(Thread *thread, CpuMask &pending) -> void {
     auto const first = Balancer::select_target_cpu(thread);
-    with_target_rq(thread, first, [thread, &pending](RunQueueGuard &guard) {
+    with_target_rq(thread, first, [thread, &pending](auto &guard) {
         auto &target = guard.scheduler();
         target.m_run_queue.m_rqlock.assert_held();
         DEBUG_ASSERT(thread->scheduler_state().placement().state == Placement::State::Migrating);
@@ -438,21 +424,27 @@ auto Scheduler::finish_migration(Thread *thread, CpuMask &pending) -> void {
 }
 
 FORCE_INLINE
-auto Scheduler::put_prev_thread(Thread *prev) -> void {
+auto Scheduler::put_prev_thread(Thread *prev, bool const is_blocking) -> void {
     DEBUG_ASSERT(prev == m_run_queue.m_curr_thread);
 
+    auto &ctx = prev->scheduler_state();
     if (prev == m_idle_thread) {
         set_state(State::Idling, false);
+        if (!is_blocking) {
+            prev->set_state_ready();
+        }
+        ctx.m_last_cpu = m_run_queue.m_which_cpu;
+        ctx.m_placement.mark_off_queue();
+        return;
     }
-    if (prev->is_state_running()) {
+
+    if (!is_blocking) {
         prev->set_state_ready();
     }
 
-    auto &ctx = prev->scheduler_state();
-
     ctx.m_last_cpu = m_run_queue.m_which_cpu;
 
-    ctx.required_schedule()->put_prev_thread(m_run_queue, prev);
+    Schedule::put_prev_thread(ctx.discipline(), m_run_queue, prev);
 
     // One that is leaving stays Migrating. The discipline says whether the rest are in its queue,
     // which a thread whose dequeue was delayed still is, asleep or not.
@@ -466,25 +458,59 @@ auto Scheduler::put_prev_thread(Thread *prev) -> void {
 }
 
 FORCE_INLINE
+auto Scheduler::set_preemption_deadline(SchedDuration const delta) -> void {
+    DEBUG_ASSERT(m_run_queue.m_which_cpu == mm::CpuLocal::current_cpu());
+    auto const reading = m_run_queue.clock();
+    time::TimerQueue::get().set_preemption_deadline(to_time_point(reading + delta),
+                                                    to_time_point(reading));
+}
+
+FORCE_INLINE
+auto Scheduler::clear_preemption_deadline() -> void {
+    DEBUG_ASSERT(m_run_queue.m_which_cpu == mm::CpuLocal::current_cpu());
+    time::TimerQueue::get().set_preemption_deadline(INFINITE_TIME,
+                                                    to_time_point(m_run_queue.clock()));
+}
+
+FORCE_INLINE
+auto Scheduler::account_enqueue(Weight const weight) -> void {
+    m_num_runnable.store(num_runnable() + 1, std::memory_order_relaxed);
+    m_total_weight.store(load() + weight, std::memory_order_relaxed);
+}
+
+FORCE_INLINE
+auto Scheduler::account_dequeue(Weight const weight) -> void {
+    auto const count = num_runnable();
+    DEBUG_ASSERT(count > 0, "Dequeueing from empty runqueue on CPU[{}]", m_run_queue.m_which_cpu);
+    m_num_runnable.store(count - 1, std::memory_order_relaxed);
+    m_total_weight.store(load() - weight, std::memory_order_relaxed);
+}
+
+FORCE_INLINE
 auto Scheduler::set_slice_deadline(Thread *thread) -> void {
     // The discipline says how long |thread| may run, and that ends at this CPU's preemption
     // deadline, so it is set on every pick, the running thread kept included. The idle thread has
     // no slice.
     if (thread == m_idle_thread) {
-        m_run_queue.clear_preemption_deadline();
+        clear_preemption_deadline();
     } else {
-        m_run_queue.set_preemption_deadline(
-            thread->scheduler_state().required_schedule()->slice_left(m_run_queue, thread));
+        set_preemption_deadline(
+            Schedule::slice_left(thread->scheduler_state().discipline(), m_run_queue, thread));
     }
 }
 
 auto Scheduler::set_next_thread(Thread *next) -> void {
+    auto &ctx = next->scheduler_state();
     if (next == m_idle_thread) {
         set_state(State::Idling, true);
+        next->set_state_running();
+        ctx.m_placement.mark_running(m_run_queue.m_which_cpu);
+        ctx.m_on_cpu.store(true, std::memory_order_relaxed);
+        clear_preemption_deadline();
+        return;
     }
-    next->set_state_running();
 
-    auto &ctx = next->scheduler_state();
+    next->set_state_running();
 
     // The running thread belongs to this CPU. It is not enough to record this
     // at enqueue: a discipline takes the thread it is about to run *off* its
@@ -494,13 +520,14 @@ auto Scheduler::set_next_thread(Thread *next) -> void {
     // stack together.
     ctx.m_on_cpu.store(true, std::memory_order_relaxed);
 
-    ctx.required_schedule()->set_next_thread(m_run_queue, next);
-
-    set_slice_deadline(next);
+    auto const discipline = ctx.discipline();
+    Schedule::set_next_thread(discipline, m_run_queue, next);
+    set_preemption_deadline(Schedule::slice_left(discipline, m_run_queue, next));
 }
 
 auto Scheduler::prepare_next_thread(Thread *curr, Mode const mode) -> Thread * {
-    auto *const next = pick_next_thread(curr);
+    auto const is_blocking = mode == Mode::Block;
+    auto *const next = pick_next_thread(curr, is_blocking);
     // A thread that is on a stack is in no queue but the one of the CPU it is on, and this CPU is
     // past the switches it made, so a pick finds none.
     DEBUG_ASSERT(next == curr || !next->scheduler_state().on_cpu(), "picked a running thread");
@@ -508,49 +535,39 @@ auto Scheduler::prepare_next_thread(Thread *curr, Mode const mode) -> Thread * {
     // The running thread picked again stays where it is: in no queue, Running and on_cpu, and only
     // its slice is asked for again. A yield is not: set_next_thread() is where a discipline forgets
     // that the thread yielded. Nor is one that blocks, which is giving the CPU up.
-    if (next == curr && curr->is_state_running() && mode != Mode::Yield) {
+    if (next == curr && !is_blocking && mode != Mode::Yield) {
         SCHEDULE_KEPT.add(1);
         set_slice_deadline(curr);
         return next;
     }
-    put_prev_thread(curr);
+    put_prev_thread(curr, is_blocking);
     set_next_thread(next);
     return next;
 }
 
-auto Scheduler::pick_next_thread(Thread *curr) -> Thread * {
+auto Scheduler::pick_next_thread(Thread *curr, bool const is_blocking) -> Thread * {
     // A power transition this CPU's idle thread has to carry out wins over
     // everything, runnable threads included: the idle thread is what takes
     // the CPU offline, and it would otherwise run only once nothing else
     // wanted to, which on a busy CPU is never. Checked first and without
     // consuming a nomination, which is left for after the transition.
-    if (IdleThread::Current::get(m_run_queue.m_which_cpu).has_pending_transition()) {
+    if (IdleThread::Current::get().has_pending_transition()) [[unlikely]] {
         return m_idle_thread;
     }
 
-    // A thread nominated by a directed yield wins outright. Taken and cleared
-    // in one step: the slot carries the nomination across two critical
-    // sections (Current::yield_to_thread records it and drops the lock;
-    // reschedule_common takes the lock again and reads it), so leaving a stale
-    // one behind would hand the same thread over twice.
-    if (auto *const nominated = std::exchange(m_run_queue.m_next_thread, nullptr); nominated) {
+    // A thread nominated by a directed yield wins outright. Cleared only when
+    // non-null so normal reschedules do not dirty the run queue slot.
+    if (auto *const nominated = m_run_queue.m_next_thread; nominated != nullptr) [[unlikely]]
+    {
+        m_run_queue.m_next_thread = nullptr;
         return nominated;
     }
 
-    // Every discipline in turn, the highest rank first. One that nothing implements (Deadline) has
-    // an empty schedule and is skipped: a call through it would trap.
-    for (auto const discipline: DISCIPLINES_BY_RANK) {
-        auto const schedule = find_schedule(discipline);
-        if (!schedule) {
-            continue;
-        }
-        if (auto *const next = schedule->evaluate_next_thread(m_run_queue, curr); next) {
-            return next;
-        }
+    if (auto *const next = Schedule::evaluate_next_thread(m_run_queue, curr); next != nullptr) {
+        return next;
     }
 
-    if (curr->is_state_running() &&
-        curr->scheduler_state().placement().state != Placement::State::Migrating) {
+    if (!is_blocking && curr->scheduler_state().placement().state != Placement::State::Migrating) {
         // There are no other runnable threads and |curr| is not parked
         // (|curr| from timeslice expired or an yield). so give it a chance
         // to run again. Not one that is leaving this CPU.
@@ -563,7 +580,7 @@ auto Scheduler::pick_next_thread(Thread *curr) -> Thread * {
 auto Scheduler::complete_context_switch() -> void {
     Self &self = current();
 
-    auto *const prev_thread = std::exchange(self.m_run_queue.m_prev_thread, nullptr);
+    auto *const prev_thread = std::exchange(self.m_prev_thread, nullptr);
 
     // First, and before anything that takes a lock: a CPU may be waiting for this with locks held.
     // From here on |prev_thread| may run on another CPU, or be freed, unless it is in the list
@@ -573,21 +590,21 @@ auto Scheduler::complete_context_switch() -> void {
     // What reschedule_common() took off this CPU is off its stack now and may be queued where
     // another CPU can run it. Only this CPU adds to the list, with interrupts off, so it is read
     // without the lock.
-    if (!self.m_run_queue.m_migrating_threads.empty()) [[unlikely]] {
+    if (!self.m_migrating_threads.empty()) [[unlikely]] {
         self.drain_migrations();
     }
 }
 
 auto Scheduler::switch_context(Thread *curr, Thread *next) -> void {
-    m_run_queue.m_prev_thread = curr;
+    m_prev_thread = curr;
     m_run_queue.m_curr_thread = next;
 
-    // Make sure that the same aspace doesn't be swaped out, which will
-    // lead to flush TLB fully without global pages.
-    //
-    // Note here we assump that all user address spaces include a duplication
-    // of kernel address space.
-    mm::VmAspace::switch_aspace(curr->aspace(), next->aspace());
+    // Skip the cross-TU call when both threads share the same address space (including null for
+    // kernel threads), avoiding any CR3 reload or aspace bookkeeping on intra-aspace switches.
+    if (auto *const prev_aspace = curr->aspace(), *const next_aspace = next->aspace();
+        prev_aspace != next_aspace) {
+        mm::VmAspace::switch_aspace(prev_aspace, next_aspace);
+    }
 
     get_lock().lock().release();
     Thread::switch_thread(curr, next);
@@ -599,13 +616,20 @@ auto Scheduler::switch_context(Thread *curr, Thread *next) -> void {
 }
 
 auto Scheduler::update_runtime() -> void {
-    m_run_queue.m_clock_source.update_clock();
+    m_run_queue.update_clock();
 
     // Null only before init_first_thread(), which task::init() calls for every possible CPU.
-    if (auto *const curr = m_run_queue.m_curr_thread; curr != nullptr) {
-        if (auto const schedule = curr->scheduler_state().schedule_or_null()) {
-            schedule->update_thread(m_run_queue, curr);
-        }
+    auto *const curr = m_run_queue.m_curr_thread;
+    if (curr == nullptr) [[unlikely]] {
+        return;
+    }
+
+    auto const elapsed = m_run_queue.charge_current();
+    auto &ctx = curr->scheduler_state();
+    ctx.m_exec_runtime += elapsed;
+
+    if (curr != m_idle_thread) {
+        Schedule::update_thread(ctx.discipline(), m_run_queue, curr, elapsed);
     }
 }
 
@@ -613,21 +637,16 @@ auto Scheduler::reschedule_common(Thread *curr, Mode mode) -> void {
     DEBUG_ASSERT(arch::irqs_disabled(), "Enter {} with IRQ enabled", __func__);
     DEBUG_ASSERT(curr->preemption_state().preemption_disabled_count() != 0,
                  "Enter {}() with preempt enabled", __func__);
-    DEBUG_ASSERT(m_run_queue.m_which_cpu == Cpu::id(), "Invoke {}() on mismatched CPU[{}]",
-                 __func__, Cpu::id());
+    DEBUG_ASSERT(m_run_queue.m_which_cpu == mm::CpuLocal::current_cpu(),
+                 "Invoke {}() on mismatched CPU[{}]", __func__, mm::CpuLocal::current_cpu());
     DEBUG_ASSERT(curr == m_run_queue.m_curr_thread);
 
     assert_thread_in_scheduler(curr);
 
-    if constexpr (SCHED_HPTICK) {
-        if (has_feature(Feature::HpTick)) {
-        }
-    }
-
-    // Read once: a thread that blocks has said so before it calls, under its PI lock, and nobody
-    // writes it again until it is off this CPU. A running one holds no lock of its own.
-    auto const is_blocking = !curr->is_state_running();
-    DEBUG_ASSERT(is_blocking == (mode == Mode::Block),
+    // A blocking caller wrote its non-Running state under its PI lock before entering, and nobody
+    // mutates m_state again until |curr| is off this CPU.
+    auto const is_blocking = mode == Mode::Block;
+    DEBUG_ASSERT(is_blocking == !curr->is_state_running(),
                  "thread {} is {}blocking and came in as if not", curr->name(),
                  is_blocking ? "" : "not ");
     // Every chain lock is held in a transaction, so this is also that no switch carries |curr|'s PI
@@ -635,44 +654,27 @@ auto Scheduler::reschedule_common(Thread *curr, Mode mode) -> void {
     DEBUG_ASSERT(Transaction::active() == nullptr,
                  "thread {} switches inside a chain lock transaction", curr->name());
 
-    // IrqSave over interrupts the entry assertion has already seen off, so it
-    // saves and later restores "off". The saver belongs to this frame, not to
-    // the lock: unguard() below hands the lock to switch_context(), which
-    // drops it before the switch, while the saver stays here until this thread
-    // is switched back in and returns -- restoring "off" for the caller, whose
-    // own guard then restores what it saved.
-    RunQueueGuard guard{*this};
+    // Entry guarantees interrupts are off, and x86_switch_context preserves that state across
+    // switches, so taking the lock needs no RFLAGS save or restore.
+    RunQueueGuard<sync::NoIrqSave> guard{*this};
 
     curr->preemption_state().flush_pending_remote();
 
     if (Mode::Yield == mode) {
-        curr->scheduler_state().required_schedule()->yield_thread(m_run_queue, curr);
-    }
-
-    if (Mode::Idle == mode) {
-        if (!num_runnable()) {
-            // |guard| release point.
-            return;
-        }
+        Schedule::yield_thread(curr->scheduler_state().discipline(), m_run_queue, curr);
     } else if (is_blocking) {
-        // The |curr| is sleeping. It leaves the queue here, and its placement says so once it has
-        // left the CPU (put_prev_thread()): not Migrating, which promises an imminent landing on
-        // another CPU's runqueue and would make `attach_thread` mistake the eventual wakeup for
-        // a completed migration (see this file's header comment).
-        // A delayed dequeue leaves it in the queue, which put_prev_thread() reads from the
-        // discipline, so the Status says nothing needed here.
+        // |curr| is sleeping: dequeue it here and mark it OffQueue in put_prev_thread() rather than
+        // Migrating, which promises an imminent arrival on another CPU's run queue.
         auto _ = dequeue_thread(curr, DequeueOptions::Sleep);
     }
 
-    // A running thread whose hard affinity no longer includes this CPU leaves it now, and is queued
-    // on another only once it is off its stack (complete_context_switch()). Listed rather than
-    // told by its Migrating state afterwards: a thread that stays is in this queue from the unlock
-    // on, where another CPU may take it and make it Migrating itself.
-    if (curr != m_idle_thread && curr->is_state_running() &&
-        is_misplaced(*curr, m_run_queue.m_which_cpu)) {
+    // A running thread whose hard affinity excludes this CPU leaves now and is queued elsewhere
+    // once off its stack (complete_context_switch()).
+    if (!is_blocking && curr != m_idle_thread && is_misplaced(*curr, m_run_queue.m_which_cpu))
+        [[unlikely]] {
         detach_thread(curr);
-        Guard<SpinLock, IrqSave> const list_guard{m_run_queue.m_migrating_threads_lock};
-        m_run_queue.m_migrating_threads.push_back(*curr);
+        Guard<SpinLock, sync::NoIrqSave> const list_guard{m_migrating_threads_lock};
+        m_migrating_threads.push_back(*curr);
     }
 
     auto const next = prepare_next_thread(curr, mode);
@@ -703,29 +705,23 @@ auto Scheduler::enqueue_thread(Thread *thread, EnqueueOptions options) -> Status
     auto &so = thread->scheduler_state();
     DEBUG_ASSERT(!so.runqueue_state().is_active(), "Enqueueing thread {} again on CPU[{}]",
                  thread->name(), m_run_queue.m_which_cpu);
-    auto const status = so.required_schedule()->enqueue_thread(m_run_queue, thread, options);
+    auto const status = Schedule::enqueue_thread(so.discipline(), m_run_queue, thread, options);
     if (Status::Ok != status) {
         return status;
     }
 
-    if (!!(options & EnqueueOptions::Restore)) {
-    }
-
-    m_run_queue.account_enqueue(so.weight());
+    account_enqueue(so.weight());
     return Status::Ok;
 }
 
 auto Scheduler::dequeue_thread(Thread *thread, DequeueOptions options) -> Status {
     m_canary.verify<Self>();
 
-    if (!!(options & DequeueOptions::Save)) {
-    }
-
     auto &so = thread->scheduler_state();
     DEBUG_ASSERT(so.runqueue_state().is_active(),
                  "Dequeueing thread {} that is not active on CPU[{}]", thread->name(),
                  m_run_queue.m_which_cpu);
-    auto const status = so.required_schedule()->dequeue_thread(m_run_queue, thread, options);
+    auto const status = Schedule::dequeue_thread(so.discipline(), m_run_queue, thread, options);
     if (Status::Ok != status) {
         return status;
     }
@@ -736,7 +732,7 @@ auto Scheduler::dequeue_thread(Thread *thread, DequeueOptions options) -> Status
         m_run_queue.m_next_thread = nullptr;
     }
 
-    m_run_queue.account_dequeue(so.weight());
+    account_dequeue(so.weight());
     return Status::Ok;
 }
 
@@ -777,7 +773,7 @@ auto Scheduler::park_thread(Thread *curr) -> void {
     auto &self = current();
     self.m_canary.verify<Self>();
 
-    DEBUG_ASSERT(self.m_run_queue.m_which_cpu == Cpu::id());
+    DEBUG_ASSERT(self.m_run_queue.m_which_cpu == mm::CpuLocal::current_cpu());
     DEBUG_ASSERT(curr == self.m_run_queue.m_curr_thread);
     DEBUG_ASSERT(curr->state() & (Thread::State::Special | Thread::State::Dead));
 
@@ -809,6 +805,7 @@ auto Scheduler::reschedule_targets(Thread &thread, CpuMask const &pending) -> Cp
 /// Within a discipline, Schedule::evaluate_preempt() decides how an arrival or a change of
 /// weight affects the running thread. With SCHED_UNPARK_PREEMPT off, arrivals always
 /// request a new pick without consulting the discipline.
+FORCE_INLINE
 auto Scheduler::evaluate_preempt(Thread &thread, ustl::Option<Weight> const old_weight) -> bool {
     auto *const curr = m_run_queue.m_curr_thread;
     auto const theirs = curr->scheduler_state().discipline();
@@ -824,8 +821,7 @@ auto Scheduler::evaluate_preempt(Thread &thread, ustl::Option<Weight> const old_
             return true;
         }
     }
-    return thread.scheduler_state().required_schedule()->evaluate_preempt(m_run_queue, curr,
-                                                                          &thread, old_weight);
+    return Schedule::evaluate_preempt(ours, m_run_queue, curr, &thread, old_weight);
 }
 
 /// The Active bit is the gate with_target_rq() reads under the target's run queue
@@ -846,7 +842,7 @@ auto Scheduler::deactivate() -> void {
                  "a CPU is taken offline by its idle thread");
 
     {
-        Guard<SpinLock, IrqSave> guard{self.get_lock()};
+        Guard<SpinLock, sync::NoIrqSave> guard{self.get_lock()};
         self.set_state(State::Active, false);
     }
 
@@ -861,11 +857,9 @@ auto Scheduler::deactivate() -> void {
     for (;;) {
         Thread *thread = nullptr;
         {
-            RunQueueGuard guard{self};
+            RunQueueGuard<sync::NoIrqSave> guard{self};
             self.m_run_queue.for_each_thread([&thread](Thread &queued) {
-                auto const elsewhere =
-                    queued.scheduler_state().cpu_affinity().get_available_mask(peek_active_mask());
-                if (elsewhere.none()) {
+                if (!queued.scheduler_state().cpu_affinity().hard_intersects(peek_active_mask())) {
                     return true;
                 }
                 thread = &queued;
@@ -971,7 +965,7 @@ auto Scheduler::pull_queued(CpuNum const source, PullBudgetFor const &budget_for
 
     // A CPU that is halted looks at its queue when something wakes it. Nothing is asked of the
     // caller's own: if it was idle the caller is its idle loop, which acts on the count.
-    if (here != Cpu::id()) {
+    if (here != mm::CpuLocal::current_cpu()) {
         reschedule_mask(CpuMask::of(here));
     }
     return count;
@@ -984,7 +978,7 @@ auto Scheduler::num_kept(CpuNum const cpu) -> u64 {
 auto Scheduler::reactivate() -> void {
     DEBUG_ASSERT(arch::irqs_disabled());
     auto &self = current();
-    Guard<SpinLock, IrqSave> guard{self.get_lock()};
+    Guard<SpinLock, sync::NoIrqSave> guard{self.get_lock()};
     self.set_state(State::Active, true);
 }
 
@@ -1031,7 +1025,7 @@ auto Scheduler::yield_to_thread(Thread *curr, Thread *next) -> Status {
 
     Status yielded = Status::BadState;
     {
-        Guard<SpinLock, IrqSave> guard{self.get_lock()};
+        RunQueueGuard<sync::NoIrqSave> guard{self};
 
         // A thread read as queued here stays so while this lock is held: every way off this queue
         // takes it, and Placement is one value, so no move under way can be read half done. The
@@ -1041,7 +1035,7 @@ auto Scheduler::yield_to_thread(Thread *curr, Thread *next) -> Status {
                                  at.cpu == self.m_run_queue.m_which_cpu &&
                                  next_so.runqueue_state().is_active() && next->is_state_ready();
         if (queued_here && curr_so.discipline() == next_so.discipline()) {
-            yielded = curr_so.required_schedule()->yield_to_thread(self.m_run_queue, curr, next);
+            yielded = Schedule::yield_to_thread(curr_so.discipline(), self.m_run_queue, curr, next);
         }
 
         if (Status::Ok == yielded) {
