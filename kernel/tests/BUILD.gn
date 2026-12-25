@@ -127,7 +127,10 @@ kernel_test("irq_rcu") {
 }
 
 kernel_test("timer") {
-  sources = [ "timer_test.cpp" ]
+  sources = [
+    "timer_queue_test_access.hpp",
+    "timer_test.cpp",
+  ]
   deps = _HEADER_DEPS + [ "//kernel/lib/arch:headers" ]
 }
 
