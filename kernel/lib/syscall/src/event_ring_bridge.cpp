@@ -5,11 +5,9 @@
 #include <event_ring_k/cap_uandle.hpp>
 #include <event_ring_k/event_broker.hpp>
 #include <ours/event_ring.hpp>
-#include <ours/irq/mod.hpp>
 #include <ours/object/dispatcher.hpp>
 #include <ours/object/handle_table.hpp>
 #include <ours/object/process_dispatcher.hpp>
-#include <ours/object/resource_dispatcher.hpp>
 #include <ours/rights.hpp>
 #include <ours/signals.hpp>
 #include <ours/status.hpp>
@@ -20,9 +18,7 @@ namespace {
     using event_ring_k::EventBroker;
     using object::Dispatcher;
     using object::ProcessDispatcher;
-    using object::ResourceDispatcher;
 
-    constexpr Rights VIRTUAL_IRQ_MAX_RIGHTS = EVENT_SOURCE_DEFAULT_RIGHTS | Rights::Write;
     constexpr Rights ASYNC_SOURCE_MAX_RIGHTS = EVENT_SOURCE_DEFAULT_RIGHTS;
 
     [[nodiscard]]
@@ -57,9 +53,8 @@ namespace {
     }
 } // namespace
 
-/// Mints an EventRing-bindable `ours::Uandle` from an IRQ resource (`pack_irq_source_aux`), a
-/// synthetic interrupt or monotonic timer selector (`EVENT_SOURCE_VIRTUAL_IRQ`,
-/// `EVENT_SOURCE_TIMER`), or a task handle (`Process`, `Thread`, `Job`).
+/// Mints an EventRing-bindable `ours::Uandle` from a monotonic timer selector
+/// (`EVENT_SOURCE_TIMER`) or a task handle (`Process`, `Thread`, `Job`).
 auto event_source_create(ours::Uandle const source, u64 const aux, Rights const rights_mask,
                          user_copy::UserOutPtr<ours::Uandle> const out) -> Status {
     auto *const process = ProcessDispatcher::current();
@@ -72,13 +67,11 @@ auto event_source_create(ours::Uandle const source, u64 const aux, Rights const 
     auto &broker = EventBroker::global();
 
     if (source == ours::Uandle::Invalid) {
-        if (aux != EVENT_SOURCE_VIRTUAL_IRQ && aux != EVENT_SOURCE_TIMER) {
+        if (aux != EVENT_SOURCE_TIMER) {
             return Status::BadHandle;
         }
-        auto const max_allowed =
-            (aux == EVENT_SOURCE_VIRTUAL_IRQ) ? VIRTUAL_IRQ_MAX_RIGHTS : ASYNC_SOURCE_MAX_RIGHTS;
         Rights effective = Rights::None;
-        if (auto const st = check_source_rights(rights_mask, max_allowed, &effective);
+        if (auto const st = check_source_rights(rights_mask, ASYNC_SOURCE_MAX_RIGHTS, &effective);
             st != Status::Ok) {
             return st;
         }
@@ -86,10 +79,7 @@ auto event_source_create(ours::Uandle const source, u64 const aux, Rights const 
             return Status::InvArgs;
         }
         ours::Uandle minted = ours::Uandle::Invalid;
-        auto const st =
-            aux == EVENT_SOURCE_VIRTUAL_IRQ
-                ? broker.create_virtual_hw_token(domain_koid, effective, &minted, &cached_tok)
-                : broker.create_timer_token(domain_koid, effective, &minted, &cached_tok);
+        auto const st = broker.create_timer_token(domain_koid, effective, &minted, &cached_tok);
         if (st != Status::Ok) {
             return st;
         }
@@ -106,56 +96,6 @@ auto event_source_create(ours::Uandle const source, u64 const aux, Rights const 
     if (auto const st = process->handle_table().get_untyped(source, &untyped, &handle_rights);
         st != Status::Ok) {
         return st;
-    }
-
-    if (auto const rsrc_disp = untyped.downcast<ResourceDispatcher>(); rsrc_disp) {
-        if (rsrc_disp->kind() != RsrcKind::Irq) {
-            return Status::BadType;
-        }
-        auto const virq_raw = static_cast<u32>(aux & 0xFFFF'FFFFull);
-        auto const mode_raw = static_cast<u32>(aux >> 32u);
-        auto const mode_opts = static_cast<InterruptOptions>(mode_raw);
-        if (!!(mode_opts & ~InterruptOptions::ModeMask) ||
-            virq_raw >= static_cast<u32>(VIrqNum::Invalid)) {
-            return Status::InvArgs;
-        }
-        if (auto const st = rsrc_disp->validate_range(RsrcKind::Irq, virq_raw, 1);
-            st != Status::Ok) {
-            return st;
-        }
-        auto const virq = static_cast<VIrqNum>(virq_raw);
-        if (irq::is_kernel_owned(virq)) {
-            return Status::AccessDenied;
-        }
-        Rights effective = Rights::None;
-        if (auto const st = check_source_rights(rights_mask, ASYNC_SOURCE_MAX_RIGHTS, &effective);
-            st != Status::Ok) {
-            if (st == Status::AccessDenied) {
-                return st;
-            }
-            if (irq::source_for_irq(virq) == HIrqNum::Invalid) {
-                return Status::NoResource;
-            }
-            return st;
-        }
-        if (irq::source_for_irq(virq) == HIrqNum::Invalid) {
-            return Status::NoResource;
-        }
-        if (!user_copy::is_user_range(out.address(), sizeof(ours::Uandle))) {
-            return Status::InvArgs;
-        }
-        ours::Uandle minted = ours::Uandle::Invalid;
-        if (auto const st = broker.create_physical_hw_token(domain_koid, virq, effective, &minted,
-                                                            &cached_tok, mode_raw);
-            st != Status::Ok) {
-            return st;
-        }
-        sync_sandbox_token(*process, before_tok, cached_tok);
-        if (auto const st = out.copy_to_user(minted); st != Status::Ok) {
-            auto _ = broker.close_cap_handle(domain_koid, minted, &cached_tok);
-            return st;
-        }
-        return Status::Ok;
     }
 
     // Task lifecycle observation (`Process`, `Thread`, `Job`) imported as a oneshot signal source.

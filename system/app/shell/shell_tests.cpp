@@ -8643,23 +8643,21 @@ auto check_kv_vault_multiprocess(shell::tests::Inputs const &inputs) -> void {
         ok &= expect("shell: event_source_create(ioport resource) = ",
                      ours::event_source_create(inputs.ioport, 0, Rights::Read, &bad_cap),
                      Status::BadType);
+        ok &= expect("shell: event_source_create(irq resource rejected) = ",
+                     ours::event_source_create(inputs.irq, 0, Rights::Read, &bad_cap),
+                     Status::BadType);
         u32 free_line = 0;
         if (expect("shell: kv_vault interrupt_map(GSI 3) = ",
                    ours::interrupt_map(inputs.irq, ours::ROOT_INTERRUPT_DOMAIN, 3, &free_line),
                    Status::Ok)) {
-            ok &= expect("shell: event_source_create(timer line) = ",
-                         ours::event_source_create(inputs.irq,
-                                                   ours::pack_irq_source_aux(free_line - 1),
-                                                   Rights::Read, &bad_cap),
-                         Status::AccessDenied);
-            ok &= expect("shell: event_source_create(physical line with Write) = ",
-                         ours::event_source_create(inputs.irq, ours::pack_irq_source_aux(free_line),
-                                                   Rights::Read | Rights::Write, &bad_cap),
+            ok &= expect("shell: interrupt_create(timer line) = ",
+                         ours::interrupt_create(inputs.irq, free_line - 1,
+                                                ours::InterruptOptions::ModeDefault, &bad_cap),
                          Status::AccessDenied);
             Uandle phys_hw = Uandle::Invalid;
-            ok &= expect("shell: event_source_create(physical GSI 3) = ",
-                         ours::event_source_create(inputs.irq, ours::pack_irq_source_aux(free_line),
-                                                   ours::EVENT_SOURCE_DEFAULT_RIGHTS, &phys_hw),
+            ok &= expect("shell: interrupt_create(physical GSI 3) = ",
+                         ours::interrupt_create(inputs.irq, free_line,
+                                                ours::InterruptOptions::ModeDefault, &phys_hw),
                          Status::Ok);
             ok &= expect("shell: uandle_close(physical GSI 3) = ", ours::uandle_close(phys_hw),
                          Status::Ok);
@@ -8688,11 +8686,10 @@ auto check_kv_vault_multiprocess(shell::tests::Inputs const &inputs) -> void {
                  Status::BadType);
 
     Uandle virt_hw_cap = Uandle::Invalid;
-    ok &= expect("shell: event_source_create(EVENT_SOURCE_VIRTUAL_IRQ) = ",
-                 ours::event_source_create(Uandle::Invalid, ours::EVENT_SOURCE_VIRTUAL_IRQ,
-                                           ours::EVENT_SOURCE_DEFAULT_RIGHTS | Rights::Write,
-                                           &virt_hw_cap),
-                 Status::Ok);
+    ok &= expect(
+        "shell: interrupt_create(Virtual) = ",
+        ours::interrupt_create(Uandle::Invalid, 0, ours::InterruptOptions::Virtual, &virt_hw_cap),
+        Status::Ok);
 
     Uandle alice_send = Uandle::Invalid;
     Uandle bob_send = Uandle::Invalid;
@@ -8779,13 +8776,14 @@ auto check_kv_vault_multiprocess(shell::tests::Inputs const &inputs) -> void {
             ok &= drained.has_value() && *drained == 1u && sub_accum.total == 7ull &&
                   sub_accum.generation == 1u && sub_accum.active_sessions == 2u;
 
-            // In-band interrupt source delegation + coroutine suspension concurrent with Bob!
+            // In-band virtual interrupt delegation (Read|Write, without Signal) + coroutine
+            // suspension concurrent with Bob!
             ok &= client_ep
                       .push_sq(event_ring::SubmissionEntry::make_handle_transfer_send(
                           alice_send, client_ep.handle(),
                           event_ring::HandleTransferDesc::single(
-                              virt_hw_cap, event_ring::HandleTransferOp::Duplicate, Rights::Read,
-                              static_cast<u8>(IRQ_TAG)),
+                              virt_hw_cap, event_ring::HandleTransferOp::Duplicate,
+                              Rights::Read | Rights::Write, static_cast<u8>(IRQ_TAG)),
                           kv_vault::KvBindIrq::ORDINAL, /*correlation_id=*/4))
                       .has_value();
             ok &= ours::ring_enter(client_cap, 16, RingEnterOptions::Wait, &submitted, &cq_ready) ==

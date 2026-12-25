@@ -28,16 +28,17 @@ separates a service's identity from the physical SPSC `EventRing` buffers
 (`16..256` entries) that serve it. Its handles carry the badges callers are told
 apart by; a call records the badge it was made under, so that revoke_badge() can
 find it. 4. **Exact Reserved-Credit Lossless Flow Control**: Every armed
-asynchronous Oneshot kernel source (`HwToken`, `TimerToken`, `SignalToken`) and
-every call awaiting its answer keeps one completion slot set aside on its
-`EventRing` (`unreserved_free = total_free - reserved_async_slots`), so no
-interrupt, timer, signal or answer is dropped under 100% RPC saturation. A Send
-the kernel consumes ends in exactly one `RpcResponse` on its reply ring: the
-server's, or one whose `status` says why there is none. 5. **Unified Deadlines,
-HandleTransfer, and Chained Transactions**: `enter_ring` enforces monotonic
-`Instant` deadlines across send backpressure and completion waits, while
-`SQE_FLAG_CHAIN` executes mixed capability + non-IPC object `HandleTransfer`
-delegations as all-or-nothing transactions.
+asynchronous Oneshot kernel source (`object::InterruptDispatcher`, `TimerToken`,
+`SignalToken`) and every call awaiting its answer keeps one completion slot set
+aside on its `EventRing` (`unreserved_free = total_free -
+reserved_async_slots`), so no interrupt, timer, signal or answer is dropped
+under 100% RPC saturation. A Send the kernel consumes ends in exactly one
+`RpcResponse` on its reply ring: the server's, or one whose `status` says why
+there is none. 5. **Unified Deadlines, HandleTransfer, and Chained
+Transactions**: `enter_ring` enforces monotonic `Instant` deadlines across send
+backpressure and completion waits, while `SQE_FLAG_CHAIN` executes mixed
+capability + non-IPC object `HandleTransfer` delegations as all-or-nothing
+transactions.
 
 ## ours::event_ring_k::EventBroker::global
 
@@ -87,31 +88,6 @@ Allocates a pinned shared-memory EventRing and its built-in EndpointDispatcher.
 - `Status::InvArgs` if |options| or an output pointer is invalid.
 - `Status::NoResource` or `Status::NoMemory` if ring slots or backing pages are
   exhausted.
-
-## ours::event_ring_k::EventBroker::create_virtual_hw_token
-
-```cpp
-[[nodiscard]]
-auto create_virtual_hw_token(KoId domain_koid, Rights rights, ours::Uandle *out,
-                             u64 *token_io = nullptr) -> Status;
-```
-
-Allocates a virtual `HwToken` source handle in |domain_koid| controlled via SQEs
-(`Bind`, `Ack`, `Unbind`, `Trigger`).
-
-## ours::event_ring_k::EventBroker::create_physical_hw_token
-
-```cpp
-[[nodiscard]]
-auto create_physical_hw_token(KoId domain_koid, VIrqNum virq, Rights rights, ours::Uandle *out,
-                              u64 *token_io = nullptr, u32 mode_options = 0) -> Status;
-```
-
-Allocates a physical `HwToken` source handle over |virq| in |domain_koid|,
-claiming exclusive masked ownership of |virq| immediately via
-`ours::irq::attach` (`Status::AlreadyBound` on conflict), unmasking on
-`HwTokenOp::Bind`, re-arming on `HwTokenOp::Ack`, and detaching on handle
-destruction or domain teardown.
 
 ## ours::event_ring_k::EventBroker::create_timer_token
 
@@ -343,6 +319,5 @@ RingEnterOptions::Wait)`.
 auto reclaim_domain(KoId domain_koid, u64 sandbox_token = 0) -> void;
 ```
 
-Revokes a domain's root quota node and reclaims all capabilities, rings,
-endpoints, frames, HwTokens, TimerTokens, SignalTokens, and pending replies
-owned by |domain_koid|.
+Revokes a domain's root quota node and reclaims all remaining capabilities,
+timers, signals, and pending replies owned by |domain_koid|.

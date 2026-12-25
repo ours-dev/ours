@@ -655,13 +655,18 @@ namespace {
             }
 
             if (with_irq) {
-                if (auto const st = broker.create_virtual_hw_token(
-                        BENCH_SERVER_DOMAIN,
-                        ours::Rights::Read | ours::Rights::Write | ours::Rights::Destroy,
-                        &server_hw_cap, &server_sandbox_tok);
+                KernelHandle<InterruptDispatcher> virt_irq;
+                Rights irq_rights = Rights::None;
+                if (auto const st = VirtualInterruptDispatcher::create(&virt_irq, &irq_rights,
+                                                                       InterruptOptions::Virtual);
                     st != Status::Ok) {
                     return st;
                 }
+                auto irq_h = Handle::make_uncharged(virt_irq.release(), irq_rights);
+                if (!irq_h) {
+                    return Status::NoResource;
+                }
+                server_hw_cap = server_table->add(ustl::move(irq_h));
                 auto &server_page = *reinterpret_cast<EventBroker::SharedPage *>(server_ring_va);
                 ::event_ring::MappedRingEndpoint server_ep{server_page, server_cap};
                 auto _ = server_ep.push_sq(::event_ring::SubmissionEntry::make_hw_bind(

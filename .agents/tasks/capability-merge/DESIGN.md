@@ -164,6 +164,13 @@ A VMO and not a Channel is first (decided 2026-12-22). A channel handle carries 
 - `PayloadMode::FrameSlice` now takes a real `VmoDispatcher` handle directly from the sender's `HandleTable` (requiring `Read | Duplicate`, plus `Transfer` across domains), validates slice bounds against `VmoDispatcher::size()`, and installs a duplicated read-only handle (`Rights::Read | (held & Rights::Map)`) in the receiver's `HandleTable`, making received slices directly mappable with `vma_map`.
 - `PayloadMode::HandleTransfer` `Move` on object handles now uses `HandleTable::remove_for_transfer()` for atomic single-lock extraction with full rollback on failure (including multi-handle and `SQE_FLAG_CHAIN` rollbacks), supports `HANDLE_XFER_FRAME_SLICE` on `VmoDispatcher` handles, and requires `Rights::Transfer` for cross-domain `Duplicate`.
 
+### Step 4a, as built (2026-12-25)
+
+- Added opaque `InterruptDispatcher::RingSink` binding (`bind_ring` / `unbind_ring` / `deliver_ring_locked`) directly onto `object::InterruptDispatcher`, mutually exclusive with `PortDispatcher` and synchronous `wait()`, preserving `L1 -> L2 -> L3` lock ordering, oneshot unmask-on-ack semantics, and releasing the ring's reserved async completion credit exactly once on `unbind_ring()`, `destroy()`, or `line_revoked()`.
+- Removed `HwToken` from `EventBroker` and `syscall::event_source_create`: deleted `MAX_HW_TOKENS`, `HwTokenTag`, `HwTokenId`, `HwTokenMeta`, `HwTokenRuntime`, `m_hw_tokens`, `m_hw_runtimes`, `SweepScratch::hw`, `create_virtual_hw_token`, `create_physical_hw_token`, `teardown_hw_token_runtime`, `route_hw_token_op`, `on_hw_interrupt`, `on_hw_line_revoked`, `EVENT_SOURCE_VIRTUAL_IRQ`, and `pack_irq_source_aux`. Passing an `RsrcKind::Irq` resource to `event_source_create` now returns `Status::BadType`.
+- `commit_fast_inline_run` now routes `HwTokenOp::{Bind, Unbind, Ack, Trigger}` directly on `object::InterruptDispatcher` handles (`Rights::Read` for Bind/Unbind, `Rights::Write` for Ack, `Rights::Signal` for virtual Trigger), and `HandleTransfer` accepts `ObjectType::Interrupt` so servers can delegate interrupt handles with stripped rights (e.g. `Read | Write` without `Signal`).
+- Switched `ddk::irq::take` (`virtio-blk`), `routing_checks`, `shell_tests` (`kv_vault`), `event_ring_test`, and `ipc_bench` to `ours::interrupt_create` / `InterruptDispatcher` handles directly.
+
 ### Counterparts
 A badge on a shared receiving end is seL4's `seL4_CNode_Mint`, and revoking it is `seL4_CNode_Revoke`. Zircon has neither: a server holds one channel per client and closes it. This is a departure from Zircon, to be recorded in the layering reference if accepted.
 

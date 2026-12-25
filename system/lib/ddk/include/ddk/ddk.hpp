@@ -379,14 +379,14 @@ class DmaRegion final {
     ours::Uandle m_pmt = ours::Uandle::Invalid;
 };
 
-/// The interrupt idiom: map on the root, create an EventRing interrupt source
-/// handle on the root, close the root, because the interrupt source handle
-/// holds the physical line exclusively for as long as it lives.
+/// The interrupt idiom: map on the root, create an interrupt object handle on
+/// the root, close the root, because the interrupt handle holds the physical
+/// line exclusively for as long as it lives.
 namespace irq {
-    /// Claims exclusive masked ownership of the line |source| of |domain|
-    /// names through |irq_root| and hands back its interrupt source handle. On
-    /// success the root is closed -- the caller's ladder holds it otherwise,
-    /// and its destructor owns it from there.
+    /// Claims exclusive ownership of the line |source| of |domain| names
+    /// through |irq_root| and hands back its interrupt handle. On success the
+    /// root is closed -- the caller's ladder holds it otherwise, and its
+    /// destructor owns it from there.
     [[nodiscard]]
     inline auto take(ours::Uandle const irq_root, u32 const domain, u32 const source,
                      ours::InterruptOptions const options)
@@ -396,15 +396,13 @@ namespace irq {
             status != ours::Status::Ok) {
             return ustl::err(status);
         }
-        auto irq_source = ours::Uandle::Invalid;
-        auto const aux = ours::pack_irq_source_aux(number, std::to_underlying(options));
-        if (auto const status = ours::event_source_create(
-                irq_root, aux, ours::EVENT_SOURCE_DEFAULT_RIGHTS, &irq_source);
+        auto irq_handle = ours::Uandle::Invalid;
+        if (auto const status = ours::interrupt_create(irq_root, number, options, &irq_handle);
             status != ours::Status::Ok) {
             return ustl::err(status);
         }
         auto _ = ours::uandle_close(irq_root);
-        return ustl::ok(irq_source);
+        return ustl::ok(irq_handle);
     }
 } // namespace irq
 } // namespace ddk

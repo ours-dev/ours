@@ -4,8 +4,6 @@
 #define EVENT_RING_K_EVENT_BROKER_HPP 1
 
 #include <ours/event_ring.hpp>
-#include <ours/irq/registration.hpp>
-#include <ours/irq/types.hpp>
 #include <ours/lockdep.hpp>
 #include <ours/mm/vm_object.hpp>
 #include <ours/object/dispatcher.hpp>
@@ -13,6 +11,7 @@
 #include <ours/object/event_ring_dispatcher.hpp>
 #include <ours/object/handle.hpp>
 #include <ours/object/handle_table.hpp>
+#include <ours/object/interrupt_dispatcher.hpp>
 #include <ours/object/observer.hpp>
 #include <ours/object/process_dispatcher.hpp>
 #include <ours/object/vmo_dispatcher.hpp>
@@ -63,7 +62,7 @@ namespace ours::event_ring_k {
 ///    buffers (`16..256` entries) that serve it. Its handles carry the badges callers are told
 ///    apart by; a call records the badge it was made under, so that revoke_badge() can find it.
 /// 4. **Exact Reserved-Credit Lossless Flow Control**: Every armed asynchronous Oneshot kernel
-///    source (`HwToken`, `TimerToken`, `SignalToken`) and every call awaiting its answer keeps one
+///    source (`object::InterruptDispatcher`, `TimerToken`, `SignalToken`) and every call awaiting its answer keeps one
 ///    completion slot set aside on its `EventRing`
 ///    (`unreserved_free = total_free - reserved_async_slots`), so no interrupt, timer, signal or
 ///    answer is dropped under 100% RPC saturation. A Send the kernel consumes ends in exactly one
@@ -77,7 +76,6 @@ class EventBroker final {
     static constexpr usize MAX_DOMAINS = 64;
     static constexpr usize MAX_QUOTAS = 1024;
     static constexpr usize MAX_RINGS = 64;
-    static constexpr usize MAX_HW_TOKENS = 64;
     static constexpr usize MAX_TIMERS = 64;
     static constexpr usize MAX_SIGNALS = 128;
     static constexpr usize LOCAL_REPLIES_PER_RING = 64;
@@ -119,20 +117,6 @@ class EventBroker final {
                      Rights *ring_rights_out, object::KernelHandle<object::VmoDispatcher> *vmo_out,
                      Rights *vmo_rights_out, SharedPage **page_out = nullptr,
                      u64 *token_io = nullptr) -> Status;
-
-    /// Allocates a virtual `HwToken` source handle in |domain_koid| controlled via SQEs (`Bind`,
-    /// `Ack`, `Unbind`, `Trigger`).
-    [[nodiscard]]
-    auto create_virtual_hw_token(KoId domain_koid, Rights rights, ours::Uandle *out,
-                                 u64 *token_io = nullptr) -> Status;
-
-    /// Allocates a physical `HwToken` source handle over |virq| in |domain_koid|, claiming
-    /// exclusive masked ownership of |virq| immediately via `ours::irq::attach`
-    /// (`Status::AlreadyBound` on conflict), unmasking on `HwTokenOp::Bind`, re-arming on
-    /// `HwTokenOp::Ack`, and detaching on handle destruction or domain teardown.
-    [[nodiscard]]
-    auto create_physical_hw_token(KoId domain_koid, VIrqNum virq, Rights rights, ours::Uandle *out,
-                                  u64 *token_io = nullptr, u32 mode_options = 0) -> Status;
 
     /// Allocates a monotonic `TimerToken` source handle in |domain_koid| armed and cancelled via
     /// `TimerOp::{ArmAbsolute, Cancel}` SQEs.
@@ -263,20 +247,18 @@ class EventBroker final {
     auto post_irq(KoId domain_koid, ours::Uandle ring_handle, u64 irq_vector, u64 timestamp,
                   u64 *token_io = nullptr) -> Status;
 
-    /// Revokes a domain's root quota node and reclaims all capabilities, rings, endpoints, frames, HwTokens, TimerTokens, SignalTokens, and pending
-    /// replies owned by |domain_koid|.
+    /// Revokes a domain's root quota node and reclaims all remaining capabilities, timers,
+    /// signals, and pending replies owned by |domain_koid|.
     auto reclaim_domain(KoId domain_koid, u64 sandbox_token = 0) -> void;
 
   private:
     struct DomainTag {};
     struct RingTag {};
-    struct HwTokenTag {};
     struct TimerTag {};
     struct SignalTag {};
 
     using DomainId = ecs_cap::EntityId<DomainTag>;
     using RingId = ecs_cap::EntityId<RingTag>;
-    using HwTokenId = ecs_cap::EntityId<HwTokenTag>;
     using TimerId = ecs_cap::EntityId<TimerTag>;
     using SignalId = ecs_cap::EntityId<SignalTag>;
 
@@ -331,11 +313,6 @@ class EventBroker final {
         bool occupied = false;
         u32 generation = 1;
         DomainId owner{};
-    };
-
-    struct HwTokenMeta {
-        DomainId owner{};
-        u32 manage_refs = 1;
     };
 
     struct TimerMeta {
@@ -397,7 +374,7 @@ class EventBroker final {
         u32 live_generation TA_GUARDED(cq_lock) = 0;
         ::event_ring::DynamicRingView view TA_GUARDED(cq_lock){};
         u32 kernel_cq_tail TA_GUARDED(cq_lock) = 0;
-        /// Slots set aside for completions that come later: one for each armed HwToken,
+        /// Slots set aside for completions that come later: one for each armed InterruptDispatcher,
         /// TimerToken or SignalToken bound here, and one for each call awaiting its answer here.
         u32 reserved_async_slots TA_GUARDED(cq_lock) = 0;
         u32 cq_waiters TA_GUARDED(cq_lock) = 0;
@@ -407,37 +384,6 @@ class EventBroker final {
 
         sync::Event wake_event{};
         sync::Event space_wake_event{};
-    };
-
-    /// Address-stable interrupt actor state (`L2` in `m_lock -> L1 -> L2 -> L3`).
-    struct HwTokenRuntime {
-        HwTokenRuntime() noexcept
-            : registration(
-                  irq::Registration::Callbacks{
-                      .handle = &EventBroker::on_hw_interrupt,
-                      .revoke = &EventBroker::on_hw_line_revoked,
-                      .ready = &EventBroker::is_hw_oneshot_ready,
-                  },
-                  this, irq::RegistrationOptions::Oneshot) {}
-
-        HwTokenRuntime(HwTokenRuntime const &) = delete;
-        auto operator=(HwTokenRuntime const &) -> HwTokenRuntime & = delete;
-
-        mutable lockdep::Lock<sync::SpinLock> lock{
-            lockdep::lock_class<struct EventRingHwTokenSpinLock>()};
-        EventBroker *broker = nullptr;
-        u32 live_generation TA_GUARDED(lock) = 0;
-        bool is_virtual TA_GUARDED(lock) = true;
-        bool attached_physical TA_GUARDED(lock) = false;
-        VIrqNum virq TA_GUARDED(lock) = VIrqNum::Invalid;
-        RingId bound_ring TA_GUARDED(lock){};
-        u64 vector_badge TA_GUARDED(lock) = 0;
-        bool credit_reserved TA_GUARDED(lock) = false;
-        bool in_flight TA_GUARDED(lock) = false;
-        bool pending_coalesced TA_GUARDED(lock) = false;
-        u64 pending_timestamp TA_GUARDED(lock) = 0;
-        bool line_revoked TA_GUARDED(lock) = false;
-        irq::Registration registration;
     };
 
     /// Address-stable monotonic timer actor state (`op_lock` serializes thread-context arm/cancel
@@ -552,14 +498,10 @@ class EventBroker final {
     }
 
     [[nodiscard]]
-    static auto on_hw_interrupt(VIrqNum id, void *context) -> irq::IrqReturn;
-    static auto on_hw_line_revoked(VIrqNum id, void *context) -> void;
-    static auto is_hw_oneshot_ready(void *context) -> bool;
+    static auto deliver_ring_irq(void *context, u64 ring_id, u64 key, Instant timestamp) -> bool;
+    static auto release_ring_irq_credit(void *context, u64 ring_id) -> void;
     static auto on_timer_expired(TimerRuntime *rt, time::Timer *timer)
         -> time::Timer::HandlerResult;
-
-    TA_REQUIRES(hw.lock)
-    static auto deliver_hw_irq_locked(HwTokenRuntime &hw, u64 timestamp) noexcept -> void;
 
     auto deliver_signal_event(SignalRuntime &sig, Signals signals, bool canceled) noexcept -> void;
 
@@ -585,7 +527,6 @@ class EventBroker final {
     auto activate_ring_runtime(RingId ring_id, DomainId owner, void *base, u32 capacity) noexcept
         -> void;
     auto teardown_ring_runtime(u32 ring_index) noexcept -> void;
-    auto teardown_hw_token_runtime(u32 hw_index) noexcept -> void;
     auto teardown_timer_runtime(u32 timer_index) noexcept -> void;
     auto teardown_signal_runtime(u32 signal_index, DoomedObjects &doomed) noexcept -> void;
 
@@ -667,12 +608,9 @@ class EventBroker final {
         -> std::expected<RingId, RouteOutcome>;
 
     [[nodiscard]]
-    auto create_hw_token_impl(KoId domain_koid, bool is_virtual, VIrqNum virq, Rights rights,
-                              ours::Uandle *out, u64 *token_io, u32 mode_options = 0) -> Status;
-
-    [[nodiscard]]
-    auto route_hw_token_op(DomainCapSpace &sender_space, ecs_cap::Capability const &hw_cap,
-                           ::event_ring::SubmissionEntry const &sqe) noexcept -> bool;
+    auto route_interrupt_op(DomainCapSpace &sender_space, object::InterruptDispatcher &irq_disp,
+                            Rights held_rights, ::event_ring::SubmissionEntry const &sqe) noexcept
+        -> bool;
 
     [[nodiscard]]
     auto route_timer_op(DomainCapSpace &sender_space, ecs_cap::Capability const &timer_cap,
@@ -743,7 +681,6 @@ class EventBroker final {
     auto sweep_all_locked(DoomedObjects &doomed) noexcept -> void;
 
     struct SweepScratch {
-        std::array<u32, MAX_HW_TOKENS> hw{};
         std::array<u32, MAX_TIMERS> tm{};
         std::array<u32, MAX_SIGNALS> sig{};
         std::array<DomainId, MAX_DOMAINS> doms{};
@@ -752,7 +689,6 @@ class EventBroker final {
     std::atomic<u32> m_live_domains{0};
     std::array<std::atomic<DomainCapSpace *>, MAX_DOMAINS> m_domain_spaces{};
     std::array<RingRuntime, MAX_RINGS> m_ring_runtimes{};
-    std::array<HwTokenRuntime, MAX_HW_TOKENS> m_hw_runtimes{};
     std::array<TimerRuntime, MAX_TIMERS> m_timer_runtimes{};
     std::array<SignalRuntime, MAX_SIGNALS> m_signal_runtimes{};
     mutable lockdep::Lock<sync::Mutex> m_lock{lockdep::lock_class<struct EventBrokerLock>()};
@@ -764,7 +700,6 @@ class EventBroker final {
     ecs_cap::QuotaLedger<MAX_QUOTAS> m_quotas{};
     ecs_cap::SoaObjectPool<DomainTag, MAX_DOMAINS, DomainMeta> m_domains TA_GUARDED(m_lock){};
     std::array<RingSlot, MAX_RINGS> m_ring_slots TA_GUARDED(m_lock){};
-    ecs_cap::SoaObjectPool<HwTokenTag, MAX_HW_TOKENS, HwTokenMeta> m_hw_tokens TA_GUARDED(m_lock){};
     ecs_cap::SoaObjectPool<TimerTag, MAX_TIMERS, TimerMeta> m_timers TA_GUARDED(m_lock){};
     ecs_cap::SoaObjectPool<SignalTag, MAX_SIGNALS, SignalMeta> m_signals TA_GUARDED(m_lock){};
 };

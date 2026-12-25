@@ -95,18 +95,6 @@ constexpr auto ring_vmo_bytes_for_capacity(usize const capacity) noexcept -> usi
     return (raw_bytes + 4095u) & ~usize{4095u};
 }
 
-/// Packs a physical interrupt line `virq` (from `interrupt_map`) and optional trigger/polarity
-/// `mode_options` (`InterruptOptions::Mode*`) into the `aux` word of
-/// `event_source_create(irq_rsrc, ...)`.
-[[nodiscard]]
-constexpr auto pack_irq_source_aux(u32 const virq, u32 const mode_options = 0u) noexcept -> u64 {
-    return (static_cast<u64>(mode_options) << 32u) | static_cast<u64>(virq);
-}
-
-/// Auxiliary selector passed to `event_source_create(Uandle::Invalid, EVENT_SOURCE_VIRTUAL_IRQ,
-/// ...)` to mint an interrupt source handle triggered via SQEs.
-inline constexpr u64 EVENT_SOURCE_VIRTUAL_IRQ = 0xFFFF'FFFF'FFFF'FFFFull;
-
 /// Auxiliary selector passed to `event_source_create(Uandle::Invalid, EVENT_SOURCE_TIMER, ...)` to
 /// mint a monotonic timer source handle armed and cancelled via SQEs.
 inline constexpr u64 EVENT_SOURCE_TIMER = 0xFFFF'FFFF'FFFF'FFFEull;

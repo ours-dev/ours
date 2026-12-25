@@ -9,6 +9,10 @@
 #include <ours/object/event_ring_dispatcher.hpp>
 #include <ours/object/handle.hpp>
 #include <ours/object/handle_table.hpp>
+#include <ours/object/interrupt_dispatcher.hpp>
+#include <ours/object/interrupt_event_dispatcher.hpp>
+#include <ours/object/port_dispatcher.hpp>
+#include <ours/object/virtual_interrupt_dispatcher.hpp>
 #include <ours/object/vmo_dispatcher.hpp>
 #include <ours/platform/isa.hpp>
 #include <ours/rights.hpp>
@@ -38,7 +42,11 @@ namespace {
     using object::EventRingDispatcher;
     using object::Handle;
     using object::HandleTable;
+    using object::InterruptDispatcher;
+    using object::InterruptEventDispatcher;
     using object::KernelHandle;
+    using object::PortDispatcher;
+    using object::VirtualInterruptDispatcher;
     using object::VmoDispatcher;
     using task::Thread;
 
@@ -136,6 +144,42 @@ namespace {
             KernelHandle<EndpointDispatcher> made;
             Rights rights = Rights::None;
             if (auto const st = EndpointDispatcher::create(&made, &rights); st != Status::Ok) {
+                return st;
+            }
+            auto handle = Handle::make_uncharged(made.release(), rights);
+            if (!handle) {
+                return Status::NoResource;
+            }
+            *out = table_for(domain).add(ustl::move(handle));
+            return Status::Ok;
+        }
+
+        auto make_virtual_irq(KoId const domain, Rights const rights_mask, ours::Uandle *const out)
+            -> Status {
+            KernelHandle<InterruptDispatcher> made;
+            Rights rights = Rights::None;
+            if (auto const st =
+                    VirtualInterruptDispatcher::create(&made, &rights, InterruptOptions::Virtual);
+                st != Status::Ok) {
+                return st;
+            }
+            if (rights_mask != Rights::SameRights) {
+                rights = rights & rights_mask;
+            }
+            auto handle = Handle::make_uncharged(made.release(), rights);
+            if (!handle) {
+                return Status::NoResource;
+            }
+            *out = table_for(domain).add(ustl::move(handle));
+            return Status::Ok;
+        }
+
+        auto make_physical_irq(KoId const domain, VIrqNum const line,
+                               InterruptOptions const options, ours::Uandle *const out) -> Status {
+            KernelHandle<InterruptDispatcher> made;
+            Rights rights = Rights::None;
+            if (auto const st = InterruptEventDispatcher::create(&made, &rights, line, options);
+                st != Status::Ok) {
                 return st;
             }
             auto handle = Handle::make_uncharged(made.release(), rights);
@@ -856,16 +900,17 @@ namespace {
                                      &sup_ring_vmo, &sup_ring_rights, &sup_ring_page));
 
         ours::Uandle no_grant_hw = ours::Uandle::Invalid;
-        ASSERT_OK(broker.create_virtual_hw_token(SERVER_DOMAIN, ours::Rights::Read, &no_grant_hw));
+        ASSERT_OK(
+            tables.make_virtual_irq(SERVER_DOMAIN, Rights::Read | Rights::Duplicate, &no_grant_hw));
         ours::Uandle grantable_hw = ours::Uandle::Invalid;
-        ASSERT_OK(broker.create_virtual_hw_token(
-            SERVER_DOMAIN, ours::Rights::Read | (ours::Rights::Transfer | ours::Rights::Duplicate),
+        ASSERT_OK(tables.make_virtual_irq(
+            SERVER_DOMAIN, Rights::Read | Rights::Write | Rights::Transfer | Rights::Duplicate,
             &grantable_hw));
 
         ::event_ring::MappedRingEndpoint sup_ep{*sup_ring_page, sup_ring_cap};
         ::event_ring::MappedRingEndpoint worker_ep{*server_page, worker_ring_cap};
 
-        // Without Grant, delegating to a ring whose active receiver is CLIENT_DOMAIN is refused.
+        // Without Transfer, delegating to a ring whose active receiver is CLIENT_DOMAIN is refused.
         ASSERT_TRUE(sup_ep
                         .push_sq(::event_ring::SubmissionEntry::make_handle_transfer_one_way(
                             server_send,
@@ -878,13 +923,13 @@ namespace {
                                     &submitted, &cq_ready));
         EXPECT_EQ(0u, submitted);
 
-        // With Grant, the delegated HwToken is installed in CLIENT_DOMAIN and binds cleanly!
+        // With Transfer, the delegated InterruptDispatcher installs in CLIENT_DOMAIN and binds!
         ASSERT_TRUE(sup_ep
                         .push_sq(::event_ring::SubmissionEntry::make_handle_transfer_one_way(
                             server_send,
                             ::event_ring::HandleTransferDesc::single(
                                 grantable_hw, ::event_ring::HandleTransferOp::Duplicate,
-                                ours::Rights::Read, static_cast<u8>(0u)),
+                                ours::Rights::Read | ours::Rights::Write, static_cast<u8>(0u)),
                             /*ordinal=*/56, /*correlation_id=*/2))
                         .has_value());
         ASSERT_OK(broker.enter_ring(SERVER_DOMAIN, sup_ring_cap, 16, RingEnterOptions::None,
@@ -924,13 +969,10 @@ namespace {
                                      &ring_rights, &ring_page));
         ::event_ring::MappedRingEndpoint ep{*ring_page, ring_cap};
 
-        // 1. Virtual HwToken: pre-bind coalescing, Bind flush, in-flight coalescing, and Ack.
+        // 1. Virtual InterruptDispatcher: pre-bind coalescing, Bind flush, in-flight coalescing,
+        // and Ack.
         ours::Uandle virt_hw = ours::Uandle::Invalid;
-        ASSERT_OK(broker.create_virtual_hw_token(
-            SERVER_DOMAIN,
-            ours::Rights::Read | ours::Rights::Write |
-                (ours::Rights::Transfer | ours::Rights::Duplicate) | ours::Rights::Destroy,
-            &virt_hw));
+        ASSERT_OK(tables.make_virtual_irq(SERVER_DOMAIN, Rights::SameRights, &virt_hw));
         auto const virt_slot = virt_hw;
 
         ASSERT_TRUE(ep.push_sq(::event_ring::SubmissionEntry::make_hw_trigger(virt_slot, 1111ull))
@@ -982,27 +1024,23 @@ namespace {
         EXPECT_EQ(1u, submitted);
         EXPECT_EQ(0u, cq_ready);
 
-        // 2. Physical HwToken on ISA_IRQ_SERIAL2: Oneshot level-triggered IO-APIC masking, Ack
-        // unmasking via finalize_oneshot, and restoration to platform default Edge+Masked.
+        // 2. Physical InterruptEventDispatcher on ISA_IRQ_SERIAL2: Oneshot level-triggered IO-APIC
+        // masking, Ack unmasking via finalize_oneshot, and restoration to Edge+Masked on close.
         auto const timer_line = platform::isa_irq_line(ISA_IRQ_PIT);
         auto const free_line = platform::isa_irq_line(ISA_IRQ_SERIAL2);
         ours::Uandle bad_hw = ours::Uandle::Invalid;
         EXPECT_EQ(Status::AccessDenied,
-                  broker.create_physical_hw_token(SERVER_DOMAIN, timer_line, ours::Rights::Read,
-                                                  &bad_hw));
-        EXPECT_EQ(Status::AccessDenied,
-                  broker.create_physical_hw_token(
-                      SERVER_DOMAIN, free_line, ours::Rights::Read | ours::Rights::Write, &bad_hw));
+                  tables.make_physical_irq(SERVER_DOMAIN, timer_line, InterruptOptions::ModeDefault,
+                                           &bad_hw));
 
         ours::Uandle phys_hw = ours::Uandle::Invalid;
-        ASSERT_OK(broker.create_physical_hw_token(
-            SERVER_DOMAIN, free_line, ours::Rights::Read | ours::Rights::Destroy, &phys_hw));
+        ASSERT_OK(tables.make_physical_irq(SERVER_DOMAIN, free_line,
+                                           InterruptOptions::ModeLevelHigh, &phys_hw));
         auto const phys_slot = phys_hw;
 
-        ASSERT_TRUE(ep.push_sq(::event_ring::SubmissionEntry::make_hw_bind(
-                                   phys_slot, ep.handle(), 0x33ull,
-                                   std::to_underlying(InterruptOptions::ModeLevelHigh)))
-                        .has_value());
+        ASSERT_TRUE(
+            ep.push_sq(::event_ring::SubmissionEntry::make_hw_bind(phys_slot, ep.handle(), 0x33ull))
+                .has_value());
         ASSERT_OK(broker.enter_ring(SERVER_DOMAIN, ring_cap, 16, RingEnterOptions::None, &submitted,
                                     &cq_ready));
         EXPECT_EQ(1u, submitted);
@@ -1049,19 +1087,19 @@ namespace {
         mask_state = irq::is_masked_for_test(free_line);
         EXPECT_TRUE(mask_state.is_ok() && !*mask_state);
 
-        // Unbind and restore free_line to Edge + ActiveHigh + Masked for subsequent IRQ suites.
-        ASSERT_TRUE(
-            ep.push_sq(::event_ring::SubmissionEntry::make_hw_unbind(phys_slot)).has_value());
-        ASSERT_TRUE(ep.push_sq(::event_ring::SubmissionEntry::make_hw_bind(
-                                   phys_slot, ep.handle(), 0x33ull,
-                                   std::to_underlying(InterruptOptions::ModeEdgeHigh)))
-                        .has_value());
+        // Unbind and close, then restore free_line to Edge + ActiveHigh + Masked for subsequent
+        // IRQ suites.
         ASSERT_TRUE(
             ep.push_sq(::event_ring::SubmissionEntry::make_hw_unbind(phys_slot)).has_value());
         ASSERT_OK(broker.enter_ring(SERVER_DOMAIN, ring_cap, 16, RingEnterOptions::None, &submitted,
                                     &cq_ready));
-        EXPECT_EQ(3u, submitted);
-        ASSERT_OK(broker.revoke_handle(SERVER_DOMAIN, phys_hw, nullptr));
+        EXPECT_EQ(1u, submitted);
+        ASSERT_TRUE(static_cast<bool>(tables.server->close(phys_hw)));
+
+        ours::Uandle edge_restore = ours::Uandle::Invalid;
+        ASSERT_OK(tables.make_physical_irq(SERVER_DOMAIN, free_line, InterruptOptions::ModeEdgeHigh,
+                                           &edge_restore));
+        ASSERT_TRUE(static_cast<bool>(tables.server->close(edge_restore)));
 
         auto const restored_mode = irq::trigger_mode(free_line);
         mask_state = irq::is_masked_for_test(free_line);
@@ -1357,9 +1395,7 @@ namespace {
         ASSERT_NE(ours::Uandle::Invalid, client_send);
 
         ours::Uandle virt_hw = ours::Uandle::Invalid;
-        ASSERT_OK(broker.create_virtual_hw_token(
-            SERVER_DOMAIN, ours::Rights::Read | ours::Rights::Write | ours::Rights::Destroy,
-            &virt_hw));
+        ASSERT_OK(tables.make_virtual_irq(SERVER_DOMAIN, Rights::SameRights, &virt_hw));
 
         ::event_ring::MappedRingEndpoint server_ep{*server_page, server_cap};
         ::event_ring::MappedRingEndpoint client_ep{*client_page, client_cap};
@@ -1869,25 +1905,90 @@ namespace {
         EXPECT_EQ(2u, submitted);
     }
 
-    KTEST(EventRing, PhysicalHwTokenClaimsItsLineAtCreation) {
+    KTEST(EventRing, InterruptDispatcherRingBindingExcludesPortAndReleasesCredit) {
         ScopedDomainCleanup const cleanup{CLIENT_DOMAIN, SERVER_DOMAIN};
         auto &broker = EventBroker::global();
+        DomainTables tables;
+        ASSERT_OK(tables.open());
 
-        // Physical HwToken claims exclusive line ownership at creation time (AlreadyBound on
-        // concurrent claim, released upon revoke_cap).
+        ours::Uandle ring_cap = ours::Uandle::Invalid;
+        KernelHandle<VmoDispatcher> ring_vmo;
+        Rights ring_rights = Rights::None;
+        EventBroker::SharedPage *ring_page = nullptr;
+        ASSERT_OK(tables.create_ring(SERVER_DOMAIN, RingCreateOptions::None, &ring_cap, &ring_vmo,
+                                     &ring_rights, &ring_page));
+        ::event_ring::MappedRingEndpoint ep{*ring_page, ring_cap};
+
+        ours::Uandle irq_h = ours::Uandle::Invalid;
+        ASSERT_OK(tables.make_virtual_irq(SERVER_DOMAIN, Rights::SameRights, &irq_h));
+
+        ASSERT_TRUE(
+            ep.push_sq(::event_ring::SubmissionEntry::make_hw_bind(irq_h, ep.handle(), 0x42ull))
+                .has_value());
+        u32 submitted = 0;
+        u32 cq_ready = 0;
+        ASSERT_OK(broker.enter_ring(SERVER_DOMAIN, ring_cap, 4, RingEnterOptions::None, &submitted,
+                                    &cq_ready));
+        EXPECT_EQ(1u, submitted);
+
+        // A ring-bound interrupt rejects wait() and port bind() while bound.
+        ustl::Arc<InterruptDispatcher> irq_disp;
+        ASSERT_OK(tables.server->get_dispatcher(irq_h, Rights::Read, &irq_disp));
+        Instant ignored_ts = 0;
+        EXPECT_EQ(Status::BadState, irq_disp->wait(&ignored_ts));
+        KernelHandle<PortDispatcher> port_kh;
+        Rights port_rights = Rights::None;
+        ASSERT_OK(
+            PortDispatcher::create(PortCreateOptions::BindToInterrupt, &port_kh, &port_rights));
+        EXPECT_EQ(Status::AlreadyBound, irq_disp->bind(port_kh.dispatcher(), 1));
+
+        // Closing the interrupt handle destroys it and releases its reserved async slot on the
+        // ring so all 16 CQ slots are available again.
+        ASSERT_TRUE(static_cast<bool>(tables.server->close(irq_h)));
+        for (u32 i = 0; i < EVENT_RING_CAPACITY; ++i) {
+            ASSERT_OK(broker.post_irq(SERVER_DOMAIN, ring_cap, i, i));
+        }
+        EXPECT_EQ(Status::ShouldWait, broker.post_irq(SERVER_DOMAIN, ring_cap, 99, 99));
+
+        // Firing or destroying an interrupt whose bound ring has already closed is harmless.
+        ours::Uandle irq2_h = ours::Uandle::Invalid;
+        ASSERT_OK(tables.make_virtual_irq(SERVER_DOMAIN, Rights::SameRights, &irq2_h));
+        ASSERT_TRUE(ep.drain_cq(EVENT_RING_CAPACITY, [](::event_ring::CompletionEntry const &) {
+                      }).has_value());
+        ASSERT_TRUE(
+            ep.push_sq(::event_ring::SubmissionEntry::make_hw_bind(irq2_h, ep.handle(), 0x43ull))
+                .has_value());
+        ASSERT_OK(broker.enter_ring(SERVER_DOMAIN, ring_cap, 4, RingEnterOptions::None, &submitted,
+                                    &cq_ready));
+        EXPECT_EQ(1u, submitted);
+        ASSERT_TRUE(static_cast<bool>(tables.server->close(ring_cap)));
+
+        ustl::Arc<InterruptDispatcher> irq2_disp;
+        ASSERT_OK(tables.server->get_dispatcher(irq2_h, Rights::Signal, &irq2_disp));
+        EXPECT_OK(irq2_disp->trigger(12345));
+        ASSERT_TRUE(static_cast<bool>(tables.server->close(irq2_h)));
+    }
+
+    KTEST(EventRing, PhysicalHwTokenClaimsItsLineAtCreation) {
+        ScopedDomainCleanup const cleanup{CLIENT_DOMAIN, SERVER_DOMAIN};
+        DomainTables tables;
+        ASSERT_OK(tables.open());
+
+        // Physical InterruptEventDispatcher claims exclusive line ownership at creation time
+        // (AlreadyBound on concurrent claim, released on close).
         auto const free_line = platform::isa_irq_line(ISA_IRQ_SERIAL2);
         if (free_line != VIrqNum::Invalid && !irq::is_kernel_owned(free_line)) {
             ours::Uandle hw1 = ours::Uandle::Invalid;
             ours::Uandle hw2 = ours::Uandle::Invalid;
-            ASSERT_OK(broker.create_physical_hw_token(
-                SERVER_DOMAIN, free_line, ours::Rights::Read | ours::Rights::Destroy, &hw1));
-            EXPECT_EQ(Status::AlreadyBound, broker.create_physical_hw_token(
-                                                CLIENT_DOMAIN, free_line,
-                                                ours::Rights::Read | ours::Rights::Destroy, &hw2));
-            ASSERT_OK(broker.revoke_handle(SERVER_DOMAIN, hw1, nullptr));
-            ASSERT_OK(broker.create_physical_hw_token(
-                CLIENT_DOMAIN, free_line, ours::Rights::Read | ours::Rights::Destroy, &hw2));
-            ASSERT_OK(broker.revoke_handle(CLIENT_DOMAIN, hw2, nullptr));
+            ASSERT_OK(tables.make_physical_irq(SERVER_DOMAIN, free_line,
+                                               InterruptOptions::ModeDefault, &hw1));
+            EXPECT_EQ(Status::AlreadyBound,
+                      tables.make_physical_irq(CLIENT_DOMAIN, free_line,
+                                               InterruptOptions::ModeDefault, &hw2));
+            ASSERT_TRUE(static_cast<bool>(tables.server->close(hw1)));
+            ASSERT_OK(tables.make_physical_irq(CLIENT_DOMAIN, free_line,
+                                               InterruptOptions::ModeDefault, &hw2));
+            ASSERT_TRUE(static_cast<bool>(tables.client->close(hw2)));
         }
     }
 } // namespace

@@ -1082,26 +1082,22 @@ auto check_interrupt_map(Uandle const irq) -> void {
         fail("interrupt_map: two pins have one number");
     }
 
-    constexpr auto IRQ_SOURCE_RIGHTS = ours::EVENT_SOURCE_DEFAULT_RIGHTS;
     auto irq_source = Uandle::Invalid;
-    expect("event_source_create(the line before GSI 3's, the timer's)",
-           ours::event_source_create(irq, ours::pack_irq_source_aux(timer), IRQ_SOURCE_RIGHTS,
-                                     &irq_source),
+    expect("interrupt_create(the line before GSI 3's, the timer's)",
+           ours::interrupt_create(irq, timer, ours::InterruptOptions::ModeDefault, &irq_source),
            Status::AccessDenied);
-    if (expect("event_source_create(the number interrupt_map gave for GSI 3)",
-               ours::event_source_create(irq, ours::pack_irq_source_aux(free_line),
-                                         IRQ_SOURCE_RIGHTS, &irq_source),
+    if (expect("interrupt_create(the number interrupt_map gave for GSI 3)",
+               ours::interrupt_create(irq, free_line, ours::InterruptOptions::ModeDefault,
+                                      &irq_source),
                Status::Ok)) {
-        expect("uandle_close(the interrupt source on the number interrupt_map gave for GSI 3)",
+        expect("uandle_close(the interrupt on the number interrupt_map gave for GSI 3)",
                ours::uandle_close(irq_source), Status::Ok);
     }
     irq_source = Uandle::Invalid;
-    auto const pci_aux =
-        ours::pack_irq_source_aux(pci, std::to_underlying(ours::InterruptOptions::ModeLevelLow));
-    if (expect("event_source_create(the number interrupt_map gave for GSI 16, ModeLevelLow)",
-               ours::event_source_create(irq, pci_aux, IRQ_SOURCE_RIGHTS, &irq_source),
+    if (expect("interrupt_create(the number interrupt_map gave for GSI 16, ModeLevelLow)",
+               ours::interrupt_create(irq, pci, ours::InterruptOptions::ModeLevelLow, &irq_source),
                Status::Ok)) {
-        expect("uandle_close(the interrupt source on the number interrupt_map gave for GSI 16)",
+        expect("uandle_close(the interrupt on the number interrupt_map gave for GSI 16)",
                ours::uandle_close(irq_source), Status::Ok);
     }
 
@@ -1155,14 +1151,10 @@ auto check_irq_resource() -> void {
         auto _ = ours::uandle_close(irq);
         return;
     }
-    auto const free_aux =
-        ours::pack_irq_source_aux(line, std::to_underlying(ours::InterruptOptions::ModeDefault));
-    if (expect("event_source_create(the resource Irq.Get gave, GSI 3)",
-               ours::event_source_create(irq, free_aux, ours::EVENT_SOURCE_DEFAULT_RIGHTS,
-                                         &irq_source),
+    if (expect("interrupt_create(the resource Irq.Get gave, GSI 3)",
+               ours::interrupt_create(irq, line, ours::InterruptOptions::ModeDefault, &irq_source),
                Status::Ok)) {
-        expect("uandle_close(the interrupt source on GSI 3)", ours::uandle_close(irq_source),
-               Status::Ok);
+        expect("uandle_close(the interrupt on GSI 3)", ours::uandle_close(irq_source), Status::Ok);
     }
     check_interrupt_map(irq);
     auto _ = ours::uandle_close(irq);

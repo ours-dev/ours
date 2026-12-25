@@ -1,7 +1,5 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
-#include <ours/interrupt.hpp>
-#include <ours/irq/mod.hpp>
 #include <ours/mm/alloc_flags.hpp>
 #include <ours/mm/physmap.hpp>
 #include <ours/object/process_dispatcher.hpp>
@@ -21,8 +19,6 @@
 
 namespace ours::event_ring_k {
 namespace {
-    constexpr Rights VIRTUAL_HW_MAX_RIGHTS = EVENT_SOURCE_DEFAULT_RIGHTS | Rights::Write;
-
     constexpr Rights ASYNC_SOURCE_MAX_RIGHTS = EVENT_SOURCE_DEFAULT_RIGHTS;
 
     constexpr u32 VALID_RING_ENTER_OPTIONS =
@@ -57,38 +53,6 @@ namespace {
         }
         *effective_out = requested;
         return Status::Ok;
-    }
-
-    [[nodiscard]]
-    constexpr auto decode_line_mode(u32 const raw_options,
-                                    ustl::Option<irq::LineMode> *const mode_out) noexcept -> bool {
-        auto const opts = static_cast<InterruptOptions>(raw_options);
-        if (!!(opts & ~InterruptOptions::ModeMask)) {
-            return false;
-        }
-        switch (opts & InterruptOptions::ModeMask) {
-            case InterruptOptions::ModeDefault:
-                *mode_out = ustl::NONE;
-                return true;
-            case InterruptOptions::ModeEdgeLow:
-                *mode_out = irq::LineMode{.trigger = irq::TriggerMode::Edge,
-                                          .polarity = irq::Polarity::ActiveLow};
-                return true;
-            case InterruptOptions::ModeEdgeHigh:
-                *mode_out = irq::LineMode{.trigger = irq::TriggerMode::Edge,
-                                          .polarity = irq::Polarity::ActiveHigh};
-                return true;
-            case InterruptOptions::ModeLevelLow:
-                *mode_out = irq::LineMode{.trigger = irq::TriggerMode::Level,
-                                          .polarity = irq::Polarity::ActiveLow};
-                return true;
-            case InterruptOptions::ModeLevelHigh:
-                *mode_out = irq::LineMode{.trigger = irq::TriggerMode::Level,
-                                          .polarity = irq::Polarity::ActiveHigh};
-                return true;
-            default:
-                return false;
-        }
     }
 
     [[nodiscard]]
@@ -522,69 +486,25 @@ auto EventBroker::push_cqe_to_ring(RingId const ring_id, ::event_ring::Completio
 }
 
 // =============================================================================
-// Asynchronous Actor Callbacks (HwToken, TimerToken, SignalToken)
+// Asynchronous Actor Callbacks (InterruptDispatcher, TimerToken, SignalToken)
 // =============================================================================
 
-auto EventBroker::deliver_hw_irq_locked(HwTokenRuntime &hw, u64 const timestamp) noexcept -> void {
-    if (!hw.bound_ring.alive() || hw.in_flight) {
-        if (!hw.pending_coalesced) {
-            hw.pending_coalesced = true;
-            hw.pending_timestamp = timestamp;
-        }
+auto EventBroker::deliver_ring_irq(void *const context, u64 const ring_id, u64 const key,
+                                   Instant const timestamp) -> bool {
+    if (context == nullptr) {
+        return false;
+    }
+    auto *const broker = static_cast<EventBroker *>(context);
+    auto const cqe = make_irq_cqe(key, static_cast<u64>(timestamp));
+    return broker->push_cqe_to_ring(unpack_ring_id(ring_id), cqe, /*use_reserved_async=*/true,
+                                    /*consume_reserved_async=*/false) == Status::Ok;
+}
+
+auto EventBroker::release_ring_irq_credit(void *const context, u64 const ring_id) -> void {
+    if (context == nullptr) {
         return;
     }
-
-    auto const cqe = make_irq_cqe(hw.vector_badge, timestamp);
-    if (hw.broker != nullptr &&
-        hw.broker->push_cqe_to_ring(hw.bound_ring, cqe, /*use_reserved_async=*/true,
-                                    /*consume_reserved_async=*/false) == Status::Ok) {
-        hw.in_flight = true;
-    } else {
-        hw.in_flight = true;
-        if (!hw.pending_coalesced) {
-            hw.pending_coalesced = true;
-            hw.pending_timestamp = timestamp;
-        }
-    }
-}
-
-auto EventBroker::on_hw_interrupt(VIrqNum const /*id*/, void *const context) -> irq::IrqReturn {
-    auto &hw = *static_cast<HwTokenRuntime *>(context);
-    Guard<sync::SpinLock, IrqSaveAndPreemptDisable> const guard{hw.lock};
-    if (hw.live_generation == 0 || hw.line_revoked || !hw.bound_ring.alive()) {
-        return irq::IrqReturn::WakeThread;
-    }
-    auto const now = static_cast<u64>(time::SteadyClock::now().time_since_epoch().count());
-    deliver_hw_irq_locked(hw, now);
-    return irq::IrqReturn::WakeThread;
-}
-
-auto EventBroker::on_hw_line_revoked(VIrqNum const /*id*/, void *const context) -> void {
-    auto &hw = *static_cast<HwTokenRuntime *>(context);
-    RingId old_ring{};
-    bool had_credit = false;
-    EventBroker *broker = nullptr;
-    {
-        Guard<sync::SpinLock, IrqSaveAndPreemptDisable> const guard{hw.lock};
-        old_ring = hw.bound_ring;
-        had_credit = hw.credit_reserved;
-        broker = hw.broker;
-        hw.line_revoked = true;
-        hw.bound_ring = {};
-        hw.credit_reserved = false;
-        hw.in_flight = false;
-        hw.pending_coalesced = false;
-    }
-    if (had_credit && broker != nullptr && old_ring.alive()) {
-        broker->release_async_slots(old_ring);
-    }
-}
-
-auto EventBroker::is_hw_oneshot_ready(void *const context) -> bool {
-    auto &hw = *static_cast<HwTokenRuntime *>(context);
-    Guard<sync::SpinLock, IrqSave> const guard{hw.lock};
-    return hw.live_generation != 0 && !hw.line_revoked && hw.bound_ring.alive() && !hw.in_flight &&
-           !hw.pending_coalesced;
+    static_cast<EventBroker *>(context)->release_async_slots(unpack_ring_id(ring_id));
 }
 
 auto EventBroker::on_timer_expired(TimerRuntime *const rt, time::Timer *const /*timer*/)
@@ -767,36 +687,6 @@ auto EventBroker::teardown_ring_runtime(u32 const ring_index) noexcept -> void {
             call = rt.reply_entries[static_cast<u32>(std::countr_zero(orphaned))];
         }
         fail_call(call, Status::PeerClosed);
-    }
-}
-
-auto EventBroker::teardown_hw_token_runtime(u32 const hw_index) noexcept -> void {
-    if (hw_index >= MAX_HW_TOKENS) {
-        return;
-    }
-    auto &hw = m_hw_runtimes[hw_index];
-    bool detach_physical = false;
-    RingId old_ring{};
-    bool had_credit = false;
-    {
-        Guard<sync::SpinLock, IrqSave> const guard{hw.lock};
-        detach_physical = !hw.is_virtual && hw.attached_physical;
-        old_ring = hw.bound_ring;
-        had_credit = hw.credit_reserved;
-        hw.live_generation = 0;
-        hw.attached_physical = false;
-        hw.bound_ring = {};
-        hw.vector_badge = 0;
-        hw.credit_reserved = false;
-        hw.in_flight = false;
-        hw.pending_coalesced = false;
-        hw.pending_timestamp = 0;
-    }
-    if (detach_physical) {
-        auto _ = irq::detach(hw.registration);
-    }
-    if (had_credit && old_ring.alive()) {
-        release_async_slots(old_ring);
     }
 }
 
@@ -1059,116 +949,6 @@ auto EventBroker::create_ring(KoId const domain_koid, RingCreateOptions const op
     return Status::Ok;
 }
 
-auto EventBroker::create_virtual_hw_token(KoId const domain_koid, Rights const rights,
-                                          ours::Uandle *const out, u64 *const token_io) -> Status {
-    return create_hw_token_impl(domain_koid, /*is_virtual=*/true, VIrqNum::Invalid, rights, out,
-                                token_io, 0u);
-}
-
-auto EventBroker::create_physical_hw_token(KoId const domain_koid, VIrqNum const virq,
-                                           Rights const rights, ours::Uandle *const out,
-                                           u64 *const token_io, u32 const mode_options) -> Status {
-    if (virq == VIrqNum::Invalid) {
-        return Status::InvArgs;
-    }
-    ustl::Option<irq::LineMode> unused_mode{ustl::NONE};
-    if (!decode_line_mode(mode_options, &unused_mode)) {
-        return Status::InvArgs;
-    }
-    if (irq::is_kernel_owned(virq)) {
-        return Status::AccessDenied;
-    }
-    if (irq::source_for_irq(virq) == HIrqNum::Invalid) {
-        return Status::NoResource;
-    }
-    Rights effective = Rights::None;
-    if (auto const st = check_requested_source_rights(rights, ASYNC_SOURCE_MAX_RIGHTS, &effective);
-        st != Status::Ok) {
-        return st;
-    }
-    return create_hw_token_impl(domain_koid, /*is_virtual=*/false, virq, effective, out, token_io,
-                                mode_options);
-}
-
-auto EventBroker::create_hw_token_impl(KoId const domain_koid, bool const is_virtual,
-                                       VIrqNum const virq, Rights const rights,
-                                       ours::Uandle *const out, u64 *const token_io,
-                                       u32 const mode_options) -> Status {
-    if (domain_koid == 0 || out == nullptr) {
-        return Status::InvArgs;
-    }
-    auto const max_allowed = is_virtual ? VIRTUAL_HW_MAX_RIGHTS : ASYNC_SOURCE_MAX_RIGHTS;
-    Rights effective = Rights::None;
-    if (auto const st = check_requested_source_rights(rights, max_allowed, &effective);
-        st != Status::Ok) {
-        return st;
-    }
-    ustl::Option<irq::LineMode> initial_mode{ustl::NONE};
-    if (!decode_line_mode(mode_options, &initial_mode)) {
-        return Status::InvArgs;
-    }
-
-    Guard guard{m_lock};
-    auto const domain_id = ensure_domain_locked(domain_koid, token_io);
-    if (!domain_id.has_value()) {
-        return domain_id.error();
-    }
-    auto *const space = m_domain_spaces[domain_id->index].load(std::memory_order_relaxed);
-    auto const domain_meta = m_domains.column<DomainMeta>(*domain_id);
-    if (space == nullptr || !domain_meta.has_value()) {
-        return Status::InternalError;
-    }
-    auto const quota = (*domain_meta)->root_quota;
-
-    auto const hw_id =
-        m_hw_tokens.allocate(m_quotas, quota, HwTokenMeta{.owner = *domain_id, .manage_refs = 1});
-    if (!hw_id.has_value()) {
-        return to_status(hw_id.error());
-    }
-
-    auto &hw = m_hw_runtimes[hw_id->index];
-    {
-        Guard<sync::SpinLock, IrqSave> const hw_guard{hw.lock};
-        hw.broker = this;
-        hw.live_generation = hw_id->generation;
-        hw.is_virtual = is_virtual;
-        hw.attached_physical = false;
-        hw.virq = virq;
-        hw.bound_ring = {};
-        hw.vector_badge = 0;
-        hw.credit_reserved = false;
-        hw.in_flight = false;
-        hw.pending_coalesced = false;
-        hw.pending_timestamp = 0;
-        hw.line_revoked = false;
-    }
-
-    if (!is_virtual) {
-        if (auto const attached = irq::attach(virq, hw.registration, initial_mode);
-            attached.is_err()) {
-            teardown_hw_token_runtime(hw_id->index);
-            auto _ = m_hw_tokens.destroy(m_quotas, *hw_id);
-            return attached.unwrap_err();
-        }
-        Guard<sync::SpinLock, IrqSave> const hw_guard{hw.lock};
-        hw.attached_physical = true;
-    }
-
-    auto const cap = ecs_cap::Capability::make(
-        ecs_cap::PrimitiveKind::HwToken,
-        user_rights_to_ecs_for_kind(ecs_cap::PrimitiveKind::HwToken, effective), hw_id->index,
-        hw_id->generation, quota, /*badge=*/0);
-    auto const slot = space->caps.insert_reclaiming(cap, m_quotas);
-    if (!slot.has_value()) {
-        teardown_hw_token_runtime(hw_id->index);
-        auto _ = m_hw_tokens.destroy(m_quotas, *hw_id);
-        return to_status(slot.error());
-    }
-
-    *out = slot_to_cap_uandle(*slot);
-    return Status::Ok;
-}
-
 auto EventBroker::create_timer_token(KoId const domain_koid, Rights const rights,
                                      ours::Uandle *const out, u64 *const token_io) -> Status {
     if (domain_koid == 0 || out == nullptr) {
@@ -1292,15 +1072,6 @@ auto EventBroker::create_signal_token(KoId const domain_koid, ustl::Arc<object::
 
 auto EventBroker::retain_manage_ref_locked(ecs_cap::Capability const &cap) noexcept -> bool {
     switch (cap.kind) {
-        case ecs_cap::PrimitiveKind::HwToken: {
-            auto const meta = m_hw_tokens.column<HwTokenMeta>(
-                HwTokenId{.index = cap.entity_index, .generation = cap.entity_generation});
-            if (!meta.has_value()) {
-                return false;
-            }
-            ++(*meta)->manage_refs;
-            return true;
-        }
         case ecs_cap::PrimitiveKind::TimerToken: {
             auto const meta = m_timers.column<TimerMeta>(
                 TimerId{.index = cap.entity_index, .generation = cap.entity_generation});
@@ -1328,20 +1099,6 @@ auto EventBroker::release_manage_ref_locked(ecs_cap::Capability const &cap,
                                             bool const force_destroy,
                                             DoomedObjects &doomed) noexcept -> void {
     switch (cap.kind) {
-        case ecs_cap::PrimitiveKind::HwToken: {
-            HwTokenId const hw_id{.index = cap.entity_index, .generation = cap.entity_generation};
-            if (auto const meta = m_hw_tokens.column<HwTokenMeta>(hw_id); meta.has_value()) {
-                if (!force_destroy && (*meta)->manage_refs > 1u) {
-                    --(*meta)->manage_refs;
-                    return;
-                }
-                (*meta)->manage_refs = 0u;
-                if (m_hw_tokens.destroy(m_quotas, hw_id).has_value()) {
-                    teardown_hw_token_runtime(hw_id.index);
-                }
-            }
-            break;
-        }
         case ecs_cap::PrimitiveKind::TimerToken: {
             TimerId const tm_id{.index = cap.entity_index, .generation = cap.entity_generation};
             if (auto const meta = m_timers.column<TimerMeta>(tm_id); meta.has_value()) {
@@ -1958,7 +1715,31 @@ auto EventBroker::commit_fast_inline_run(DomainCapSpace &sender_space,
                 if (send_len > 0u) {
                     break;
                 }
-                if (resolve_endpoint(sender_space, sqe.target, &endpoint) != Status::Ok) {
+                auto table = submitter_table(sender_space);
+                if (!table) {
+                    return RouteOutcome::Rejected;
+                }
+                ustl::Arc<object::Dispatcher> named;
+                Rights held_rights = Rights::None;
+                ustl::Arc<object::Badge> named_badge;
+                if (table->get_untyped(sqe.target, &named, &held_rights, &named_badge) !=
+                    Status::Ok) {
+                    return RouteOutcome::Rejected;
+                }
+                if (auto ep_disp = named.downcast<object::EndpointDispatcher>(); ep_disp) {
+                    endpoint = EndpointTarget{
+                        .handle = sqe.target,
+                        .endpoint = ustl::move(ep_disp),
+                        .badge = ustl::move(named_badge),
+                        .rights = held_rights,
+                    };
+                } else if (auto irq_disp = named.downcast<object::InterruptDispatcher>();
+                           irq_disp && sqe.op == ::event_ring::SubmissionOp::OneWay) {
+                    *committed_out = 1u;
+                    return route_interrupt_op(sender_space, *irq_disp, held_rights, sqe)
+                               ? RouteOutcome::Delivered
+                               : RouteOutcome::Rejected;
+                } else {
                     return RouteOutcome::Rejected;
                 }
             }
@@ -2006,15 +1787,7 @@ auto EventBroker::commit_fast_inline_run(DomainCapSpace &sender_space,
                 break;
             }
 
-            // Dispatch local actor commands (HwToken, TimerToken, SignalToken).
-            if (target_any->kind == ecs_cap::PrimitiveKind::HwToken) {
-                if (send_len > 0u) {
-                    break;
-                }
-                *committed_out = 1u;
-                return route_hw_token_op(sender_space, *target_any, sqe) ? RouteOutcome::Delivered
-                                                                         : RouteOutcome::Rejected;
-            }
+            // Dispatch local actor commands (TimerToken, SignalToken).
             if (target_any->kind == ecs_cap::PrimitiveKind::TimerToken) {
                 if (send_len > 0u) {
                     break;
@@ -2231,196 +2004,64 @@ auto EventBroker::route_endpoint_op(DomainCapSpace &sender_space,
     return endpoint.detach(packed);
 }
 
-auto EventBroker::route_hw_token_op(DomainCapSpace &sender_space, ecs_cap::Capability const &hw_cap,
-                                    ::event_ring::SubmissionEntry const &sqe) noexcept -> bool {
-    if (sqe.op != ::event_ring::SubmissionOp::OneWay || !m_quotas.is_active(hw_cap.quota) ||
-        hw_cap.entity_index >= MAX_HW_TOKENS) {
+auto EventBroker::route_interrupt_op(DomainCapSpace &sender_space,
+                                     object::InterruptDispatcher &irq_disp,
+                                     Rights const held_rights,
+                                     ::event_ring::SubmissionEntry const &sqe) noexcept -> bool {
+    if (sqe.op != ::event_ring::SubmissionOp::OneWay) {
         return false;
     }
-    HwTokenId const hw_id{.index = hw_cap.entity_index, .generation = hw_cap.entity_generation};
-    auto &hw = m_hw_runtimes[hw_id.index];
     auto const op = static_cast<::event_ring::HwTokenOp>(sqe.ordinal);
-
     switch (op) {
         case ::event_ring::HwTokenOp::Bind: {
-            if (!ecs_cap::has_all(hw_cap.rights, ecs_cap::Rights::Receive)) {
+            if (!(held_rights & Rights::Read)) {
                 return false;
             }
             auto const bind_req = sqe.read_inline<::event_ring::HwBindPayload>();
-            if (!bind_req.has_value() || bind_req->reserved != 0u) {
+            if (!bind_req.has_value() || bind_req->reserved != 0u || bind_req->line_options != 0u) {
                 return false;
             }
             RingId target_ring{};
             if (resolve_ring(sender_space, sqe.aux, &target_ring) != Status::Ok) {
                 return false;
             }
-
-            ustl::Option<irq::LineMode> mode{ustl::NONE};
-            if (!decode_line_mode(bind_req->line_options, &mode)) {
-                return false;
-            }
             if (!reserve_async_slot(target_ring)) {
                 return false;
             }
-
-            bool is_virtual = true;
-            VIrqNum virq = VIrqNum::Invalid;
-            bool need_reattach = false;
-            {
-                Guard<sync::SpinLock, IrqSaveAndPreemptDisable> const guard{hw.lock};
-                if (hw.live_generation != hw_id.generation || hw.line_revoked ||
-                    hw.bound_ring.alive() || (hw.is_virtual && bind_req->line_options != 0u) ||
-                    (!hw.is_virtual && !hw.attached_physical)) {
-                    // Release outside hw.lock below.
-                    is_virtual = false;
-                    virq = VIrqNum::Invalid;
-                } else {
-                    is_virtual = hw.is_virtual;
-                    virq = hw.virq;
-                    need_reattach = (!is_virtual && bind_req->line_options != 0u);
-                    hw.bound_ring = target_ring;
-                    hw.vector_badge = bind_req->vector_badge;
-                    hw.credit_reserved = true;
-                    if (is_virtual) {
-                        if (hw.pending_coalesced && !hw.in_flight) {
-                            auto const cqe = make_irq_cqe(hw.vector_badge, hw.pending_timestamp);
-                            if (push_cqe_to_ring(target_ring, cqe, /*use_reserved_async=*/true,
-                                                 /*consume_reserved_async=*/false) == Status::Ok) {
-                                hw.in_flight = true;
-                                hw.pending_coalesced = false;
-                                hw.pending_timestamp = 0;
-                            }
-                        }
-                        return true;
-                    }
-                    hw.in_flight = false;
-                    hw.pending_coalesced = false;
-                    hw.pending_timestamp = 0;
-                }
-            }
-            if (virq == VIrqNum::Invalid) {
+            object::InterruptDispatcher::RingSink const sink{
+                .deliver = &EventBroker::deliver_ring_irq,
+                .release = &EventBroker::release_ring_irq_credit,
+                .context = this,
+                .ring_id = pack_ring_id(target_ring),
+                .key = bind_req->vector_badge,
+            };
+            if (irq_disp.bind_ring(sink) != Status::Ok) {
                 release_async_slots(target_ring);
                 return false;
             }
-
-            if (need_reattach) {
-                auto _ = irq::detach(hw.registration);
-                if (auto const attached = irq::attach(virq, hw.registration, mode);
-                    attached.is_err()) {
-                    bool release = false;
-                    {
-                        Guard<sync::SpinLock, IrqSave> const guard{hw.lock};
-                        hw.attached_physical = false;
-                        release = hw.credit_reserved;
-                        hw.bound_ring = {};
-                        hw.vector_badge = 0;
-                        hw.credit_reserved = false;
-                    }
-                    if (release) {
-                        release_async_slots(target_ring);
-                    }
-                    return false;
-                }
-            }
-            if (irq::unmask(virq) != Status::Ok) {
-                bool release = false;
-                {
-                    Guard<sync::SpinLock, IrqSave> const guard{hw.lock};
-                    release = hw.credit_reserved;
-                    hw.bound_ring = {};
-                    hw.vector_badge = 0;
-                    hw.credit_reserved = false;
-                }
-                if (release) {
-                    release_async_slots(target_ring);
-                }
-                return false;
-            }
             return true;
         }
-
         case ::event_ring::HwTokenOp::Ack: {
-            if (!ecs_cap::has_all(hw_cap.rights, ecs_cap::Rights::Receive)) {
+            if (!(held_rights & Rights::Write)) {
                 return false;
             }
-            bool finalize_physical = false;
-            VIrqNum virq = VIrqNum::Invalid;
-            {
-                Guard<sync::SpinLock, IrqSaveAndPreemptDisable> const guard{hw.lock};
-                if (hw.live_generation != hw_id.generation || hw.line_revoked ||
-                    !hw.bound_ring.alive()) {
-                    return false;
-                }
-                if (!hw.in_flight) {
-                    return true;
-                }
-                if (hw.pending_coalesced) {
-                    auto const cqe = make_irq_cqe(hw.vector_badge, hw.pending_timestamp);
-                    if (push_cqe_to_ring(hw.bound_ring, cqe, /*use_reserved_async=*/true,
-                                         /*consume_reserved_async=*/false) != Status::Ok) {
-                        return false;
-                    }
-                    hw.pending_coalesced = false;
-                    hw.pending_timestamp = 0;
-                    return true;
-                }
-                hw.in_flight = false;
-                finalize_physical = !hw.is_virtual;
-                virq = hw.virq;
-            }
-            if (finalize_physical) {
-                irq::finalize_oneshot(virq, hw.registration);
-            }
-            return true;
+            return irq_disp.ack() == Status::Ok;
         }
-
         case ::event_ring::HwTokenOp::Unbind: {
-            if (!ecs_cap::has_all(hw_cap.rights, ecs_cap::Rights::Receive)) {
+            if (!(held_rights & Rights::Read)) {
                 return false;
             }
-            VIrqNum mask_virq = VIrqNum::Invalid;
-            RingId old_ring{};
-            bool had_credit = false;
-            {
-                Guard<sync::SpinLock, IrqSave> const guard{hw.lock};
-                if (hw.live_generation != hw_id.generation || !hw.bound_ring.alive()) {
-                    return false;
-                }
-                if (!hw.is_virtual && hw.attached_physical) {
-                    mask_virq = hw.virq;
-                }
-                old_ring = hw.bound_ring;
-                had_credit = hw.credit_reserved;
-                hw.bound_ring = {};
-                hw.vector_badge = 0;
-                hw.credit_reserved = false;
-                hw.in_flight = false;
-                hw.pending_coalesced = false;
-                hw.pending_timestamp = 0;
-            }
-            if (mask_virq != VIrqNum::Invalid) {
-                auto _ = irq::mask(mask_virq);
-            }
-            if (had_credit && old_ring.alive()) {
-                release_async_slots(old_ring);
-            }
-            return true;
+            return irq_disp.unbind_ring() == Status::Ok;
         }
-
         case ::event_ring::HwTokenOp::Trigger: {
-            if (!ecs_cap::has_all(hw_cap.rights, ecs_cap::Rights::Send)) {
+            if (!(held_rights & Rights::Signal)) {
                 return false;
             }
             auto const ts = sqe.read_inline<u64>();
             if (!ts.has_value()) {
                 return false;
             }
-            Guard<sync::SpinLock, IrqSaveAndPreemptDisable> const guard{hw.lock};
-            if (hw.live_generation != hw_id.generation || !hw.is_virtual || hw.line_revoked) {
-                return false;
-            }
-            deliver_hw_irq_locked(hw, *ts);
-            return true;
+            return irq_disp.trigger(static_cast<Instant>(*ts)) == Status::Ok;
         }
     }
     return false;
@@ -3425,11 +3066,6 @@ auto EventBroker::derive_session_quota_locked(ecs_cap::QuotaId const parent) noe
 
 auto EventBroker::is_live_entity_locked(ecs_cap::Capability const &cap) const noexcept -> bool {
     switch (cap.kind) {
-        case ecs_cap::PrimitiveKind::HwToken:
-            return m_hw_tokens
-                .column<HwTokenMeta>(
-                    HwTokenId{.index = cap.entity_index, .generation = cap.entity_generation})
-                .has_value();
         case ecs_cap::PrimitiveKind::TimerToken:
             return m_timers
                 .column<TimerMeta>(
@@ -3684,7 +3320,6 @@ auto EventBroker::prepare_delegated_payload(DomainId const sender_domain,
                 auto const type = orig->dispatcher()->type();
                 auto const held_rights = orig->rights();
                 if (type == ObjectType::Channel || type == ObjectType::Port ||
-                    type == ObjectType::Interrupt ||
                     (frame_slice && (type != ObjectType::Vmo || !(held_rights & Rights::Read))) ||
                     (req_rights != Rights::SameRights &&
                      (std::to_underlying(req_rights) & ~std::to_underlying(held_rights)) != 0u)) {
@@ -3709,8 +3344,7 @@ auto EventBroker::prepare_delegated_payload(DomainId const sender_domain,
                 ustl::Arc<object::Dispatcher> disp{};
                 Rights held_rights = Rights::None;
                 if (src_table->get_untyped(src_h, &disp, &held_rights) != Status::Ok ||
-                    (disp->type() == ObjectType::Channel || disp->type() == ObjectType::Port ||
-                     disp->type() == ObjectType::Interrupt) ||
+                    (disp->type() == ObjectType::Channel || disp->type() == ObjectType::Port) ||
                     (frame_slice &&
                      (disp->type() != ObjectType::Vmo || !(held_rights & Rights::Read))) ||
                     (sender_domain != dst_domain && !(held_rights & Rights::Transfer))) {
@@ -3863,26 +3497,6 @@ auto EventBroker::prepare_delegated_payload(DomainId const sender_domain,
 }
 
 auto EventBroker::unbind_actors_for_ring_locked(RingId const dead_ring) noexcept -> void {
-    for (u32 i = 0; i < MAX_HW_TOKENS; ++i) {
-        auto &hw = m_hw_runtimes[i];
-        VIrqNum mask_virq = VIrqNum::Invalid;
-        {
-            Guard<sync::SpinLock, IrqSave> const guard{hw.lock};
-            if (hw.live_generation != 0 && hw.bound_ring == dead_ring) {
-                if (!hw.is_virtual && hw.attached_physical) {
-                    mask_virq = hw.virq;
-                }
-                hw.bound_ring = {};
-                hw.vector_badge = 0;
-                hw.credit_reserved = false;
-                hw.in_flight = false;
-                hw.pending_coalesced = false;
-            }
-        }
-        if (mask_virq != VIrqNum::Invalid) {
-            auto _ = irq::mask(mask_virq);
-        }
-    }
     for (u32 i = 0; i < MAX_TIMERS; ++i) {
         auto &tm = m_timer_runtimes[i];
         if (tm.fast_generation.load(std::memory_order_acquire) == 0u) {
@@ -3954,12 +3568,6 @@ auto EventBroker::sweep_all_locked(DoomedObjects &doomed) noexcept -> void {
     fail_revoked_replies_locked();
 
     auto &scratch = m_sweep_scratch;
-
-    usize nr_hw = 0;
-    auto _ = m_hw_tokens.sweep_revoked(m_quotas, [&](u32 const idx) { scratch.hw[nr_hw++] = idx; });
-    for (usize i = 0; i < nr_hw; ++i) {
-        teardown_hw_token_runtime(scratch.hw[i]);
-    }
 
     usize nr_tm = 0;
     auto _ = m_timers.sweep_revoked(m_quotas, [&](u32 const idx) { scratch.tm[nr_tm++] = idx; });
