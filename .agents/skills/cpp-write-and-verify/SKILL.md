@@ -62,7 +62,7 @@ read what it reports and how to run one tool on one file.
 ## Step 1 — clang-format
 
 Formatting is automatic and covers only the lines you changed. In Claude Code
-a PostToolUse hook (`.claude/settings.json`) runs `scripts/format_cpp.py` after
+a PostToolUse hook (`.claude/settings.json`) runs `./ours fmt cpp` after
 every Edit and Write, so there is nothing to remember; it tells you when it
 reformatted something, and then you Read the file again before editing it
 further. Any other agent, or a change made through Bash, runs it by hand
@@ -123,13 +123,13 @@ headers it touched, and fix each comment the script reports:
 Before considering a C++ change complete, confirm:
 
 - [ ] The lines you changed in every `.hpp`/`.h`/`.cpp`/`.cc`/`.cxx` file are
-      formatted (the hook did it, or `scripts/format_cpp.py --check` is quiet),
+      formatted (the hook did it, or `./ours fmt cpp --check` is quiet),
       and the diff shows no formatting-only hunks on lines you did not change
 - [ ] `clang-tidy` was run on every touched file against a build directory
       that actually covers it
 - [ ] Every diagnostic clang-tidy reported on changed lines is either fixed
       or has a narrow `// NOLINT(<check>)` with a stated reason
-- [ ] `scripts/gen_api_docs.py` exited 0 on every header touched, and the
+- [ ] `./ours docs` exited 0 on every header touched, and the
       documents under `docs/api/` are in the change
 - [ ] Nothing was suppressed repo-wide (`.clang-tidy` itself) just to make a
       single finding go away

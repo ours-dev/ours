@@ -5,7 +5,7 @@ import("//build/toolchain/ours/ours_toolchain_suite.gni")
 # per supported CPU.  Toolchain definitions are cheap GN metadata; GN only
 # loads BUILD files into a toolchain when a dependency edge reaches it.
 #
-# `target_cpu` (set via `tools/set.py <arch>` or `gn args`) selects which
+# `target_cpu` (set via `./ours configure <arch>` or `gn args`) selects which
 # architecture the build graph targets, but all toolchains remain available
 # for cross-compile validation and multi-arch CI checks.
 #

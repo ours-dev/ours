@@ -15,7 +15,7 @@ namespace kshell {
 /// success for it.
 class LineBuffer final {
   public:
-    /// The longest line the shell takes. scripts/kshell_run.py reads this
+    /// The longest line the shell takes. `./ours ktest` reads this
     /// declaration, and refuses a longer command before it boots.
     static constexpr usize CAPACITY = 127;
 

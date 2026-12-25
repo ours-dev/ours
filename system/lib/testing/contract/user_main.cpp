@@ -4,7 +4,7 @@
 // Target runner for the shared syscall contract suite, packaged as a component
 // in the dev (rel) image and linked against the real vDSO. Prints
 // `syscall_contract: passed (<N> checks)` on success or lines containing
-// `FAILED` so boot_check.py fails the boot on any divergence.
+// `FAILED` so `./ours test` fails the boot on any divergence.
 #include <ours/status.hpp>
 
 #include <array>

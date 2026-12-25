@@ -26,7 +26,7 @@ template("verify_host_tests") {
   action(target_name) {
     testonly = true
     script = "run.py"
-    inputs = [ "//scripts/host_tests.py" ]
+    inputs = [ "//tools/ours/test/host.py" ]
     outputs = [ "$target_gen_dir/$target_name.stamp" ]
     depfile = "$target_gen_dir/$target_name.d"
     deps = [
@@ -62,9 +62,16 @@ template("verify_boot") {
     script = "run.py"
     pool = _qemu_pool
     inputs = [
-      "//.agents/skills/verify/scripts/boot_check.py",
       "//build/profiles.json",
-      "//scripts/profiles.py",
+      "//tools/ours/emu/qemu.py",
+      "//tools/ours/test/boot.py",
+      "//tools/ours/test/console.py",
+      "//tools/ours/test/kernel.py",
+      "//tools/ours/test/kshell.py",
+      "//tools/ours/test/profiles.py",
+      "//tools/ours/test/run.py",
+      "//tools/ours/test/serial_log.py",
+      "//tools/ours/test/verdict.py",
     ]
     outputs = [ "$target_gen_dir/$target_name.stamp" ]
 
@@ -213,24 +220,26 @@ foreach(named, _declared.sets) {
 template("verify_coverage") {
   action(target_name) {
     testonly = true
-    script = "//scripts/${invoker.report}.py"
+    script = "//tools/ours/cli.py"
     pool = _qemu_pool
     outputs = [ "$target_gen_dir/$target_name.never-written" ]
     args = [
+      "coverage",
+      invoker.report,
       "--out",
 
-      # Absolute: the script takes a relative path from the source root.
+      # Absolute: the command takes a relative path from the source root.
       rebase_path("$root_build_dir/verify-${target_name}"),
     ]
   }
 }
 
 verify_coverage("coverage_host") {
-  report = "cov_host"
+  report = "host"
 }
 
 verify_coverage("coverage_kernel") {
-  report = "cov_kernel"
+  report = "kernel"
 }
 
 group("coverage") {

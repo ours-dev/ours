@@ -5,15 +5,15 @@
 Three checks, each on what this commit changes and nothing older:
 
   - C and C++: the changed lines must be clang-format clean
-    (scripts/format_cpp.py --check).
+    (./ours fmt cpp --check).
   - GN: a changed .gn or .gni file must be in gn's layout, and must parse
-    (scripts/format_gn.py --check). Whole files, because gn cannot format a
+    (./ours fmt gn --check). Whole files, because gn cannot format a
     range; a file that is not clean today is judged only if this commit
     touches it, and lists are never required to be sorted.
   - Markdown: the changed lines and new entries of documents must follow the
-    layout standard (scripts/lint_docs.py --changed).
+    layout standard (./ours check docs --changed).
   - C, C++, GN: no known eyesight comments on touched files
-    (scripts/lint_eyesight_comments.py --changed).
+    (./ours check eyesight --changed).
 
 Claude Code already formats and checks on every edit, so this is the gate for
 everything else: another agent, an editor, or an edit made through a shell. It
@@ -21,7 +21,7 @@ only reports. The old version of this hook formatted whole files and re-staged
 them, which reformats legacy code nobody touched and sweeps other sessions'
 unstaged hunks into the commit; fixing is left to the tool that knows which
 lines are yours. A check that cannot run (no clang-format, a worktree that
-predates the scripts) is reported and skipped rather than failing every commit.
+predates the tool) is reported and skipped rather than failing every commit.
 
 Enable it once per worktree:
 
@@ -41,7 +41,7 @@ from pathlib import Path
 
 SOURCE_SUFFIXES = (".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx", ".inc")
 GN_SUFFIXES = (".gn", ".gni")  # the root dotfile, named .gn, ends with one too
-TOOL_FAILED = 2  # format_cpp.py: could not check, as opposed to 1, "checked, would change"
+TOOL_FAILED = 2  # ./ours fmt: could not check, as opposed to 1, "checked, would change"
 
 
 def git(*args: str) -> str:
@@ -57,18 +57,26 @@ def last_line(text: str) -> str:
     return (text.strip().splitlines() or ["no message"])[-1]
 
 
-def run_tool(root: Path, script: str, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run([sys.executable, str(root / "scripts" / script), *args], cwd=root, capture_output=True, text=True)
+def run_tool(root: Path, *words: str) -> subprocess.CompletedProcess:
+    return subprocess.run([sys.executable, str(root / "tools/ours/cli.py"), *words], cwd=root, capture_output=True, text=True)
+
+
+def missing(root: Path, module: str, check: str) -> bool:
+    """Whether this worktree predates the module |check| runs, which is then said."""
+    path = f"tools/ours/check/{module}"
+    if (root / path).is_file() and (root / "tools/ours/cli.py").is_file():
+        return False
+    print(f"pre-commit: {check} skipped: this worktree has no {path}", file=sys.stderr)
+    return True
 
 
 def check_format(root: Path, paths: list[str]) -> int:
     cpp = [p for p in paths if p.endswith(SOURCE_SUFFIXES)]
     if not cpp:
         return 0
-    if not (root / "scripts/format_cpp.py").is_file():
-        print("pre-commit: format check skipped: this worktree has no scripts/format_cpp.py", file=sys.stderr)
+    if missing(root, "format.py", "format check"):
         return 0
-    result = run_tool(root, "format_cpp.py", "--check", *cpp)
+    result = run_tool(root, "fmt", "cpp", "--check", *cpp)
     if result.returncode == 0:
         return 0
     if result.returncode == TOOL_FAILED:
@@ -82,7 +90,7 @@ def check_format(root: Path, paths: list[str]) -> int:
     for path in dirty:
         print(f"  {path}", file=sys.stderr)
     print("Format the lines you changed, then commit again:\n"
-          f"  python3 scripts/format_cpp.py {' '.join(dirty)}", file=sys.stderr)
+          f"  ./ours fmt cpp {' '.join(dirty)}", file=sys.stderr)
     return 1
 
 
@@ -90,10 +98,9 @@ def check_gn(root: Path, paths: list[str]) -> int:
     gn = [p for p in paths if p.endswith(GN_SUFFIXES)]
     if not gn:
         return 0
-    if not (root / "scripts/format_gn.py").is_file():
-        print("pre-commit: GN check skipped: this worktree has no scripts/format_gn.py", file=sys.stderr)
+    if missing(root, "format.py", "GN check"):
         return 0
-    result = run_tool(root, "format_gn.py", "--check", *gn)
+    result = run_tool(root, "fmt", "gn", "--check", *gn)
     if result.returncode == 0:
         return 0
     # One "path: status: detail" line per file, a parse error's detail running on for several lines.
@@ -108,7 +115,7 @@ def check_gn(root: Path, paths: list[str]) -> int:
     dirty = [line.split(":", 1)[0] for line in report if line.endswith(": formatted: would change")]
     if dirty:
         print("Format them, then commit again:\n"
-              f"  python3 scripts/format_gn.py {' '.join(dirty)}", file=sys.stderr)
+              f"  ./ours fmt gn {' '.join(dirty)}", file=sys.stderr)
     return 1
 
 
@@ -116,14 +123,9 @@ def check_eyesight_comments(root: Path, paths: list[str]) -> int:
     touched = [p for p in paths if p.endswith(SOURCE_SUFFIXES + GN_SUFFIXES)]
     if not touched:
         return 0
-    if not (root / "scripts/lint_eyesight_comments.py").is_file():
-        print(
-            "pre-commit: eyesight comment check skipped: "
-            "this worktree has no scripts/lint_eyesight_comments.py",
-            file=sys.stderr,
-        )
+    if missing(root, "comments.py", "eyesight comment check"):
         return 0
-    result = run_tool(root, "lint_eyesight_comments.py", "--changed", "--staged")
+    result = run_tool(root, "check", "eyesight", "--changed", "--staged")
     if result.returncode == 0:
         return 0
     if not result.stdout.strip():
@@ -139,7 +141,7 @@ def check_eyesight_comments(root: Path, paths: list[str]) -> int:
     print(result.stdout.rstrip(), file=sys.stderr)
     print(
         "Remove them or say why in a real comment, then commit again:\n"
-        "  python3 scripts/lint_eyesight_comments.py --changed --fix",
+        "  ./ours check eyesight --changed --fix",
         file=sys.stderr,
     )
     return 1
@@ -149,10 +151,9 @@ def check_docs(root: Path, paths: list[str]) -> int:
     docs = [p for p in paths if p.endswith(".md")]
     if not docs:
         return 0
-    if not (root / "scripts/lint_docs.py").is_file():
-        print("pre-commit: document check skipped: this worktree has no scripts/lint_docs.py", file=sys.stderr)
+    if missing(root, "docs.py", "document check"):
         return 0
-    result = run_tool(root, "lint_docs.py", "--changed", *docs)
+    result = run_tool(root, "check", "docs", "--changed", *docs)
     if result.returncode == 0:
         return 0
     if not result.stdout.strip():  # violations are printed on stdout; a crash leaves it empty

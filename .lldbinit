@@ -6,6 +6,6 @@
 #
 # That is off by default on purpose -- a .lldbinit in a directory you cd into
 # can run anything -- so this file cannot make itself load. Without that
-# setting, pass the import on the command line instead; scripts/qemu_debug.py
+# setting, pass the import on the command line instead; ./ours debug
 # prints the whole line when it comes up.
-command script import scripts/lldb_ours.py
+command script import tools/ours/emu/lldb_ours.py

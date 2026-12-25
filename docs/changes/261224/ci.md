@@ -41,3 +41,62 @@ None.
 
 **Three questions you should be able to answer**
 None.
+
+## The nightly run happens, and leaves out what CI leaves out (2026-12-24)
+
+**Files**
+- `tools/ours/ci.py` — `./ours ci nightly`, `NIGHTLY`, `runner_test()` shared with `verify`
+- `tools/ours/tests/test_ci.py` — `NightlyTest`
+- `.github/workflows/nightly.yaml` — the two boot steps are one call of `./ours ci nightly`
+- `.agents/skills/verify/SKILL.md` — what the nightly run boots
+- `docs/repairs/261215/ci.md` — the nightly run leaves the test out too
+
+**Symptom**
+`gh run list --workflow nightly.yaml` answered 404: the nightly run had never happened.
+
+**Cause**
+GitHub reads `schedule` and `workflow_dispatch` only from the default branch. That was `main`, a
+Bazel tree 2403 commits behind the baseline with no `nightly.yaml`. A second fault waited behind
+the first: the workflow called `./ours test` itself, so its NUMA boot would have run
+`Timer.ForwardLatenessHoldOffAndRestartCancel`, which is recorded to fail on every run on a CI
+runner. The list of tests a runner leaves out was in `./ours ci`, and the workflow went round it.
+
+**Change**
+The repository's default branch is now `baseline/20260824`, a setting on GitHub and in no file. A
+new dated baseline has to be made the default again.
+
+```yaml
+# before
+./ours test --profile high-mem --out out/ci-highmem.x86 --timeout 180 --no-tests
+./ours test --profile numa --out out/ci-numa.x86 --timeout 180
+# after
+./ours ci nightly
+```
+
+A failed profile no longer stops the next one.
+
+Set aside: `nightly.yaml` alone on `main` with `ref:` naming the baseline (two copies of one file,
+a branch name in it); moving `main` up to the baseline (the run would test old code as soon as
+`main` stopped moving).
+
+**Reference**
+None, this project's own tooling.
+
+**Verification**
+`NightlyTest` failed before `nightly` existed and passes after; the script tests: 410 run, 2
+skipped, none failed. `./ours ci nightly` on a developer's Mac: `high-mem` boots both images;
+`numa` boots both and `ktest` passes 224, 27 skipped, 1 left out. After the setting GitHub lists
+`nightly` as an active workflow. Not yet run on a CI runner.
+
+**Deliberately not done**
+- The timer test is still not run on a runner (`docs/repairs/261215/ci.md`).
+- A failed nightly run uploads nothing, so its boot logs are lost with the runner.
+
+**How it was found**
+`gh run list --workflow nightly.yaml`, then `git ls-tree origin/main .github/workflows/`.
+
+**The user's prediction**
+None.
+
+**Three questions you should be able to answer**
+None.

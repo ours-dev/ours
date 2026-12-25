@@ -240,7 +240,7 @@ config("relative_paths") {
     # (../../kernel/...), so with this the same source and flags give the same
     # object in any worktree, which is what lets a compiler cache hand one
     # worktree's object to another. A debugger then resolves the relative
-    # source paths against the build directory: scripts/lldb_ours.py maps
+    # source paths against the build directory: tools/ours/emu/lldb_ours.py maps
     # them for lldb.
     "-ffile-compilation-dir=.",
 

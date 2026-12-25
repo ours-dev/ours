@@ -17,7 +17,7 @@ products/
 产品选择对标 `fx set <product>.<board>`：
 
 ```
-tools/set.py bringup.x86          # 写 args.gn（ours_product + target_cpu）并 gn gen
+./ours configure bringup.x86          # 写 args.gn（ours_product + target_cpu）并 gn gen
 ninja -C out //products/bringup:bringup
 ```
 
@@ -28,7 +28,7 @@ gn gen out --args='target_cpu="x86" ours_product="bringup"'
 ```
 
 根 `//:default` 按 `ours_product` 构建参数动态依赖所选产品，因此
-`ninja -C out` 也会构建它。所有可选产品可通过 `tools/set.py --list` 查看。
+`ninja -C out` 也会构建它。所有可选产品可通过 `./ours configure --list` 查看。
 
 ## 产出物
 
@@ -89,7 +89,7 @@ Each kernel is built in the switchset its image names: `dbg.0` for
    }
    ```
 
-3. `tools/set.py <name>.<arch>` 即可选择并构建；`tools/set.py --list` 会自动
+3. `./ours configure <name>.<arch>` 即可选择并构建；`./ours configure --list` 会自动
    列出新产品（按 `products/*.gni` 发现）。
 
 ## 冒烟测试

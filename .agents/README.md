@@ -10,7 +10,7 @@ directory overview live in `../AGENTS.md`.
   group such as `skills/engineering/` or `skills/language/`).
 - Expose every skill under `../.claude/skills/` with a relative symlink
   (`ln -s ../../.agents/skills/<path> .claude/skills/<name>`).
-  `scripts/ci.py check` (`skill-links`) enforces 1-to-1 parity and
+  `./ours ci check` (`skill-links`) enforces 1-to-1 parity and
   rejects missing or broken symlinks.
 - Whenever you add a skill or change its `description`, add positive and
   boundary cases to `evals/skill_triggers.json` and verify triggering
@@ -25,7 +25,7 @@ directory overview live in `../AGENTS.md`.
   work. Accepted long-lived designs graduate to
   `../docs/design/<YYMMDD>/<topic>.md`.
 - Both active and archived task documents are validated by
-  `scripts/lint_docs.py`.
+  `./ours check docs`.
 
 ## Client Integration & Verification
 
@@ -34,7 +34,7 @@ directory overview live in `../AGENTS.md`.
   the `clangd-lsp` plugin.
 - `../.claude/settings.local.json` — machine-local `ENABLE_LSP_TOOL` and
   `PATH` putting `prebuilt/clang/llvm-23/bin` first (not committed).
-- `../.mcp.json` — live `lldb` MCP server (`scripts/lldb_mcp.py`).
+- `../.mcp.json` — live `lldb` MCP server (`tools/ours/emu/lldb_mcp.py`).
 - Before committing changes under `.agents/`, run
   `./ours check docs <changed-files>` and
   `./ours ci check --base HEAD~1` to verify document layout,

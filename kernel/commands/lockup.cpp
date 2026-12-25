@@ -219,7 +219,7 @@ auto lockup_command(gktl::Invocation const &invocation) -> int {
         }
     }
     if (verb == "status") {
-        // First, so the checker's last line stays the status's last: scripts/kshell_run.py ends the
+        // First, so the checker's last line stays the status's last: `./ours ktest` ends the
         // command there.
         ours::log_console_waits();
         lockup_detector::log_status();

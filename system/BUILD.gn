@@ -41,7 +41,7 @@ config("user.config") {
     "//build/config:no_stack_protector",
 
     # kernel_elf_binary() extracts a GNU build ID from every image it
-    # packages (build/elf/extract-build-id.py errors out when it finds none),
+    # packages (build/elf/extract_build_id.py errors out when it finds none),
     # and BUILDCONFIG.gn only puts //build/config:build_id in
     # default_executable_configs for is_kernel toolchains.
     "//build/config:build_id",

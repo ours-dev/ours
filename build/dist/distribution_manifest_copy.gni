@@ -64,7 +64,7 @@ template("distribution_manifest_copy") {
              "deps must list a single, local distribution_manifest() target")
       sources = get_target_outputs(deps[0])
     }
-    script = "//build/dist/distribution-manifest-copy.py"
+    script = "//build/dist/distribution_manifest_copy.py"
     depfile = "$target_gen_dir/$target_name.d"
     args = [
       "--output=" + rebase_path(outputs[0], root_build_dir),

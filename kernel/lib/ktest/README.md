@@ -124,7 +124,7 @@ KTEST_DEATH(KtestDeath, PanicsOnDemand) {
 ```
 
 The machine does not come back from a passing death test, so the host drives
-one per fresh boot: `scripts/kshell_run.py ktest death` reads the list off
+one per fresh boot: `./ours ktest ktest death` reads the list off
 one boot's `ktest list`, then reboots the image for each test, types its
 name, and judges the boot — the panic report that follows the runner's
 `ktest: DEATH` line passes, the command ending at its SUMMARY fails.
@@ -160,7 +160,7 @@ test runs.
 The filter is a `:`-separated list of `*`/`?` globs over `Suite.Name`; a token
 beginning with `-` excludes. Each run ends with a `SUMMARY` line
 (`ran=`, `passed=`, `failed=`, `skipped=`), which is what the host script
-parses; `scripts/kshell_run.py` knows the grammar and turns it into an exit
+parses; `./ours ktest` knows the grammar and turns it into an exit
 status.
 
 ## Building and testing

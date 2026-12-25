@@ -14,7 +14,7 @@ config("thinlto") {
 # in the binary that says which source range each counter belongs to. The link
 # needs -fprofile-instr-generate as well: through the clang driver it makes the
 # driver add the profile runtime, which writes the raw profile when the program
-# exits (scripts/fetch_llvm_coverage.py puts that runtime next to the
+# exits (`./ours setup llvm-coverage` puts that runtime next to the
 # compiler). Host only: the kernel links with ld.lld directly, which takes no
 # driver flag, and has no runtime to write the profile.
 config("coverage") {
@@ -56,7 +56,7 @@ config("ubsan-trap") {
 
 # Host AddressSanitizer + UndefinedBehaviorSanitizer with full diagnostics.
 # Host only: links the compiler-rt dynamic/static runtimes provided by
-# scripts/fetch_llvm_runtimes.py.
+# `./ours setup llvm-runtimes`.
 config("asan-ubsan") {
   cflags = [
     "-fsanitize=address,undefined",

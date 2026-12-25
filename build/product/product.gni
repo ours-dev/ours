@@ -24,7 +24,7 @@ import("//kernel/kernel_package.gni")
 #   * product()                 — 把产品定义装配成构建目标【本模板】
 #
 # 选择机制：
-#   tools/set.py <product>.<arch>   或  args.gn: ours_product = "<name>"
+#   ./ours configure <product>.<arch>   或  args.gn: ours_product = "<name>"
 #   根 //:default 按 ours_product 动态依赖 //products/<name>:<name>。
 #
 # 参数（即产品 scope，来自 products/<name>.gni）：
