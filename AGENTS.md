@@ -18,6 +18,17 @@ Agent-facing resources live under `.agents/`:
   (`./ours`, `tools/`, `prebuilt/`, LSP/MCP). Check it before writing
   ad-hoc scripts.
 
+## Tickets
+
+Problems are tracked as tickets that every worktree sees
+(`./ours ticket --help`). Before starting on a problem, run
+`./ours ticket list`, and claim it before changing code; an item still in
+`docs/repairs/` becomes a ticket when you take it (`new --from`). A
+problem you find and do not fix gets `./ours ticket new`. The fixing
+commit carries `Ticket: T-NNNN`; then run `done`. Only the user decides
+`wontfix` or moves a deadline. Your name is `agents/<tool>/<session>`,
+given by `--agent` or `OURS_AGENT`.
+
 ## Talking Loop
 
 Read rough or underspecified input for its strongest underlying intent

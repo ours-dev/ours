@@ -6,8 +6,8 @@ The chain is GRUB (Multiboot2), bootshim, physload, physboot, vmours.
 
 Follow the runtime execution order from `start_kernel` (`kernel/top/main.cpp`)
 and fix whatever the boot reaches next. A known defect further down the boot
-path is recorded in `docs/repairs` and deferred, however severe; jumping
-between modules is what the user wants to avoid.
+path gets a ticket (`./ours ticket new`) and is deferred, however severe;
+jumping between modules is what the user wants to avoid.
 
 ## phys
 

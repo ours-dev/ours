@@ -87,7 +87,7 @@ Build, tests, boot and measurements, with the numbers. Say "not measured" for an
 Where the result differs from DESIGN.md or PLAN.md, and why. Write "None" if it does not.
 
 ## Found along the way
-Problems noticed or fixed in passing. Unfixed ones go to `docs/repairs/`; give the path.
+Problems noticed or fixed in passing. Unfixed ones get a ticket (`./ours ticket new`); give its number.
 
 ## Not done
 What was deferred, and where it is recorded.

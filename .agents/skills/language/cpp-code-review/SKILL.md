@@ -94,8 +94,8 @@ different lock. A few well-worked points beat a long list.
   `kernel-design` before flagging: empty or stub classes, functions and
   init steps (scaffolding for planned work: ask about them, never recommend
   deleting them), `WEAK_LINK` generic defaults, `Fair` not being built by
-  default (the user's own scheduler: never suggest editing it; record a bug
-  in it for `docs/repairs` instead). An earlier review of `kernel/lib/arch`
+  default (the user's own scheduler: never suggest editing it; open a ticket
+  for a bug in it instead). An earlier review of `kernel/lib/arch`
   put "delete the empty stubs" first; that is a question for the user here,
   not a finding.
 - When several cleanups are on the table, list naming fixes first: the user
