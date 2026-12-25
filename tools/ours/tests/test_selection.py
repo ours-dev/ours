@@ -67,6 +67,14 @@ class Names(unittest.TestCase):
         self.assertTrue(all(len(line) <= 80 for line in chosen.commands))
         self.assertEqual(chosen.expected, 6)
 
+    def test_only_suites_selects_wanted_suites_and_respects_skips(self):
+        kernel = ["Port.One", "Port.Two", "Steal.Fast", "Steal.Slow", "VmoZero.One"]
+        commands, count = named_tests.only_suites(["Port", "Steal"], ["Steal.Slow"], kernel, 100)
+        self.assertEqual(commands, ["ktest sel=Port.*:Steal.Fast"])
+        self.assertEqual(count, 3)
+        commands, count = named_tests.only_suites(["Missing"], [], kernel, 100)
+        self.assertEqual((commands, count), ([], 0))
+
 
 class Listings(unittest.TestCase):
     def test_kernel_tests_are_read_from_the_image_s_symbols(self):

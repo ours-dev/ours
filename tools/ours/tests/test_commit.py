@@ -7,7 +7,6 @@ import contextlib
 import io
 import json
 import os
-import re
 import subprocess
 import sys
 import tempfile
@@ -16,9 +15,9 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from ours import ROOT, commit  # noqa: E402
+from ours import commit  # noqa: E402
 from ours.common.gitdiff import git_env  # noqa: E402
-from ours.test import ledger, plan, profiles  # noqa: E402
+from ours.test import ledger, plan  # noqa: E402
 from ours.test import run as test_run  # noqa: E402
 
 NOTHING, BOOT, TOOLS = frozenset(), frozenset({"boot"}), frozenset({"tools"})
@@ -41,9 +40,19 @@ class Repository(unittest.TestCase):
             os.environ.pop(name, None)
         self.write("build/profiles.json", json.dumps({
             "profiles": [{"name": "default", "run": ["host", "dbg", "rel", "ktest"]}],
-            "sets": [], "slow_ktests": ["Slow.One", "Sleepy.Two"]}))
+            "sets": []}))
+        self.write("build/test_scopes.json", json.dumps({
+            "smoke": ["Ktest", "Port"],
+            "userspace_only_paths": ["system/driver/"],
+            "scopes": [
+                {"name": "mm", "paths": ["kernel/mm/"], "suites": ["PageQueues", "VmoZero"]},
+                {"name": "object", "paths": ["kernel/object/"], "suites": ["Port"]},
+            ],
+        }))
         self.write(".gitignore", "out/\n")
         self.write("kernel/a.cpp", "int a = 1;\n")
+        self.write("kernel/mm/pmm.cpp", "int p = 1;\n")
+        self.write("system/driver/kbd.cpp", "int k = 1;\n")
         self.write("kernel/tests/slow_test.cpp", "KTEST(Slow, One) {}\n")
         self.write("docs/x.md", "# x\n")
         self.write("tools/ours/perf/p.py", "x = 1\n")
@@ -87,6 +96,7 @@ class Needs(unittest.TestCase):
             "tools/ours/cli.py": EVERYTHING,
             "ours": EVERYTHING,
             "build/profiles.json": EVERYTHING,
+            "build/test_scopes.json": EVERYTHING,
         }.items():
             with self.subTest(path=path):
                 self.assertEqual(plan.needs(path), needs)
@@ -153,10 +163,6 @@ class Changes(Repository):
         (self.root / "kernel/a.cpp").unlink()
         self.assertEqual(plan.make(self.root, plan.changed_files(self.root)), BOOT)
 
-    def test_the_suites_of_a_changed_test_file(self):
-        self.assertEqual(plan.suites_in(self.root, ["kernel/tests/slow_test.cpp", "kernel/a.cpp",
-                                                    "kernel/gone.cpp"]), {"Slow"})
-
 
 class Ledger(Repository):
     out = property(lambda self: self.root / "out/bringup.x86")
@@ -205,17 +211,27 @@ class Ledger(Repository):
         (self.out / "args.gn").unlink()
         self.assertIsNone(self.key())
 
-    def test_a_pass_covers_what_leaves_out_as_much_or_more(self):
-        ledger.record("k", ["A", "B"], self.root)
-        self.assertIsNotNone(ledger.covered("k", ["A", "B"]))
-        self.assertIsNotNone(ledger.covered("k", ["A", "B", "C"]))
-        self.assertIsNone(ledger.covered("k", ["A"]))
-        self.assertIsNone(ledger.covered("k", []))
-        ledger.record("k", [], self.root)
-        self.assertIsNotNone(ledger.covered("k", []))
-        ledger.record("k", ["A"], self.root)  # a weaker pass does not replace it
-        self.assertIsNotNone(ledger.covered("k", []))
-        self.assertIsNone(ledger.covered("other", ["A"]))
+    def test_plan_coverage_respects_mode_and_suites(self):
+        ledger.record_plan("k", "none", (), self.root)
+        self.assertIsNotNone(ledger.covered_plan("k", "none", ()))
+        self.assertIsNone(ledger.covered_plan("k", "suites", ("Port",)))
+        self.assertIsNone(ledger.covered_plan("k", "all", ()))
+
+        ledger.record_plan("k", "suites", ("Port", "VmoZero"), self.root)
+        self.assertIsNotNone(ledger.covered_plan("k", "none", ()))
+        self.assertIsNotNone(ledger.covered_plan("k", "suites", ("Port",)))
+        self.assertIsNotNone(ledger.covered_plan("k", "suites", ("Port", "VmoZero")))
+        self.assertIsNone(ledger.covered_plan("k", "suites", ("Port", "Steal")))
+        self.assertIsNone(ledger.covered_plan("k", "all", ()))
+
+        ledger.record_plan("k", "suites", ("Steal",), self.root)
+        self.assertIsNotNone(ledger.covered_plan("k", "suites", ("Port", "Steal")))
+
+        ledger.record_plan("k", "all", (), self.root)
+        self.assertIsNotNone(ledger.covered_plan("k", "all", ()))
+        self.assertIsNotNone(ledger.covered_plan("k", "suites", ("Anything",)))
+        ledger.record_plan("k", "none", (), self.root)  # weaker does not overwrite
+        self.assertIsNotNone(ledger.covered_plan("k", "all", ()))
 
 
 class Commit(Repository):
@@ -244,9 +260,12 @@ class Commit(Repository):
     def names(self) -> list[str]:
         return [words[0] for words in self.ran]
 
-    def skipped(self) -> set[str]:
-        words = next(words for words in self.ran if words[0] == "test")
-        return {words[i + 1] for i, word in enumerate(words) if word == "--ktest-skip"}
+    def invoked_test(self) -> list[str]:
+        return next(words for words in self.ran if words[0] == "test")
+
+    def ktests(self) -> list[str]:
+        words = self.invoked_test()
+        return [words[i + 1] for i, word in enumerate(words) if word == "--ktest"]
 
     def test_documents_are_checked_and_nothing_is_booted(self):
         self.write("docs/x.md", "# y\n")
@@ -263,21 +282,35 @@ class Commit(Repository):
         self.commit()
         self.assertEqual(self.names(), ["check", "-m"])
 
-    def test_code_boots_without_the_slow_tests(self):
+    def test_userspace_change_runs_no_ktest(self):
+        self.write("system/driver/kbd.cpp", "int k = 2;\n")
+        self.assertEqual(self.commit()[0], 0)
+        self.assertEqual(self.names(), ["check", "-m", "test"])
+        self.assertIn("--no-ktest", self.invoked_test())
+        self.assertEqual(self.ktests(), [])
+
+    def test_kernel_module_change_runs_only_its_suites(self):
+        self.write("kernel/mm/pmm.cpp", "int p = 2;\n")
+        self.assertEqual(self.commit()[0], 0)
+        self.assertEqual(self.names(), ["check", "-m", "test"])
+        self.assertEqual(self.ktests(), ["PageQueues", "VmoZero"])
+
+    def test_foundational_kernel_change_runs_smoke(self):
         self.write("kernel/a.cpp", "int a = 2;\n")
         self.assertEqual(self.commit()[0], 0)
         self.assertEqual(self.names(), ["check", "-m", "test"])
-        self.assertEqual(self.skipped(), {"Slow.One", "Sleepy.Two"})
+        self.assertEqual(self.ktests(), ["Ktest", "Port"])
 
-    def test_a_changed_test_runs_however_slow(self):
+    def test_a_changed_test_runs_only_its_own_suite(self):
         self.write("kernel/tests/slow_test.cpp", "KTEST(Slow, One) { work(); }\n")
         self.commit()
-        self.assertEqual(self.skipped(), {"Sleepy.Two"})
+        self.assertEqual(self.ktests(), ["Slow"])
+        self.assertTrue(any("test_scopes.py" in words for words in self.ran))
 
     def test_full_runs_everything_with_nothing_changed(self):
         self.assertEqual(self.commit("--full")[0], 0)
         self.assertEqual(self.names(), ["-m", "test"])
-        self.assertEqual(self.skipped(), set())
+        self.assertIn("--all", self.invoked_test())
 
     def test_nothing_changed_runs_nothing(self):
         status, output = self.commit()
@@ -285,16 +318,18 @@ class Commit(Repository):
         self.assertIn("nothing changed", output)
 
     def test_content_already_passed_is_not_run_again(self):
-        self.write("kernel/a.cpp", "int a = 2;\n")
+        self.write("kernel/mm/pmm.cpp", "int p = 2;\n")
         key = ledger.key(ledger.digest(self.root), self.root, self.root / "out/bringup.x86", os.environ)
-        ledger.record(key, ["Slow.One", "Sleepy.Two"], self.root)
+        ledger.record_plan(key, "suites", ("PageQueues", "VmoZero"), self.root)
         status, output = self.commit()
         self.assertEqual((status, self.names()), (0, ["check", "-m"]))
         self.assertIn("passed", output)
         self.commit("--force")
         self.assertEqual(self.names(), ["check", "-m", "test"])
-        self.commit("--full")  # the pass left two tests out
+        self.assertIn("--force", self.invoked_test())
+        self.commit("--full")  # scoped pass does not cover --full
         self.assertEqual(self.names(), ["check", "-m", "test"])
+        self.assertIn("--all", self.invoked_test())
 
     def test_plan_runs_nothing(self):
         self.write("kernel/a.cpp", "int a = 2;\n")
@@ -358,9 +393,9 @@ class Recording(Repository):
                 contextlib.redirect_stdout(io.StringIO()):
             test_run.main(list(arguments))
 
-    def passed(self, *skipped: str) -> bool:
+    def passed(self, mode: str = "all", suites: tuple[str, ...] = ()) -> bool:
         key = ledger.key(ledger.digest(self.root), self.root, self.root / "out/bringup.x86", os.environ)
-        return ledger.covered(key, list(skipped)) is not None
+        return ledger.covered_plan(key, mode, suites) is not None
 
     def test_only_a_whole_passing_run_over_unchanged_content(self):
         for arguments in (["Slow.One"], ["--only", "dbg"], ["--no-tests"], ["--no-host-tests"],
@@ -369,23 +404,15 @@ class Recording(Repository):
         self.test(status=1)
         self.test(during=lambda: self.write("kernel/a.cpp", "int a = 3;\n"))
         self.write("kernel/a.cpp", "int a = 1;\n")
-        self.assertFalse(self.passed())
-        self.test("--ktest-skip", "Slow.One")
-        self.assertTrue(self.passed("Slow.One"))
-        self.assertFalse(self.passed())
-        self.test()
-        self.assertTrue(self.passed())
-
-
-class Declared(unittest.TestCase):
-    def test_every_slow_kernel_test_is_one_the_tree_defines(self):
-        declared = profiles.load(ROOT).slow_ktests
-        self.assertTrue(declared)
-        sources = [path for top in ("kernel", "system") for path in (ROOT / top).rglob("*.cpp")]
-        defined = {f"{suite}.{case}" for path in sources for suite, case in
-                   re.findall(r"^\s*KTEST(?:_F|_P|_T|_F_P)?\(\s*(\w+)\s*,\s*(\w+)",
-                              path.read_text(errors="ignore"), re.M)}
-        self.assertEqual(set(declared) - defined, set())
+        self.assertFalse(self.passed("none"))
+        self.test("--no-ktest")
+        self.assertTrue(self.passed("none"))
+        self.assertFalse(self.passed("suites", ("Port",)))
+        self.test("--ktest", "Port")
+        self.assertTrue(self.passed("suites", ("Port",)))
+        self.assertFalse(self.passed("all"))
+        self.test("--all")
+        self.assertTrue(self.passed("all"))
 
 
 if __name__ == "__main__":
