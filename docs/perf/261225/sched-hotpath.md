@@ -1,0 +1,111 @@
+# sched-hotpath: performance report
+
+**Date**: 2026-12-25
+**Status**: Optimizing
+
+## Question
+
+How many guest instructions, instruction-counter nanoseconds, and code-closure bytes can be removed from the core scheduling, wakeup, preemption, and context-switch paths (`Scheduler`, `Fair`, `scheduler_common.hpp`, `PreemptionState`, `Balancer`, `IpiService`, `X86Thread::switch_thread`, and `TimerQueue::set_preemption_deadline`) without changing EEVDF fairness, PI rules, or lock-ordering invariants. Addresses `docs/repairs/261103/kernel-task-sched.md` items 7, 8, 14, and 33 and `docs/repairs/261013/kernel-time.md` item 1; started on 2026-12-25 after design review (`.agents/tasks/sched-hotpath/DESIGN.md`).
+
+## Method
+
+- **Tree and build**: `.worktrees/perf-sched-hotpath` (`perf/sched-hotpath`), branched from `baseline/20260824` at `b1646b64`, built into `out/bringup.x86` (`kernel_x86.dbg.0` for release-like code-size and disassembly, `kernel_x86.dbg.1` for in-kernel benchmarks and single-stepped instruction counts).
+- **Machine**: QEMU `x86-64` (`tcg`), `SMP=2`, on a macOS host. None of the metrics below requires hardware caches or TLBs except wall-clock timings; instruction counts (`step-count`), `-icount` virtual nanoseconds, and static code-closure bytes are deterministic functions of the compiled path.
+- **Commands and metrics**:
+  - `insns` (`baseline-insns.csv`, `n = 30`): `SMP=2 ./ours perf step-count --root . --out out/bringup.x86 --label fair --function 'ours::task::Thread::Current::yield()' --command 'switch.bench samples=100000' --intervals 30 --csv <file>`. Exact guest instructions executed on the worker CPU from one entry of `Thread::Current::yield()` to the next.
+  - `switch-icount` (`baseline-switch-icount.csv`, `n = 50`): `SMP=2 ./ours ktest --icount --out out/bringup.x86 'switch.bench csv samples=50'`. Virtual nanoseconds per `yield()` under QEMU `-icount` (proportional to total guest instructions across both CPUs).
+  - `preemptdeadline-icount` (`baseline-preemptdeadline-icount.csv`, `n = 10` hand-offs of `400` switches each, `n = 100` per piece): `SMP=2 ./ours ktest --icount --out out/bringup.x86 'preemptdeadline.bench all csv'`. Measures full semaphore ping-pong context switch (`hand-off`), deadline sets and device writes per switch, and piece costs (`now()`, `lock`, `set same`, `set new`).
+  - `codesize` (`baseline-codesize.csv`): `./ours perf code-size out/bringup.x86/kernel_x86.dbg.0/obj/kernel/products/bin/vmours --within 'ours::task::' --case 'yield=...' --case 'preempt=...' --case 'park=...' --case 'unpark=...'`. Static reachable code bytes, function count, indirect call count, and external callees inside `ours::task::`.
+
+## Baseline
+
+Raw samples in `docs/perf/261225/sched-hotpath/baseline-*.csv` at `b1646b64`:
+
+### Guest instructions per `yield()` (`baseline-insns.csv`)
+
+| case | metric | unit | n | min | median | p90 | p99 | max | mean | stddev |
+|---|---|---|---|---|---|---|---|---|---|---|
+| fair | insns | insns | 30 | 2561 | 2920 | 3003 | 3003 | 3003 | 2828 | 200.7 |
+
+### `switch.bench` under `-icount` (`baseline-switch-icount.csv`)
+
+| case | metric | unit | n | min | median | p90 | p99 | max | mean | stddev |
+|---|---|---|---|---|---|---|---|---|---|---|
+| fair | yield | ns | 50 | 5573 | 8657 | 13808 | 17510 | 18431 | 9280 | 2867 |
+
+### `preemptdeadline.bench` under `-icount` (`baseline-preemptdeadline-icount.csv`)
+
+| case | metric | unit | n | min | median | p90 | p99 | max | mean | stddev |
+|---|---|---|---|---|---|---|---|---|---|---|
+| hand-off | deadline sets | per switch | 10 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 0 |
+| hand-off | device writes | per switch | 10 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 0 |
+| hand-off | time | ns/switch | 10 | 6104 | 6104 | 6104 | 6104 | 6104 | 6104 | 0.00791 |
+| now() | time | ns/call | 100 | 242.0 | 242.0 | 242.0 | 242.0 | 242.0 | 242.0 | 0 |
+| lock | time | ns/call | 100 | 131.0 | 131.0 | 131.0 | 131.0 | 131.0 | 131.0 | 0 |
+| set same | time | ns/call | 100 | 239.0 | 239.0 | 239.0 | 239.0 | 239.0 | 239.0 | 0 |
+| set new | time | ns/call | 100 | 681.0 | 681.0 | 681.0 | 681.0 | 682.0 | 681.0 | 0.1 |
+
+### Static call-closure size in `dbg.0` (`baseline-codesize.csv`)
+
+- `yield`: `7709` bytes, `24` functions, `18` indirect calls, `10` external callees (`Fair::slice_left` is `2938` B outside the erased closure; `Scheduler::pull_queued` `1785` B + `Balancer::steal_work` `994` B enter through `~AutoPreemptDisabler`).
+- `preempt`: `7546` bytes, `22` functions, `18` indirect calls, `10` external callees.
+- `park`: `4406` bytes, `17` functions, `12` indirect calls, `10` external callees.
+- `unpark`: `2064` bytes, `8` functions, `5` indirect calls, `7` external callees.
+
+## Stages
+
+### Stage 1: single-point slice charging and idle-thread exclusion (`62b6c53f`)
+
+- **Commit**: `62b6c53f` (`perf(sched): centralize slice charging in RunQueueGuard and skip Fair for idle`).
+- **Decision and prediction**: approved by the user (`"ok"`, 2026-12-25) as Stage 1 of `.agents/tasks/sched-hotpath/PLAN.md`; no numerical prediction was set.
+- **Statistics** (`stage-1-insns.csv`, `stage-1-switch-icount.csv`, `stage-1-preemptdeadline-icount.csv`, `stage-1-codesize.csv`):
+
+| case | metric | unit | n | min | median | p90 | p99 | max | mean | stddev |
+|---|---|---|---|---|---|---|---|---|---|---|
+| fair | insns | insns | 30 | 2251 | 2358 | 2693 | 2694 | 2694 | 2410 | 170.3 |
+
+| case | metric | unit | n | min | median | p90 | p99 | max | mean | stddev |
+|---|---|---|---|---|---|---|---|---|---|---|
+| fair | yield | ns | 50 | 4937 | 8744 | 13748 | 19270 | 20007 | 9278 | 3432 |
+
+| case | metric | unit | n | min | median | p90 | p99 | max | mean | stddev |
+|---|---|---|---|---|---|---|---|---|---|---|
+| hand-off | deadline sets | per switch | 10 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 0 |
+| hand-off | device writes | per switch | 10 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 0 |
+| hand-off | time | ns/switch | 10 | 5898 | 5898 | 5898 | 5898 | 5898 | 5898 | 0.0121 |
+| now() | time | ns/call | 100 | 242.0 | 242.0 | 242.0 | 242.0 | 242.0 | 242.0 | 0 |
+| lock | time | ns/call | 100 | 131.0 | 131.0 | 131.0 | 131.0 | 131.0 | 131.0 | 0 |
+| set same | time | ns/call | 100 | 239.0 | 239.0 | 239.0 | 239.0 | 239.0 | 239.0 | 0 |
+| set new | time | ns/call | 100 | 681.0 | 681.0 | 681.0 | 681.0 | 682.0 | 681.0 | 0.1 |
+
+- **Code size** (`dbg.0`, `stage-1-codesize.csv`): `yield = 8357` B (`24` fns, `18` indirect), `preempt = 8194` B, `park = 4733` B, `unpark = 2210` B. The direct `Scheduler` closure increases by `+648` B on `yield` because `RunQueue::charge_current()` and `m_exec_runtime += elapsed` moved from behind `Schedule`'s indirect call into `Scheduler::update_runtime()`, which Clang inlines at each `RunQueueGuard` site; meanwhile `Fair` itself shrinks (`Fair::update_thread` drops from `735` B to `644` B, and `Fair::evaluate_next_thread`, `Fair::put_prev_thread`, and `Fair::yield_thread` inline directly into their dispatch thunks).
+
+- **Gain over the baseline**, `insns`:
+
+| case | metric | unit | median before | median after | ratio | change |
+|---|---|---|---|---|---|---|
+| fair | insns | insns | 2920 | 2358 | 1.24x | -19.3% |
+
+- **Gain over the baseline**, `switch-icount`:
+
+| case | metric | unit | median before | median after | ratio | change |
+|---|---|---|---|---|---|---|
+| fair | yield | ns | 8657 | 8744 | 0.99x (within noise) | +1.0% |
+
+- **Gain over the baseline**, `preemptdeadline-icount`:
+
+| case | metric | unit | median before | median after | ratio | change |
+|---|---|---|---|---|---|---|
+| hand-off | deadline sets | per switch | 1.00 | 1.00 | 1.00x (within noise) | +0.0% |
+| hand-off | device writes | per switch | 1.00 | 1.00 | 1.00x (within noise) | +0.0% |
+| hand-off | time | ns/switch | 6104 | 5898 | 1.03x | -3.4% |
+| now() | time | ns/call | 242.0 | 242.0 | 1.00x (within noise) | +0.0% |
+| lock | time | ns/call | 131.0 | 131.0 | 1.00x (within noise) | +0.0% |
+| set same | time | ns/call | 239.0 | 239.0 | 1.00x (within noise) | +0.0% |
+| set new | time | ns/call | 681.0 | 681.0 | 1.00x (within noise) | +0.0% |
+
+- **Did it hold**: yes. Removing `3` redundant `Fair::update_thread()` calls per `yield()`, skipping `to_virtual_time()` when `elapsed == 0`, and dropping `Fair::yield_thread()`'s self-cancelling `mark_preempt_pending()` (`Cpu::id()` + `xchgq` on `m_pendings`, plus the matching `xchgq` in `take_pending_local()`) cuts **562 guest instructions per `yield()` (-19.3%, 1.24x)** and **206 ns/switch (-3.4%)** on `preemptdeadline.bench`'s noise-free semaphore hand-off. On `switch.bench` under `SMP=2 --icount`, the minimum drops from `5573` ns to `4937` ns (`-11.4%`), while the median sits within the `3432` ns TCG dual-CPU round-robin spread.
+
+## Conclusion
+
+None
