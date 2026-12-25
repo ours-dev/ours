@@ -1,18 +1,24 @@
 # Copyright 2026 The Ours Authors. All rights reserved.
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
-"""The ticket record. Pure: nothing here reads a file or runs git.
+"""The ticket record and what may be done to it. Pure: nothing here reads a
+file or runs git, and the current time is an argument.
 
 Design: .agents/tasks/ticket-system/DESIGN.md.
 """
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
-from datetime import date, datetime
+from dataclasses import dataclass, replace
+from datetime import date, datetime, timedelta
 
 SEVERITIES = ("High", "Medium", "Low")
 STATES = ("open", "claimed", "blocked", "done", "wontfix")
+CLOSED = ("done", "wontfix")
+DEADLINE_DAYS = {"High": 3, "Medium": 14, "Low": 60}
+# A claim its owner has not touched for this long may be taken by another.
+IDLE_LIMIT = timedelta(hours=48)
+_OWNER = re.compile(r"agents/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+")
 
 # The header lines of a ticket file, in the order they are written.
 FIELDS = ("id", "title", "module", "severity", "state", "opened", "due", "owner",
@@ -23,6 +29,10 @@ _LOG_LINE = re.compile(r"- (\S+) (\S+) ([a-z-]+)(?:: (.*))?")
 
 class RecordError(ValueError):
     """A ticket file that cannot be read."""
+
+
+class Refused(Exception):
+    """A command the ticket's state does not allow this agent."""
 
 
 @dataclass(frozen=True)
@@ -124,3 +134,147 @@ def parse(text: str, where: str) -> Ticket:
         except ValueError as error:
             raise RecordError(f"{where}: bad time in the log: {error}") from error
     return Ticket(number=number, detail=detail, log=tuple(entries), **values)
+
+
+def _one_line(text: str) -> str:
+    return " ".join(text.split())
+
+
+def _reason(text: str) -> str:
+    if not _one_line(text):
+        raise Refused("say why: the reason is empty")
+    return text
+
+
+def _logged(ticket: Ticket, agent: str, now: datetime, action: str, note: str = "",
+            **changes) -> Ticket:
+    """|ticket| with |changes| and one more line of log."""
+    if not _OWNER.fullmatch(agent):
+        raise Refused(f"an agent is named agents/<tool>/<session>, not {agent!r}")
+    entry = Entry(now, agent, action, _one_line(note))
+    return replace(ticket, log=ticket.log + (entry,), **changes)
+
+
+def _require(ticket: Ticket, *states: str) -> None:
+    if ticket.state not in states:
+        hint = {"blocked": "; `unblock` it with the answer first",
+                "done": "; `reopen` it", "wontfix": "; `reopen` it"}.get(ticket.state, "")
+        raise Refused(f"{ticket.name} is {ticket.state}{hint}")
+
+
+def _held(ticket: Ticket) -> Refused:
+    heard = _text(_last_heard(ticket))
+    return Refused(f"{ticket.name} is held by {ticket.owner}, last heard from {heard}")
+
+
+def _require_owner(ticket: Ticket, agent: str) -> None:
+    _require(ticket, "claimed")
+    if ticket.owner != agent:
+        raise _held(ticket)
+
+
+def _last_heard(ticket: Ticket) -> datetime:
+    """When the owner of a claimed ticket last logged something."""
+    return max([ticket.claimed] + [entry.at for entry in ticket.log
+                                   if entry.agent == ticket.owner and entry.at >= ticket.claimed])
+
+
+def overdue(ticket: Ticket, now: datetime) -> bool:
+    """Past the deadline's day and still not closed."""
+    return ticket.state not in CLOSED and now.date() > ticket.due
+
+
+def lapse(ticket: Ticket, now: datetime) -> str | None:
+    """Why another agent may take this claim, or None while it stands."""
+    if ticket.state != "claimed":
+        return None
+    if now - _last_heard(ticket) >= IDLE_LIMIT:
+        return "no progress for 48 hours"
+    # Once: a claim made after the deadline is not ended by it, or an overdue
+    # ticket could be taken back the moment it was taken.
+    if ticket.claimed.astimezone(now.tzinfo).date() <= ticket.due < now.date():
+        return "the deadline passed under this claim"
+    return None
+
+
+def reopened_at(ticket: Ticket) -> datetime | None:
+    return next((entry.at for entry in reversed(ticket.log) if entry.action == "reopened"), None)
+
+
+def open_ticket(number: int, title: str, module: str, severity: str, detail: str,
+                source: str | None, agent: str, now: datetime) -> Ticket:
+    if severity not in SEVERITIES:
+        raise Refused(f"severity is one of {', '.join(SEVERITIES)}, not {severity!r}")
+    if not _one_line(title) or not _one_line(module):
+        raise Refused("a ticket needs a title and a module")
+    ticket = Ticket(number=number, title=_one_line(title), module=_one_line(module),
+                    severity=severity, state="open", opened=now,
+                    due=now.date() + timedelta(days=DEADLINE_DAYS[severity]),
+                    source=source, detail=detail.strip("\n") or "None")
+    return _logged(ticket, agent, now, "opened")
+
+
+def claim(ticket: Ticket, agent: str, now: datetime, *, worktree: str, branch: str) -> Ticket:
+    _require(ticket, "open", "claimed")
+    note = f"{branch} in {worktree}"
+    if ticket.state == "claimed":
+        why = lapse(ticket, now)
+        if why is None:
+            if ticket.owner == agent:
+                raise Refused(f"{ticket.name} is already yours")
+            raise _held(ticket)
+        if ticket.owner != agent:
+            note += f"; took over from {ticket.owner}: {why}"
+    return _logged(ticket, agent, now, "claimed", note, state="claimed", owner=agent,
+                   worktree=worktree, branch=branch, claimed=now)
+
+
+def note(ticket: Ticket, agent: str, now: datetime, text: str) -> Ticket:
+    _require(ticket, "claimed", "blocked")
+    if ticket.state == "claimed":
+        _require_owner(ticket, agent)
+    return _logged(ticket, agent, now, "noted", _reason(text))
+
+
+# What a ticket nobody holds says about its holder.
+_UNHELD = {"owner": None, "worktree": None, "branch": None, "claimed": None}
+
+
+def release(ticket: Ticket, agent: str, now: datetime) -> Ticket:
+    _require(ticket, "claimed")
+    if ticket.owner != agent and lapse(ticket, now) is None:
+        raise _held(ticket)
+    return _logged(ticket, agent, now, "released", state="open", **_UNHELD)
+
+
+def block(ticket: Ticket, agent: str, now: datetime, question: str) -> Ticket:
+    _require_owner(ticket, agent)
+    return _logged(ticket, agent, now, "blocked", _reason(question), state="blocked", **_UNHELD)
+
+
+def unblock(ticket: Ticket, agent: str, now: datetime, answer: str) -> Ticket:
+    _require(ticket, "blocked")
+    return _logged(ticket, agent, now, "unblocked", _reason(answer), state="open")
+
+
+def done(ticket: Ticket, agent: str, now: datetime, commit: str) -> Ticket:
+    _require_owner(ticket, agent)
+    return _logged(ticket, agent, now, "done", commit, state="done", closed=now, commit=commit)
+
+
+def wontfix(ticket: Ticket, agent: str, now: datetime, reason: str) -> Ticket:
+    _require(ticket, "open", "claimed", "blocked")
+    return _logged(ticket, agent, now, "wontfix", _reason(reason), state="wontfix", closed=now)
+
+
+def reopen(ticket: Ticket, agent: str, now: datetime, reason: str) -> Ticket:
+    _require(ticket, *CLOSED)
+    due = now.date() + timedelta(days=DEADLINE_DAYS[ticket.severity])
+    return _logged(ticket, agent, now, "reopened", _reason(reason), state="open", due=due,
+                   closed=None, commit=None, **_UNHELD)
+
+
+def move_due(ticket: Ticket, agent: str, now: datetime, due: date, reason: str) -> Ticket:
+    _require(ticket, "open", "claimed", "blocked")
+    note_text = f"{ticket.due} to {due}: {_reason(reason)}"
+    return _logged(ticket, agent, now, "due-moved", note_text, due=due)
