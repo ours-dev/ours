@@ -1,5 +1,7 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
+#include <ours/event_ring.hpp>
+
 #include <array>
 #include <type_traits>
 
@@ -7,9 +9,6 @@
 
 #include <ecs_cap/capability.hpp>
 #include <ecs_cap/quota_pool.hpp>
-#include <event_ring/descriptor.hpp>
-#include <event_ring/mapped_ring.hpp>
-#include <event_ring/ring_buffer.hpp>
 #include <event_ring/ring_client.hpp>
 #include <event_ring/router.hpp>
 #include <gtest/gtest.h>
@@ -18,18 +17,18 @@ namespace {
 using ecs_cap::Capability;
 using ecs_cap::PrimitiveKind;
 using ecs_cap::Rights;
-using event_ring::CompletionEntry;
-using event_ring::CompletionKind;
-using event_ring::FrameSliceDesc;
-using event_ring::HandleTransferDesc;
-using event_ring::HandleTransferOp;
-using event_ring::PayloadMode;
-using event_ring::RingControl;
-using event_ring::RingErr;
 using event_ring::RingRouter;
-using event_ring::SpscRingView;
-using event_ring::SubmissionEntry;
-using event_ring::SubmissionOp;
+using ours::CompletionEntry;
+using ours::CompletionKind;
+using ours::FrameSliceDesc;
+using ours::HandleTransferDesc;
+using ours::HandleTransferOp;
+using ours::PayloadMode;
+using ours::RingControl;
+using ours::RingErr;
+using ours::SpscRingView;
+using ours::SubmissionEntry;
+using ours::SubmissionOp;
 
 struct ReadBlockReq {
     u64 lba = 0;
@@ -669,12 +668,12 @@ struct EchoMethod {
 TEST(EventRingV2Spec, DynamicRingViewAndRingClientFilterStaleResponsesAndEnforceDeadline) {
     constexpr u32 CAP = 32;
     alignas(64) std::array<std::byte, ours::event_ring_vmo_bytes_for_capacity(CAP)> raw_storage{};
-    event_ring::DynamicRingView dyn_view{raw_storage.data(), CAP};
+    ours::DynamicRingView dyn_view{raw_storage.data(), CAP};
     dyn_view.reset();
 
     auto const ring_tok = RingRouter<>::slot_to_uandle({.index = 3, .generation = 1});
     auto const target_tok = RingRouter<>::slot_to_uandle({.index = 9, .generation = 1});
-    event_ring::DynamicMappedRing mapped{raw_storage.data(), CAP, ring_tok};
+    ours::EventRingView mapped{raw_storage.data(), CAP, ring_tok};
 
     bool simulate_timeout = false;
     bool simulate_refusal = false;
@@ -741,7 +740,7 @@ TEST(EventRingV2Spec, DynamicRingViewAndRingClientFilterStaleResponsesAndEnforce
 
     CompletionEntry const failed{.kind = CompletionKind::RpcResponse,
                                  .status = static_cast<u8>(ours::Status::Cancelled)};
-    EXPECT_EQ(failed.read_inline<u64>().error(), event_ring::RingErr::CallFailed);
+    EXPECT_EQ(failed.read_inline<u64>().error(), ours::RingErr::CallFailed);
 
     simulate_timeout = true;
     auto const timed_out = client.call<EchoMethod>(target_tok, 7ull, /*deadline=*/5000);
@@ -784,7 +783,7 @@ TEST(EventRingV2Spec, UnifiedUandleTagSpaceRoundTripAndDescriptors) {
     EXPECT_EQ(table.drain_all([](Capability const &) {}), 1u);
     EXPECT_EQ(table.live_count(), 0u);
 
-    event_ring::HandleTransferDesc const hxfer{
+    ours::HandleTransferDesc const hxfer{
         .op = HandleTransferOp::Duplicate,
         .count = 2,
         .flags = 0,

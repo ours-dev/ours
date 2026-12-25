@@ -3,6 +3,7 @@
 #ifndef EVENT_RING_ROUTER_HPP
 #define EVENT_RING_ROUTER_HPP 1
 
+#include <ours/event_ring.hpp>
 #include <ours/rights.hpp>
 #include <ours/types.hpp>
 
@@ -16,8 +17,6 @@
 #include <ecs_cap/entity_id.hpp>
 #include <ecs_cap/quota_pool.hpp>
 #include <ecs_cap/soa_pool.hpp>
-#include <event_ring/descriptor.hpp>
-#include <event_ring/ring_buffer.hpp>
 
 namespace event_ring {
 struct SandboxTag {};
@@ -44,8 +43,8 @@ struct LogicalEndpointHandle {
 };
 
 /// Host-side specification router multiplexing badged RPCs, logical multi-worker Endpoints,
-/// unified in-band `HandleTransferDesc` delegations, atomic `SQE_FLAG_CHAIN` transactions,
-/// zero-copy `FrameSliceDesc` slices, one-shot reply handles, hardware IRQs, timers, signals,
+/// unified in-band `ours::HandleTransferDesc` delegations, atomic `ours::SQE_FLAG_CHAIN` transactions,
+/// zero-copy `ours::FrameSliceDesc` slices, one-shot reply handles, hardware IRQs, timers, signals,
 /// and quota revocation notices onto EventRings using pure `ours::Uandle` and `ours::Rights`.
 template <usize MaxSandboxes = 16, usize MaxRings = 32, usize MaxReplies = 64,
           usize RingCapacity = 16, usize MaxEndpoints = 16>
@@ -77,7 +76,7 @@ class RingRouter final {
         u32 rr_cursor = 0;
     };
 
-    using RingPages = SharedRingPage<RingCapacity>;
+    using RingPages = ours::SharedRingPage<RingCapacity>;
 
     struct ReplyRoute {
         EventRingId server_ring{};
@@ -232,14 +231,14 @@ class RingRouter final {
 
     [[nodiscard]]
     auto insert_cap(SandboxId const sb, ecs_cap::Capability const &cap) noexcept
-        -> std::expected<ours::Uandle, RingErr> {
+        -> std::expected<ours::Uandle, ours::RingErr> {
         auto *const table = cap_table(sb);
         if (table == nullptr) {
-            return std::unexpected(RingErr::InvalidSandbox);
+            return std::unexpected(ours::RingErr::InvalidSandbox);
         }
         auto const slot = table->insert(cap);
         if (!slot.has_value()) {
-            return std::unexpected(RingErr::CapError);
+            return std::unexpected(ours::RingErr::CapError);
         }
         return slot_to_uandle(*slot);
     }
@@ -257,15 +256,16 @@ class RingRouter final {
 
     /// Allocates an EventRing owned by |sb| and installs full default authority into |sb|'s table.
     [[nodiscard]]
-    auto create_ring(SandboxId const sb) noexcept -> std::expected<RingEndpointHandle, RingErr> {
+    auto create_ring(SandboxId const sb) noexcept
+        -> std::expected<RingEndpointHandle, ours::RingErr> {
         auto const meta = m_sandboxes.template column<SandboxMeta>(sb);
         if (!meta.has_value()) {
-            return std::unexpected(RingErr::InvalidSandbox);
+            return std::unexpected(ours::RingErr::InvalidSandbox);
         }
         auto const quota = (*meta)->quota;
         auto const ring_id = m_rings.allocate(m_quotas, quota, RingMeta{.owner = sb});
         if (!ring_id.has_value()) {
-            return std::unexpected(RingErr::CapError);
+            return std::unexpected(ours::RingErr::CapError);
         }
         m_ring_pages[ring_id->index].reset();
 
@@ -277,7 +277,7 @@ class RingRouter final {
         auto const slot = m_cap_tables[sb.index].insert(cap);
         if (!slot.has_value()) {
             auto _ = m_rings.destroy(m_quotas, *ring_id);
-            return std::unexpected(RingErr::CapError);
+            return std::unexpected(ours::RingErr::CapError);
         }
         return RingEndpointHandle{.ring_id = *ring_id, .handle = slot_to_uandle(*slot)};
     }
@@ -285,15 +285,15 @@ class RingRouter final {
     /// Allocates a decoupled logical Endpoint owned by |sb| and installs full default authority.
     [[nodiscard]]
     auto create_endpoint(SandboxId const sb) noexcept
-        -> std::expected<LogicalEndpointHandle, RingErr> {
+        -> std::expected<LogicalEndpointHandle, ours::RingErr> {
         auto const meta = m_sandboxes.template column<SandboxMeta>(sb);
         if (!meta.has_value()) {
-            return std::unexpected(RingErr::InvalidSandbox);
+            return std::unexpected(ours::RingErr::InvalidSandbox);
         }
         auto const quota = (*meta)->quota;
         auto const ep_id = m_endpoints.allocate(m_quotas, quota, EndpointMeta{.owner = sb});
         if (!ep_id.has_value()) {
-            return std::unexpected(RingErr::CapError);
+            return std::unexpected(ours::RingErr::CapError);
         }
         auto const cap = ecs_cap::Capability::make(
             ecs_cap::PrimitiveKind::Endpoint,
@@ -303,7 +303,7 @@ class RingRouter final {
         auto const slot = m_cap_tables[sb.index].insert(cap);
         if (!slot.has_value()) {
             auto _ = m_endpoints.destroy(m_quotas, *ep_id);
-            return std::unexpected(RingErr::CapError);
+            return std::unexpected(ours::RingErr::CapError);
         }
         return LogicalEndpointHandle{.endpoint_id = *ep_id, .handle = slot_to_uandle(*slot)};
     }
@@ -313,10 +313,10 @@ class RingRouter final {
     /// starve or drop asynchronous wakeups.
     [[nodiscard]]
     auto reserve_async_slots(EventRingId const ring_id, u32 const slots) noexcept
-        -> std::expected<void, RingErr> {
+        -> std::expected<void, ours::RingErr> {
         auto const meta = m_rings.template column<RingMeta>(ring_id);
         if (!meta.has_value() || slots >= RingCapacity) {
-            return std::unexpected(RingErr::InvalidRing);
+            return std::unexpected(ours::RingErr::InvalidRing);
         }
         (*meta)->reserved_async_slots = slots;
         return {};
@@ -327,26 +327,26 @@ class RingRouter final {
     [[nodiscard]]
     auto grant_badged_send(SandboxId const server_sb, ours::Uandle const server_target,
                            SandboxId const client_sb, u64 const client_badge) noexcept
-        -> std::expected<ours::Uandle, RingErr> {
+        -> std::expected<ours::Uandle, ours::RingErr> {
         auto *const server_caps = cap_table(server_sb);
         auto *const client_caps = cap_table(client_sb);
         auto const client_meta = m_sandboxes.template column<SandboxMeta>(client_sb);
         if (server_caps == nullptr || client_caps == nullptr || !client_meta.has_value()) {
-            return std::unexpected(RingErr::InvalidSandbox);
+            return std::unexpected(ours::RingErr::InvalidSandbox);
         }
         auto const base = server_caps->resolve(uandle_to_slot(server_target),
                                                ecs_cap::Rights::Send | ecs_cap::Rights::Mint);
         if (!base.has_value()) {
-            return std::unexpected(RingErr::CapError);
+            return std::unexpected(ours::RingErr::CapError);
         }
         auto badged = base->attenuate(ecs_cap::Rights::Send, client_badge);
         if (!badged.has_value()) {
-            return std::unexpected(RingErr::CapError);
+            return std::unexpected(ours::RingErr::CapError);
         }
         badged->quota = (*client_meta)->quota;
         auto const installed = client_caps->insert(*badged);
         if (!installed.has_value()) {
-            return std::unexpected(RingErr::CapError);
+            return std::unexpected(ours::RingErr::CapError);
         }
         return slot_to_uandle(*installed);
     }
@@ -354,12 +354,12 @@ class RingRouter final {
     /// Enqueues a submission entry into |endpoint|'s user-writable submission ring.
     [[nodiscard]]
     auto submit(SandboxId const sb, RingEndpointHandle const endpoint,
-                SubmissionEntry const &sqe) noexcept -> std::expected<void, RingErr> {
+                ours::SubmissionEntry const &sqe) noexcept -> std::expected<void, ours::RingErr> {
         auto const pages = resolve_owned_pages(sb, endpoint.ring_id);
         if (!pages.has_value()) {
             return std::unexpected(pages.error());
         }
-        SpscRingView<SubmissionEntry> sq{(*pages)->sq_ctrl, (*pages)->sq_entries};
+        ours::SpscRingView<ours::SubmissionEntry> sq{(*pages)->sq_ctrl, (*pages)->sq_entries};
         return sq.try_push(sqe);
     }
 
@@ -367,20 +367,20 @@ class RingRouter final {
     ///
     /// - Preserves backpressured descriptors (`RingFull`) in-place at `sq_ctrl.head` so zero
     ///   valid submissions are silently dropped when a destination CQ is saturated.
-    /// - Executes `SQE_FLAG_CHAIN` runs as atomic all-or-nothing transactions.
+    /// - Executes `ours::SQE_FLAG_CHAIN` runs as atomic all-or-nothing transactions.
     [[nodiscard]]
     auto flush_submissions(SandboxId const sb, RingEndpointHandle const endpoint,
                            usize const budget = RingCapacity) noexcept
-        -> std::expected<usize, RingErr> {
+        -> std::expected<usize, ours::RingErr> {
         auto const sender_meta = m_sandboxes.template column<SandboxMeta>(sb);
         auto const pages = resolve_owned_pages(sb, endpoint.ring_id);
         if (!sender_meta.has_value() || !pages.has_value()) {
-            return std::unexpected(RingErr::InvalidRing);
+            return std::unexpected(ours::RingErr::InvalidRing);
         }
         auto const sender_quota = (*sender_meta)->quota;
         auto &sender_caps = m_cap_tables[sb.index];
 
-        SpscRingView<SubmissionEntry> sq{(*pages)->sq_ctrl, (*pages)->sq_entries};
+        ours::SpscRingView<ours::SubmissionEntry> sq{(*pages)->sq_ctrl, (*pages)->sq_entries};
         auto const avail_res = sq.available();
         if (!avail_res.has_value()) {
             return std::unexpected(avail_res.error());
@@ -391,7 +391,7 @@ class RingRouter final {
         u32 cursor = 0;
         usize delivered = 0;
         while (cursor < limit) {
-            std::array<SubmissionEntry, MAX_CHAIN_LENGTH> chain{};
+            std::array<ours::SubmissionEntry, ours::MAX_CHAIN_LENGTH> chain{};
             usize chain_len = 0;
             bool incomplete_chain = false;
             bool malformed_chain = false;
@@ -400,13 +400,13 @@ class RingRouter final {
                     incomplete_chain = true;
                     break;
                 }
-                if (chain_len >= MAX_CHAIN_LENGTH) {
+                if (chain_len >= ours::MAX_CHAIN_LENGTH) {
                     malformed_chain = true;
                     break;
                 }
                 auto const entry = sq.peek_at(cursor + static_cast<u32>(chain_len));
                 chain[chain_len++] = entry;
-                if ((entry.flags & SQE_FLAG_CHAIN) == 0u) {
+                if ((entry.flags & ours::SQE_FLAG_CHAIN) == 0u) {
                     break;
                 }
             }
@@ -416,7 +416,7 @@ class RingRouter final {
             if (malformed_chain) {
                 while (cursor < *avail_res) {
                     auto const skipped = sq.peek_at(cursor++);
-                    if ((skipped.flags & SQE_FLAG_CHAIN) == 0u) {
+                    if ((skipped.flags & ours::SQE_FLAG_CHAIN) == 0u) {
                         break;
                     }
                 }
@@ -428,7 +428,7 @@ class RingRouter final {
 
             auto const outcome =
                 commit_chain(sb, sender_quota, sender_caps, endpoint.ring_id,
-                             std::span<SubmissionEntry const>{chain.data(), chain_len});
+                             std::span<ours::SubmissionEntry const>{chain.data(), chain_len});
             if (outcome == RouteOutcome::Backpressured) {
                 break;
             }
@@ -445,12 +445,12 @@ class RingRouter final {
     template <typename Fn>
     [[nodiscard]]
     auto drain_completions(RingEndpointHandle const endpoint, usize const budget,
-                           Fn &&consume) noexcept -> std::expected<usize, RingErr> {
+                           Fn &&consume) noexcept -> std::expected<usize, ours::RingErr> {
         auto const pages = resolve_pages(endpoint.ring_id);
         if (!pages.has_value()) {
             return std::unexpected(pages.error());
         }
-        SpscRingView<CompletionEntry> cq{(*pages)->cq_ctrl, (*pages)->cq_entries};
+        ours::SpscRingView<ours::CompletionEntry> cq{(*pages)->cq_ctrl, (*pages)->cq_entries};
         return cq.drain(budget, std::forward<Fn>(consume));
     }
 
@@ -458,14 +458,14 @@ class RingRouter final {
     /// reserved asynchronous Oneshot CQ slots).
     [[nodiscard]]
     auto post_irq(EventRingId const target_ring, u64 const irq_vector, u64 const timestamp) noexcept
-        -> std::expected<void, RingErr> {
+        -> std::expected<void, ours::RingErr> {
         auto const pages = resolve_pages(target_ring);
         if (!pages.has_value()) {
             return std::unexpected(pages.error());
         }
-        CompletionEntry cqe{
-            .kind = CompletionKind::IrqFired,
-            .mode = PayloadMode::Inline,
+        ours::CompletionEntry cqe{
+            .kind = ours::CompletionKind::IrqFired,
+            .mode = ours::PayloadMode::Inline,
             .inline_size = sizeof(u64),
             .status = 0,
             .correlation_id = 0,
@@ -474,21 +474,21 @@ class RingRouter final {
             .ordinal = 0,
         };
         std::memcpy(cqe.payload.data(), &timestamp, sizeof(timestamp));
-        SpscRingView<CompletionEntry> cq{(*pages)->cq_ctrl, (*pages)->cq_entries};
+        ours::SpscRingView<ours::CompletionEntry> cq{(*pages)->cq_ctrl, (*pages)->cq_entries};
         return cq.try_push(cqe);
     }
 
     /// Delivers a monotonic timer expiration completion directly into |target_ring|.
     [[nodiscard]]
     auto post_timer(EventRingId const target_ring, u64 const timer_badge,
-                    u64 const timestamp) noexcept -> std::expected<void, RingErr> {
+                    u64 const timestamp) noexcept -> std::expected<void, ours::RingErr> {
         auto const pages = resolve_pages(target_ring);
         if (!pages.has_value()) {
             return std::unexpected(pages.error());
         }
-        CompletionEntry cqe{
-            .kind = CompletionKind::TimerExpired,
-            .mode = PayloadMode::Inline,
+        ours::CompletionEntry cqe{
+            .kind = ours::CompletionKind::TimerExpired,
+            .mode = ours::PayloadMode::Inline,
             .inline_size = sizeof(u64),
             .status = 0,
             .correlation_id = 0,
@@ -497,22 +497,23 @@ class RingRouter final {
             .ordinal = 0,
         };
         std::memcpy(cqe.payload.data(), &timestamp, sizeof(timestamp));
-        SpscRingView<CompletionEntry> cq{(*pages)->cq_ctrl, (*pages)->cq_entries};
+        ours::SpscRingView<ours::CompletionEntry> cq{(*pages)->cq_ctrl, (*pages)->cq_entries};
         return cq.try_push(cqe);
     }
 
     /// Delivers an observed object-signal completion directly into |target_ring|.
     [[nodiscard]]
     auto post_signal(EventRingId const target_ring, u64 const signal_badge,
-                     SignalObservedPayload const &obs) noexcept -> std::expected<void, RingErr> {
+                     ours::SignalObservedPayload const &obs) noexcept
+        -> std::expected<void, ours::RingErr> {
         auto const pages = resolve_pages(target_ring);
         if (!pages.has_value()) {
             return std::unexpected(pages.error());
         }
-        CompletionEntry cqe{
-            .kind = CompletionKind::SignalObserved,
-            .mode = PayloadMode::Inline,
-            .inline_size = sizeof(SignalObservedPayload),
+        ours::CompletionEntry cqe{
+            .kind = ours::CompletionKind::SignalObserved,
+            .mode = ours::PayloadMode::Inline,
+            .inline_size = sizeof(ours::SignalObservedPayload),
             .status = 0,
             .correlation_id = 0,
             .sender_badge = signal_badge,
@@ -520,7 +521,7 @@ class RingRouter final {
             .ordinal = 0,
         };
         std::memcpy(cqe.payload.data(), &obs, sizeof(obs));
-        SpscRingView<CompletionEntry> cq{(*pages)->cq_ctrl, (*pages)->cq_entries};
+        ours::SpscRingView<ours::CompletionEntry> cq{(*pages)->cq_ctrl, (*pages)->cq_entries};
         return cq.try_push(cqe);
     }
 
@@ -528,9 +529,10 @@ class RingRouter final {
     /// and posts a BadgeRevoked event onto |server_ring|.
     [[nodiscard]]
     auto revoke_quota_and_notify(ecs_cap::QuotaId const quota, EventRingId const server_ring,
-                                 u64 const revoked_badge) noexcept -> std::expected<void, RingErr> {
+                                 u64 const revoked_badge) noexcept
+        -> std::expected<void, ours::RingErr> {
         if (!m_quotas.revoke(quota).has_value()) {
-            return std::unexpected(RingErr::CapError);
+            return std::unexpected(ours::RingErr::CapError);
         }
         for (auto &table: m_cap_tables) {
             table.sweep_revoked(m_quotas);
@@ -545,9 +547,9 @@ class RingRouter final {
         if (!pages.has_value()) {
             return std::unexpected(pages.error());
         }
-        CompletionEntry const notice{
-            .kind = CompletionKind::BadgeRevoked,
-            .mode = PayloadMode::Inline,
+        ours::CompletionEntry const notice{
+            .kind = ours::CompletionKind::BadgeRevoked,
+            .mode = ours::PayloadMode::Inline,
             .inline_size = 0,
             .status = 0,
             .correlation_id = 0,
@@ -555,7 +557,7 @@ class RingRouter final {
             .reply = ours::Uandle::Invalid,
             .ordinal = 0,
         };
-        SpscRingView<CompletionEntry> cq{(*pages)->cq_ctrl, (*pages)->cq_entries};
+        ours::SpscRingView<ours::CompletionEntry> cq{(*pages)->cq_ctrl, (*pages)->cq_entries};
         return cq.try_push(notice);
     }
 
@@ -571,35 +573,36 @@ class RingRouter final {
         SandboxId dst_sb{};
         u8 count = 0;
         bool was_move = false;
-        std::array<ecs_cap::CapSlotId, HANDLE_XFER_MAX> installed_slots{};
-        std::array<ecs_cap::Capability, HANDLE_XFER_MAX> moved_caps{};
+        std::array<ecs_cap::CapSlotId, ours::HANDLE_XFER_MAX> installed_slots{};
+        std::array<ecs_cap::Capability, ours::HANDLE_XFER_MAX> moved_caps{};
         ecs_cap::QuotaId minted_quota{};
     };
 
     struct PreparedStep {
         bool control_only = false;
-        SubmissionEntry control_sqe{};
+        ours::SubmissionEntry control_sqe{};
         EventRingId dst_ring{};
-        CompletionEntry cqe{};
+        ours::CompletionEntry cqe{};
         ReplyRouteId minted_reply{};
         ReplyRouteId consumed_reply{};
         DelegatedCapCleanup cleanup{};
     };
 
     [[nodiscard]]
-    auto resolve_pages(EventRingId const ring_id) noexcept -> std::expected<RingPages *, RingErr> {
+    auto resolve_pages(EventRingId const ring_id) noexcept
+        -> std::expected<RingPages *, ours::RingErr> {
         if (!m_rings.template column<RingMeta>(ring_id).has_value()) {
-            return std::unexpected(RingErr::InvalidRing);
+            return std::unexpected(ours::RingErr::InvalidRing);
         }
         return &m_ring_pages[ring_id.index];
     }
 
     [[nodiscard]]
     auto resolve_owned_pages(SandboxId const sb, EventRingId const ring_id) noexcept
-        -> std::expected<RingPages *, RingErr> {
+        -> std::expected<RingPages *, ours::RingErr> {
         auto const meta = m_rings.template column<RingMeta>(ring_id);
         if (!meta.has_value() || (*meta)->owner != sb) {
-            return std::unexpected(RingErr::InvalidRing);
+            return std::unexpected(ours::RingErr::InvalidRing);
         }
         return &m_ring_pages[ring_id.index];
     }
@@ -639,14 +642,14 @@ class RingRouter final {
 
     [[nodiscard]]
     auto prepare_delegated_payload(SandboxId const sender_sb, ecs_cap::CapTable<64> &sender_caps,
-                                   SandboxId const dst_sb, SubmissionEntry const &sqe,
-                                   CompletionEntry &cqe, DelegatedCapCleanup &cleanup) noexcept
-        -> bool {
-        if (sqe.mode == PayloadMode::Inline) {
+                                   SandboxId const dst_sb, ours::SubmissionEntry const &sqe,
+                                   ours::CompletionEntry &cqe,
+                                   DelegatedCapCleanup &cleanup) noexcept -> bool {
+        if (sqe.mode == ours::PayloadMode::Inline) {
             return true;
         }
 
-        if (sqe.mode == PayloadMode::FrameSlice) {
+        if (sqe.mode == ours::PayloadMode::FrameSlice) {
             auto const slice = sqe.read_frame_slice();
             if (!slice.has_value()) {
                 return false;
@@ -674,23 +677,24 @@ class RingRouter final {
                 .was_move = false,
                 .installed_slots = {*installed},
             };
-            FrameSliceDesc delivered = *slice;
+            ours::FrameSliceDesc delivered = *slice;
             delivered.frame = slot_to_uandle(*installed);
             std::memcpy(cqe.payload.data(), &delivered, sizeof(delivered));
             return true;
         }
 
-        if (sqe.mode == PayloadMode::HandleTransfer) {
+        if (sqe.mode == ours::PayloadMode::HandleTransfer) {
             auto const xfer = sqe.read_handle_transfer();
-            constexpr u8 KNOWN_FLAGS = HANDLE_XFER_MINT_BADGE | HANDLE_XFER_FRAME_SLICE;
-            if (!xfer.has_value() || xfer->count == 0u || xfer->count > HANDLE_XFER_MAX ||
+            constexpr u8 KNOWN_FLAGS = ours::HANDLE_XFER_MINT_BADGE | ours::HANDLE_XFER_FRAME_SLICE;
+            if (!xfer.has_value() || xfer->count == 0u || xfer->count > ours::HANDLE_XFER_MAX ||
                 (xfer->flags & ~KNOWN_FLAGS) != 0u ||
-                (xfer->op != HandleTransferOp::Move && xfer->op != HandleTransferOp::Duplicate)) {
+                (xfer->op != ours::HandleTransferOp::Move &&
+                 xfer->op != ours::HandleTransferOp::Duplicate)) {
                 return false;
             }
-            bool const is_move = (xfer->op == HandleTransferOp::Move);
-            bool const mint_badge = (xfer->flags & HANDLE_XFER_MINT_BADGE) != 0u;
-            bool const frame_slice = (xfer->flags & HANDLE_XFER_FRAME_SLICE) != 0u;
+            bool const is_move = (xfer->op == ours::HandleTransferOp::Move);
+            bool const mint_badge = (xfer->flags & ours::HANDLE_XFER_MINT_BADGE) != 0u;
+            bool const frame_slice = (xfer->flags & ours::HANDLE_XFER_FRAME_SLICE) != 0u;
             if (mint_badge &&
                 (is_move || frame_slice || xfer->count != 1u || xfer->aux_badge == 0u)) {
                 return false;
@@ -702,7 +706,7 @@ class RingRouter final {
                 .count = 0,
                 .was_move = is_move,
             };
-            HandleTransferDesc delivered = *xfer;
+            ours::HandleTransferDesc delivered = *xfer;
 
             for (u8 i = 0; i < xfer->count; ++i) {
                 auto const src_slot = uandle_to_slot(xfer->handles[i]);
@@ -783,7 +787,7 @@ class RingRouter final {
 
     [[nodiscard]]
     auto handle_endpoint_control(ecs_cap::CapTable<64> &sender_caps,
-                                 SubmissionEntry const &sqe) noexcept -> bool {
+                                 ours::SubmissionEntry const &sqe) noexcept -> bool {
         auto const ep_cap = sender_caps.resolve(uandle_to_slot(sqe.target),
                                                 ecs_cap::Rights::Manage | ecs_cap::Rights::Receive);
         if (!ep_cap.has_value() || ep_cap->kind != ecs_cap::PrimitiveKind::Endpoint ||
@@ -813,7 +817,7 @@ class RingRouter final {
         }
 
         auto &meta = **ep_meta;
-        if (sqe.ordinal == static_cast<u64>(EndpointOp::AttachRing)) {
+        if (sqe.ordinal == static_cast<u64>(ours::EndpointOp::AttachRing)) {
             for (u32 i = 0; i < meta.worker_count; ++i) {
                 if (meta.workers[i] == worker_id) {
                     return true;
@@ -825,7 +829,7 @@ class RingRouter final {
             meta.workers[meta.worker_count++] = worker_id;
             return true;
         }
-        if (sqe.ordinal == static_cast<u64>(EndpointOp::DetachRing)) {
+        if (sqe.ordinal == static_cast<u64>(ours::EndpointOp::DetachRing)) {
             for (u32 i = 0; i < meta.worker_count; ++i) {
                 if (meta.workers[i] == worker_id) {
                     for (u32 j = i + 1u; j < meta.worker_count; ++j) {
@@ -876,8 +880,9 @@ class RingRouter final {
     [[nodiscard]]
     auto prepare_step(SandboxId const sender_sb, ecs_cap::QuotaId const sender_quota,
                       ecs_cap::CapTable<64> &sender_caps, EventRingId const source_ring,
-                      SubmissionEntry const &sqe, std::span<PreparedStep const> const prior_steps,
-                      PreparedStep &out) noexcept -> RouteOutcome {
+                      ours::SubmissionEntry const &sqe,
+                      std::span<PreparedStep const> const prior_steps, PreparedStep &out) noexcept
+        -> RouteOutcome {
         auto const count_prior_to = [&](EventRingId const dst) noexcept -> u32 {
             u32 n = 0;
             for (auto const &p: prior_steps) {
@@ -888,7 +893,7 @@ class RingRouter final {
             return n;
         };
 
-        if (sqe.op == SubmissionOp::Reply) {
+        if (sqe.op == ours::SubmissionOp::Reply) {
             auto const token = uandle_to_reply(sqe.target);
             if (!token.alive()) {
                 return RouteOutcome::Rejected;
@@ -911,8 +916,8 @@ class RingRouter final {
             if (cq_unreserved_free(dst_ring_id) <= count_prior_to(dst_ring_id)) {
                 return RouteOutcome::Backpressured;
             }
-            CompletionEntry cqe{
-                .kind = CompletionKind::RpcResponse,
+            ours::CompletionEntry cqe{
+                .kind = ours::CompletionKind::RpcResponse,
                 .mode = sqe.mode,
                 .inline_size = sqe.inline_size,
                 .status = 0,
@@ -937,13 +942,13 @@ class RingRouter final {
             return RouteOutcome::Delivered;
         }
 
-        if (sqe.op != SubmissionOp::Send && sqe.op != SubmissionOp::OneWay) {
+        if (sqe.op != ours::SubmissionOp::Send && sqe.op != ours::SubmissionOp::OneWay) {
             return RouteOutcome::Rejected;
         }
 
-        if (sqe.op == SubmissionOp::OneWay &&
-            (sqe.ordinal == static_cast<u64>(EndpointOp::AttachRing) ||
-             sqe.ordinal == static_cast<u64>(EndpointOp::DetachRing))) {
+        if (sqe.op == ours::SubmissionOp::OneWay &&
+            (sqe.ordinal == static_cast<u64>(ours::EndpointOp::AttachRing) ||
+             sqe.ordinal == static_cast<u64>(ours::EndpointOp::DetachRing))) {
             auto const maybe_ep = sender_caps.resolve(
                 uandle_to_slot(sqe.target), ecs_cap::Rights::Manage | ecs_cap::Rights::Receive);
             if (maybe_ep.has_value() && maybe_ep->kind == ecs_cap::PrimitiveKind::Endpoint) {
@@ -988,7 +993,7 @@ class RingRouter final {
         }
 
         ReplyRouteId minted_reply{};
-        if (sqe.op == SubmissionOp::Send) {
+        if (sqe.op == ours::SubmissionOp::Send) {
             auto const reply_cap =
                 sender_caps.resolve(uandle_to_slot(sqe.aux), ecs_cap::Rights::Receive);
             if (!reply_cap.has_value() || reply_cap->kind != ecs_cap::PrimitiveKind::EventRing ||
@@ -1014,9 +1019,9 @@ class RingRouter final {
             minted_reply = *allocated;
         }
 
-        CompletionEntry cqe{
-            .kind = sqe.op == SubmissionOp::Send ? CompletionKind::RpcRequest
-                                                 : CompletionKind::OneWayMessage,
+        ours::CompletionEntry cqe{
+            .kind = sqe.op == ours::SubmissionOp::Send ? ours::CompletionKind::RpcRequest
+                                                       : ours::CompletionKind::OneWayMessage,
             .mode = sqe.mode,
             .inline_size = sqe.inline_size,
             .status = 0,
@@ -1049,8 +1054,8 @@ class RingRouter final {
     [[nodiscard]]
     auto commit_chain(SandboxId const sender_sb, ecs_cap::QuotaId const sender_quota,
                       ecs_cap::CapTable<64> &sender_caps, EventRingId const source_ring,
-                      std::span<SubmissionEntry const> const chain) noexcept -> RouteOutcome {
-        std::array<PreparedStep, MAX_CHAIN_LENGTH> steps{};
+                      std::span<ours::SubmissionEntry const> const chain) noexcept -> RouteOutcome {
+        std::array<PreparedStep, ours::MAX_CHAIN_LENGTH> steps{};
         usize prepared = 0;
         for (usize i = 0; i < chain.size(); ++i) {
             auto const outcome =
@@ -1078,7 +1083,7 @@ class RingRouter final {
                 continue;
             }
             auto &dst_pages = m_ring_pages[st.dst_ring.index];
-            SpscRingView<CompletionEntry> cq{dst_pages.cq_ctrl, dst_pages.cq_entries};
+            ours::SpscRingView<ours::CompletionEntry> cq{dst_pages.cq_ctrl, dst_pages.cq_entries};
             auto _ = cq.try_push(st.cqe);
             if (st.consumed_reply.alive()) {
                 auto _ = m_replies.destroy(m_quotas, st.consumed_reply);

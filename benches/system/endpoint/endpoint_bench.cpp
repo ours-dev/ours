@@ -22,8 +22,6 @@
 #include <string_view>
 #include <utility>
 
-#include <event_ring/descriptor.hpp>
-#include <event_ring/mapped_ring.hpp>
 #include <ort/debug.hpp>
 #include <ort/startup.hpp>
 
@@ -31,8 +29,8 @@ namespace {
 using ours::Status;
 using ours::Uandle;
 
-using Page = event_ring::SharedRingPage<ours::EVENT_RING_CAPACITY>;
-using Ring = event_ring::MappedRingEndpoint<ours::EVENT_RING_CAPACITY>;
+using Page = ours::SharedRingPage<ours::EVENT_RING_CAPACITY>;
+using Ring = ours::EventRingView;
 
 constexpr u32 SAMPLES = 30;
 constexpr u32 ROUNDS = 64;
@@ -57,20 +55,20 @@ auto submit(Ring const &ring, u32 const count) -> bool {
 /// One call and its answer, three system calls.
 auto call(Fixture &fx, u32 const corr) -> bool {
     auto const sqe =
-        event_ring::SubmissionEntry::make_send(fx.alice, fx.client->handle(), 1, corr, u64{corr});
+        ours::SubmissionEntry::make_send(fx.alice, fx.client->handle(), 1, corr, u64{corr});
     if (!fx.client->push_sq(sqe).has_value() || !submit(*fx.client, 1)) {
         return false;
     }
     auto answered = false;
-    auto const requests = fx.server->drain_cq(1, [&](event_ring::CompletionEntry const &cqe) {
+    auto const requests = fx.server->drain_cq(1, [&](ours::CompletionEntry const &cqe) {
         auto const reply =
-            event_ring::SubmissionEntry::make_reply(cqe.reply, 1, cqe.correlation_id, u64{0});
+            ours::SubmissionEntry::make_reply(cqe.reply, 1, cqe.correlation_id, u64{0});
         answered = fx.server->push_sq(reply).has_value();
     });
     if (!requests.has_value() || *requests != 1u || !answered || !submit(*fx.server, 1)) {
         return false;
     }
-    auto const answers = fx.client->drain_cq(1, [](event_ring::CompletionEntry const &) {});
+    auto const answers = fx.client->drain_cq(1, [](ours::CompletionEntry const &) {});
     return answers.has_value() && *answers == 1u;
 }
 
@@ -78,7 +76,7 @@ auto call(Fixture &fx, u32 const corr) -> bool {
 auto batch(Fixture &fx, Uandle const first, Uandle const second) -> bool {
     for (u32 i = 0; i < BATCH; ++i) {
         auto const target = (i % 2u) == 0u ? first : second;
-        auto const sqe = event_ring::SubmissionEntry::make_one_way(target, 1, i, u64{i});
+        auto const sqe = ours::SubmissionEntry::make_one_way(target, 1, i, u64{i});
         if (!fx.client->push_sq(sqe).has_value()) {
             return false;
         }
@@ -86,7 +84,7 @@ auto batch(Fixture &fx, Uandle const first, Uandle const second) -> bool {
     if (!submit(*fx.client, BATCH)) {
         return false;
     }
-    auto const got = fx.server->drain_cq(BATCH, [](event_ring::CompletionEntry const &) {});
+    auto const got = fx.server->drain_cq(BATCH, [](ours::CompletionEntry const &) {});
     return got.has_value() && *got == BATCH;
 }
 
@@ -190,7 +188,7 @@ auto set_up(Fixture *const fx, Uandle const server_cap) -> bool {
     if (ours::endpoint_create(ours::EndpointCreateOptions::None, &endpoint) != Status::Ok) {
         return false;
     }
-    auto const attach = event_ring::SubmissionEntry::make_endpoint_attach(endpoint, server_cap);
+    auto const attach = ours::SubmissionEntry::make_endpoint_attach(endpoint, server_cap);
     return fx->client->push_sq(attach).has_value() && submit(*fx->client, 1) &&
            ours::uandle_mint(endpoint, ours::Rights::Write, 1, &fx->alice) == Status::Ok &&
            ours::uandle_mint(endpoint, ours::Rights::Write, 2, &fx->bob) == Status::Ok;

@@ -2,6 +2,7 @@
 /// Copyright (c) 2026 ours Developers
 #include "shell_tests.hpp"
 
+#include <ours/event_ring.hpp>
 #include <ours/object_info.hpp>
 #include <ours/resource.hpp>
 #include <ours/rights.hpp>
@@ -25,7 +26,6 @@
 #include <bootfs/format.hpp>
 #include <bootfs/view.hpp>
 #include <elfload/diagnostics.hpp>
-#include <event_ring/mapped_ring.hpp>
 #include <event_ring/ring_client.hpp>
 #include <fsio/fsio.hpp>
 #include <kv_vault/protocol.hpp>
@@ -2139,11 +2139,10 @@ auto check_object_badge(ours::Uandle const vma) -> void {
 
     u64 badge_seen = 0;
     if (ring_addr != ours::VirtAddr{0}) {
-        using SharedPage = event_ring::SharedRingPage<ours::EVENT_RING_CAPACITY>;
-        event_ring::MappedRingEndpoint<ours::EVENT_RING_CAPACITY> endpoint{
-            *reinterpret_cast<SharedPage *>(ring_addr), ring};
-        auto const drained = endpoint.drain_cq(4, [&](event_ring::CompletionEntry const &cqe) {
-            if (cqe.kind == event_ring::CompletionKind::BadgeRevoked) {
+        using SharedPage = ours::SharedRingPage<ours::EVENT_RING_CAPACITY>;
+        ours::EventRingView endpoint{*reinterpret_cast<SharedPage *>(ring_addr), ring};
+        auto const drained = endpoint.drain_cq(4, [&](ours::CompletionEntry const &cqe) {
+            if (cqe.kind == ours::CompletionKind::BadgeRevoked) {
                 badge_seen = cqe.sender_badge;
             }
         });
@@ -8129,15 +8128,13 @@ auto check_event_ring_service(ours::Uandle const vma) -> void {
 
     if (ok && server_addr != ours::VirtAddr{0} && client_addr != ours::VirtAddr{0} &&
         vault_addr != ours::VirtAddr{0}) {
-        using SharedPage = event_ring::SharedRingPage<ours::EVENT_RING_CAPACITY>;
+        using SharedPage = ours::SharedRingPage<ours::EVENT_RING_CAPACITY>;
         auto *const server_page = reinterpret_cast<SharedPage *>(server_addr);
         auto *const client_page = reinterpret_cast<SharedPage *>(client_addr);
         std::span<std::byte> const vault_bytes{reinterpret_cast<std::byte *>(vault_addr), PAGE};
 
-        event_ring::MappedRingEndpoint<ours::EVENT_RING_CAPACITY> server_ep{*server_page,
-                                                                            server_cap};
-        event_ring::MappedRingEndpoint<ours::EVENT_RING_CAPACITY> client_ep{*client_page,
-                                                                            client_cap};
+        ours::EventRingView server_ep{*server_page, server_cap};
+        ours::EventRingView client_ep{*client_page, client_cap};
 
         auto const make_handlers = [](KvVault &vault) {
             return svc_coro::Overloaded{
@@ -8173,7 +8170,7 @@ auto check_event_ring_service(ours::Uandle const vma) -> void {
             ok &= vault_v1.has_value() && vault_v1->boot_generation() == 1u;
 
             ok &= client_ep
-                      .push_sq(event_ring::SubmissionEntry::make_send(
+                      .push_sq(ours::SubmissionEntry::make_send(
                           alice_send, client_ep.handle(), KvAccumulate::ORDINAL,
                           /*correlation_id=*/1, AccumReq{.delta = 40}))
                       .has_value();
@@ -8192,12 +8189,11 @@ auto check_event_ring_service(ours::Uandle const vma) -> void {
                   submitted == 1u;
 
             AccumResp got{};
-            auto const drained =
-                client_ep.drain_cq(16, [&](event_ring::CompletionEntry const &cqe) {
-                    if (auto const r = cqe.read_inline<AccumResp>(); r.has_value()) {
-                        got = *r;
-                    }
-                });
+            auto const drained = client_ep.drain_cq(16, [&](ours::CompletionEntry const &cqe) {
+                if (auto const r = cqe.read_inline<AccumResp>(); r.has_value()) {
+                    got = *r;
+                }
+            });
             ok &=
                 drained.has_value() && *drained == 1u && got.total == 40ull && got.generation == 1u;
         }
@@ -8211,19 +8207,19 @@ auto check_event_ring_service(ours::Uandle const vma) -> void {
                   vault_v2->state().alice_total == 40ull;
 
             ok &= client_ep
-                      .push_sq(event_ring::SubmissionEntry::make_send(
+                      .push_sq(ours::SubmissionEntry::make_send(
                           alice_send, client_ep.handle(), KvAccumulate::ORDINAL,
                           /*correlation_id=*/2, AccumReq{.delta = 2}))
                       .has_value();
             ok &= client_ep
-                      .push_sq(event_ring::SubmissionEntry::make_send(
+                      .push_sq(ours::SubmissionEntry::make_send(
                           bob_send, client_ep.handle(), KvAccumulate::ORDINAL,
                           /*correlation_id=*/3, AccumReq{.delta = 100}))
                       .has_value();
             ok &= client_ep
-                      .push_sq(event_ring::SubmissionEntry::make_send(
-                          alice_send, client_ep.handle(), KvReadTotal::ORDINAL,
-                          /*correlation_id=*/9, u32{0}))
+                      .push_sq(ours::SubmissionEntry::make_send(alice_send, client_ep.handle(),
+                                                                KvReadTotal::ORDINAL,
+                                                                /*correlation_id=*/9, u32{0}))
                       .has_value();
             ok &= ours::event_ring_enter(client_cap, 16, EventRingEnterOptions::None, &submitted,
                                          &cq_ready) == Status::Ok &&
@@ -8240,19 +8236,18 @@ auto check_event_ring_service(ours::Uandle const vma) -> void {
             u64 alice_queried = 0;
             u64 bob_after = 0;
             u32 gen_seen = 0;
-            auto const drained =
-                client_ep.drain_cq(16, [&](event_ring::CompletionEntry const &cqe) {
-                    if (cqe.correlation_id == 9u) {
-                        alice_queried = cqe.read_inline<u64>().value_or(0ull);
-                    } else if (auto const r = cqe.read_inline<AccumResp>(); r.has_value()) {
-                        gen_seen = r->generation;
-                        if (cqe.correlation_id == 2u) {
-                            alice_after = r->total;
-                        } else if (cqe.correlation_id == 3u) {
-                            bob_after = r->total;
-                        }
+            auto const drained = client_ep.drain_cq(16, [&](ours::CompletionEntry const &cqe) {
+                if (cqe.correlation_id == 9u) {
+                    alice_queried = cqe.read_inline<u64>().value_or(0ull);
+                } else if (auto const r = cqe.read_inline<AccumResp>(); r.has_value()) {
+                    gen_seen = r->generation;
+                    if (cqe.correlation_id == 2u) {
+                        alice_after = r->total;
+                    } else if (cqe.correlation_id == 3u) {
+                        bob_after = r->total;
                     }
-                });
+                }
+            });
             ok &= drained.has_value() && *drained == 3u && alice_after == 42ull &&
                   alice_queried == 42ull && bob_after == 100ull && gen_seen == 2u;
 
@@ -8267,7 +8262,7 @@ auto check_event_ring_service(ours::Uandle const vma) -> void {
                 ok &= ours::vmo_write(slice_src_vmo, &SLICE_MAGIC, SLICE_OFF,
                                       sizeof(SLICE_MAGIC)) == Status::Ok;
                 ok &= client_ep
-                          .push_sq(event_ring::SubmissionEntry::make_frame_slice_send(
+                          .push_sq(ours::SubmissionEntry::make_frame_slice_send(
                               alice_send, client_ep.handle(), slice_src_vmo, SLICE_OFF,
                               sizeof(SLICE_MAGIC), /*ordinal=*/99, /*correlation_id=*/77))
                           .has_value();
@@ -8277,8 +8272,8 @@ auto check_event_ring_service(ours::Uandle const vma) -> void {
                 Uandle borrowed_vmo = Uandle::Invalid;
                 Uandle slice_reply = Uandle::Invalid;
                 auto const slice_drained =
-                    server_ep.drain_cq(4, [&](event_ring::CompletionEntry const &cqe) {
-                        if (cqe.mode == event_ring::PayloadMode::FrameSlice) {
+                    server_ep.drain_cq(4, [&](ours::CompletionEntry const &cqe) {
+                        if (cqe.mode == ours::PayloadMode::FrameSlice) {
                             if (auto const s = cqe.read_frame_slice(); s.has_value()) {
                                 borrowed_vmo = s->frame;
                                 slice_reply = cqe.reply;
@@ -8311,7 +8306,7 @@ auto check_event_ring_service(ours::Uandle const vma) -> void {
                 }
                 if (slice_reply != Uandle::Invalid) {
                     ok &= ours::uandle_close(slice_reply) == Status::Ok;
-                    auto _ = client_ep.drain_cq(4, [](event_ring::CompletionEntry const &) {});
+                    auto _ = client_ep.drain_cq(4, [](ours::CompletionEntry const &) {});
                 }
                 ok &= ours::uandle_close(slice_src_vmo) == Status::Ok;
             } else {
@@ -8341,7 +8336,7 @@ auto check_event_ring_service(ours::Uandle const vma) -> void {
 
             // Submissions targeting the revoked handle are dropped at the capability boundary.
             ok &= client_ep
-                      .push_sq(event_ring::SubmissionEntry::make_send(
+                      .push_sq(ours::SubmissionEntry::make_send(
                           bob_send, client_ep.handle(), KvAccumulate::ORDINAL,
                           /*correlation_id=*/4, AccumReq{.delta = 5}))
                       .has_value();
@@ -8695,10 +8690,9 @@ auto check_kv_vault_multiprocess(shell::tests::Inputs const &inputs) -> void {
                  ours::vma_map(inputs.vma, RW, 0, client_vmo, 0, PAGE, &client_addr), Status::Ok);
 
     if (ok && client_addr != ours::VirtAddr{0}) {
-        using SharedPage = event_ring::SharedRingPage<ours::EVENT_RING_CAPACITY>;
+        using SharedPage = ours::SharedRingPage<ours::EVENT_RING_CAPACITY>;
         auto *const client_page = reinterpret_cast<SharedPage *>(client_addr);
-        event_ring::MappedRingEndpoint<ours::EVENT_RING_CAPACITY> client_ep{*client_page,
-                                                                            client_cap};
+        ours::EventRingView client_ep{*client_page, client_cap};
         u32 submitted = 0;
         u32 cq_ready = 0;
         Uandle alice_sub_send = Uandle::Invalid;
@@ -8711,7 +8705,7 @@ auto check_kv_vault_multiprocess(shell::tests::Inputs const &inputs) -> void {
 
             // Cross-process blocking RPC: Alice accumulates 40.
             ok &= client_ep
-                      .push_sq(event_ring::SubmissionEntry::make_send(
+                      .push_sq(ours::SubmissionEntry::make_send(
                           alice_send, client_ep.handle(), kv_vault::KvAccumulate::ORDINAL,
                           /*correlation_id=*/1, kv_vault::AccumReq{.delta = 40}))
                       .has_value();
@@ -8719,7 +8713,7 @@ auto check_kv_vault_multiprocess(shell::tests::Inputs const &inputs) -> void {
                                          &cq_ready) == Status::Ok &&
                   submitted == 1u && cq_ready == 1u;
             kv_vault::AccumResp accum1{};
-            auto drained = client_ep.drain_cq(16, [&](event_ring::CompletionEntry const &cqe) {
+            auto drained = client_ep.drain_cq(16, [&](ours::CompletionEntry const &cqe) {
                 if (cqe.correlation_id == 1u) {
                     accum1 = cqe.read_inline<kv_vault::AccumResp>().value_or(kv_vault::AccumResp{});
                 }
@@ -8729,16 +8723,15 @@ auto check_kv_vault_multiprocess(shell::tests::Inputs const &inputs) -> void {
 
             // In-band HandleTransfer in RPC reply: kv_vault mints a badged sub-session handle.
             ok &= client_ep
-                      .push_sq(event_ring::SubmissionEntry::make_send(
-                          alice_send, client_ep.handle(), kv_vault::KvMintSubSession::ORDINAL,
-                          /*correlation_id=*/2, u32{3}))
+                      .push_sq(ours::SubmissionEntry::make_send(alice_send, client_ep.handle(),
+                                                                kv_vault::KvMintSubSession::ORDINAL,
+                                                                /*correlation_id=*/2, u32{3}))
                       .has_value();
             ok &= ours::event_ring_enter(client_cap, 16, EventRingEnterOptions::Wait, &submitted,
                                          &cq_ready) == Status::Ok &&
                   submitted == 1u && cq_ready == 1u;
-            drained = client_ep.drain_cq(16, [&](event_ring::CompletionEntry const &cqe) {
-                if (cqe.correlation_id == 2u &&
-                    cqe.mode == event_ring::PayloadMode::HandleTransfer) {
+            drained = client_ep.drain_cq(16, [&](ours::CompletionEntry const &cqe) {
+                if (cqe.correlation_id == 2u && cqe.mode == ours::PayloadMode::HandleTransfer) {
                     if (auto const xfer = cqe.read_handle_transfer();
                         xfer.has_value() && xfer->count == 1u) {
                         alice_sub_send = xfer->handles[0];
@@ -8748,7 +8741,7 @@ auto check_kv_vault_multiprocess(shell::tests::Inputs const &inputs) -> void {
             ok &= drained.has_value() && *drained == 1u && alice_sub_send != Uandle::Invalid;
 
             ok &= client_ep
-                      .push_sq(event_ring::SubmissionEntry::make_send(
+                      .push_sq(ours::SubmissionEntry::make_send(
                           alice_sub_send, client_ep.handle(), kv_vault::KvAccumulate::ORDINAL,
                           /*correlation_id=*/3, kv_vault::AccumReq{.delta = 7}))
                       .has_value();
@@ -8756,7 +8749,7 @@ auto check_kv_vault_multiprocess(shell::tests::Inputs const &inputs) -> void {
                                          &cq_ready) == Status::Ok &&
                   submitted == 1u && cq_ready == 1u;
             kv_vault::AccumResp sub_accum{};
-            drained = client_ep.drain_cq(16, [&](event_ring::CompletionEntry const &cqe) {
+            drained = client_ep.drain_cq(16, [&](ours::CompletionEntry const &cqe) {
                 if (cqe.correlation_id == 3u) {
                     sub_accum =
                         cqe.read_inline<kv_vault::AccumResp>().value_or(kv_vault::AccumResp{});
@@ -8768,10 +8761,10 @@ auto check_kv_vault_multiprocess(shell::tests::Inputs const &inputs) -> void {
             // In-band virtual interrupt delegation (Read|Write, without Signal) + coroutine
             // suspension concurrent with Bob!
             ok &= client_ep
-                      .push_sq(event_ring::SubmissionEntry::make_handle_transfer_send(
+                      .push_sq(ours::SubmissionEntry::make_handle_transfer_send(
                           alice_send, client_ep.handle(),
-                          event_ring::HandleTransferDesc::single(
-                              virt_hw_cap, event_ring::HandleTransferOp::Duplicate,
+                          ours::HandleTransferDesc::single(
+                              virt_hw_cap, ours::HandleTransferOp::Duplicate,
                               Rights::Read | Rights::Write, static_cast<u8>(IRQ_TAG)),
                           kv_vault::KvBindIrq::ORDINAL, /*correlation_id=*/4))
                       .has_value();
@@ -8779,7 +8772,7 @@ auto check_kv_vault_multiprocess(shell::tests::Inputs const &inputs) -> void {
                                          &cq_ready) == Status::Ok &&
                   submitted == 1u && cq_ready == 1u;
             u32 bind_ack = 0;
-            drained = client_ep.drain_cq(16, [&](event_ring::CompletionEntry const &cqe) {
+            drained = client_ep.drain_cq(16, [&](ours::CompletionEntry const &cqe) {
                 if (cqe.correlation_id == 4u) {
                     bind_ack = cqe.read_inline<u32>().value_or(0u);
                 }
@@ -8788,12 +8781,12 @@ auto check_kv_vault_multiprocess(shell::tests::Inputs const &inputs) -> void {
 
             // Alice invokes KvAwaitIrq (suspending inside kv_vault); Bob executes concurrently!
             ok &= client_ep
-                      .push_sq(event_ring::SubmissionEntry::make_send(
+                      .push_sq(ours::SubmissionEntry::make_send(
                           alice_send, client_ep.handle(), kv_vault::KvAwaitIrq::ORDINAL,
                           /*correlation_id=*/5, static_cast<u64>(IRQ_TAG)))
                       .has_value();
             ok &= client_ep
-                      .push_sq(event_ring::SubmissionEntry::make_send(
+                      .push_sq(ours::SubmissionEntry::make_send(
                           bob_send, client_ep.handle(), kv_vault::KvAccumulate::ORDINAL,
                           /*correlation_id=*/6, kv_vault::AccumReq{.delta = 100}))
                       .has_value();
@@ -8801,7 +8794,7 @@ auto check_kv_vault_multiprocess(shell::tests::Inputs const &inputs) -> void {
                                          &cq_ready) == Status::Ok &&
                   submitted == 2u && cq_ready == 1u;
             kv_vault::AccumResp bob_accum{};
-            drained = client_ep.drain_cq(16, [&](event_ring::CompletionEntry const &cqe) {
+            drained = client_ep.drain_cq(16, [&](ours::CompletionEntry const &cqe) {
                 if (cqe.correlation_id == 6u) {
                     bob_accum =
                         cqe.read_inline<kv_vault::AccumResp>().value_or(kv_vault::AccumResp{});
@@ -8812,15 +8805,12 @@ auto check_kv_vault_multiprocess(shell::tests::Inputs const &inputs) -> void {
 
             // Trigger virtual interrupt source via SQE to resume KvAwaitIrq.
             constexpr u64 SYNTH_IRQ_TS = 0x7788'99AAull;
-            ok &= client_ep
-                      .push_sq(
-                          event_ring::SubmissionEntry::make_hw_trigger(virt_hw_cap, SYNTH_IRQ_TS))
-                      .has_value();
+            ok &= client_ep.trigger_interrupt(virt_hw_cap, SYNTH_IRQ_TS).has_value();
             ok &= ours::event_ring_enter(client_cap, 16, EventRingEnterOptions::Wait, &submitted,
                                          &cq_ready) == Status::Ok &&
                   submitted == 1u && cq_ready == 1u;
             kv_vault::IrqWaitResp irq_resp{};
-            drained = client_ep.drain_cq(16, [&](event_ring::CompletionEntry const &cqe) {
+            drained = client_ep.drain_cq(16, [&](ours::CompletionEntry const &cqe) {
                 if (cqe.correlation_id == 5u) {
                     irq_resp =
                         cqe.read_inline<kv_vault::IrqWaitResp>().value_or(kv_vault::IrqWaitResp{});
@@ -8833,15 +8823,15 @@ auto check_kv_vault_multiprocess(shell::tests::Inputs const &inputs) -> void {
             ok &= expect("shell: kv_vault uandle_revoke(bob_send, server_cap) = ",
                          ours::uandle_revoke(bob_send, server_cap), Status::Ok);
             ok &= client_ep
-                      .push_sq(event_ring::SubmissionEntry::make_send(
-                          alice_send, client_ep.handle(), kv_vault::KvSnapshot::ORDINAL,
-                          /*correlation_id=*/7, u32{0}))
+                      .push_sq(ours::SubmissionEntry::make_send(alice_send, client_ep.handle(),
+                                                                kv_vault::KvSnapshot::ORDINAL,
+                                                                /*correlation_id=*/7, u32{0}))
                       .has_value();
             ok &= ours::event_ring_enter(client_cap, 16, EventRingEnterOptions::Wait, &submitted,
                                          &cq_ready) == Status::Ok &&
                   submitted == 1u && cq_ready == 1u;
             kv_vault::SnapshotResp snap1{};
-            drained = client_ep.drain_cq(16, [&](event_ring::CompletionEntry const &cqe) {
+            drained = client_ep.drain_cq(16, [&](ours::CompletionEntry const &cqe) {
                 if (cqe.correlation_id == 7u) {
                     snap1 = cqe.read_inline<kv_vault::SnapshotResp>().value_or(
                         kv_vault::SnapshotResp{});
@@ -8866,10 +8856,8 @@ auto check_kv_vault_multiprocess(shell::tests::Inputs const &inputs) -> void {
             ok &= expect("shell: endpoint_create = ",
                          ours::endpoint_create(ours::EndpointCreateOptions::None, &ep_cap),
                          Status::Ok);
-            ok &=
-                client_ep
-                    .push_sq(event_ring::SubmissionEntry::make_endpoint_attach(ep_cap, server_cap))
-                    .has_value();
+            ok &= client_ep.push_sq(ours::SubmissionEntry::make_endpoint_attach(ep_cap, server_cap))
+                      .has_value();
             ok &= ours::event_ring_enter(client_cap, 4, EventRingEnterOptions::None, &submitted,
                                          &cq_ready) == Status::Ok &&
                   submitted == 1u;
@@ -8898,17 +8886,14 @@ auto check_kv_vault_multiprocess(shell::tests::Inputs const &inputs) -> void {
                 expect("shell: timer_create = ",
                        ours::timer_create(ours::TimerCreateOptions::None, &timer_cap), Status::Ok);
             auto const fire_at = ours::clock_get_monotonic() + 2'000'000;
-            ok &= client_ep
-                      .push_sq(event_ring::SubmissionEntry::make_timer_arm(
-                          timer_cap, client_ep.handle(), 0x71AEull, fire_at))
-                      .has_value();
+            ok &= client_ep.arm_timer(timer_cap, 0x71AEull, fire_at).has_value();
             ok &= ours::event_ring_enter(client_cap, 4, EventRingEnterOptions::Wait,
                                          ours::clock_get_monotonic() + 2'000'000'000, &submitted,
                                          &cq_ready) == Status::Ok &&
                   submitted == 1u && cq_ready == 1u;
             u64 timer_badge_seen = 0;
-            drained = client_ep.drain_cq(4, [&](event_ring::CompletionEntry const &cqe) {
-                if (cqe.kind == event_ring::CompletionKind::TimerExpired) {
+            drained = client_ep.drain_cq(4, [&](ours::CompletionEntry const &cqe) {
+                if (cqe.kind == ours::CompletionKind::TimerExpired) {
                     timer_badge_seen = cqe.sender_badge;
                 }
             });
@@ -8945,14 +8930,14 @@ auto check_kv_vault_multiprocess(shell::tests::Inputs const &inputs) -> void {
 
                 // Alice uses her original alice_send handle with zero reconnection!
                 ok &= client_ep
-                          .push_sq(event_ring::SubmissionEntry::make_send(
+                          .push_sq(ours::SubmissionEntry::make_send(
                               alice_send, client_ep.handle(), kv_vault::KvAccumulate::ORDINAL,
                               /*correlation_id=*/8, kv_vault::AccumReq{.delta = 2}))
                           .has_value();
                 ok &= client_ep
-                          .push_sq(event_ring::SubmissionEntry::make_send(
-                              alice_send, client_ep.handle(), kv_vault::KvSnapshot::ORDINAL,
-                              /*correlation_id=*/9, u32{0}))
+                          .push_sq(ours::SubmissionEntry::make_send(alice_send, client_ep.handle(),
+                                                                    kv_vault::KvSnapshot::ORDINAL,
+                                                                    /*correlation_id=*/9, u32{0}))
                           .has_value();
 
                 u32 collected = 0;
@@ -8967,7 +8952,7 @@ auto check_kv_vault_multiprocess(shell::tests::Inputs const &inputs) -> void {
                     }
                     to_submit = 0;
                     auto const step =
-                        client_ep.drain_cq(16, [&](event_ring::CompletionEntry const &cqe) {
+                        client_ep.drain_cq(16, [&](ours::CompletionEntry const &cqe) {
                             if (cqe.correlation_id == 8u) {
                                 accum2 = cqe.read_inline<kv_vault::AccumResp>().value_or(
                                     kv_vault::AccumResp{});

@@ -41,8 +41,6 @@
 #include <ecs_cap/entity_id.hpp>
 #include <ecs_cap/quota_pool.hpp>
 #include <ecs_cap/soa_pool.hpp>
-#include <event_ring/descriptor.hpp>
-#include <event_ring/mapped_ring.hpp>
 #include <event_ring/router.hpp>
 #include <ioservice/outgoing.hpp>
 #include <loop/loop.hpp>
@@ -615,7 +613,7 @@ struct BenchResp {
 
 using BenchAccumulate = svc_coro::RpcMethod<"ours.bench.Accumulate", BenchReq, BenchResp>;
 using BenchBulkDigest =
-    svc_coro::RpcMethod<"ours.bench.BulkDigest", event_ring::FrameSliceDesc, BenchResp>;
+    svc_coro::RpcMethod<"ours.bench.BulkDigest", ours::FrameSliceDesc, BenchResp>;
 using BenchAsyncIo = svc_coro::RpcMethod<"ours.bench.AsyncIo", BenchReq, BenchResp>;
 using BenchProtocol = svc_coro::Protocol<BenchAccumulate, BenchBulkDigest, BenchAsyncIo>;
 
@@ -829,7 +827,7 @@ struct HostHwToken {
 };
 
 struct EventRingRealFixture {
-    using SharedPage = event_ring::SharedRingPage<ours::EVENT_RING_CAPACITY>;
+    using SharedPage = ours::SharedRingPage<ours::EVENT_RING_CAPACITY>;
     static constexpr u32 LOCAL_REPLIES = 64;
 
     SharedPage client_page{};
@@ -945,7 +943,7 @@ struct EventRingRealFixture {
     }
 
     static auto push_cqe(SharedPage &page, u32 &kernel_tail,
-                         event_ring::CompletionEntry const &cqe) noexcept -> void {
+                         ours::CompletionEntry const &cqe) noexcept -> void {
         auto const cap = page.cq_ctrl.capacity;
         page.cq_entries[kernel_tail & (cap - 1u)] = cqe;
         ++kernel_tail;
@@ -956,8 +954,8 @@ struct EventRingRealFixture {
     // async credit conservation + per-ring 64-slot ReplySlot bitmask!
     auto enter_client_ring() -> void {
         ++transitions;
-        event_ring::DynamicRingView client_view{&client_page, ours::EVENT_RING_CAPACITY};
-        event_ring::DynamicRingView server_view{&server_page, ours::EVENT_RING_CAPACITY};
+        ours::DynamicRingView client_view{&client_page, ours::EVENT_RING_CAPACITY};
+        ours::DynamicRingView server_view{&server_page, ours::EVENT_RING_CAPACITY};
         auto sq = client_view.sq_view();
         auto const avail_sq = sq.available();
         if (!avail_sq.has_value() || *avail_sq == 0u || !endpoint_has_worker) {
@@ -1005,8 +1003,8 @@ struct EventRingRealFixture {
             auto const reply_handle = event_ring::RingRouter<>::reply_to_uandle(
                 event_ring::ReplyRouteId{.index = (1u << 6u) | r_slot, .generation = odd_gen});
 
-            event_ring::CompletionEntry cqe{
-                .kind = event_ring::CompletionKind::RpcRequest,
+            ours::CompletionEntry cqe{
+                .kind = ours::CompletionKind::RpcRequest,
                 .mode = sqe.mode,
                 .inline_size = sqe.inline_size,
                 .status = 0,
@@ -1018,7 +1016,7 @@ struct EventRingRealFixture {
                 .payload = sqe.payload,
             };
 
-            if (sqe.mode == event_ring::PayloadMode::FrameSlice) {
+            if (sqe.mode == ours::PayloadMode::FrameSlice) {
                 auto const slice = sqe.read_frame_slice();
                 if (!slice.has_value()) {
                     reply_used_mask &= ~(u64{1} << r_slot);
@@ -1037,7 +1035,7 @@ struct EventRingRealFixture {
                 }
                 auto const ro_f = *src_f->attenuate(ecs_cap::Rights::Read, 0);
                 auto const installed = *server_caps.insert_reclaiming(ro_f, quotas);
-                event_ring::FrameSliceDesc delivered = *slice;
+                ours::FrameSliceDesc delivered = *slice;
                 delivered.frame = event_ring::RingRouter<>::slot_to_uandle(installed);
                 std::memcpy(cqe.payload.data(), &delivered, sizeof(delivered));
             }
@@ -1062,8 +1060,8 @@ struct EventRingRealFixture {
     // V2 ring_enter(server_ring): coalesced ReplySlot bitmask retirement + reserved async IRQ.
     auto enter_server_ring() -> void {
         ++transitions;
-        event_ring::DynamicRingView server_view{&server_page, ours::EVENT_RING_CAPACITY};
-        event_ring::DynamicRingView client_view{&client_page, ours::EVENT_RING_CAPACITY};
+        ours::DynamicRingView server_view{&server_page, ours::EVENT_RING_CAPACITY};
+        ours::DynamicRingView client_view{&client_page, ours::EVENT_RING_CAPACITY};
         auto sq = server_view.sq_view();
         auto const avail = sq.available();
         if (!avail.has_value() || *avail == 0u) {
@@ -1072,20 +1070,20 @@ struct EventRingRealFixture {
         u32 client_pushed = 0;
         for (u32 i = 0; i < *avail; ++i) {
             auto const sqe = sq.peek_at(i);
-            if (sqe.op == event_ring::SubmissionOp::OneWay) {
+            if (sqe.op == ours::SubmissionOp::OneWay) {
                 auto const target = server_caps.resolve(
                     event_ring::RingRouter<>::uandle_to_slot(sqe.target), ecs_cap::Rights::None);
                 if (!target.has_value() || target->kind != ecs_cap::PrimitiveKind::HwToken) {
                     continue;
                 }
-                auto const op = static_cast<event_ring::HwTokenOp>(sqe.ordinal);
-                if (op == event_ring::HwTokenOp::Trigger) {
+                auto const op = static_cast<ours::InterruptOp>(sqe.ordinal);
+                if (op == ours::InterruptOp::Trigger) {
                     auto const ts = sqe.read_inline<u64>().value_or(0u);
                     if (hw_tok.bound && !hw_tok.in_flight) {
                         hw_tok.in_flight = true;
-                        event_ring::CompletionEntry irq_cqe{
-                            .kind = event_ring::CompletionKind::IrqFired,
-                            .mode = event_ring::PayloadMode::Inline,
+                        ours::CompletionEntry irq_cqe{
+                            .kind = ours::CompletionKind::IrqFired,
+                            .mode = ours::PayloadMode::Inline,
                             .inline_size = sizeof(u64),
                             .sender_badge = hw_tok.vector_badge,
                         };
@@ -1095,12 +1093,12 @@ struct EventRingRealFixture {
                         hw_tok.pending = true;
                         hw_tok.pending_ts = ts;
                     }
-                } else if (op == event_ring::HwTokenOp::Ack) {
+                } else if (op == ours::InterruptOp::Ack) {
                     if (hw_tok.pending) {
                         hw_tok.pending = false;
-                        event_ring::CompletionEntry irq_cqe{
-                            .kind = event_ring::CompletionKind::IrqFired,
-                            .mode = event_ring::PayloadMode::Inline,
+                        ours::CompletionEntry irq_cqe{
+                            .kind = ours::CompletionKind::IrqFired,
+                            .mode = ours::PayloadMode::Inline,
                             .inline_size = sizeof(u64),
                             .sender_badge = hw_tok.vector_badge,
                         };
@@ -1114,7 +1112,7 @@ struct EventRingRealFixture {
                 continue;
             }
 
-            if (sqe.op == event_ring::SubmissionOp::Reply) {
+            if (sqe.op == ours::SubmissionOp::Reply) {
                 auto const rep = event_ring::RingRouter<>::uandle_to_reply(sqe.target);
                 auto const ring_idx = rep.index >> 6u;
                 auto const slot_idx = rep.index & 0x3Fu;
@@ -1127,18 +1125,17 @@ struct EventRingRealFixture {
                 reply_used_mask &= ~bit;
                 reply_gens[slot_idx] = (reply_gens[slot_idx] + 1u) & 0x7'FFFFu;
                 client_view.cq_entries()[(client_cq_tail + client_pushed) &
-                                         (ours::EVENT_RING_CAPACITY - 1u)] =
-                    event_ring::CompletionEntry{
-                        .kind = event_ring::CompletionKind::RpcResponse,
-                        .mode = sqe.mode,
-                        .inline_size = sqe.inline_size,
-                        .status = 0,
-                        .correlation_id = corr,
-                        .sender_badge = 0,
-                        .reply = ours::Uandle::Invalid,
-                        .reserved_hdr = 0,
-                        .ordinal = sqe.ordinal,
-                        .payload = sqe.payload,
+                                         (ours::EVENT_RING_CAPACITY - 1u)] = ours::CompletionEntry{
+                    .kind = ours::CompletionKind::RpcResponse,
+                    .mode = sqe.mode,
+                    .inline_size = sqe.inline_size,
+                    .status = 0,
+                    .correlation_id = corr,
+                    .sender_badge = 0,
+                    .reply = ours::Uandle::Invalid,
+                    .reserved_hdr = 0,
+                    .ordinal = sqe.ordinal,
+                    .payload = sqe.payload,
                 };
                 ++client_pushed;
             }
@@ -1151,8 +1148,7 @@ struct EventRingRealFixture {
     }
 
     auto pump_server_coroutines() -> void {
-        event_ring::DynamicMappedRing server_ep{&server_page, ours::EVENT_RING_CAPACITY,
-                                                server_ring_tok};
+        ours::EventRingView server_ep{&server_page, ours::EVENT_RING_CAPACITY, server_ring_tok};
         auto handlers = svc_coro::Overloaded{
             [this](svc_coro::MethodTag<BenchAccumulate>, svc_coro::HandlerContext & /*ctx*/,
                    u64 const badge, BenchReq const req) -> svc_coro::SlabTask<BenchResp> {
@@ -1162,7 +1158,7 @@ struct EventRingRealFixture {
             },
             [this](svc_coro::MethodTag<BenchBulkDigest>, svc_coro::HandlerContext & /*ctx*/,
                    u64 const badge,
-                   event_ring::FrameSliceDesc const slice) -> svc_coro::SlabTask<BenchResp> {
+                   ours::FrameSliceDesc const slice) -> svc_coro::SlabTask<BenchResp> {
                 auto const cap = server_caps.resolve(
                     event_ring::RingRouter<>::uandle_to_slot(slice.frame), ecs_cap::Rights::Read);
                 u64 digest = 0;
@@ -1178,7 +1174,7 @@ struct EventRingRealFixture {
             },
             [this](svc_coro::MethodTag<BenchAsyncIo>, svc_coro::HandlerContext &ctx,
                    u64 const badge, BenchReq const req) -> svc_coro::SlabTask<BenchResp> {
-                auto _ = ctx.submit_one_way(event_ring::SubmissionEntry::make_hw_trigger(
+                auto _ = ctx.submit_one_way(ours::SubmissionEntry::make_interrupt_trigger(
                     server_hw_handle, req.value + 1000u));
                 auto const irq_ts = co_await ctx.wait_and_ack_irq(server_hw_handle, BENCH_IRQ_KEY);
                 auto const idx = static_cast<usize>(badge - 1u);
@@ -1271,8 +1267,7 @@ auto run_legacy_inline_rpc(LegacyRealFixture &fx, usize const batch, usize const
 auto run_ring_inline_rpc(EventRingRealFixture &fx, usize const batch, usize const clients,
                          std::vector<u8> const &order) -> RunResult {
     fx.setup(clients, /*with_frame=*/false, /*with_irq=*/false);
-    event_ring::MappedRingEndpoint<ours::EVENT_RING_CAPACITY> client_ep{fx.client_page,
-                                                                        fx.client_ring_tok};
+    ours::EventRingView client_ep{fx.client_page, fx.client_ring_tok};
     u64 checksum = 0;
     auto const batches = INLINE_RPCS_PER_ROUND / batch;
     u32 corr = 1;
@@ -1284,14 +1279,14 @@ auto run_ring_inline_rpc(EventRingRealFixture &fx, usize const batch, usize cons
             auto const c_idx = clients == 1
                                    ? usize{0}
                                    : static_cast<usize>(order[(base + j) & (ORDER_LENGTH - 1)]);
-            auto _ = client_ep.push_sq(event_ring::SubmissionEntry::make_send(
+            auto _ = client_ep.push_sq(ours::SubmissionEntry::make_send(
                 fx.client_send_handles[c_idx], client_ep.handle(), BenchAccumulate::ORDINAL, corr++,
                 BenchReq{.value = static_cast<u64>((j & 7u) + 1u)}));
         }
         fx.enter_client_ring();
         fx.pump_server_coroutines();
         fx.enter_server_ring();
-        auto _ = client_ep.drain_cq(batch, [&](event_ring::CompletionEntry const &cqe) {
+        auto _ = client_ep.drain_cq(batch, [&](ours::CompletionEntry const &cqe) {
             if (auto const resp = cqe.read_inline<BenchResp>(); resp.has_value()) {
                 checksum ^= (resp->result + resp->echoed_badge);
             }
@@ -1362,20 +1357,19 @@ auto run_ring_4k_rpc(EventRingRealFixture &fx) -> RunResult {
     for (usize w = 0; w < PAYLOAD_4K_WORDS; ++w) {
         fx.shared_frame_words[w] = 0xA5A5'0000'0000'0000ull ^ (w * 1315423911ull);
     }
-    event_ring::MappedRingEndpoint<ours::EVENT_RING_CAPACITY> client_ep{fx.client_page,
-                                                                        fx.client_ring_tok};
+    ours::EventRingView client_ep{fx.client_page, fx.client_ring_tok};
     u64 checksum = 0;
 
     auto const from = Clock::now();
     for (usize i = 0; i < BULK_RPCS_PER_ROUND; ++i) {
         fx.shared_frame_words[i % PAYLOAD_4K_WORDS] ^= static_cast<u64>(i + 1u);
-        auto _ = client_ep.push_sq(event_ring::SubmissionEntry::make_frame_slice_send(
+        auto _ = client_ep.push_sq(ours::SubmissionEntry::make_frame_slice_send(
             fx.client_send_handles[0], client_ep.handle(), fx.client_frame_handle, /*offset=*/0,
             PAYLOAD_4K_BYTES, BenchBulkDigest::ORDINAL, static_cast<u32>(i + 1u)));
         fx.enter_client_ring();
         fx.pump_server_coroutines();
         fx.enter_server_ring();
-        auto _ = client_ep.drain_cq(4, [&](event_ring::CompletionEntry const &cqe) {
+        auto _ = client_ep.drain_cq(4, [&](ours::CompletionEntry const &cqe) {
             if (auto const resp = cqe.read_inline<BenchResp>(); resp.has_value()) {
                 checksum ^= (resp->result + resp->echoed_badge);
             }
@@ -1441,26 +1435,25 @@ auto run_legacy_irq_rpc(LegacyRealFixture &fx) -> RunResult {
 [[gnu::noinline]]
 auto run_ring_irq_rpc(EventRingRealFixture &fx) -> RunResult {
     fx.setup(/*active_clients=*/1, /*with_frame=*/false, /*with_irq=*/true);
-    event_ring::MappedRingEndpoint<ours::EVENT_RING_CAPACITY> client_ep{fx.client_page,
-                                                                        fx.client_ring_tok};
+    ours::EventRingView client_ep{fx.client_page, fx.client_ring_tok};
     u64 checksum = 0;
 
     auto const from = Clock::now();
     for (usize i = 0; i < IRQ_RPCS_PER_ROUND; ++i) {
-        auto _ = client_ep.push_sq(event_ring::SubmissionEntry::make_send(
+        auto _ = client_ep.push_sq(ours::SubmissionEntry::make_send(
             fx.client_send_handles[0], client_ep.handle(), BenchAsyncIo::ORDINAL,
             static_cast<u32>(i + 1u), BenchReq{.value = static_cast<u64>(i + 1u)}));
         fx.enter_client_ring();
-        // First pump spawns SlabTask, queues HwTokenOp::Trigger SQE, and suspends on IrqTicket.
+        // First pump spawns SlabTask, queues InterruptOp::Trigger SQE, and suspends on IrqTicket.
         fx.pump_server_coroutines();
-        // First server ring_enter delivers HwTokenOp::Trigger -> posts IrqFired CQE onto server CQ.
+        // First server ring_enter delivers InterruptOp::Trigger -> posts IrqFired CQE onto server CQ.
         fx.enter_server_ring();
-        // Second pump wakes coroutine on IrqFired, batching HwTokenOp::Ack + Reply SQEs together!
+        // Second pump wakes coroutine on IrqFired, batching InterruptOp::Ack + Reply SQEs together!
         fx.pump_server_coroutines();
-        // Second server ring_enter flushes batched HwTokenOp::Ack + Reply in one single transition!
+        // Second server ring_enter flushes batched InterruptOp::Ack + Reply in one single transition!
         fx.enter_server_ring();
 
-        auto _ = client_ep.drain_cq(4, [&](event_ring::CompletionEntry const &cqe) {
+        auto _ = client_ep.drain_cq(4, [&](ours::CompletionEntry const &cqe) {
             if (auto const resp = cqe.read_inline<BenchResp>(); resp.has_value()) {
                 checksum ^= (resp->result + resp->echoed_badge);
             }
@@ -1536,8 +1529,7 @@ auto run_legacy_lifecycle(LegacyRealFixture &fx) -> RunResult {
 [[gnu::noinline]]
 auto run_ring_lifecycle(EventRingRealFixture &fx) -> RunResult {
     fx.setup(/*active_clients=*/0, /*with_frame=*/false, /*with_irq=*/false);
-    event_ring::MappedRingEndpoint<ours::EVENT_RING_CAPACITY> server_ep{fx.server_page,
-                                                                        fx.server_ring_tok};
+    ours::EventRingView server_ep{fx.server_page, fx.server_ring_tok};
     auto const s_base = *fx.server_caps.resolve(
         event_ring::RingRouter<>::uandle_to_slot(fx.server_ring_tok), ecs_cap::Rights::Mint);
 
@@ -1574,16 +1566,16 @@ auto run_ring_lifecycle(EventRingRealFixture &fx) -> RunResult {
                 auto _ = fx.client_caps.sweep_revoked(fx.quotas);
                 auto _ = fx.quotas.reclaim_inactive();
             }
-            event_ring::CompletionEntry const notice{
-                .kind = event_ring::CompletionKind::BadgeRevoked,
-                .mode = event_ring::PayloadMode::Inline,
+            ours::CompletionEntry const notice{
+                .kind = ours::CompletionKind::BadgeRevoked,
+                .mode = ours::PayloadMode::Inline,
                 .sender_badge = target.badge,
             };
             EventRingRealFixture::push_cqe(fx.server_page, fx.server_cq_tail, notice);
             if (((i + 1u) % ours::EVENT_RING_CAPACITY) == 0u) {
                 auto _ = server_ep.drain_cq(
-                    ours::EVENT_RING_CAPACITY, [&](event_ring::CompletionEntry const &cqe) {
-                        if (cqe.kind == event_ring::CompletionKind::BadgeRevoked) {
+                    ours::EVENT_RING_CAPACITY, [&](ours::CompletionEntry const &cqe) {
+                        if (cqe.kind == ours::CompletionKind::BadgeRevoked) {
                             ++revoked_sessions;
                         }
                     });
