@@ -8,3 +8,4 @@ Written by `./ours ticket`; do not edit.
 | T-0002 | Medium | open | 2027-01-08 | - | system/lib/eftl | Fix 6 bitrotted eftl host tests and re-enable in //:host_tests |
 | T-0003 | Medium | open | 2027-01-08 | - | system/lib/metrics | Fix metrics::MetricArena protected constructor compile error and wire //system/lib/metrics:tests |
 | T-0004 | Low | done | 2027-02-23 | agents/claude/425451573994 | docs | kernel-design task.md describes a discipline dispatch that no longer exists |
+| T-0005 | Medium | open | 2027-01-08 | - | kernel/task | FairRunQueue::m_num_queued leaks +1 on every sleep because dequeue_thread skips dec_queued when is_current_thread |
