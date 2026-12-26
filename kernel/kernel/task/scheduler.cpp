@@ -317,6 +317,7 @@ auto Scheduler::init(CpuNum cpunum) -> void {
     // than Cpu::id().
     m_which_cpu = cpunum;
     m_fair.init(cpunum);
+    m_deadline.init(cpunum);
 }
 
 auto Scheduler::balance(BalanceMode const mode) -> usize {

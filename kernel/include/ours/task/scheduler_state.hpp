@@ -271,6 +271,7 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
         , m_on_cpu()
         , m_exec_runtime()
         , m_fair()
+        , m_deadline()
         , m_timeslice() {}
 
     FORCE_INLINE
@@ -307,6 +308,20 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
     FORCE_INLINE
     auto weight() const -> Weight {
         return m_profile.effective.weight;
+    }
+
+    /// The effective constant-bandwidth deadline reservation of this thread.
+    [[nodiscard]]
+    FORCE_INLINE
+    auto deadline_params() const -> DeadlineParams const & {
+        return m_profile.effective.deadline;
+    }
+
+    /// The active CBS period window and remaining slice of this thread.
+    [[nodiscard]]
+    FORCE_INLINE
+    auto deadline_state() const -> DeadlineDynamicState const & {
+        return m_deadline;
     }
 
     /// The CPU this thread last left (Scheduler::put_prev_thread()).
@@ -351,6 +366,12 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
         return m_runqueue_state;
     }
 
+    [[nodiscard]]
+    FORCE_INLINE
+    auto runqueue_state() const -> RunQueueState const & {
+        return m_runqueue_state;
+    }
+
     FORCE_INLINE
     auto cpu_affinity() -> CpuAffinity & {
         return m_affinity;
@@ -368,6 +389,7 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
   private:
     friend class Scheduler;
     friend class FairScheduler;
+    friend class DeadlineScheduler;
     friend class task::OwnedWaitQueue;
     friend struct SchedulerTestAccess;
 
@@ -438,6 +460,7 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
     /// them: an intrusive container needs a pointer-to-member, which cannot reach into a nested
     /// struct.
     FairState m_fair;
+    DeadlineDynamicState m_deadline;
 
     Timeslice m_timeslice;
 

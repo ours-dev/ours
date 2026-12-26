@@ -91,8 +91,9 @@ FORCE_INLINE
 auto operator<(QueueKey const &other) const noexcept -> bool;
 ```
 
-Equal keys fall back to arrival order, so interchangeable waiters are served
-FIFO.
+Higher-ranked disciplines wake ahead of lower-ranked ones; equal disciplines
+order by `finish`, falling back to arrival order so interchangeable waiters are
+served FIFO.
 
 ## ours::task::WaiterState::pi_contribution
 
@@ -109,6 +110,28 @@ waiter until the park path adds its edge. It is the waiter's own record, not
 read off its effective weight when the edge is removed, because the queue is
 owed back exactly what it was given. Written under the waiter's PI lock and the
 queue's lock, which every edge change holds.
+
+## ours::task::WaiterState::pi_profile
+
+```cpp
+[[nodiscard]]
+FORCE_INLINE
+auto pi_profile() const noexcept -> InheritedProfile const &;
+```
+
+The full profile values contributed by this waiter to its blocking owned wait
+queue.
+
+## ours::task::WaiterState::has_pi_contribution
+
+```cpp
+[[nodiscard]]
+FORCE_INLINE
+auto has_pi_contribution() const noexcept -> bool;
+```
+
+Whether this waiter holds an active priority-inheritance edge into its blocking
+queue.
 
 ## ours::task::WaitQueueBase
 

@@ -7,6 +7,7 @@
 #include <ours/mm/cpu_local.hpp>
 #include <ours/platform/timer.hpp>
 #include <ours/sync/spin_lock.hpp>
+#include <ours/task/deadline.hpp>
 #include <ours/task/fair.hpp>
 #include <ours/task/schedule.hpp>
 #include <ours/task/scheduler_config.hpp>
@@ -255,6 +256,17 @@ class Scheduler {
         return m_rqlock;
     }
 
+    /// This CPU's monotonic queue clock, updated upon entering `RunQueueGuard`.
+    ///
+    /// Pre:
+    ///   - The caller holds this CPU's run queue lock.
+    [[nodiscard]]
+    FORCE_INLINE
+    auto queue_clock() const -> SchedTime {
+        m_rqlock.assert_held();
+        return m_clock;
+    }
+
     /// The innermost scheduling domain of this CPU, or null when no peer CPU exists.
     [[nodiscard]]
     FORCE_INLINE
@@ -431,8 +443,9 @@ class Scheduler {
     TA_REQUIRES(get_lock())
     auto set_next_thread(Thread *thread) -> void;
 
-    static_assert(std::to_underlying(Discipline::Normal) == 0,
-                  "m_schedules starts with Normal's child");
+    static_assert(std::to_underlying(Discipline::Normal) == 0 &&
+                      std::to_underlying(Discipline::Deadline) == 1,
+                  "m_schedules order matches Discipline enumerators");
     static constexpr auto NUM_DISCIPLINES = std::to_underlying(Discipline::Count);
 
     gktl::Canary m_canary{this};
@@ -449,9 +462,10 @@ class Scheduler {
     Thread *m_curr_thread = nullptr;
 
     FairScheduler m_fair{};
+    DeadlineScheduler m_deadline{};
 
-    /// Per-discipline schedule table; null entries mark unimplemented disciplines.
-    std::array<ISchedule *, NUM_DISCIPLINES> m_schedules{&m_fair};
+    /// Per-discipline schedule table indexed by `Discipline`.
+    std::array<ISchedule *, NUM_DISCIPLINES> m_schedules{&m_fair, &m_deadline};
 
     std::atomic<usize> m_num_runnable{};
     static_assert(decltype(m_num_runnable)::is_always_lock_free);

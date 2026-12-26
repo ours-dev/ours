@@ -379,6 +379,12 @@ namespace task {
             return m_waiter_state;
         }
 
+        [[nodiscard]]
+        FORCE_INLINE
+        auto waiter_state() const -> WaiterState const & {
+            return m_waiter_state;
+        }
+
         FORCE_INLINE
         auto preemption_state() -> PreemptionState & {
             return m_preemption_state;
@@ -524,6 +530,7 @@ namespace task {
         // Discipline schedulers translate queued SchedulerState nodes back to their owning Thread.
         friend ISchedule;
         friend FairScheduler;
+        friend DeadlineScheduler;
         friend class object::ProcessDispatcher;
 
         friend WaitQueueBase;

@@ -7,6 +7,7 @@
 #include <ours/sync/chain_spin_lock.hpp>
 #include <ours/sync/spin_lock.hpp>
 #include <ours/sync/types.hpp>
+#include <ours/task/scheduler_profiles.hpp>
 #include <ours/task/scheduler_types.hpp>
 #include <ours/task/types.hpp>
 #include <ours/time/timer.hpp>
@@ -66,6 +67,11 @@ class WaiterState {
     }
 
     [[nodiscard]]
+    auto wait_queue() const -> WaitQueueBase const * {
+        return m_waitqueue;
+    }
+
+    [[nodiscard]]
     auto is_interruptible() const -> bool {
         return m_interruptible == Interruptible::Yes;
     }
@@ -87,17 +93,22 @@ class WaiterState {
     /// while it is parked is re-keyed explicitly, by WaitQueueBase::requeue_waiter_locked(), from
     /// the time it parked and its new weight.
     struct QueueKey {
-        /// Equal keys fall back to arrival order, so interchangeable waiters are served FIFO.
+        /// Higher-ranked disciplines wake ahead of lower-ranked ones; equal disciplines order by
+        /// `finish`, falling back to arrival order so interchangeable waiters are served FIFO.
         FORCE_INLINE
         auto operator<(QueueKey const &other) const noexcept -> bool {
+            if (discipline != other.discipline) {
+                return outranks(discipline, other.discipline);
+            }
             if (finish != other.finish) {
                 return finish < other.finish;
             }
             return seq < other.seq;
         }
 
-        SchedTime finish;
-        u64 seq;
+        SchedTime finish{};
+        u64 seq = 0;
+        Discipline discipline{Discipline::Normal};
     };
 
     [[nodiscard]]
@@ -115,7 +126,21 @@ class WaiterState {
     [[nodiscard]]
     FORCE_INLINE
     auto pi_contribution() const noexcept -> Weight {
-        return m_pi_contribution;
+        return m_pi_profile.inherited_weight;
+    }
+
+    /// The full profile values contributed by this waiter to its blocking owned wait queue.
+    [[nodiscard]]
+    FORCE_INLINE
+    auto pi_profile() const noexcept -> InheritedProfile const & {
+        return m_pi_profile;
+    }
+
+    /// Whether this waiter holds an active priority-inheritance edge into its blocking queue.
+    [[nodiscard]]
+    FORCE_INLINE
+    auto has_pi_contribution() const noexcept -> bool {
+        return m_has_pi_edge;
     }
 
   private:
@@ -129,7 +154,8 @@ class WaiterState {
     QueueKey m_queue_key;
     /// When the thread parked, which a change of its weight re-keys it from.
     SchedTime m_arrived;
-    Weight m_pi_contribution{};
+    InheritedProfile m_pi_profile{};
+    bool m_has_pi_edge = false;
     WaitMode m_wait_mode = WaitMode::Exclusive;
     ustl::collections::intrusive::SetMemberHook<> m_managed_hook;
 

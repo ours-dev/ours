@@ -509,7 +509,9 @@ def cpus(debugger: lldb.SBDebugger, command: str, exe_ctx: lldb.SBExecutionConte
                 continue
             if bad:
                 notes.append(f"scheduler {bad}")
-            queued = _shown(_word(_child(sched, "m_fair", "m_queue", "m_num_queued")))
+            fair_q = _word(_child(sched, "m_fair", "m_queue", "m_num_queued"))
+            dl_q = _word(_child(sched, "m_deadline", "m_queue", "m_num_queued"))
+            queued = "?" if fair_q is None or dl_q is None else str(fair_q + dl_q)
             total = _fixed(_child(sched, "m_fair", "m_load"))
             weight = "?" if total is None else f"{total:.4f}"
             current = _word(sched.GetChildMemberWithName("m_curr_thread"))
@@ -694,8 +696,15 @@ def _thread_report(target: lldb.SBTarget, address: int, found_on: int | None) ->
 
     on_cpu, placed = _placement(target, context)
     effective = _child(context, "m_profile", "effective")
+    discipline = _enum(_child(effective, "discipline"))
+    is_deadline = "Deadline" in discipline
     raw_weight = _word(_child(effective, "weight"))
     weight = _fixed(_child(effective, "weight"))
+    dl_params = _child(effective, "deadline")
+    raw_util = _word(_child(dl_params, "utilization"))
+    util = _fixed(_child(dl_params, "utilization"))
+    dl_cap = _word(_child(dl_params, "capacity"))
+    dl_period = _word(_child(dl_params, "deadline"))
     idle = "Idle" in _enum(_child(thread, "m_flags"))
     queue = _child(waiter, "m_waitqueue")
     queue_at = _word(queue)
@@ -705,6 +714,13 @@ def _thread_report(target: lldb.SBTarget, address: int, found_on: int | None) ->
     aspace = _word(_child(thread, "m_aspace"))
     stacked = base is not None and size is not None
 
+    sched_detail = (
+        f"  sched    util={'?' if util is None else f'{util:.4f}'}"
+        f"  cap={_shown(dl_cap)}ns/{_shown(dl_period)}ns"
+        if is_deadline else
+        f"  sched    weight={'?' if weight is None else f'{weight:.4f} (raw {raw_weight})'}"
+    )
+
     out = [
         f"{label!r} tid={_shown(_word(_child(thread, 'm_tid')))} @ {address:#x}",
         f"  state    {state}   signals {_enum(_child(thread, 'm_signals'))}"
@@ -712,8 +728,8 @@ def _thread_report(target: lldb.SBTarget, address: int, found_on: int | None) ->
         f"  cpu      on={on_cpu} ({placed})"
         f" last={_shown(_word(_child(context, 'm_last_cpu')))}"
         f" wake={_shown(_word(_child(context, 'm_wake_cpu')))}",
-        f"  sched    weight={'?' if weight is None else f'{weight:.4f} (raw {raw_weight})'}"
-        f"  discipline={_enum(_child(effective, 'discipline'))}"
+        f"{sched_detail}"
+        f"  discipline={discipline}"
         f"  active={_flag(_child(context, 'm_runqueue_state', 'm_flags'), 1)}",
         f"  blocked  waitqueue={_hex(queue_at)}"
         f"  status={_enum(_child(waiter, 'm_blocked_status'))}"
@@ -734,7 +750,10 @@ def _thread_report(target: lldb.SBTarget, address: int, found_on: int | None) ->
     if state == "Parked" and queue_at == 0:
         alarms.append("Parked with no wait queue -- nothing will wake this")
     # An idle thread is never queued, so it weighs nothing and nothing divides by it.
-    if raw_weight == 0 and not idle and state in ("Running", "Ready"):
+    if is_deadline:
+        if raw_util == 0 and not idle and state in ("Running", "Ready"):
+            alarms.append("effective deadline utilization is 0")
+    elif raw_weight == 0 and not idle and state in ("Running", "Ready"):
         alarms.append("effective weight is 0 -- avg_vruntime() divides by this")
     if found_on is not None and on_cpu != str(found_on):
         alarms.append(f"running on cpu{found_on} but placed on cpu{on_cpu}")

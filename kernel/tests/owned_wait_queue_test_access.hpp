@@ -95,6 +95,10 @@ struct OwnedWaitQueueTestAccess {
         return queue.m_ipv.inherited_weight;
     }
 
+    static auto ipv_profile(OwnedWaitQueue const &queue) -> InheritedProfile const & {
+        return queue.m_ipv;
+    }
+
     static auto profile_of(Thread &thread) -> Profile const & {
         return OwnedWaitQueue::profile_of(thread);
     }
