@@ -9,3 +9,4 @@ Written by `./ours ticket`; do not edit.
 | T-0003 | Medium | open | 2027-01-08 | - | system/lib/metrics | Fix metrics::MetricArena protected constructor compile error and wire //system/lib/metrics:tests |
 | T-0004 | Low | done | 2027-02-23 | agents/claude/425451573994 | docs | kernel-design task.md describes a discipline dispatch that no longer exists |
 | T-0005 | Medium | open | 2027-01-08 | - | kernel/task | FairRunQueue::m_num_queued leaks +1 on every sleep because dequeue_thread skips dec_queued when is_current_thread |
+| T-0006 | Low | open | 2027-02-24 | - | kernel/task | Comments still name the removed Scheduler::Balancer::steal_work() (thread.hpp, cpu_local.hpp, steal_test.cpp) |
