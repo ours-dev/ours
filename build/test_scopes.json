@@ -97,6 +97,7 @@
         "BlockWeight",
         "BootOptions",
         "Charge",
+        "DeadlineSched",
         "FairDebt",
         "FairLag",
         "FairPick",

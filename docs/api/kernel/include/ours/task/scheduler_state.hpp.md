@@ -189,6 +189,26 @@ discipline's virtual time. Not comparable with Fair's `vruntime()`, the same
 quantity in virtual time: this one starts at zero and is not scaled by the
 weight.
 
+## ours::task::SchedulerState::deadline_params
+
+```cpp
+[[nodiscard]]
+FORCE_INLINE
+auto deadline_params() const -> DeadlineParams const &;
+```
+
+The effective constant-bandwidth deadline reservation of this thread.
+
+## ours::task::SchedulerState::deadline_state
+
+```cpp
+[[nodiscard]]
+FORCE_INLINE
+auto deadline_state() const -> DeadlineDynamicState const &;
+```
+
+The active CBS period window and remaining slice of this thread.
+
 ## ours::task::SchedulerState::last_cpu
 
 ```cpp

@@ -39,6 +39,37 @@ struct SchedulerTestAccess {
         return Scheduler::state_of(thread).virtual_deadline();
     }
 
+    static auto deadline_state(Thread &thread) -> DeadlineDynamicState {
+        auto &ctx = Scheduler::state_of(thread);
+        auto &scheduler = Scheduler::of(ctx.curr_cpu());
+        Guard<sync::SpinLock, IrqSave> guard{scheduler.get_lock()};
+        return ctx.deadline_state();
+    }
+
+    static auto deadline_next_event(CpuNum const cpu) -> ustl::Option<SchedTime> {
+        auto &scheduler = Scheduler::of(cpu);
+        task::RunQueueGuard guard{scheduler};
+        return scheduler.m_deadline.next_event(scheduler.m_clock);
+    }
+
+    static auto deadline_next_event_delta(CpuNum const cpu) -> ustl::Option<SchedDuration> {
+        auto &scheduler = Scheduler::of(cpu);
+        task::RunQueueGuard guard{scheduler};
+        auto const at = scheduler.m_clock;
+        if (auto const when = scheduler.m_deadline.next_event(at)) {
+            return ustl::Option<SchedDuration>(*when - at);
+        }
+        return ustl::none();
+    }
+
+    static auto deadline_utilization(CpuNum const cpu) -> Utilization {
+        return Scheduler::of(cpu).m_deadline.utilization();
+    }
+
+    static auto deadline_num_runnable(CpuNum const cpu) -> usize {
+        return Scheduler::of(cpu).m_deadline.num_runnable();
+    }
+
     static auto charge_cpu(CpuNum const cpu) -> void {
         auto &scheduler = Scheduler::of(cpu);
         task::RunQueueGuard guard{scheduler};
@@ -178,21 +209,37 @@ struct SchedulerTestAccess {
     static auto accounting_matches(CpuNum const cpu) -> bool {
         auto &scheduler = Scheduler::of(cpu);
         Guard<sync::SpinLock, IrqSave> guard{scheduler.get_lock()};
-        auto &queue = scheduler.m_fair.m_queue;
-        usize count = 0;
-        Weight total{};
-        queue.for_each([&](SchedulerState &ctx) -> bool {
-            ++count;
-            total += ctx.weight();
+        usize fair_count = 0;
+        Weight fair_total{};
+        scheduler.m_fair.m_queue.for_each([&](SchedulerState &ctx) -> bool {
+            ++fair_count;
+            fair_total += ctx.weight();
             return true;
         });
+
+        usize deadline_count = 0;
+        Utilization deadline_total{};
+        scheduler.m_deadline.m_queue.for_each([&](SchedulerState &ctx) -> bool {
+            ++deadline_count;
+            deadline_total += ctx.deadline_params().utilization;
+            return true;
+        });
+
         auto &current = Scheduler::state_of(*scheduler.m_curr_thread);
         if (current.runqueue_state().is_active()) {
-            ++count;
-            total += current.weight();
+            if (current.discipline() == Discipline::Deadline) {
+                ++deadline_count;
+                deadline_total += current.deadline_params().utilization;
+            } else {
+                ++fair_count;
+                fair_total += current.weight();
+            }
         }
-        return scheduler.num_runnable() == count && scheduler.m_fair.num_runnable() == count &&
-               scheduler.m_fair.load() == total;
+        return scheduler.num_runnable() == fair_count + deadline_count &&
+               scheduler.m_fair.num_runnable() == fair_count &&
+               scheduler.m_fair.load() == fair_total &&
+               scheduler.m_deadline.num_runnable() == deadline_count &&
+               scheduler.m_deadline.utilization() == deadline_total;
     }
 
     static auto snapshot(CpuNum const cpu) -> Snapshot {

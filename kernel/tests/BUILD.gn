@@ -171,6 +171,11 @@ _kernel_tests = [
     deps = [ "//kernel/lib/arch:headers" ]
   },
   {
+    name = "deadline_sched"
+    extra_sources = [ "scheduler_test_access.hpp" ]
+    deps = [ "//kernel/lib/arch:headers" ]
+  },
+  {
     name = "ischedule"
     extra_sources = [ "scheduler_test_access.hpp" ]
     deps = [ "//kernel/lib/arch:headers" ]

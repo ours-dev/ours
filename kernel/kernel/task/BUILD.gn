@@ -34,6 +34,7 @@ source_set("task") {
 
 source_set("scheduler") {
   sources = [
+    "deadline.cpp",
     "fair.cpp",
     "scheduler.cpp",
     "scheduler_domains.cpp",

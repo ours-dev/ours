@@ -385,6 +385,20 @@ TA_RETURN_CAPABILITY makes it one capability with `m_rqlock` to the analysis.
 
 - `TA_RETURN_CAPABILITY(m_rqlock)`
 
+## ours::task::Scheduler::queue_clock
+
+```cpp
+[[nodiscard]]
+FORCE_INLINE
+auto queue_clock() const -> SchedTime;
+```
+
+This CPU's monotonic queue clock, updated upon entering `RunQueueGuard`.
+
+**Preconditions**
+
+- The caller holds this CPU's run queue lock.
+
 ## ours::task::Scheduler::sched_domain
 
 ```cpp
