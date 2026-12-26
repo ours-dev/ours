@@ -25,7 +25,10 @@
 
 namespace ours {
 namespace {
-    using sched_domain::Knob;
+    using task::Knob;
+    using task::knob_accepts;
+    using task::knob_info;
+    using task::NUM_KNOBS;
     using task::StealPolicy;
 
     /// Puts a knob back as it was when the test is done with it, however the
@@ -80,17 +83,17 @@ namespace {
     }
 
     KTEST(StealPolicy, EveryKnobIsInItsRangeAfterBoot) {
-        for (usize i = 0; i < sched_domain::NUM_KNOBS; ++i) {
+        for (usize i = 0; i < NUM_KNOBS; ++i) {
             auto const knob = static_cast<Knob>(i);
-            EXPECT_TRUE(sched_domain::knob_accepts(knob, StealPolicy::get(knob)),
+            EXPECT_TRUE(knob_accepts(knob, StealPolicy::get(knob)),
                         "a knob holds a value it accepts");
         }
     }
 
     KTEST(StealPolicy, ASettingIsReadBackAndARefusedOneChangesNothing) {
-        for (usize i = 0; i < sched_domain::NUM_KNOBS; ++i) {
+        for (usize i = 0; i < NUM_KNOBS; ++i) {
             auto const knob = static_cast<Knob>(i);
-            auto const info = sched_domain::knob_info(knob);
+            auto const info = knob_info(knob);
             Restore const restore{knob};
 
             EXPECT_TRUE(StealPolicy::set(knob, info.highest), "the highest value is accepted");
@@ -119,10 +122,10 @@ namespace {
         EXPECT_TRUE(StealPolicy::set(Knob::MaxBatchSameNode, 2), "set");
         EXPECT_TRUE(StealPolicy::set(Knob::MaxBatchOtherNode, 3), "set");
         EXPECT_TRUE(StealPolicy::set(Knob::Enabled, 0), "set");
-        EXPECT_EQ(StealPolicy::min_runnable(sched_domain::TierKind::SameNode), 5u, "same node");
-        EXPECT_EQ(StealPolicy::min_runnable(sched_domain::TierKind::OtherNode), 6u, "other node");
-        EXPECT_EQ(StealPolicy::max_batch(sched_domain::TierKind::SameNode), 2u, "same node");
-        EXPECT_EQ(StealPolicy::max_batch(sched_domain::TierKind::OtherNode), 3u, "other node");
+        EXPECT_EQ(StealPolicy::min_runnable(false), 5u, "same node");
+        EXPECT_EQ(StealPolicy::min_runnable(true), 6u, "other node");
+        EXPECT_EQ(StealPolicy::max_batch(false), 2u, "same node");
+        EXPECT_EQ(StealPolicy::max_batch(true), 3u, "other node");
         EXPECT_FALSE(StealPolicy::enabled(), "off");
         EXPECT_TRUE(StealPolicy::set(Knob::Enabled, 1), "set");
         EXPECT_TRUE(StealPolicy::enabled(), "on");

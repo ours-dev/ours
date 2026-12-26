@@ -13,6 +13,7 @@
 #include <ours/task/schedule_op.hpp>
 #include <ours/task/scheduler_config.hpp>
 #include <ours/task/scheduler_types.hpp>
+#include <ours/task/steal_budget.hpp>
 #include <ours/task/thread.hpp>
 #include <ours/time/timer.hpp>
 
@@ -27,8 +28,7 @@
 #include <ustl/option.hpp>
 
 namespace sched_domain {
-template <typename Load>
-class PullBudget;
+class SchedDomain;
 } // namespace sched_domain
 
 namespace ours::task {
@@ -248,8 +248,32 @@ class Scheduler {
         return m_rqlock;
     }
 
+    /// The innermost scheduling domain of this CPU, or null when no peer CPU exists.
+    [[nodiscard]]
+    FORCE_INLINE
+    auto sched_domain() const -> sched_domain::SchedDomain const * {
+        return m_sched_domain;
+    }
+
+    /// The widest cache-sharing domain of this CPU, or null when no peer shares cache.
+    [[nodiscard]]
+    FORCE_INLINE
+    auto llc_domain() const -> sched_domain::SchedDomain const * {
+        return m_llc_domain;
+    }
+
+    /// Installs this CPU's scheduling topology roots before secondary CPUs start scheduling.
+    ///
+    /// Pre:
+    ///   - Called once at InitLevel::Threading before secondary CPUs enter the scheduler.
+    auto set_topology(sched_domain::SchedDomain const *leaf, sched_domain::SchedDomain const *llc)
+        -> void {
+        m_sched_domain = leaf;
+        m_llc_domain = llc;
+    }
+
     /// How much a pull may take from a source, by weight and by count.
-    using PullBudget = sched_domain::PullBudget<Weight>;
+    using PullBudget = task::PullBudget<Weight>;
     /// Asked of a pull's source, under its run queue lock, with its count and load as they are
     /// then. None takes nothing.
     using PullBudgetFor =
@@ -331,7 +355,7 @@ class Scheduler {
     ///
     /// Behavior: the budget is offered the weight of each thread that may move, in queue order:
     /// one that is ready, is not |source|'s next, is off every stack and may run here. No more than
-    /// sched_domain::MAX_SCAN threads are looked at and sched_domain::MAX_BATCH taken. The threads
+    /// task::MAX_SCAN threads are looked at and task::MAX_BATCH taken. The threads
     /// leave |source| under its lock and join this queue under this one's, never both at once; if
     /// this CPU has stopped taking threads in between, they go to active CPUs. A CPU other than the
     /// caller's that gained threads is asked to reschedule.
@@ -529,6 +553,8 @@ class Scheduler {
     usize m_num_switches;
 
     Thread *m_idle_thread;
+    sched_domain::SchedDomain const *m_sched_domain = nullptr;
+    sched_domain::SchedDomain const *m_llc_domain = nullptr;
 
     /// Held with interrupts off, like m_rqlock. Guards running threads that left this CPU and wait
     /// until switch_context() switches off their stacks before drain_migrations() re-places them.

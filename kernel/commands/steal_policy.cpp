@@ -26,15 +26,18 @@
 
 namespace ours {
 namespace {
-    using sched_domain::Knob;
     using Balancer = task::Scheduler::Balancer;
+    using task::find_knob;
+    using task::Knob;
+    using task::knob_info;
+    using task::NUM_KNOBS;
     using task::Scheduler;
     using task::StealPolicy;
 
     auto show() -> int {
-        for (usize i = 0; i < sched_domain::NUM_KNOBS; ++i) {
+        for (usize i = 0; i < NUM_KNOBS; ++i) {
             auto const knob = static_cast<Knob>(i);
-            auto const info = sched_domain::knob_info(knob);
+            auto const info = knob_info(knob);
             log::info("steal.policy: {} = {} (default {}, from {} to {})", info.name,
                       StealPolicy::get(knob), info.default_value, info.lowest, info.highest);
         }
@@ -67,11 +70,11 @@ namespace {
         }
         auto const name = values.get<std::string_view>("name");
         Knob knob = Knob::Enabled;
-        if (!sched_domain::find_knob(name, knob)) {
+        if (!find_knob(name, knob)) {
             log::error("steal.policy: {} is not a knob; run steal.policy to list them", name);
             return 1;
         }
-        auto const info = sched_domain::knob_info(knob);
+        auto const info = knob_info(knob);
         auto const value = values.get<usize>("value");
         if (!StealPolicy::set(knob, value)) {
             log::error("steal.policy: {} takes a number from {} to {}, not {}", info.name,

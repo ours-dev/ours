@@ -1,0 +1,19 @@
+config("kernel_include") {
+  include_dirs = [ "//kernel/include" ]
+}
+
+host_test("steal_budget") {
+  sources = [ "steal_budget_test.cpp" ]
+  configs += [ ":kernel_include" ]
+  deps = [
+    "//system/lib/ffl:headers",
+    "//system/public",
+    "//vendor/googletest:gtest_main",
+  ]
+  visibility = [ "*" ]
+}
+
+group("tests") {
+  testonly = true
+  public_deps = [ ":steal_budget($host_toolchain)" ]
+}

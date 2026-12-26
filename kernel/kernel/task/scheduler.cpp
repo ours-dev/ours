@@ -893,7 +893,7 @@ auto Scheduler::pull_queued(CpuNum const source, PullBudgetFor const &budget_for
     auto const here = m_cpu.m_which_cpu;
 
     // The threads taken from the source, between its queue and this one.
-    std::array<Thread *, sched_domain::MAX_BATCH> batch{};
+    std::array<Thread *, MAX_BATCH> batch{};
     usize count = 0;
     {
         auto &victim = of(source);
@@ -913,7 +913,7 @@ auto Scheduler::pull_queued(CpuNum const source, PullBudgetFor const &budget_for
             // The walk is cut at MAX_SCAN threads whatever they are: it is done with the source's
             // lock held and interrupts off.
             scanned += 1;
-            auto const more = scanned < sched_domain::MAX_SCAN;
+            auto const more = scanned < MAX_SCAN;
             // One the source is still switching away from is left to it, as is the one it has
             // named to run next (a directed yield).
             if (&queued == victim.m_cpu.m_next_thread || !queued.is_state_ready() ||

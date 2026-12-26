@@ -89,6 +89,7 @@ group("host_tests") {
       "//kernel/lib/numa/test:tests($host_toolchain)",
       "//kernel/lib/obi:tests",
       "//kernel/lib/sampler:tests",
+      "//kernel/kernel/task/tests",
       "//kernel/lib/sched_domain:tests",
       "//kernel/lib/unwind:tests",
       "//kernel/lib/user_copy:tests",

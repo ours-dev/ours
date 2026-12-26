@@ -1,27 +1,20 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
 ///
-/// The scheduling domains of a CPU: the nested sets of CPUs it looks at for work, nearest first,
-/// each of a kind whose parameters a policy sets.
+/// Hierarchical CPU scheduling domains and circular peer-group rings.
 ///
-/// Pure. The scheduler asks for a CPU's domains instead of asking the memory manager which node a
-/// CPU is on every time it looks, so what it looks at is data, built once from the topology, rather
-/// than code. The numbers that say how deep a queue has to be before it is worth taking from, and
-/// how many threads a look takes, are knobs with a name, a default and a range, here; their value
-/// is the kernel's to keep. A new kind of distance (CPUs that share a cache, CPUs of one package)
-/// is one more kind of tier and its knobs, with no change to the code that walks them.
-///
-/// Header only. A CpuMask is MAX_CPU bits wide, and MAX_CPU is a build parameter the kernel sets
-/// (the host test names a number of its own), so whatever includes this header must be built with
-/// the same one.
+/// Pure and header-only so topology construction can be tested on the host across arbitrary
+/// multi-socket, cache, SMT, and asymmetric NUMA shapes. Contains only machine topology facts and
+/// group partitions; policy thresholds and load-balancing budgets live in the task subsystem.
 #ifndef SCHED_DOMAIN_SCHED_DOMAIN_HPP
 #define SCHED_DOMAIN_SCHED_DOMAIN_HPP 1
 
 #include <array>
 #include <concepts>
-#include <functional>
-#include <span>
-#include <string_view>
+#include <iterator>
+#include <utility>
+
+#include <cstddef>
 
 #include <ours/cpu_mask.hpp>
 #include <ours/types.hpp>
@@ -29,356 +22,485 @@
 namespace sched_domain {
 using ours::CpuMask;
 using ours::CpuNum;
+using ours::MAX_CPU;
 
-/// What a tier is, which says which knobs apply to the CPUs in it.
-enum class TierKind : u32 {
-    /// The CPUs on the owner's node.
-    SameNode,
-
-    /// The CPUs on every other node.
-    OtherNode,
+/// Hardware distance levels ordered from innermost to outermost.
+enum class DomainLevel : u8 {
+    /// Sibling hardware threads sharing one physical core.
+    Smt = 0,
+    /// Cores sharing a last-level cache within a package.
+    Llc = 1,
+    /// Cores or cache complexes within one socket or node-local die.
+    Package = 2,
+    /// CPUs spanning multiple NUMA proximity domains.
+    Numa = 3,
 };
 
-/// One tier of a CPU's view of the machine.
-struct Domain {
-    /// The CPUs in this tier, the CPU the list belongs to excluded. Every CPU
-    /// that may ever exist is in it, whether it is online or not: whoever uses
-    /// the tier intersects it with the CPUs that are active at that moment.
-    CpuMask span;
+/// Maximum number of levels in a CPU's domain chain.
+inline constexpr usize NUM_DOMAIN_LEVELS = 4;
 
-    /// What the tier is, which says which knobs apply to its CPUs. The nearer the
-    /// kind, the cheaper the move, so by default the fewer threads a CPU of it
-    /// has to hold to be worth taking from; nothing keeps the knobs in that order.
-    TierKind kind = TierKind::SameNode;
+/// Hardware-sharing attributes of a scheduling domain.
+enum class DomainFlags : u32 {
+    None = 0,
+    /// CPUs in this domain compete for one physical core's execution capacity.
+    ShareCpuCapacity = 1u << 0,
+    /// CPUs in this domain share a last-level cache.
+    ShareLlc = 1u << 1,
+    /// CPUs in this domain share package-level interconnect and memory controllers.
+    SharePkgResources = 1u << 2,
+    /// Crossing groups in this domain crosses a NUMA node boundary.
+    Numa = 1u << 3,
 };
 
-/// The most threads one look takes, whatever a tier asks for: the room a caller
-/// keeps for the threads between the two queues.
-inline constexpr usize MAX_BATCH = 8;
+[[nodiscard]]
+constexpr auto operator|(DomainFlags const a, DomainFlags const b) -> DomainFlags {
+    return static_cast<DomainFlags>(std::to_underlying(a) | std::to_underlying(b));
+}
 
-/// The most threads of a victim's queue one look examines, taken or not. The
-/// examining is done with the victim's lock held and interrupts off, and a
-/// queue of threads that cannot move (pinned to the victim, too heavy for what
-/// is left) would otherwise be walked to its end by every CPU that looks.
-inline constexpr usize MAX_SCAN = 4 * MAX_BATCH;
+[[nodiscard]]
+constexpr auto operator&(DomainFlags const a, DomainFlags const b) -> DomainFlags {
+    return static_cast<DomainFlags>(std::to_underlying(a) & std::to_underlying(b));
+}
 
-/// The most tiers one CPU has. The builder below produces two; the room is for
-/// the kinds of distance that have no source yet.
-inline constexpr usize MAX_DOMAINS = 4;
+constexpr auto operator|=(DomainFlags &a, DomainFlags const b) -> DomainFlags & {
+    a = a | b;
+    return a;
+}
 
-/// One CPU's tiers, nearest first.
-class Domains {
+/// Whether |flags| contains every bit in |test|.
+[[nodiscard]]
+constexpr auto has_flag(DomainFlags const flags, DomainFlags const test) -> bool {
+    return (flags & test) == test && test != DomainFlags::None;
+}
+
+/// Default sharing attributes implied by |level|.
+[[nodiscard]]
+constexpr auto default_flags(DomainLevel const level) -> DomainFlags {
+    switch (level) {
+        case DomainLevel::Smt:
+            return DomainFlags::ShareCpuCapacity | DomainFlags::ShareLlc |
+                   DomainFlags::SharePkgResources;
+        case DomainLevel::Llc:
+            return DomainFlags::ShareLlc | DomainFlags::SharePkgResources;
+        case DomainLevel::Package:
+            return DomainFlags::SharePkgResources;
+        case DomainLevel::Numa:
+            return DomainFlags::Numa;
+    }
+    return DomainFlags::None;
+}
+
+/// One equivalence group of CPUs inside a scheduling domain, linked into a level-wide circular ring.
+struct SchedGroup {
+    /// Possible CPUs belonging to this group.
+    CpuMask span{};
+    /// Next group in the circular ring of the enclosing domain.
+    SchedGroup const *next = nullptr;
+};
+
+/// Forward view over a circular SchedGroup ring, visiting each group at most once.
+class GroupRingView {
   public:
-    /// How many tiers there are. Zero for a machine with one CPU.
-    [[nodiscard]]
-    constexpr auto count() const -> usize {
-        return m_count;
-    }
+    class Iterator {
+      public:
+        using iterator_category = std::forward_iterator_tag;
+        using value_type = SchedGroup const;
+        using difference_type = std::ptrdiff_t;
+        using pointer = SchedGroup const *;
+        using reference = SchedGroup const &;
 
-    /// The tiers, nearest first. Not of a temporary: the view points into the
-    /// list, which a range-for over `build_domains(...).view()` would let go of
-    /// before the first step.
-    [[nodiscard]]
-    constexpr auto view() const & -> std::span<Domain const> {
-        return std::span<Domain const>{m_domains.data(), m_count};
-    }
-    [[nodiscard]]
-    constexpr auto view() const && -> std::span<Domain const> = delete;
+        constexpr Iterator() = default;
+        constexpr Iterator(SchedGroup const *const curr, SchedGroup const *const stop,
+                           bool const at_end)
+            : m_curr(curr), m_stop(stop), m_at_end(at_end) {}
 
-    /// Adds a tier outside the ones already there. False, and nothing added,
-    /// when the list is full.
-    [[nodiscard]]
-    constexpr auto push(Domain const &domain) -> bool {
-        if (m_count == MAX_DOMAINS) {
-            return false;
+        [[nodiscard]]
+        constexpr auto operator*() const -> reference {
+            return *m_curr;
         }
-        m_domains[m_count] = domain;
-        m_count += 1;
-        return true;
+
+        [[nodiscard]]
+        constexpr auto operator->() const -> pointer {
+            return m_curr;
+        }
+
+        constexpr auto operator++() -> Iterator & {
+            m_curr = m_curr->next;
+            if (m_curr == nullptr || m_curr == m_stop) {
+                m_at_end = true;
+            }
+            return *this;
+        }
+
+        constexpr auto operator++(int) -> Iterator {
+            auto copy = *this;
+            ++(*this);
+            return copy;
+        }
+
+        [[nodiscard]]
+        constexpr auto operator==(Iterator const &other) const -> bool {
+            if (m_at_end && other.m_at_end) {
+                return true;
+            }
+            return m_at_end == other.m_at_end && m_curr == other.m_curr;
+        }
+
+      private:
+        SchedGroup const *m_curr = nullptr;
+        SchedGroup const *m_stop = nullptr;
+        bool m_at_end = true;
+    };
+
+    constexpr GroupRingView() = default;
+    constexpr GroupRingView(SchedGroup const *const first, SchedGroup const *const stop)
+        : m_first(first), m_stop(stop), m_empty(first == nullptr) {}
+
+    [[nodiscard]]
+    constexpr auto begin() const -> Iterator {
+        return Iterator{m_first, m_stop, m_empty};
+    }
+
+    [[nodiscard]]
+    constexpr auto end() const -> Iterator {
+        return Iterator{m_stop, m_stop, true};
+    }
+
+    /// Whether the view holds no groups.
+    [[nodiscard]]
+    constexpr auto empty() const -> bool {
+        return m_empty;
     }
 
   private:
-    std::array<Domain, MAX_DOMAINS> m_domains{};
-    usize m_count = 0;
+    SchedGroup const *m_first = nullptr;
+    SchedGroup const *m_stop = nullptr;
+    bool m_empty = true;
 };
 
-static_assert(MAX_DOMAINS >= 2, "the builder makes a tier for the node and one for the rest");
+class TopologyStorage;
 
-/// The numbers a policy sets, each by a name.
-///
-/// The library knows what a knob is called, what it is when nobody has said,
-/// and what it may be; where its value is kept, and how it is changed, is the
-/// kernel's (the boot options give it a first value and a console command
-/// changes it while the machine runs).
-enum class Knob : u32 {
-    /// Whether a CPU looks for threads to take at all, when its idle thread
-    /// does or when another CPU asks it to: 0 or 1.
-    Enabled,
+/// One level in a CPU's bottom-up scheduling topology hierarchy.
+class SchedDomain {
+    friend class TopologyStorage;
 
-    /// How many threads a CPU on the owner's node must hold, the one it runs
-    /// counted, for the owner to take one from it. At least 2: a thread waits
-    /// behind the running one only then, and a CPU with a single heavy thread
-    /// would otherwise be chosen as the victim ahead of one that has a thread
-    /// to give.
-    MinRunnableSameNode,
+  public:
+    constexpr SchedDomain() = default;
 
-    /// The same, on another node.
-    MinRunnableOtherNode,
-
-    /// The most threads one look takes from a CPU on the owner's node.
-    MaxBatchSameNode,
-
-    /// The same, from a CPU on another node.
-    MaxBatchOtherNode,
-
-    /// How often, in milliseconds, a CPU that stays busy looks for a busier one: 0 for never.
-    BalancePeriodMs,
-};
-
-/// How many knobs there are.
-inline constexpr usize NUM_KNOBS = 6;
-
-/// The most a threshold may be: a number of threads no run queue holds.
-inline constexpr usize MAX_MIN_RUNNABLE = 1024;
-
-/// The least a threshold may be: the running thread and one waiting.
-inline constexpr usize MIN_MIN_RUNNABLE = 2;
-
-/// What a knob is.
-struct KnobInfo {
-    /// The name the boot options (`kernel.sched.steal.<name>`) and the console
-    /// command call it by.
-    std::string_view name;
-    usize default_value = 0;
-    /// The values it accepts, both ends included.
-    usize lowest = 0;
-    usize highest = 0;
-};
-
-[[nodiscard]]
-constexpr auto knob_info(Knob const knob) -> KnobInfo {
-    switch (knob) {
-        case Knob::Enabled:
-            return {.name = "enabled", .default_value = 1, .lowest = 0, .highest = 1};
-        case Knob::MinRunnableSameNode:
-            return {.name = "min-runnable-same-node",
-                    .default_value = 2,
-                    .lowest = MIN_MIN_RUNNABLE,
-                    .highest = MAX_MIN_RUNNABLE};
-        case Knob::MinRunnableOtherNode:
-            return {.name = "min-runnable-other-node",
-                    .default_value = 3,
-                    .lowest = MIN_MIN_RUNNABLE,
-                    .highest = MAX_MIN_RUNNABLE};
-        case Knob::MaxBatchSameNode:
-            return {.name = "max-batch-same-node",
-                    .default_value = 4,
-                    .lowest = 1,
-                    .highest = MAX_BATCH};
-        case Knob::MaxBatchOtherNode:
-            return {.name = "max-batch-other-node",
-                    .default_value = 4,
-                    .lowest = 1,
-                    .highest = MAX_BATCH};
-        case Knob::BalancePeriodMs:
-            // Several slices, so that a look is a small part of the time.
-            return {
-                .name = "balance-period-ms", .default_value = 32, .lowest = 0, .highest = 10000};
+    /// The hardware distance level this domain represents.
+    [[nodiscard]]
+    constexpr auto level() const -> DomainLevel {
+        return m_level;
     }
-    // Not a knob: a range nothing is in.
-    return {.name = {}, .default_value = 0, .lowest = 1, .highest = 0};
-}
 
-/// Whether |value| is one the knob accepts.
-[[nodiscard]]
-constexpr auto knob_accepts(Knob const knob, usize const value) -> bool {
-    auto const info = knob_info(knob);
-    return info.lowest <= value && value <= info.highest;
-}
+    /// The sharing attributes of this domain.
+    [[nodiscard]]
+    constexpr auto flags() const -> DomainFlags {
+        return m_flags;
+    }
 
-/// The knob called |name|: true and |knob| set, or false.
-[[nodiscard]]
-constexpr auto find_knob(std::string_view const name, Knob &knob) -> bool {
-    for (usize i = 0; i < NUM_KNOBS; ++i) {
-        auto const candidate = static_cast<Knob>(i);
-        if (knob_info(candidate).name == name) {
-            knob = candidate;
-            return true;
+    /// Whether this domain carries |flag|.
+    [[nodiscard]]
+    constexpr auto has_flag(DomainFlags const flag) const -> bool {
+        return sched_domain::has_flag(m_flags, flag);
+    }
+
+    /// Every possible CPU covered by this domain, the owning CPU included.
+    [[nodiscard]]
+    constexpr auto span() const -> CpuMask const & {
+        return m_span;
+    }
+
+    /// The enclosing wider domain, or null at the outermost domain.
+    [[nodiscard]]
+    constexpr auto parent() const -> SchedDomain const * {
+        return m_parent;
+    }
+
+    /// The enclosed narrower domain, or null at the innermost domain.
+    [[nodiscard]]
+    constexpr auto child() const -> SchedDomain const * {
+        return m_child;
+    }
+
+    /// The group within this domain that contains the owning CPU.
+    [[nodiscard]]
+    constexpr auto local_group() const -> SchedGroup const & {
+        return *m_groups;
+    }
+
+    /// All groups of this domain in ring order, starting with local_group().
+    [[nodiscard]]
+    constexpr auto groups() const -> GroupRingView {
+        return GroupRingView{m_groups, m_groups};
+    }
+
+    /// Every sibling group of this domain excluding local_group().
+    [[nodiscard]]
+    constexpr auto peer_groups() const -> GroupRingView {
+        if (m_groups == nullptr || m_groups->next == m_groups) {
+            return GroupRingView{};
+        }
+        return GroupRingView{m_groups->next, m_groups};
+    }
+
+  private:
+    CpuMask m_span{};
+    SchedDomain const *m_parent = nullptr;
+    SchedDomain const *m_child = nullptr;
+    SchedGroup const *m_groups = nullptr;
+    DomainFlags m_flags = DomainFlags::None;
+    DomainLevel m_level = DomainLevel::Smt;
+};
+
+/// Pairwise CPU equivalence predicates for each hardware boundary.
+///
+/// Predicates are automatically scoped top-down during construction (`same_node`, then
+/// `same_package`, then `same_llc`, then `same_core`), so local hardware identifiers that repeat
+/// across sockets or nodes never merge distinct domains.
+template <typename SameCore, typename SameLlc, typename SamePackage, typename SameNode>
+struct TopologyRelations {
+    SameCore same_core;
+    SameLlc same_llc;
+    SamePackage same_package;
+    SameNode same_node;
+};
+
+template <typename SameCore, typename SameLlc, typename SamePackage, typename SameNode>
+TopologyRelations(SameCore, SameLlc, SamePackage, SameNode)
+    -> TopologyRelations<SameCore, SameLlc, SamePackage, SameNode>;
+
+/// Fixed-capacity arena owning all CPUs' SchedDomain chains and shared circular SchedGroup rings.
+///
+/// Non-copyable and non-movable because domains and groups hold internal cross-pointers into this
+/// storage.
+class TopologyStorage {
+  public:
+    constexpr TopologyStorage() = default;
+    TopologyStorage(TopologyStorage const &) = delete;
+    TopologyStorage(TopologyStorage &&) = delete;
+    auto operator=(TopologyStorage const &) -> TopologyStorage & = delete;
+    auto operator=(TopologyStorage &&) -> TopologyStorage & = delete;
+
+    /// The innermost scheduling domain of |cpu|, or null when |cpu| has no peer domain.
+    [[nodiscard]]
+    constexpr auto sched_domain(CpuNum const cpu) const -> SchedDomain const * {
+        if (cpu >= MAX_CPU) {
+            return nullptr;
+        }
+        return m_leaf_domain[cpu];
+    }
+
+    /// The widest cache-sharing domain (`DomainFlags::ShareLlc`) of |cpu|, or null when none exists.
+    [[nodiscard]]
+    constexpr auto llc_domain(CpuNum const cpu) const -> SchedDomain const * {
+        if (cpu >= MAX_CPU) {
+            return nullptr;
+        }
+        return m_llc_domain[cpu];
+    }
+
+    template <typename SameCore, typename SameLlc, typename SamePackage, typename SameNode>
+    friend constexpr auto
+    build_topology(TopologyStorage &out, CpuMask const &possible,
+                   TopologyRelations<SameCore, SameLlc, SamePackage, SameNode> const &relations)
+        -> void;
+
+  private:
+    constexpr auto reset() -> void {
+        m_leaf_domain.fill(nullptr);
+        m_top_domain.fill(nullptr);
+        m_llc_domain.fill(nullptr);
+        m_domain_counts.fill(0);
+        m_num_groups = 0;
+    }
+
+    constexpr auto append_domain(CpuNum const cpu, DomainLevel const level, CpuMask const &span,
+                                 SchedGroup const *const local) -> void {
+        auto const slot = m_domain_counts[cpu]++;
+        auto &sd = m_domains[cpu][slot];
+        sd.m_span = span;
+        sd.m_parent = nullptr;
+        sd.m_child = m_top_domain[cpu];
+        sd.m_groups = local;
+        sd.m_flags = default_flags(level);
+        sd.m_level = level;
+
+        if (m_top_domain[cpu] != nullptr) {
+            m_top_domain[cpu]->m_parent = &sd;
+        } else {
+            m_leaf_domain[cpu] = &sd;
+        }
+        m_top_domain[cpu] = &sd;
+
+        if (sd.has_flag(DomainFlags::ShareLlc)) {
+            m_llc_domain[cpu] = &sd;
         }
     }
-    return false;
-}
 
-/// The knob that sets how many threads a CPU of a tier of |kind| must hold.
-[[nodiscard]]
-constexpr auto min_runnable_knob(TierKind const kind) -> Knob {
-    // Every kind is named, so that a new kind is a warning here until it has
-    // knobs of its own.
-    switch (kind) {
-        case TierKind::SameNode:
-            return Knob::MinRunnableSameNode;
-        case TierKind::OtherNode:
-            return Knob::MinRunnableOtherNode;
-    }
-    return Knob::MinRunnableOtherNode;
-}
+    std::array<std::array<SchedDomain, NUM_DOMAIN_LEVELS>, MAX_CPU> m_domains{};
+    std::array<SchedDomain *, MAX_CPU> m_leaf_domain{};
+    std::array<SchedDomain *, MAX_CPU> m_top_domain{};
+    std::array<SchedDomain const *, MAX_CPU> m_llc_domain{};
+    std::array<usize, MAX_CPU> m_domain_counts{};
+    std::array<SchedGroup, NUM_DOMAIN_LEVELS * MAX_CPU> m_groups{};
+    usize m_num_groups = 0;
+};
 
-/// The knob that sets the most threads a look takes from a tier of |kind|.
-[[nodiscard]]
-constexpr auto max_batch_knob(TierKind const kind) -> Knob {
-    switch (kind) {
-        case TierKind::SameNode:
-            return Knob::MaxBatchSameNode;
-        case TierKind::OtherNode:
-            return Knob::MaxBatchOtherNode;
-    }
-    return Knob::MaxBatchOtherNode;
-}
-
-/// The domains of |owner|, from a table of nodes.
+/// Populates |out| with per-CPU SchedDomain hierarchies and shared circular SchedGroup rings.
 ///
-/// |possible| is every CPU that may exist, and |node_of| answers the node of
-/// one of them: any type that compares equal for CPUs on one node. Two tiers
-/// come out, the CPUs on |owner|'s node and the CPUs on every other node, and
-/// a tier with no CPU in it is left out, so a machine of one node has one tier
-/// and a machine of one CPU has none. Together they are |possible| without
-/// |owner|, with no CPU in both.
-///
-/// The CPUs that are not placed yet all answer the same value, so they count
-/// as one node. That is the right answer for the single node such a machine
-/// has, and nothing else asks.
+/// Behavior: scopes predicates from outermost (`same_node`) to innermost (`same_core`), omits
+/// singleton domains (`span.count() <= 1`), and collapses any level whose span equals its child
+/// level (`k <= 1` distinct child groups).
+template <typename SameCore, typename SameLlc, typename SamePackage, typename SameNode>
+constexpr auto
+build_topology(TopologyStorage &out, CpuMask const &possible,
+               TopologyRelations<SameCore, SameLlc, SamePackage, SameNode> const &relations)
+    -> void {
+    out.reset();
+    if (possible.count() <= 1) {
+        return;
+    }
+
+    auto const same_node = [&](CpuNum const a, CpuNum const b) -> bool {
+        return a == b || static_cast<bool>(relations.same_node(a, b));
+    };
+    auto const same_pkg = [&](CpuNum const a, CpuNum const b) -> bool {
+        return same_node(a, b) && (a == b || static_cast<bool>(relations.same_package(a, b)));
+    };
+    auto const same_llc = [&](CpuNum const a, CpuNum const b) -> bool {
+        return same_pkg(a, b) && (a == b || static_cast<bool>(relations.same_llc(a, b)));
+    };
+    auto const same_core = [&](CpuNum const a, CpuNum const b) -> bool {
+        return same_llc(a, b) && (a == b || static_cast<bool>(relations.same_core(a, b)));
+    };
+
+    auto const same_domain_at = [&](DomainLevel const level, CpuNum const a,
+                                    CpuNum const b) -> bool {
+        switch (level) {
+            case DomainLevel::Smt:
+                return same_core(a, b);
+            case DomainLevel::Llc:
+                return same_llc(a, b);
+            case DomainLevel::Package:
+                return same_pkg(a, b);
+            case DomainLevel::Numa:
+                return true;
+        }
+        return false;
+    };
+
+    auto const same_group_at = [&](DomainLevel const level, CpuNum const a,
+                                   CpuNum const b) -> bool {
+        switch (level) {
+            case DomainLevel::Smt:
+                return a == b;
+            case DomainLevel::Llc:
+                return same_core(a, b);
+            case DomainLevel::Package:
+                return same_llc(a, b);
+            case DomainLevel::Numa:
+                return same_node(a, b);
+        }
+        return a == b;
+    };
+
+    constexpr std::array<DomainLevel, NUM_DOMAIN_LEVELS> LEVELS{
+        DomainLevel::Smt,
+        DomainLevel::Llc,
+        DomainLevel::Package,
+        DomainLevel::Numa,
+    };
+
+    for (auto const level: LEVELS) {
+        CpuMask remaining = possible;
+        for (CpuNum seed = 0; seed < MAX_CPU; ++seed) {
+            if (!remaining.test(seed)) {
+                continue;
+            }
+
+            CpuMask domain_span{};
+            for (CpuNum cpu = seed; cpu < MAX_CPU; ++cpu) {
+                if (remaining.test(cpu) && same_domain_at(level, seed, cpu)) {
+                    domain_span.set(cpu);
+                }
+            }
+            remaining &= ~domain_span;
+
+            if (domain_span.count() <= 1) {
+                continue;
+            }
+
+            // Partition domain_span into child equivalence groups.
+            std::array<CpuMask, MAX_CPU> group_spans{};
+            usize num_groups = 0;
+            CpuMask ungrouped = domain_span;
+            for (CpuNum gseed = 0; gseed < MAX_CPU; ++gseed) {
+                if (!ungrouped.test(gseed)) {
+                    continue;
+                }
+                CpuMask gspan{};
+                for (CpuNum cpu = gseed; cpu < MAX_CPU; ++cpu) {
+                    if (ungrouped.test(cpu) && same_group_at(level, gseed, cpu)) {
+                        gspan.set(cpu);
+                    }
+                }
+                ungrouped &= ~gspan;
+                group_spans[num_groups++] = gspan;
+            }
+
+            // A single child group means every CPU in domain_span already shared this exact span
+            // at a narrower level, so this wider level adds no peer groups and collapses.
+            if (num_groups <= 1) {
+                continue;
+            }
+
+            auto const ring_base = out.m_num_groups;
+            out.m_num_groups += num_groups;
+            for (usize i = 0; i < num_groups; ++i) {
+                out.m_groups[ring_base + i] = SchedGroup{
+                    .span = group_spans[i],
+                    .next = &out.m_groups[ring_base + ((i + 1) % num_groups)],
+                };
+            }
+
+            for (CpuNum cpu = 0; cpu < MAX_CPU; ++cpu) {
+                if (!domain_span.test(cpu)) {
+                    continue;
+                }
+                SchedGroup const *local = nullptr;
+                for (usize i = 0; i < num_groups; ++i) {
+                    if (out.m_groups[ring_base + i].span.test(cpu)) {
+                        local = &out.m_groups[ring_base + i];
+                        break;
+                    }
+                }
+
+                out.append_domain(cpu, level, domain_span, local);
+            }
+        }
+    }
+}
+
+/// Populates |out| from a NUMA node lookup function |node_of| when sub-node cache/SMT data is
+/// absent: CPUs on the same node form an Llc domain of single-CPU groups, and multiple nodes form
+/// an enclosing Numa domain of node groups.
 template <typename NodeOf>
     requires std::invocable<NodeOf const &, CpuNum> &&
              std::equality_comparable<std::invoke_result_t<NodeOf const &, CpuNum>>
-[[nodiscard]]
-auto build_domains(CpuNum const owner, CpuMask const &possible, NodeOf const &node_of) -> Domains {
-    auto const owner_node = node_of(owner);
-
-    CpuMask same_node;
-    CpuMask other_nodes;
-    possible.for_each([&](CpuNum const cpu) {
-        if (cpu == owner) {
-            return;
-        }
-        if (node_of(cpu) == owner_node) {
-            same_node.set(cpu);
-        } else {
-            other_nodes.set(cpu);
-        }
-    });
-
-    // Neither push can fail: two tiers, and the list holds at least two (the
-    // static_assert above).
-    Domains domains;
-    if (same_node.any()) {
-        auto _ = domains.push(Domain{.span = same_node, .kind = TierKind::SameNode});
-    }
-    if (other_nodes.any()) {
-        auto _ = domains.push(Domain{.span = other_nodes, .kind = TierKind::OtherNode});
-    }
-    return domains;
+constexpr auto build_node_topology(TopologyStorage &out, CpuMask const &possible,
+                                   NodeOf const &node_of) -> void {
+    auto const same_node = [&node_of](CpuNum const a, CpuNum const b) -> bool {
+        return node_of(a) == node_of(b);
+    };
+    build_topology(out, possible,
+                   TopologyRelations{
+                       .same_core = [](CpuNum const a, CpuNum const b) { return a == b; },
+                       .same_llc = same_node,
+                       .same_package = same_node,
+                       .same_node = same_node,
+                   });
 }
-
-/// How much load a CPU should take from the busiest CPU of its domain: enough
-/// to bring itself up to |average|, the mean load of the CPUs of the domain
-/// with itself among them, and no more than the busiest holds above it. Neither
-/// is pulled past the mean, which would only make the other the busy one. Zero
-/// when the CPU is already at the mean or the busiest is not above it.
-///
-/// |Load| is any ordered number that subtracts: a thread count, or the weight
-/// of the threads.
-template <typename Load>
-[[nodiscard]]
-constexpr auto pull_amount(Load const &here, Load const &busiest, Load const &average) -> Load {
-    if (!(here < average) || !(average < busiest)) {
-        return Load{};
-    }
-    auto const above = busiest - average;
-    auto const below = average - here;
-    if (above < below) {
-        return above;
-    }
-    return below;
-}
-
-/// The threads of one victim to take, offered in the order its queue walks
-/// them, against an amount of load to move.
-///
-/// For a CPU that has nothing to run, the first thread offered is taken
-/// whatever it weighs, and even when the amount is none (|first_is_free|). That
-/// CPU would otherwise go back to halt with a thread waiting on the victim, as
-/// a mean that is a fraction of one thread (many idle CPUs share the machine's
-/// load), or one raised by load that cannot be taken (a heavy thread elsewhere,
-/// pinned threads of a nearer tier), would make it. A CPU that is running
-/// something has no such claim: its first thread fits the amount, or leaves the
-/// victim no lighter than the CPU itself, which is so when it weighs at most
-/// half of |gap|, what the victim holds above this CPU. Without the second rule
-/// a CPU short of the mean by less than a thread takes nothing, and a
-/// difference of two threads stays. It cannot send a thread to and fro: each
-/// such move lessens the sum of the squares of the two loads. Every thread
-/// after the first fits what is left, so that a heavy thread is not carried
-/// past the mean for the sake of a light one behind it, and at most
-/// |max_batch| are taken in all (at least one: 0 is read as 1).
-template <typename Load>
-class PullBudget {
-  public:
-    constexpr PullBudget(Load const &amount, usize const max_batch, bool const first_is_free,
-                         Load const &gap = Load{})
-        : m_left(amount), m_gap(gap), m_max_batch(max_batch), m_first_is_free(first_is_free) {
-        if (m_max_batch < 1) {
-            m_max_batch = 1;
-        }
-    }
-
-    /// Whether the thread of weight |load| is taken. A thread that is not
-    /// taken is skipped, and the next may still be.
-    [[nodiscard]]
-    constexpr auto offer(Load const &load) -> bool {
-        if (m_taken >= m_max_batch) {
-            return false;
-        }
-        auto const first = m_taken == 0;
-        if (!(first && m_first_is_free) && m_left < load && !(first && fits_the_gap(load))) {
-            return false;
-        }
-        if (load < m_left) {
-            m_left = m_left - load;
-        } else {
-            m_left = Load{};
-        }
-        m_taken += 1;
-        return true;
-    }
-
-    /// Whether nothing offered from here on can be taken: the batch is full, or
-    /// something was taken and nothing is left to move.
-    [[nodiscard]]
-    constexpr auto done() const -> bool {
-        if (m_taken >= m_max_batch) {
-            return true;
-        }
-        auto const spent = !(Load{} < m_left);
-        // Before the first, a free claim or a gap may still take one.
-        return spent && (m_taken > 0 || (!m_first_is_free && !(Load{} < m_gap)));
-    }
-
-    [[nodiscard]]
-    constexpr auto taken() const -> usize {
-        return m_taken;
-    }
-
-  private:
-    /// Whether the victim would still hold at least as much as this CPU after |load| moved.
-    constexpr auto fits_the_gap(Load const &load) const -> bool {
-        return !(m_gap < load) && !(m_gap - load < load);
-    }
-
-    Load m_left;
-    Load m_gap;
-    usize m_max_batch;
-    bool m_first_is_free;
-    usize m_taken = 0;
-};
 
 } // namespace sched_domain
 

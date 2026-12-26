@@ -104,7 +104,7 @@ namespace {
     /// Sets a knob for as long as it lives, and puts it back as it was.
     class KnobSetting {
       public:
-        KnobSetting(sched_domain::Knob const knob, usize const value)
+        KnobSetting(task::Knob const knob, usize const value)
             : m_knob(knob), m_before(StealPolicy::get(knob)) {
             m_set = StealPolicy::set(knob, value);
         }
@@ -123,7 +123,7 @@ namespace {
         }
 
       private:
-        sched_domain::Knob m_knob;
+        task::Knob m_knob;
         usize m_before;
         bool m_set = false;
     };
@@ -273,7 +273,7 @@ namespace {
         {
             // Off while the masks widen: a waiting thread let onto an idle CPU wakes it, and the
             // round is one look, asked for below.
-            KnobSetting const quiet{sched_domain::Knob::Enabled, 0};
+            KnobSetting const quiet{task::Knob::Enabled, 0};
             EXPECT_TRUE(quiet.took(), "stealing off");
             for (usize i = 0; i < round.movable; ++i) {
                 if (threads[i] != nullptr) {
@@ -406,10 +406,11 @@ namespace {
 
         usize cpus = 1;
         usize batch = 1;
-        for (auto const &domain: Balancer::Current::get(pair.thief).domains().view()) {
-            cpus += (domain.span & Cpu::online_mask()).count();
-            if (domain.span.test(pair.victim)) {
-                batch = StealPolicy::max_batch(domain.kind);
+        for (auto const *sd = Scheduler::of(pair.thief).sched_domain(); sd != nullptr;
+             sd = sd->parent()) {
+            if (sd->span().test(pair.victim)) {
+                cpus = (sd->span() & Cpu::online_mask()).count();
+                batch = StealPolicy::max_batch(*sd);
                 break;
             }
         }
@@ -435,8 +436,9 @@ namespace {
     /// |except|: the first one in the tiers up to the one with the victim.
     /// INVALID_CPU_NUM when there is none.
     auto third_cpu(Pair const pair, CpuNum const except = INVALID_CPU_NUM) -> CpuNum {
-        for (auto const &domain: Balancer::Current::get(pair.thief).domains().view()) {
-            auto others = domain.span & Cpu::online_mask();
+        for (auto const *sd = Scheduler::of(pair.thief).sched_domain(); sd != nullptr;
+             sd = sd->parent()) {
+            auto others = sd->span() & Cpu::online_mask();
             others.set(pair.victim, false);
             others.set(pair.thief, false);
             if (except != INVALID_CPU_NUM) {
@@ -451,7 +453,7 @@ namespace {
             if (found != INVALID_CPU_NUM) {
                 return found;
             }
-            if (domain.span.test(pair.victim)) {
+            if (sd->span().test(pair.victim)) {
                 break;
             }
         }
@@ -534,10 +536,7 @@ namespace {
         CallerHome const home{caller_cpu};
         log::info("steal: remote rounds, called from CPU {} (thief {}, victim {})", home.cpu(),
                   pair.thief, pair.victim);
-        auto kind = sched_domain::TierKind::OtherNode;
-        if (pair.same_node) {
-            kind = sched_domain::TierKind::SameNode;
-        }
+        auto const is_numa = !pair.same_node;
 
         {
             Round round{.movable = 3, .watch = NOT_TAKEN_FOR, .stop_at_first = false};
@@ -570,7 +569,7 @@ namespace {
             round.look = Round::Look::Remote;
             round.victims = CpuMask::of(pair.victim);
             run_round(pair, round);
-            auto const batch = StealPolicy::max_batch(kind);
+            auto const batch = StealPolicy::max_batch(is_numa);
             log::info("steal: the mean over the set the call may take from: took {} of 8, "
                       "batch {}",
                       round.taken, batch);
@@ -619,13 +618,10 @@ namespace {
     /// The knobs steer the look. Each is set, a round is run, and the knob is
     /// put back: stealing off, the batch at one, the threshold above the queue.
     auto knob_rounds(Pair const pair) -> void {
-        auto kind = sched_domain::TierKind::OtherNode;
-        if (pair.same_node) {
-            kind = sched_domain::TierKind::SameNode;
-        }
+        auto const is_numa = !pair.same_node;
 
         {
-            KnobSetting const off{sched_domain::Knob::Enabled, 0};
+            KnobSetting const off{task::Knob::Enabled, 0};
             EXPECT_TRUE(off.took(), "stealing is switched off");
             Round round{.movable = 3, .watch = NOT_TAKEN_FOR, .stop_at_first = false};
             run_round(pair, round);
@@ -635,7 +631,7 @@ namespace {
         }
 
         {
-            KnobSetting const one{sched_domain::max_batch_knob(kind), 1};
+            KnobSetting const one{task::max_batch_knob(is_numa), 1};
             EXPECT_TRUE(one.took(), "the batch is set to one");
             // The expectation of many_round() reads the knob: a batch of one. The
             // round tells the knob from the mean only while twenty threads over the
@@ -645,7 +641,7 @@ namespace {
         }
 
         {
-            KnobSetting const high{sched_domain::min_runnable_knob(kind), 9};
+            KnobSetting const high{task::min_runnable_knob(is_numa), 9};
             EXPECT_TRUE(high.took(), "the threshold is set above the queue");
             Round round{.movable = 3, .watch = NOT_TAKEN_FOR, .stop_at_first = false};
             run_round(pair, round);
@@ -716,22 +712,21 @@ namespace {
         // sets one on its command line, or `steal.policy` run before this, would
         // fail them for no fault of the code. So each is set to its default for
         // the length of the test, and put back as it was.
-        auto const default_of = [](sched_domain::Knob const knob) -> usize {
-            return sched_domain::knob_info(knob).default_value;
+        auto const default_of = [](task::Knob const knob) -> usize {
+            return task::knob_info(knob).default_value;
         };
         // Each round measures one look, so a busy CPU is not to look again by itself.
-        KnobSetting const no_balance{sched_domain::Knob::BalancePeriodMs, 0};
+        KnobSetting const no_balance{task::Knob::BalancePeriodMs, 0};
         EXPECT_TRUE(no_balance.took(), "periodic balancing off");
-        KnobSetting const enabled{sched_domain::Knob::Enabled,
-                                  default_of(sched_domain::Knob::Enabled)};
-        KnobSetting const same_min{sched_domain::Knob::MinRunnableSameNode,
-                                   default_of(sched_domain::Knob::MinRunnableSameNode)};
-        KnobSetting const other_min{sched_domain::Knob::MinRunnableOtherNode,
-                                    default_of(sched_domain::Knob::MinRunnableOtherNode)};
-        KnobSetting const same_batch{sched_domain::Knob::MaxBatchSameNode,
-                                     default_of(sched_domain::Knob::MaxBatchSameNode)};
-        KnobSetting const other_batch{sched_domain::Knob::MaxBatchOtherNode,
-                                      default_of(sched_domain::Knob::MaxBatchOtherNode)};
+        KnobSetting const enabled{task::Knob::Enabled, default_of(task::Knob::Enabled)};
+        KnobSetting const same_min{task::Knob::MinRunnableSameNode,
+                                   default_of(task::Knob::MinRunnableSameNode)};
+        KnobSetting const other_min{task::Knob::MinRunnableOtherNode,
+                                    default_of(task::Knob::MinRunnableOtherNode)};
+        KnobSetting const same_batch{task::Knob::MaxBatchSameNode,
+                                     default_of(task::Knob::MaxBatchSameNode)};
+        KnobSetting const other_batch{task::Knob::MaxBatchOtherNode,
+                                      default_of(task::Knob::MaxBatchOtherNode)};
 
         Pair pairs[2];
         auto const found = find_pairs(pairs);
@@ -849,7 +844,7 @@ namespace {
             ASSERT_TRUE(wait_for(MOVED.is_there), "the thread runs on the CPU it was woken on");
             // It may move, but not before the CPU is asked to go offline: taken by another
             // CPU, it would leave the queue empty, and the idle thread right to halt.
-            KnobSetting const no_stealing{sched_domain::Knob::Enabled, 0};
+            KnobSetting const no_stealing{task::Knob::Enabled, 0};
             ASSERT_TRUE(no_stealing.took(), "stealing is turned off");
             thread->set_cpu_affinity_hard(cpu_possible_mask());
 

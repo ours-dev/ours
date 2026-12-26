@@ -60,7 +60,7 @@ class BootOptions final {
     static constexpr u32 DEFAULT_PAGE_AGING_SECONDS{5};
 
     /// The knobs of work stealing, `kernel.sched.steal.<name>`, in the order
-    /// of sched_domain::Knob, which names them, gives each its default and says
+    /// of task::Knob, which names them, gives each its default and says
     /// what it may be; see steal_option().
     static constexpr usize NUM_STEAL_OPTIONS{6};
     static constexpr std::array<std::string_view, NUM_STEAL_OPTIONS> STEAL_OPTIONS{
@@ -196,10 +196,11 @@ class BootOptions final {
         return m_page_aging_seconds;
     }
 
-    /// What the image's command line said of the |index|-th work-stealing knob (STEAL_OPTIONS), or
-    /// none if it said nothing or something the option does not take. The first is a boolean, the
-    /// others counts. The value is not checked against what the knob accepts: that is
-    /// sched_domain::knob_accepts().
+    /// The command-line value of the |index|-th work-stealing knob (STEAL_OPTIONS), or none when
+    /// absent or malformed.
+    ///
+    /// Behavior: index 0 is parsed as a boolean and the remaining entries as unsigned counts; range
+    /// validation belongs to task::knob_accepts().
     [[nodiscard]]
     auto steal_option(usize const index) const -> ustl::Option<u32> {
         if (index >= NUM_STEAL_OPTIONS || STEAL_UNSET == m_steal[index]) {

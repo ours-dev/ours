@@ -320,6 +320,40 @@ TA_RETURN_CAPABILITY makes it one capability with `m_rqlock` to the analysis.
 
 - `TA_RETURN_CAPABILITY(m_rqlock)`
 
+## ours::task::Scheduler::sched_domain
+
+```cpp
+[[nodiscard]]
+FORCE_INLINE
+auto sched_domain() const -> sched_domain::SchedDomain const *;
+```
+
+The innermost scheduling domain of this CPU, or null when no peer CPU exists.
+
+## ours::task::Scheduler::llc_domain
+
+```cpp
+[[nodiscard]]
+FORCE_INLINE
+auto llc_domain() const -> sched_domain::SchedDomain const *;
+```
+
+The widest cache-sharing domain of this CPU, or null when no peer shares cache.
+
+## ours::task::Scheduler::set_topology
+
+```cpp
+auto set_topology(sched_domain::SchedDomain const *leaf, sched_domain::SchedDomain const *llc)
+    -> void;
+```
+
+Installs this CPU's scheduling topology roots before secondary CPUs start
+scheduling.
+
+**Preconditions**
+
+- Called once at InitLevel::Threading before secondary CPUs enter the scheduler.
+
 ## ours::task::RunQueueGuard
 
 ```cpp

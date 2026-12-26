@@ -116,9 +116,10 @@ namespace {
         // As many as the tier between the two asks a CPU to hold before one is taken from it: one
         // runs and the rest wait. Across nodes that is more than within one.
         usize num_sharers = 0;
-        for (auto const &domain: task::Scheduler::Balancer::Current::get(busy).domains().view()) {
-            if (domain.span.test(idle)) {
-                num_sharers = task::StealPolicy::min_runnable(domain.kind);
+        for (auto const *sd = Scheduler::of(busy).sched_domain(); sd != nullptr;
+             sd = sd->parent()) {
+            if (sd->span().test(idle)) {
+                num_sharers = task::StealPolicy::min_runnable(*sd);
                 break;
             }
         }
@@ -294,8 +295,8 @@ namespace {
 
         STOP.store(false, std::memory_order_relaxed);
         // Off, so that |quiet| cannot take the thread from |busy| before it is looked at.
-        auto const stealing = task::StealPolicy::get(sched_domain::Knob::Enabled);
-        ASSERT_TRUE(task::StealPolicy::set(sched_domain::Knob::Enabled, 0), "stealing off");
+        auto const stealing = task::StealPolicy::get(task::Knob::Enabled);
+        ASSERT_TRUE(task::StealPolicy::set(task::Knob::Enabled, 0), "stealing off");
         auto *const self = Thread::Current::get();
         self->set_cpu_affinity_hard(CpuMask::of(busy));
 
@@ -322,7 +323,7 @@ namespace {
             joined &= finish(loader);
         }
         self->set_cpu_affinity_hard(cpu_all_mask());
-        EXPECT_TRUE(task::StealPolicy::set(sched_domain::Knob::Enabled, stealing), "restored");
+        EXPECT_TRUE(task::StealPolicy::set(task::Knob::Enabled, stealing), "restored");
 
         ASSERT_TRUE(thread != nullptr, "a thread to place");
         EXPECT_EQ(placed, quiet, "placed on the CPU that holds less");
@@ -353,16 +354,15 @@ namespace {
     /// places.
     class Still {
       public:
-        explicit Still(CpuNum const cpu)
-            : m_stealing(task::StealPolicy::get(sched_domain::Knob::Enabled)) {
-            auto _ = task::StealPolicy::set(sched_domain::Knob::Enabled, 0);
+        explicit Still(CpuNum const cpu) : m_stealing(task::StealPolicy::get(task::Knob::Enabled)) {
+            auto _ = task::StealPolicy::set(task::Knob::Enabled, 0);
             Thread::Current::get()->set_cpu_affinity_hard(CpuMask::of(cpu));
         }
         Still(Still const &) = delete;
         auto operator=(Still const &) -> Still & = delete;
         ~Still() {
             Thread::Current::get()->set_cpu_affinity_hard(cpu_all_mask());
-            auto _ = task::StealPolicy::set(sched_domain::Knob::Enabled, m_stealing);
+            auto _ = task::StealPolicy::set(task::Knob::Enabled, m_stealing);
         }
 
       private:
@@ -455,18 +455,21 @@ namespace {
         Thread *m_thread = nullptr;
     };
 
-    /// The first active CPU in |cpu|'s tier of |kind|, or none.
-    auto active_peer(CpuNum const cpu, sched_domain::TierKind const kind) -> CpuNum {
+    /// The first active peer CPU of |cpu| either on the same node (|is_numa == false|) or across
+    /// nodes (|is_numa == true|), or INVALID_CPU_NUM.
+    auto active_peer(CpuNum const cpu, bool const is_numa) -> CpuNum {
         auto peer = INVALID_CPU_NUM;
-        for (auto const &domain: Scheduler::Balancer::Current::get(cpu).domains().view()) {
-            if (domain.kind != kind) {
+        for (auto const *sd = Scheduler::of(cpu).sched_domain(); sd != nullptr; sd = sd->parent()) {
+            if (sd->has_flag(sched_domain::DomainFlags::Numa) != is_numa) {
                 continue;
             }
-            (domain.span & Scheduler::peek_active_mask()).for_each([&peer](CpuNum const other) {
-                if (peer == INVALID_CPU_NUM) {
-                    peer = other;
-                }
-            });
+            for (auto const &group: sd->peer_groups()) {
+                (group.span & Scheduler::peek_active_mask()).for_each([&peer](CpuNum const other) {
+                    if (peer == INVALID_CPU_NUM) {
+                        peer = other;
+                    }
+                });
+            }
         }
         return peer;
     }
@@ -476,9 +479,9 @@ namespace {
     auto cpu_between_peers(ActiveCpus const &cpus) -> CpuNum {
         for (auto i = cpus.num; i > 0; --i) {
             auto const cpu = cpus.at[i - 1];
-            auto const near = active_peer(cpu, sched_domain::TierKind::SameNode);
+            auto const near = active_peer(cpu, false);
             if (near != INVALID_CPU_NUM && near != cpus.first() &&
-                active_peer(cpu, sched_domain::TierKind::OtherNode) != INVALID_CPU_NUM) {
+                active_peer(cpu, true) != INVALID_CPU_NUM) {
                 return cpu;
             }
         }
@@ -520,7 +523,7 @@ namespace {
         if (last == INVALID_CPU_NUM) {
             KTEST_SKIP("it takes two nodes, one of two CPUs that are not the lowest");
         }
-        auto const near = active_peer(last, sched_domain::TierKind::SameNode);
+        auto const near = active_peer(last, false);
         Still const still{cpus.first()};
         Sleeper sleeper{last};
         ASSERT_TRUE(sleeper.waits(), "a thread that ran and waits");
@@ -535,7 +538,7 @@ namespace {
         if (last == INVALID_CPU_NUM) {
             KTEST_SKIP("it takes two nodes, one of two CPUs that are not the lowest");
         }
-        auto const near = active_peer(last, sched_domain::TierKind::SameNode);
+        auto const near = active_peer(last, false);
         // Not this thread's CPU, so that what |far| holds is the spinners alone.
         auto far = INVALID_CPU_NUM;
         for (usize i = 1; i < cpus.num && far == INVALID_CPU_NUM; ++i) {
@@ -564,9 +567,11 @@ namespace {
             ASSERT_EQ(held_by(far), usize{1}, "one on the far CPU");
             EXPECT_EQ(sleeper.wake(), last, "one thread fewer does not take it off its node");
         }
-        (Scheduler::Balancer::Current::get(last).domains().view()[0].span &
-         Scheduler::peek_active_mask())
-            .for_each([&spinners](CpuNum const cpu) { auto _ = spinners.add(cpu); });
+        if (auto const *llc = Scheduler::of(last).llc_domain(); llc != nullptr) {
+            auto same_node_peers = llc->span() & Scheduler::peek_active_mask();
+            same_node_peers.set(last, false);
+            same_node_peers.for_each([&spinners](CpuNum const cpu) { auto _ = spinners.add(cpu); });
+        }
         ASSERT_TRUE(spinners.add(last), "and a third on its CPU");
         Sleeper sleeper{last};
         ASSERT_TRUE(sleeper.waits(), "a thread that ran and waits");

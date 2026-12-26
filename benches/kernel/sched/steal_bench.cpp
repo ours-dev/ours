@@ -79,7 +79,9 @@
 
 namespace ours {
 namespace {
-    using sched_domain::Knob;
+    using task::Knob;
+    using task::knob_info;
+    using task::NUM_KNOBS;
     using task::Scheduler;
     using task::StealPolicy;
     using task::Thread;
@@ -166,13 +168,13 @@ namespace {
     class SavedKnobs {
       public:
         SavedKnobs() {
-            for (usize i = 0; i < sched_domain::NUM_KNOBS; ++i) {
+            for (usize i = 0; i < NUM_KNOBS; ++i) {
                 m_values[i] = StealPolicy::get(static_cast<Knob>(i));
             }
         }
 
         ~SavedKnobs() {
-            for (usize i = 0; i < sched_domain::NUM_KNOBS; ++i) {
+            for (usize i = 0; i < NUM_KNOBS; ++i) {
                 // A value that was in range when it was read is in range now.
                 auto _ = StealPolicy::set(static_cast<Knob>(i), m_values[i]);
             }
@@ -182,7 +184,7 @@ namespace {
         auto operator=(SavedKnobs const &) -> SavedKnobs & = delete;
 
       private:
-        usize m_values[sched_domain::NUM_KNOBS]{};
+        usize m_values[NUM_KNOBS]{};
     };
 
     /// Every knob to its default, then the configuration's own. False if a
@@ -190,9 +192,9 @@ namespace {
     [[nodiscard]]
     auto apply(Config const &config) -> bool {
         auto ok = true;
-        for (usize i = 0; i < sched_domain::NUM_KNOBS; ++i) {
+        for (usize i = 0; i < NUM_KNOBS; ++i) {
             auto const knob = static_cast<Knob>(i);
-            ok &= StealPolicy::set(knob, sched_domain::knob_info(knob).default_value);
+            ok &= StealPolicy::set(knob, knob_info(knob).default_value);
         }
         for (usize i = 0; i < config.count; ++i) {
             ok &= StealPolicy::set(config.knobs[i], config.values[i]);
