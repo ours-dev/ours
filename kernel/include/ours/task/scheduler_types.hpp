@@ -33,6 +33,10 @@ using SchedTime = ffl::Fixed<i64, 0>;
 /// more than the offsets it holds. The same type as Weight, as SchedDuration is the same type as
 /// SchedTime.
 using WeightedTime = ffl::Fixed<i64, 16>;
+/// Bandwidth share of one CPU (`capacity / deadline`), stored with thirty fractional bits so
+/// sub-nanosecond period scaling widens through 128-bit intermediates without drift while signed
+/// thirty-three-bit integer headroom holds uncapped sums across deep inheritance chains.
+using Utilization = ffl::Fixed<i64, 30>;
 
 /// The boundary between the kernel clock and the scheduler's arithmetic. The kernel clock is typed
 /// (`TimePoint<SteadyClock>`), a typing worth keeping outside the scheduler though it cannot
@@ -69,7 +73,10 @@ USTL_ENABLE_ENUM_BITMASK(UnparkOptions);
 class ISchedule;
 class Scheduler;
 class FairScheduler;
+class DeadlineScheduler;
 
+struct DeadlineParams;
+struct DeadlineDynamicState;
 struct BaseProfile;
 
 } // namespace ours::task
