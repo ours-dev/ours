@@ -43,7 +43,7 @@ struct SchedulerTestAccess {
         auto &ctx = Scheduler::state_of(thread);
         auto &scheduler = Scheduler::of(ctx.curr_cpu());
         Guard<sync::SpinLock, IrqSave> guard{scheduler.get_lock()};
-        return ctx.deadline_state();
+        return ctx.m_deadline;
     }
 
     static auto deadline_next_event(CpuNum const cpu) -> ustl::Option<SchedTime> {
@@ -63,11 +63,11 @@ struct SchedulerTestAccess {
     }
 
     static auto deadline_utilization(CpuNum const cpu) -> Utilization {
-        return Scheduler::of(cpu).m_deadline.utilization();
+        return Scheduler::of(cpu).m_deadline.m_utilization.load(std::memory_order_relaxed);
     }
 
     static auto deadline_num_runnable(CpuNum const cpu) -> usize {
-        return Scheduler::of(cpu).m_deadline.num_runnable();
+        return Scheduler::of(cpu).m_deadline.m_num_runnable.load(std::memory_order_relaxed);
     }
 
     static auto charge_cpu(CpuNum const cpu) -> void {
@@ -219,18 +219,17 @@ struct SchedulerTestAccess {
 
         usize deadline_count = 0;
         Utilization deadline_total{};
-        scheduler.m_deadline.m_queue.for_each([&](SchedulerState &ctx) -> bool {
+        for (auto const &ctx: scheduler.m_deadline.m_queue) {
             ++deadline_count;
-            deadline_total += ctx.deadline_params().utilization;
-            return true;
-        });
+            deadline_total += ctx.m_profile.effective.deadline.utilization;
+        }
         auto const deadline_waiting = deadline_count;
 
         auto &current = Scheduler::state_of(*scheduler.m_curr_thread);
         if (current.runqueue_state().is_active()) {
             if (current.discipline() == Discipline::Deadline) {
                 ++deadline_count;
-                deadline_total += current.deadline_params().utilization;
+                deadline_total += current.m_profile.effective.deadline.utilization;
             } else {
                 ++fair_count;
                 fair_total += current.weight();
@@ -239,9 +238,10 @@ struct SchedulerTestAccess {
         return scheduler.num_runnable() == fair_count + deadline_count &&
                scheduler.m_fair.num_runnable() == fair_count &&
                scheduler.m_fair.load() == fair_total &&
-               scheduler.m_deadline.m_queue.num_queued() == deadline_waiting &&
-               scheduler.m_deadline.num_runnable() == deadline_count &&
-               scheduler.m_deadline.utilization() == deadline_total;
+               scheduler.m_deadline.m_num_queued == deadline_waiting &&
+               scheduler.m_deadline.m_num_runnable.load(std::memory_order_relaxed) ==
+                   deadline_count &&
+               scheduler.m_deadline.m_utilization.load(std::memory_order_relaxed) == deadline_total;
     }
 
     static auto snapshot(CpuNum const cpu) -> Snapshot {

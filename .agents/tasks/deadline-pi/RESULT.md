@@ -35,6 +35,13 @@ in four commits without touching `fair.hpp` or `fair.cpp`:
    added `DeadlineBalance.*` and `DeadlinePiStress.*` suites, and graduated the
    design to `docs/design/261225/deadline-pi.md`.
 
+5. Post-review cleanup — eliminated 60 helper/wrapper member methods across
+   `Scheduler::Pi`, `Scheduler`, `SchedulerState`, `Thread`, `WaiterState`,
+   `OwnedWaitQueue`, `DeadlineDynamicState`, `DeadlineParams`,
+   `InheritedProfile`, `Profile`, and `DeadlineScheduler` (folding
+   `DeadlineRunQueue` directly into `DeadlineScheduler`), expressing CBS and PI
+   helpers as local lambdas inside their `.cpp` implementations.
+
 ## Verification
 
 - `./ours check`: `format-cpp`, `format-gn`, `lint-docs`, `comments`, and
@@ -85,8 +92,8 @@ in four commits without touching `fair.hpp` or `fair.cpp`:
   decrement it when moving the entity to `current_`, and `dequeue_thread(Sleep)`
   skips `dec_queued()` when `&ctx == m_queue.current()`. Per the `Fair`
   hands-off rule, `fair.*` was not edited; opened ticket **`T-0005`** and tied
-  `DeadlineRunQueue::m_num_queued` directly to `enqueue_object` /
-  `dequeue_object` so `DeadlineRunQueue` never drifts.
+  `DeadlineScheduler::m_num_queued` directly to `m_queue.insert` /
+  `m_queue.erase` so `m_num_queued` never drifts.
 
 ## Not done
 

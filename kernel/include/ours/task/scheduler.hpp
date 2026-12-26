@@ -256,17 +256,6 @@ class Scheduler {
         return m_rqlock;
     }
 
-    /// This CPU's monotonic queue clock, updated upon entering `RunQueueGuard`.
-    ///
-    /// Pre:
-    ///   - The caller holds this CPU's run queue lock.
-    [[nodiscard]]
-    FORCE_INLINE
-    auto queue_clock() const -> SchedTime {
-        m_rqlock.assert_held();
-        return m_clock;
-    }
-
     /// The innermost scheduling domain of this CPU, or null when no peer CPU exists.
     [[nodiscard]]
     FORCE_INLINE
@@ -292,6 +281,7 @@ class Scheduler {
     }
 
   private:
+    friend class DeadlineScheduler;
     friend class ISchedule::Puller;
     friend class Thread::Current;
     template <typename>

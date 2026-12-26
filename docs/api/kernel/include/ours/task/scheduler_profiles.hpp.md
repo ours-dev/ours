@@ -39,8 +39,8 @@ Builds an active reservation from |capacity_ns| and |deadline_ns|.
 
 **Behavior**
 
-clamps tiny positive ratios to `Utilization::epsilon()` so `is_active()` holds
-for every active deadline reservation.
+clamps tiny positive ratios to `Utilization::epsilon()` so every active
+reservation carries positive utilization.
 
 **Preconditions**
 
@@ -63,15 +63,6 @@ derives `capacity` as `deadline_ns * util`, clamped to at least one nanosecond.
 - `0 < util && util <= MAX_DEADLINE_UTILIZATION`.
 - `0 < deadline_ns`.
 
-## ours::task::DeadlineParams::is_active
-
-```cpp
-[[nodiscard]]
-constexpr auto is_active() const -> bool;
-```
-
-Whether these parameters carry an active deadline reservation.
-
 ## ours::task::DeadlineDynamicState
 
 ```cpp
@@ -80,153 +71,6 @@ struct DeadlineDynamicState
 
 Live Constant Bandwidth Server (CBS) period window and remaining slice held at
 PI graph sinks.
-
-## ours::task::DeadlineDynamicState::reset
-
-```cpp
-constexpr auto reset(SchedTime const at, SchedDuration const capacity,
-                     SchedDuration const deadline) -> void;
-```
-
-Initializes a fresh period starting at |at| with |capacity| and |deadline|.
-
-## ours::task::DeadlineDynamicState::reset
-
-```cpp
-constexpr auto reset(SchedTime const at, DeadlineParams const &params) -> void;
-```
-
-Initializes a fresh period starting at |at| from |params|.
-
-## ours::task::DeadlineDynamicState::activate_wakeup
-
-```cpp
-constexpr auto activate_wakeup(SchedTime const at, DeadlineParams const &params) -> void;
-```
-
-Applies the CBS wakeup rule at |at| against |params|.
-
-**Behavior**
-
-assigns a fresh period `[at, at + deadline]` when the stored period has expired
-or retaining `time_slice_ns` before `finish_time` would exceed
-`params.utilization`; otherwise preserves the active period and remaining slice
-so rapid sleep/wake cycles cannot amplify bandwidth.
-
-## ours::task::DeadlineDynamicState::advance_exhausted
-
-```cpp
-[[nodiscard]]
-constexpr auto advance_exhausted(DeadlineParams const &params) -> bool;
-```
-
-Rolls an exhausted slice forward across as many periods of |params| as needed to
-restore a positive `time_slice_ns` without throttling.
-
-**Returns**
-
-- true: `time_slice_ns` was zero or negative and the period window advanced.
-- false: `time_slice_ns` remained positive.
-
-## ours::task::DeadlineDynamicState::forfeit_slice
-
-```cpp
-[[nodiscard]]
-constexpr auto forfeit_slice(SchedTime const at, DeadlineParams const &params) -> bool;
-```
-
-Forfeits the remaining budget of the active period at |at| and enters the next
-period.
-
-**Behavior**
-
-refuses to advance further once `start_time` already lies ahead of |at|,
-bounding repeated yields to at most one period ahead of the clock.
-
-**Returns**
-
-- true: the current period was forfeited and advanced by one `params.deadline`.
-- false: `start_time` already lay ahead of |at|.
-
-## ours::task::DeadlineDynamicState::lag_at
-
-```cpp
-[[nodiscard]]
-constexpr auto lag_at(SchedTime const at, Utilization const util) const -> SchedDuration;
-```
-
-The CBS service lag at |at| under bandwidth |util|, positive when owed CPU time
-and negative when ahead of fluid entitlement.
-
-## ours::task::DeadlineDynamicState::wakeup_lag_at
-
-```cpp
-[[nodiscard]]
-constexpr auto wakeup_lag_at(SchedTime const at, Utilization const util) const
-    -> SchedDuration;
-```
-
-The CBS service lag of an off-queue thread at |at| under |util|, capped at zero
-so idle sleep never banks positive credit while negative lag from spent budget
-is preserved.
-
-## ours::task::DeadlineDynamicState::reconstruct
-
-```cpp
-constexpr auto reconstruct(SchedTime const at, Utilization const util,
-                           SchedDuration const deadline, SchedTime const candidate_finish,
-                           SchedDuration lag) -> void;
-```
-
-Reconstructs `(start_time, finish_time, time_slice_ns)` at |at| from |util|,
-|deadline|, |candidate_finish|, and conserved service |lag|.
-
-**Behavior**
-
-clamps |lag| to `[-2 * capacity, capacity]`, advances `finish_time` by whole
-periods when the slice for |candidate_finish| is already spent, and pulls
-`finish_time` earlier when positive lag exceeds one period's capacity before
-|candidate_finish|.
-
-**Preconditions**
-
-- `0 < util` and `0 < deadline`.
-
-**Postconditions**
-
-- `finish_time - start_time == deadline`.
-- `0 < time_slice_ns && time_slice_ns <= std::max(deadline * util,
-  SchedDuration{1})`.
-
-## ours::task::DeadlineDynamicState::reconstruct
-
-```cpp
-constexpr auto reconstruct(SchedTime const at, DeadlineParams const &params,
-                           SchedTime const candidate_finish, SchedDuration const lag) -> void;
-```
-
-Reconstructs `(start_time, finish_time, time_slice_ns)` at |at| from |params|,
-|candidate_finish|, and conserved service |lag|.
-
-## ours::task::DeadlineDynamicState::scale_lag
-
-```cpp
-[[nodiscard]]
-static constexpr auto scale_lag(SchedDuration const total_lag, Utilization const share_util,
-                                Utilization const total_util) -> SchedDuration;
-```
-
-The proportional share of |total_lag| belonging to |share_util| out of
-|total_util|.
-
-**Behavior**
-
-widens through 128-bit integer arithmetic and returns |total_lag| unchanged when
-`share_util == total_util`.
-
-**Preconditions**
-
-- `0 <= share_util && share_util <= total_util && 0 < total_util`.
 
 ## ours::task::BaseProfile::BaseProfile
 
@@ -246,7 +90,7 @@ Builds a `Discipline::Deadline` base profile from |params|.
 
 **Preconditions**
 
-- `params.is_active()`.
+- `Utilization{0} < params.utilization`.
 
 ## ours::task::EffectiveProfile
 
@@ -264,24 +108,6 @@ struct InheritedProfile
 
 Aggregated upstream priority-inheritance values accumulated across wait queues.
 
-## ours::task::InheritedProfile::has_deadline
-
-```cpp
-[[nodiscard]]
-constexpr auto has_deadline() const -> bool;
-```
-
-Whether any upstream contributor carries a deadline reservation.
-
-## ours::task::InheritedProfile::is_empty
-
-```cpp
-[[nodiscard]]
-constexpr auto is_empty() const -> bool;
-```
-
-Whether neither normal weight nor deadline utilization is inherited.
-
 ## ours::task::Profile::recompute_effective_profile
 
 ```cpp
@@ -298,27 +124,3 @@ sums weights unconditionally so an intermediate normal thread promoted to
 `Discipline::Deadline` whenever either `base` or `inherited` carries deadline
 utilization, caps effective utilization at `MAX_DEADLINE_UTILIZATION`, and
 selects the tightest relative deadline.
-
-## ours::task::Profile::total_deadline_utilization
-
-```cpp
-[[nodiscard]]
-constexpr auto total_deadline_utilization() const -> Utilization;
-```
-
-The uncapped sum of base and inherited deadline utilizations on this thread.
-
-## ours::task::Profile::inheritable_profile
-
-```cpp
-[[nodiscard]]
-constexpr auto inheritable_profile() const -> InheritedProfile;
-```
-
-The profile values this thread lends downstream when blocking on an owned wait
-queue.
-
-**Behavior**
-
-includes `base` alongside `inherited` when `base.inheritable` is set, and
-forwards `inherited` alone otherwise.

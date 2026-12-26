@@ -18,15 +18,16 @@ namespace {
     /// WaitQueueBase::unpark_give_ways().
     std::atomic<u64> UNPARK_GIVE_WAYS{0};
 
-    /// A waiter's secondary key within its discipline: active EDF `finish_time` for `Deadline`,
-    /// and arrival time plus one virtual period at effective weight for `Normal`.
-    auto finish_of(SchedTime const arrived, SchedulerState const &ctx) -> SchedTime {
-        if (ctx.discipline() == Discipline::Deadline) {
-            auto const active_finish = ctx.deadline_state().finish_time;
-            return active_finish > SchedTime{0} ? active_finish
-                                                : arrived + ctx.deadline_params().deadline;
+    /// Secondary ordering key within a waiter's discipline: active EDF `finish_time` for
+    /// `Deadline`, and arrival time plus one virtual period at effective weight for `Normal`.
+    [[nodiscard]]
+    constexpr auto waiter_finish(SchedTime const arrived, Discipline const discipline,
+                                 SchedTime const active_finish, SchedDuration const rel_deadline,
+                                 Weight const weight) -> SchedTime {
+        if (discipline == Discipline::Deadline) {
+            return active_finish > SchedTime{0} ? active_finish : arrived + rel_deadline;
         }
-        return arrived + scheduling_period() / ctx.weight();
+        return arrived + scheduling_period() / weight;
     }
 } // namespace
 
@@ -184,7 +185,9 @@ auto WaitQueueBase::requeue_waiter_locked(Thread *thread) -> void {
     auto _ = m_waiters.erase(m_waiters.iterator_to(waiter));
     auto const &ctx = thread->scheduler_state();
     waiter.m_queue_key.discipline = ctx.discipline();
-    waiter.m_queue_key.finish = finish_of(waiter.m_arrived, ctx);
+    waiter.m_queue_key.finish =
+        waiter_finish(waiter.m_arrived, ctx.discipline(), ctx.m_deadline.finish_time,
+                      ctx.m_profile.effective.deadline.deadline, ctx.weight());
     auto _ = m_waiters.insert(waiter);
 }
 
@@ -205,7 +208,9 @@ auto WaitQueueBase::enqueue_waiter_locked(WaiterState &waiter,
     }
     auto const &ctx = thread->scheduler_state();
     waiter.m_queue_key.discipline = ctx.discipline();
-    waiter.m_queue_key.finish = finish_of(waiter.m_arrived, ctx);
+    waiter.m_queue_key.finish =
+        waiter_finish(waiter.m_arrived, ctx.discipline(), ctx.m_deadline.finish_time,
+                      ctx.m_profile.effective.deadline.deadline, ctx.weight());
     waiter.m_waitqueue = this;
     auto _ = m_waiters.insert(waiter);
 }
@@ -230,7 +235,7 @@ auto WaitQueueBase::wake_dequeued_thread_locked(Thread *thread, Status status) -
     // What a waiter added to an owned queue is taken back with the queue and
     // the chain after it held, before the queue's lock went: here only the
     // queue's lock is gone, and nothing of the chain may be written.
-    DEBUG_ASSERT(!thread->waiter_state().has_pi_contribution(),
+    DEBUG_ASSERT(!thread->waiter_state().m_has_pi_edge,
                  "a waiter's edge is taken back under the chain before it is woken");
 
     thread->waiter_state().unsleep(thread, status);

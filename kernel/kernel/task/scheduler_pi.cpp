@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <type_traits>
 
+#include <ffl/wider.hpp>
 #include <gktl/counter.hpp>
 
 namespace ours::task {
@@ -19,6 +20,126 @@ namespace {
         SchedDuration lag{};
         SchedTime finish{SchedTime::max()};
     };
+
+    /// CBS service lag at |at| under bandwidth |util|, positive when owed CPU time and negative
+    /// when ahead of fluid entitlement.
+    [[nodiscard]]
+    constexpr auto cbs_lag_at(DeadlineDynamicState const &dl, SchedTime const at,
+                              Utilization const util) -> SchedDuration {
+        return dl.time_slice_ns - (dl.finish_time - at) * util;
+    }
+
+    /// Proportional share of |total_lag| belonging to |share_util| out of |total_util|, widened
+    /// through 128-bit integer arithmetic.
+    [[nodiscard]]
+    constexpr auto scale_lag(SchedDuration const total_lag, Utilization const share_util,
+                             Utilization const total_util) -> SchedDuration {
+        DEBUG_ASSERT(Utilization{0} <= share_util && share_util <= total_util);
+        DEBUG_ASSERT(Utilization{0} < total_util);
+        if (share_util == total_util) {
+            return total_lag;
+        }
+        auto const num = static_cast<ffl::Wider<i64>>(total_lag.raw()) *
+                         static_cast<ffl::Wider<i64>>(share_util.raw());
+        return SchedDuration::from_raw(
+            static_cast<i64>(num / static_cast<ffl::Wider<i64>>(total_util.raw())));
+    }
+
+    /// Reconstructs `(start_time, finish_time, time_slice_ns)` at |at| from |util|, |deadline|,
+    /// |candidate_finish|, and conserved service |lag|.
+    constexpr auto reconstruct_cbs(DeadlineDynamicState &dl, SchedTime const at,
+                                   Utilization const util, SchedDuration const deadline,
+                                   SchedTime const candidate_finish, SchedDuration lag) -> void {
+        DEBUG_ASSERT(Utilization{0} < util);
+        DEBUG_ASSERT(SchedDuration{0} < deadline);
+
+        auto const capacity = std::max(deadline * util, SchedDuration{1});
+        lag = std::clamp(lag, -(capacity * i64{2}), capacity);
+
+        auto finish = candidate_finish;
+        auto slice = lag + (finish - at) * util;
+        if (slice <= SchedDuration{0}) {
+            auto const periods = (-slice).raw() / capacity.raw() + 1;
+            finish += deadline * periods;
+            slice = std::clamp(lag + (finish - at) * util, SchedDuration{1}, capacity);
+        } else if (slice > capacity) {
+            finish = at + deadline - (lag / util);
+            slice = capacity;
+        }
+
+        dl.start_time = finish - deadline;
+        dl.finish_time = finish;
+        dl.time_slice_ns = slice;
+    }
+
+    /// Evaluates the live CBS lag and active deadline of a `Thread` sink at |at|.
+    [[nodiscard]]
+    constexpr auto read_thread_cbs(DeadlineDynamicState const &dl, EffectiveProfile const &ep,
+                                   SchedTime const at, bool const was_active) -> SinkSnapshot {
+        if (ep.discipline != Discipline::Deadline) {
+            return {};
+        }
+        auto const util = ep.deadline.utilization;
+        if (was_active) {
+            auto const finish =
+                dl.finish_time > SchedTime{0} ? dl.finish_time : at + ep.deadline.deadline;
+            return SinkSnapshot{.lag = cbs_lag_at(dl, at, util), .finish = finish};
+        }
+        if (dl.time_slice_ns <= SchedDuration{0} || at >= dl.finish_time ||
+            dl.time_slice_ns > (dl.finish_time - at) * util) {
+            return SinkSnapshot{.lag = SchedDuration{0}, .finish = at + ep.deadline.deadline};
+        }
+        return SinkSnapshot{.lag = cbs_lag_at(dl, at, util), .finish = dl.finish_time};
+    }
+
+    /// Evaluates the live CBS lag and active deadline of an unowned `OwnedWaitQueue` sink at |at|.
+    [[nodiscard]]
+    constexpr auto read_owq_cbs(DeadlineDynamicState const &dl, EffectiveProfile const &ep,
+                                SchedTime const at) -> SinkSnapshot {
+        if (ep.discipline != Discipline::Deadline || ep.uncapped_utilization <= Utilization{0}) {
+            return {};
+        }
+        if (dl.finish_time <= SchedTime{0} && dl.time_slice_ns <= SchedDuration{0}) {
+            return SinkSnapshot{.lag = SchedDuration{0}, .finish = at + ep.deadline.deadline};
+        }
+        return SinkSnapshot{
+            .lag = cbs_lag_at(dl, at, ep.uncapped_utilization),
+            .finish = dl.finish_time,
+        };
+    }
+
+    /// Commits reconstructed CBS parameters into |dl|, or clears |dl| on demotion to `Normal`.
+    constexpr auto write_sink_cbs(DeadlineDynamicState &dl, EffectiveProfile const &new_ep,
+                                  Utilization const sink_util, SchedTime const at,
+                                  SchedTime const candidate_finish, SchedDuration const lag)
+        -> void {
+        if (new_ep.discipline != Discipline::Deadline) {
+            dl = DeadlineDynamicState{};
+            return;
+        }
+        auto const finish =
+            candidate_finish != SchedTime::max() ? candidate_finish : at + new_ep.deadline.deadline;
+        reconstruct_cbs(dl, at, sink_util, new_ep.deadline.deadline, finish, lag);
+    }
+
+    /// Keeps an intermediate blocked thread's `finish_time` current for wait-queue EDF ordering.
+    constexpr auto clamp_intermediate_finish(DeadlineDynamicState &dl,
+                                             EffectiveProfile const &new_ep, SchedTime const at,
+                                             SchedTime const hint_finish) -> void {
+        if (new_ep.discipline != Discipline::Deadline) {
+            dl = DeadlineDynamicState{};
+            return;
+        }
+        auto finish = at + new_ep.deadline.deadline;
+        if (dl.finish_time > SchedTime{0}) {
+            finish = std::min(finish, dl.finish_time);
+        }
+        if (hint_finish != SchedTime::max()) {
+            finish = std::min(finish, hint_finish);
+        }
+        dl.finish_time = finish;
+        dl.start_time = finish - new_ep.deadline.deadline;
+    }
 } // namespace
 
 class Scheduler::Pi {
@@ -34,285 +155,6 @@ class Scheduler::Pi {
     template <typename Upstream, typename UpdateDynamicParams>
     static auto common(Upstream &upstream, OwnedWaitQueue &owq,
                        UpdateDynamicParams update_dynamic_params) -> void;
-
-    [[nodiscard]]
-    static auto is_sink(Thread const &thread) -> bool {
-        return !thread.waiter_state().has_pi_contribution();
-    }
-
-    [[nodiscard]]
-    static auto is_sink(OwnedWaitQueue const &owq) -> bool {
-        return owq.m_owner == nullptr;
-    }
-
-    [[nodiscard]]
-    static auto dynamic_of(Thread &thread) -> DeadlineDynamicState & {
-        return thread.scheduler_state().m_deadline;
-    }
-
-    [[nodiscard]]
-    static auto dynamic_of(Thread const &thread) -> DeadlineDynamicState const & {
-        return thread.scheduler_state().m_deadline;
-    }
-
-    [[nodiscard]]
-    static auto dynamic_of(OwnedWaitQueue &owq) -> DeadlineDynamicState & {
-        return owq.m_dynamic_deadline;
-    }
-
-    [[nodiscard]]
-    static auto dynamic_of(OwnedWaitQueue const &owq) -> DeadlineDynamicState const & {
-        return owq.m_dynamic_deadline;
-    }
-
-    [[nodiscard]]
-    static auto effective_of(Thread const &thread) -> EffectiveProfile const & {
-        return thread.scheduler_state().m_profile.effective;
-    }
-
-    [[nodiscard]]
-    static auto effective_of(OwnedWaitQueue const &owq) -> EffectiveProfile const & {
-        return owq.m_effective;
-    }
-
-    [[nodiscard]]
-    static auto sink_utilization(Thread const &, EffectiveProfile const &ep) -> Utilization {
-        return ep.deadline.utilization;
-    }
-
-    [[nodiscard]]
-    static auto sink_utilization(OwnedWaitQueue const &, EffectiveProfile const &ep)
-        -> Utilization {
-        return ep.uncapped_utilization;
-    }
-
-    /// Evaluates the live CBS lag and active deadline of a sink `Thread` at |at|.
-    [[nodiscard]]
-    static auto read_sink(Thread const &thread, EffectiveProfile const &ep, SchedTime const at,
-                          bool const was_active) -> SinkSnapshot {
-        if (ep.discipline != Discipline::Deadline) {
-            return {};
-        }
-        auto const &dl = dynamic_of(thread);
-        auto const util = ep.deadline.utilization;
-        if (was_active) {
-            auto const finish =
-                dl.finish_time > SchedTime{0} ? dl.finish_time : at + ep.deadline.deadline;
-            return SinkSnapshot{.lag = dl.lag_at(at, util), .finish = finish};
-        }
-        if (dl.time_slice_ns <= SchedDuration{0} || at >= dl.finish_time ||
-            dl.time_slice_ns > (dl.finish_time - at) * util) {
-            return SinkSnapshot{.lag = SchedDuration{0}, .finish = at + ep.deadline.deadline};
-        }
-        return SinkSnapshot{.lag = dl.lag_at(at, util), .finish = dl.finish_time};
-    }
-
-    /// Evaluates the live CBS lag and active deadline of an unowned sink `OwnedWaitQueue` at |at|.
-    [[nodiscard]]
-    static auto read_sink(OwnedWaitQueue const &owq, EffectiveProfile const &ep, SchedTime const at,
-                          [[maybe_unused]] bool const was_active) -> SinkSnapshot {
-        if (ep.discipline != Discipline::Deadline || ep.uncapped_utilization <= Utilization{0}) {
-            return {};
-        }
-        auto const &dl = dynamic_of(owq);
-        if (dl.finish_time <= SchedTime{0} && dl.time_slice_ns <= SchedDuration{0}) {
-            return SinkSnapshot{.lag = SchedDuration{0}, .finish = at + ep.deadline.deadline};
-        }
-        return SinkSnapshot{
-            .lag = dl.lag_at(at, ep.uncapped_utilization),
-            .finish = dl.finish_time,
-        };
-    }
-
-    ///Evaluates |upstream|'s CBS state immediately prior to joining the PI graph at |at|.
-    [[nodiscard]]
-    static auto read_joining_upstream(Thread const &upstream, SchedTime const at) -> SinkSnapshot {
-        auto const &ep = effective_of(upstream);
-        auto const active = upstream.scheduler_state().runqueue_state().is_active();
-        return read_sink(upstream, ep, at, active);
-    }
-
-    [[nodiscard]]
-    static auto read_joining_upstream(OwnedWaitQueue const &upstream, SchedTime const at)
-        -> SinkSnapshot {
-        return read_sink(upstream, effective_of(upstream), at, true);
-    }
-
-    template <typename Target>
-    static auto write_sink(Target &target, EffectiveProfile const &new_ep, SchedTime const at,
-                           SchedTime const candidate_finish, SchedDuration const lag) -> void {
-        auto &dl = dynamic_of(target);
-        if (new_ep.discipline != Discipline::Deadline) {
-            dl = DeadlineDynamicState{};
-            return;
-        }
-        auto const util = sink_utilization(target, new_ep);
-        auto const finish =
-            candidate_finish != SchedTime::max() ? candidate_finish : at + new_ep.deadline.deadline;
-        dl.reconstruct(at, util, new_ep.deadline.deadline, finish, lag);
-    }
-
-    static auto update_intermediate_finish(Thread &target, EffectiveProfile const &new_ep,
-                                           SchedTime const at, SchedTime const hint_finish)
-        -> void {
-        auto &dl = dynamic_of(target);
-        if (new_ep.discipline != Discipline::Deadline) {
-            dl = DeadlineDynamicState{};
-            return;
-        }
-        auto finish = at + new_ep.deadline.deadline;
-        if (dl.finish_time > SchedTime{0}) {
-            finish = std::min(finish, dl.finish_time);
-        }
-        if (hint_finish != SchedTime::max()) {
-            finish = std::min(finish, hint_finish);
-        }
-        dl.finish_time = finish;
-        dl.start_time = finish - new_ep.deadline.deadline;
-    }
-
-    static auto update_intermediate_finish(OwnedWaitQueue &, EffectiveProfile const &, SchedTime,
-                                           SchedTime) -> void {}
-
-    static auto on_base_profile_changed(Thread &thread, EffectiveProfile const &old_ep,
-                                        EffectiveProfile const &new_ep, SchedTime const at,
-                                        bool const was_active) -> void {
-        auto &dl = dynamic_of(thread);
-        if (!is_sink(thread)) {
-            if (new_ep.discipline != Discipline::Deadline) {
-                dl = DeadlineDynamicState{};
-            } else if (old_ep.discipline == Discipline::Deadline && dl.finish_time > SchedTime{0}) {
-                dl.finish_time = dl.start_time + new_ep.deadline.deadline;
-            } else {
-                dl.start_time = at;
-                dl.finish_time = at + new_ep.deadline.deadline;
-            }
-            return;
-        }
-
-        if (new_ep.discipline != Discipline::Deadline) {
-            dl = DeadlineDynamicState{};
-            return;
-        }
-        if (old_ep.discipline != Discipline::Deadline) {
-            dl.reset(at, new_ep.deadline);
-            return;
-        }
-
-        auto const prev = read_sink(thread, old_ep, at, was_active);
-        auto const candidate_finish = (was_active || dl.finish_time > at)
-                                          ? dl.start_time + new_ep.deadline.deadline
-                                          : at + new_ep.deadline.deadline;
-        write_sink(thread, new_ep, at, candidate_finish, prev.lag);
-    }
-
-    template <typename Target>
-    static auto on_upstream_base_profile_changed(Thread const &upstream, Target &target,
-                                                 EffectiveProfile const &old_ep,
-                                                 EffectiveProfile const &new_ep, SchedTime const at,
-                                                 bool const was_active) -> void {
-        auto const &up_ep = effective_of(upstream);
-        auto const up_finish = up_ep.discipline == Discipline::Deadline &&
-                                       dynamic_of(upstream).finish_time > SchedTime{0}
-                                   ? dynamic_of(upstream).finish_time
-                                   : SchedTime::max();
-
-        if (!is_sink(target)) {
-            update_intermediate_finish(target, new_ep, at, up_finish);
-            return;
-        }
-
-        auto &dl = dynamic_of(target);
-        if (new_ep.discipline != Discipline::Deadline) {
-            dl = DeadlineDynamicState{};
-            return;
-        }
-        if (old_ep.discipline != Discipline::Deadline) {
-            auto const candidate = std::min(at + new_ep.deadline.deadline, up_finish);
-            write_sink(target, new_ep, at, candidate, SchedDuration{0});
-            return;
-        }
-
-        auto const prev = read_sink(target, old_ep, at, was_active);
-        auto next_lag = prev.lag;
-        if (new_ep.uncapped_utilization < old_ep.uncapped_utilization &&
-            old_ep.uncapped_utilization > Utilization{0}) {
-            next_lag = DeadlineDynamicState::scale_lag(prev.lag, new_ep.uncapped_utilization,
-                                                       old_ep.uncapped_utilization);
-        }
-        auto candidate = dl.start_time + new_ep.deadline.deadline;
-        if (up_finish != SchedTime::max()) {
-            candidate = std::min(candidate, up_finish);
-        }
-        write_sink(target, new_ep, at, candidate, next_lag);
-    }
-
-    template <typename Upstream, typename Target>
-    static auto on_join(Upstream const &upstream, Target &target, EffectiveProfile const &old_ep,
-                        EffectiveProfile const &new_ep, SchedTime const at, bool const was_active)
-        -> void {
-        auto const up_snap = read_joining_upstream(upstream, at);
-        if (!is_sink(target)) {
-            update_intermediate_finish(target, new_ep, at, up_snap.finish);
-            return;
-        }
-
-        if (new_ep.discipline != Discipline::Deadline) {
-            dynamic_of(target) = DeadlineDynamicState{};
-            return;
-        }
-
-        auto const target_snap = read_sink(target, old_ep, at, was_active);
-        auto const candidate_finish = std::min(target_snap.finish, up_snap.finish);
-        auto const merged_lag = target_snap.lag + up_snap.lag;
-        write_sink(target, new_ep, at, candidate_finish, merged_lag);
-    }
-
-    template <typename Upstream, typename Target>
-    static auto on_split(Upstream &upstream, Target &target, EffectiveProfile const &old_ep,
-                         EffectiveProfile const &new_ep, SchedTime const at, bool const was_active)
-        -> void {
-        if (!is_sink(target)) {
-            if (new_ep.discipline != Discipline::Deadline) {
-                dynamic_of(target) = DeadlineDynamicState{};
-            }
-            return;
-        }
-
-        auto &target_dl = dynamic_of(target);
-        auto const lost_util = old_ep.uncapped_utilization - new_ep.uncapped_utilization;
-        if (old_ep.discipline == Discipline::Deadline && lost_util > Utilization{0} &&
-            old_ep.uncapped_utilization > Utilization{0}) {
-            auto const prev = read_sink(target, old_ep, at, was_active);
-            auto const share_util = std::min(lost_util, old_ep.uncapped_utilization);
-            auto const up_lag =
-                DeadlineDynamicState::scale_lag(prev.lag, share_util, old_ep.uncapped_utilization);
-            auto const rem_lag = prev.lag - up_lag;
-
-            auto const &up_ep = effective_of(upstream);
-            if (up_ep.discipline == Discipline::Deadline) {
-                SchedTime up_candidate = SchedTime::max();
-                if constexpr (std::is_same_v<Upstream, Thread>) {
-                    auto const stored = dynamic_of(upstream).finish_time;
-                    up_candidate = stored > SchedTime{0} ? stored : at + up_ep.deadline.deadline;
-                } else {
-                    up_candidate = prev.finish;
-                }
-                write_sink(upstream, up_ep, at, up_candidate, up_lag);
-            }
-
-            if (new_ep.discipline == Discipline::Deadline) {
-                write_sink(target, new_ep, at, prev.finish, rem_lag);
-            } else {
-                target_dl = DeadlineDynamicState{};
-            }
-            return;
-        }
-
-        if (new_ep.discipline != Discipline::Deadline) {
-            target_dl = DeadlineDynamicState{};
-        }
-    }
 };
 
 template <typename Upstream, typename UpdateDynamicParams>
@@ -325,8 +167,8 @@ auto Scheduler::Pi::common(Upstream &upstream, Thread &thread,
         auto &scheduler = guard.scheduler();
         scheduler.get_lock().assert_held();
 
-        auto const at = scheduler.queue_clock();
-        auto const was_active = context.runqueue_state().is_active();
+        auto const at = scheduler.m_clock;
+        auto const was_active = context.m_runqueue_state.is_active();
         auto const old_ep = context.m_profile.effective;
         auto const recompute = [&] {
             context.recompute_profile();
@@ -376,7 +218,16 @@ auto Scheduler::Pi::common(Upstream &upstream, OwnedWaitQueue &owq,
                            UpdateDynamicParams update_dynamic_params) -> void {
     auto const at = to_sched_time(time::SteadyClock::now());
     auto const old_ep = owq.m_effective;
-    owq.recompute_effective_profile();
+    owq.m_effective.weight = owq.m_ipv.inherited_weight;
+    owq.m_effective.uncapped_utilization = owq.m_ipv.uncapped_utilization;
+    if (owq.m_ipv.uncapped_utilization > Utilization{0}) {
+        auto const capped = std::min(owq.m_ipv.uncapped_utilization, MAX_DEADLINE_UTILIZATION);
+        owq.m_effective.discipline = Discipline::Deadline;
+        owq.m_effective.deadline = DeadlineParams{capped, owq.m_ipv.min_deadline};
+    } else {
+        owq.m_effective.discipline = Discipline::Normal;
+        owq.m_effective.deadline = DeadlineParams{};
+    }
     update_dynamic_params(upstream, owq, old_ep, owq.m_effective, at, true);
 }
 
@@ -384,7 +235,37 @@ auto Scheduler::thread_base_profile_changed(Thread &thread) -> void {
     Pi::common(thread, thread,
                [](Thread &, Thread &target, EffectiveProfile const &old_ep,
                   EffectiveProfile const &new_ep, SchedTime const at, bool const was_active) {
-                   Pi::on_base_profile_changed(target, old_ep, new_ep, at, was_active);
+                   auto &dl = target.scheduler_state().m_deadline;
+                   if (target.m_waiter_state.m_has_pi_edge) {
+                       if (new_ep.discipline != Discipline::Deadline) {
+                           dl = DeadlineDynamicState{};
+                       } else if (old_ep.discipline == Discipline::Deadline &&
+                                  dl.finish_time > SchedTime{0}) {
+                           dl.finish_time = dl.start_time + new_ep.deadline.deadline;
+                       } else {
+                           dl.start_time = at;
+                           dl.finish_time = at + new_ep.deadline.deadline;
+                       }
+                       return;
+                   }
+
+                   if (new_ep.discipline != Discipline::Deadline) {
+                       dl = DeadlineDynamicState{};
+                       return;
+                   }
+                   if (old_ep.discipline != Discipline::Deadline) {
+                       dl.start_time = at;
+                       dl.finish_time = at + new_ep.deadline.deadline;
+                       dl.time_slice_ns = new_ep.deadline.capacity;
+                       return;
+                   }
+
+                   auto const prev = read_thread_cbs(dl, old_ep, at, was_active);
+                   auto const candidate_finish = (was_active || dl.finish_time > at)
+                                                     ? dl.start_time + new_ep.deadline.deadline
+                                                     : at + new_ep.deadline.deadline;
+                   write_sink_cbs(dl, new_ep, new_ep.deadline.utilization, at, candidate_finish,
+                                  prev.lag);
                });
 }
 
@@ -394,11 +275,69 @@ auto Scheduler::upstream_thread_base_profile_changed(Thread const &upstream, Tar
     if constexpr (std::is_same_v<Target, Thread>) {
         DEBUG_ASSERT(&upstream != &target);
     }
-    Pi::common(upstream, target,
-               [](Thread const &up, Target &dst, EffectiveProfile const &old_ep,
-                  EffectiveProfile const &new_ep, SchedTime const at, bool const was_active) {
-                   Pi::on_upstream_base_profile_changed(up, dst, old_ep, new_ep, at, was_active);
-               });
+    Pi::common(
+        upstream, target,
+        [](Thread const &up, Target &dst, EffectiveProfile const &old_ep,
+           EffectiveProfile const &new_ep, SchedTime const at, bool const was_active) {
+            auto const &up_ctx = up.scheduler_state();
+            auto const up_finish = up_ctx.m_profile.effective.discipline == Discipline::Deadline &&
+                                           up_ctx.m_deadline.finish_time > SchedTime{0}
+                                       ? up_ctx.m_deadline.finish_time
+                                       : SchedTime::max();
+
+            if constexpr (std::is_same_v<Target, Thread>) {
+                auto &dl = dst.scheduler_state().m_deadline;
+                if (dst.m_waiter_state.m_has_pi_edge) {
+                    clamp_intermediate_finish(dl, new_ep, at, up_finish);
+                    return;
+                }
+                if (new_ep.discipline != Discipline::Deadline) {
+                    dl = DeadlineDynamicState{};
+                    return;
+                }
+                if (old_ep.discipline != Discipline::Deadline) {
+                    auto const candidate = std::min(at + new_ep.deadline.deadline, up_finish);
+                    write_sink_cbs(dl, new_ep, new_ep.deadline.utilization, at, candidate,
+                                   SchedDuration{0});
+                    return;
+                }
+                auto const prev = read_thread_cbs(dl, old_ep, at, was_active);
+                auto next_lag = prev.lag;
+                if (new_ep.uncapped_utilization < old_ep.uncapped_utilization &&
+                    old_ep.uncapped_utilization > Utilization{0}) {
+                    next_lag = scale_lag(prev.lag, new_ep.uncapped_utilization,
+                                         old_ep.uncapped_utilization);
+                }
+                auto const candidate =
+                    std::min(dl.start_time + new_ep.deadline.deadline, up_finish);
+                write_sink_cbs(dl, new_ep, new_ep.deadline.utilization, at, candidate, next_lag);
+            } else {
+                if (dst.m_owner != nullptr) {
+                    return;
+                }
+                auto &dl = dst.m_dynamic_deadline;
+                if (new_ep.discipline != Discipline::Deadline) {
+                    dl = DeadlineDynamicState{};
+                    return;
+                }
+                if (old_ep.discipline != Discipline::Deadline) {
+                    auto const candidate = std::min(at + new_ep.deadline.deadline, up_finish);
+                    write_sink_cbs(dl, new_ep, new_ep.uncapped_utilization, at, candidate,
+                                   SchedDuration{0});
+                    return;
+                }
+                auto const prev = read_owq_cbs(dl, old_ep, at);
+                auto next_lag = prev.lag;
+                if (new_ep.uncapped_utilization < old_ep.uncapped_utilization &&
+                    old_ep.uncapped_utilization > Utilization{0}) {
+                    next_lag = scale_lag(prev.lag, new_ep.uncapped_utilization,
+                                         old_ep.uncapped_utilization);
+                }
+                auto const candidate =
+                    std::min(dl.start_time + new_ep.deadline.deadline, up_finish);
+                write_sink_cbs(dl, new_ep, new_ep.uncapped_utilization, at, candidate, next_lag);
+            }
+        });
 }
 
 template <typename Upstream, typename Target>
@@ -407,10 +346,16 @@ auto Scheduler::join_node_to_pi_graph(Upstream const &upstream, Target &target) 
         DEBUG_ASSERT(&upstream != &target);
     }
     if constexpr (std::is_same_v<Upstream, Thread>) {
+        bool target_is_sink = false;
+        if constexpr (std::is_same_v<Target, Thread>) {
+            target_is_sink = !target.m_waiter_state.m_has_pi_edge;
+        } else {
+            target_is_sink = target.m_owner == nullptr;
+        }
         // Charge the contending running thread on its own CPU before lending its remaining slice to
         // a remote CPU or unowned wait queue sink.
-        if (Pi::is_sink(target) && &upstream == Thread::Current::get() &&
-            Pi::effective_of(upstream).discipline == Discipline::Deadline) {
+        if (target_is_sink && &upstream == Thread::Current::get() &&
+            upstream.scheduler_state().discipline() == Discipline::Deadline) {
             bool shares_rq = false;
             if constexpr (std::is_same_v<Target, Thread>) {
                 shares_rq =
@@ -423,8 +368,37 @@ auto Scheduler::join_node_to_pi_graph(Upstream const &upstream, Target &target) 
     }
     Pi::common(upstream, target,
                [](Upstream const &up, Target &dst, EffectiveProfile const &old_ep,
-                  EffectiveProfile const &new_ep, SchedTime const at,
-                  bool const was_active) { Pi::on_join(up, dst, old_ep, new_ep, at, was_active); });
+                  EffectiveProfile const &new_ep, SchedTime const at, bool const was_active) {
+                   SinkSnapshot up_snap{};
+                   if constexpr (std::is_same_v<Upstream, Thread>) {
+                       auto const &up_ctx = up.scheduler_state();
+                       up_snap = read_thread_cbs(up_ctx.m_deadline, up_ctx.m_profile.effective, at,
+                                                 up_ctx.m_runqueue_state.is_active());
+                   } else {
+                       up_snap = read_owq_cbs(up.m_dynamic_deadline, up.m_effective, at);
+                   }
+
+                   if constexpr (std::is_same_v<Target, Thread>) {
+                       auto &dl = dst.scheduler_state().m_deadline;
+                       if (dst.m_waiter_state.m_has_pi_edge) {
+                           clamp_intermediate_finish(dl, new_ep, at, up_snap.finish);
+                           return;
+                       }
+                       auto const dst_snap = read_thread_cbs(dl, old_ep, at, was_active);
+                       write_sink_cbs(dl, new_ep, new_ep.deadline.utilization, at,
+                                      std::min(dst_snap.finish, up_snap.finish),
+                                      dst_snap.lag + up_snap.lag);
+                   } else {
+                       if (dst.m_owner != nullptr) {
+                           return;
+                       }
+                       auto &dl = dst.m_dynamic_deadline;
+                       auto const dst_snap = read_owq_cbs(dl, old_ep, at);
+                       write_sink_cbs(dl, new_ep, new_ep.uncapped_utilization, at,
+                                      std::min(dst_snap.finish, up_snap.finish),
+                                      dst_snap.lag + up_snap.lag);
+                   }
+               });
 }
 
 template <typename Upstream, typename Target>
@@ -432,11 +406,68 @@ auto Scheduler::split_node_from_pi_graph(Upstream &upstream, Target &target) -> 
     if constexpr (std::is_same_v<Upstream, Target>) {
         DEBUG_ASSERT(&upstream != &target);
     }
-    Pi::common(upstream, target,
-               [](Upstream &up, Target &dst, EffectiveProfile const &old_ep,
-                  EffectiveProfile const &new_ep, SchedTime const at, bool const was_active) {
-                   Pi::on_split(up, dst, old_ep, new_ep, at, was_active);
-               });
+    Pi::common(
+        upstream, target,
+        [](Upstream &up, Target &dst, EffectiveProfile const &old_ep,
+           EffectiveProfile const &new_ep, SchedTime const at, bool const was_active) {
+            auto const split_sink = [&](DeadlineDynamicState &target_dl, SinkSnapshot const &prev,
+                                        Utilization const rem_sink_util) {
+                auto const lost_util = old_ep.uncapped_utilization - new_ep.uncapped_utilization;
+                if (old_ep.discipline == Discipline::Deadline && lost_util > Utilization{0} &&
+                    old_ep.uncapped_utilization > Utilization{0}) {
+                    auto const share_util = std::min(lost_util, old_ep.uncapped_utilization);
+                    auto const up_lag =
+                        scale_lag(prev.lag, share_util, old_ep.uncapped_utilization);
+                    auto const rem_lag = prev.lag - up_lag;
+
+                    if constexpr (std::is_same_v<Upstream, Thread>) {
+                        auto &up_ctx = up.scheduler_state();
+                        auto const &up_ep = up_ctx.m_profile.effective;
+                        if (up_ep.discipline == Discipline::Deadline) {
+                            auto const stored = up_ctx.m_deadline.finish_time;
+                            auto const up_candidate =
+                                stored > SchedTime{0} ? stored : at + up_ep.deadline.deadline;
+                            write_sink_cbs(up_ctx.m_deadline, up_ep, up_ep.deadline.utilization, at,
+                                           up_candidate, up_lag);
+                        }
+                    } else {
+                        auto const &up_ep = up.m_effective;
+                        if (up_ep.discipline == Discipline::Deadline) {
+                            write_sink_cbs(up.m_dynamic_deadline, up_ep, up_ep.uncapped_utilization,
+                                           at, prev.finish, up_lag);
+                        }
+                    }
+
+                    write_sink_cbs(target_dl, new_ep, rem_sink_util, at, prev.finish, rem_lag);
+                    return;
+                }
+
+                if (new_ep.discipline != Discipline::Deadline) {
+                    target_dl = DeadlineDynamicState{};
+                }
+            };
+
+            if constexpr (std::is_same_v<Target, Thread>) {
+                auto &dl = dst.scheduler_state().m_deadline;
+                if (dst.m_waiter_state.m_has_pi_edge) {
+                    if (new_ep.discipline != Discipline::Deadline) {
+                        dl = DeadlineDynamicState{};
+                    }
+                    return;
+                }
+                split_sink(dl, read_thread_cbs(dl, old_ep, at, was_active),
+                           new_ep.deadline.utilization);
+            } else {
+                auto &dl = dst.m_dynamic_deadline;
+                if (dst.m_owner != nullptr) {
+                    if (new_ep.discipline != Discipline::Deadline) {
+                        dl = DeadlineDynamicState{};
+                    }
+                    return;
+                }
+                split_sink(dl, read_owq_cbs(dl, old_ep, at), new_ep.uncapped_utilization);
+            }
+        });
 }
 
 template auto Scheduler::upstream_thread_base_profile_changed(Thread const &, Thread &) -> void;

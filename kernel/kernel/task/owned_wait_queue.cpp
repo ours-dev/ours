@@ -52,6 +52,30 @@ namespace {
         return result;
     }
 
+    /// Profile values a thread lends downstream when blocking on an owned wait queue.
+    [[nodiscard]]
+    constexpr auto inheritable_of(Profile const &profile) -> InheritedProfile {
+        if (!profile.base.inheritable) {
+            return profile.inherited;
+        }
+        auto total_util = profile.inherited.uncapped_utilization;
+        if (profile.base.discipline == Discipline::Deadline) {
+            total_util += profile.base.deadline.utilization;
+        }
+        auto min_dl = SchedDuration::max();
+        if (total_util > Utilization{0}) {
+            min_dl = profile.inherited.min_deadline;
+            if (profile.base.discipline == Discipline::Deadline) {
+                min_dl = std::min(min_dl, profile.base.deadline.deadline);
+            }
+        }
+        return InheritedProfile{
+            .inherited_weight = profile.base.weight + profile.inherited.inherited_weight,
+            .uncapped_utilization = total_util,
+            .min_deadline = min_dl,
+        };
+    }
+
 } // namespace
 
 OwnedWaitQueue::OwnedWaitQueue() : Base(Type::Owned), m_owner(), m_managed_hook() {}
@@ -323,7 +347,7 @@ auto OwnedWaitQueue::override_thread_base_profile(Thread *thread, BaseProfile co
         // changes its place in the queue alone.
         auto &waiter = thread->waiter_state();
         auto *const owq = as_owned(waiter.wait_queue());
-        bool const passes_on = owq != nullptr && waiter.has_pi_contribution();
+        bool const passes_on = owq != nullptr && waiter.m_has_pi_edge;
         bool const locks_chain = waiter.wait_queue() != nullptr;
 
         PiChainLock chain{sync::ChainSpinLock::Result::Ok, nullptr, false};
@@ -351,8 +375,8 @@ auto OwnedWaitQueue::override_thread_base_profile(Thread *thread, BaseProfile co
         Scheduler::thread_base_profile_changed(*thread);
 
         if (passes_on) {
-            InheritedProfile const added = context.m_profile.inheritable_profile();
-            InheritedProfile const lost = waiter.pi_profile();
+            InheritedProfile const added = inheritable_of(context.m_profile);
+            InheritedProfile const lost = waiter.m_pi_profile;
             waiter.m_pi_profile = added;
             Self::complete_propagate(*thread, *owq, &added, &lost, BASE_PROFILE_OVERRIDED_OP,
                                      chain.cycle_at);
@@ -755,13 +779,13 @@ auto OwnedWaitQueue::ipv_is_the_waiters_sum() const -> bool {
     auto sum_util = Utilization{};
     auto min_dl = SchedDuration::max();
     for (auto const &waiter: m_waiters) {
-        if (!waiter.has_pi_contribution()) {
+        if (!waiter.m_has_pi_edge) {
             continue;
         }
-        auto const &contrib = waiter.pi_profile();
+        auto const &contrib = waiter.m_pi_profile;
         sum_weight += contrib.inherited_weight;
         sum_util += contrib.uncapped_utilization;
-        if (contrib.has_deadline()) {
+        if (contrib.uncapped_utilization > Utilization{0}) {
             min_dl = std::min(min_dl, contrib.min_deadline);
         }
     }
@@ -777,7 +801,7 @@ auto OwnedWaitQueue::inherited_is_the_owned_sum(Thread &thread) -> bool {
     for (auto const &owq: thread.m_owned_wait_queues) {
         sum_weight += owq.m_ipv.inherited_weight;
         sum_util += owq.m_ipv.uncapped_utilization;
-        if (owq.m_ipv.has_deadline()) {
+        if (owq.m_ipv.uncapped_utilization > Utilization{0}) {
             min_dl = std::min(min_dl, owq.m_ipv.min_deadline);
         }
     }
@@ -810,7 +834,7 @@ auto OwnedWaitQueue::begin_propagate(Upstream &upstream, Downstream &downstream,
             DEBUG_ASSERT(waiter.m_waitqueue == &downstream,
                          "an edge is added to the queue the thread waits in");
             DEBUG_ASSERT(!waiter.m_has_pi_edge, "a waiter adds its profile once");
-            waiter.m_pi_profile = thread.scheduler_state().m_profile.inheritable_profile();
+            waiter.m_pi_profile = inheritable_of(thread.scheduler_state().m_profile);
             waiter.m_has_pi_edge = true;
             added = waiter.m_pi_profile;
         } else {
@@ -902,8 +926,8 @@ auto OwnedWaitQueue::complete_propagate(Upstream &upstream, Downstream &downstre
             } else if (lost_min_deadline <= owq.m_ipv.min_deadline) {
                 auto min_dl = SchedDuration::max();
                 for (auto const &w: owq.m_waiters) {
-                    if (w.has_pi_contribution() && w.pi_profile().has_deadline()) {
-                        min_dl = std::min(min_dl, w.pi_profile().min_deadline);
+                    if (w.m_has_pi_edge && w.m_pi_profile.uncapped_utilization > Utilization{0}) {
+                        min_dl = std::min(min_dl, w.m_pi_profile.min_deadline);
                     }
                 }
                 owq.m_ipv.min_deadline = min_dl != SchedDuration::max()
@@ -941,7 +965,7 @@ auto OwnedWaitQueue::complete_propagate(Upstream &upstream, Downstream &downstre
         } else if (lost_min_deadline <= profile.inherited.min_deadline) {
             auto min_dl = SchedDuration::max();
             for (auto const &owned: target.m_owned_wait_queues) {
-                if (owned.m_ipv.has_deadline()) {
+                if (owned.m_ipv.uncapped_utilization > Utilization{0}) {
                     min_dl = std::min(min_dl, owned.m_ipv.min_deadline);
                 }
             }
@@ -973,11 +997,11 @@ auto OwnedWaitQueue::complete_propagate(Upstream &upstream, Downstream &downstre
 
         auto &waiter = target.waiter_state();
         auto *const waits_in = as_owned(waiter.wait_queue());
-        if (waits_in == nullptr || !waiter.has_pi_contribution()) {
+        if (waits_in == nullptr || !waiter.m_has_pi_edge) {
             break;
         }
-        auto const next_contrib = profile.inheritable_profile();
-        auto const prev_contrib = waiter.pi_profile();
+        auto const next_contrib = inheritable_of(profile);
+        auto const prev_contrib = waiter.m_pi_profile;
         waiter.m_pi_profile = next_contrib;
         delta_weight = next_contrib.inherited_weight - prev_contrib.inherited_weight;
         delta_util = next_contrib.uncapped_utilization - prev_contrib.uncapped_utilization;

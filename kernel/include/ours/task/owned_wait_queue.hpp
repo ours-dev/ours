@@ -227,13 +227,6 @@ class OwnedWaitQueue final: public WaitQueueBase {
     /// Answers how many threads it woke.
     auto wake_threads(usize max_wake, INotifyRequeueHook &, WakeOption) -> usize;
 
-    /// What the queue lends to its owner: the aggregated normal weight and deadline reservation of
-    /// its waiters.
-    [[nodiscard]]
-    auto effective_profile() const -> EffectiveProfile {
-        return m_effective;
-    }
-
   private:
     /// The weight a thread inherits is the sum of the weights that wait behind it, and each queue's
     /// is the sum of its waiters' and passes whole to its owner:
@@ -433,19 +426,6 @@ class OwnedWaitQueue final: public WaitQueueBase {
     auto set_owner(Thread *thread) -> void;
 
     auto reset_owner() -> void;
-
-    constexpr auto recompute_effective_profile() -> void {
-        m_effective.weight = m_ipv.inherited_weight;
-        m_effective.uncapped_utilization = m_ipv.uncapped_utilization;
-        if (m_ipv.has_deadline()) {
-            auto const capped = std::min(m_ipv.uncapped_utilization, MAX_DEADLINE_UTILIZATION);
-            m_effective.discipline = Discipline::Deadline;
-            m_effective.deadline = DeadlineParams{capped, m_ipv.min_deadline};
-        } else {
-            m_effective.discipline = Discipline::Normal;
-            m_effective.deadline = DeadlineParams{};
-        }
-    }
 
     friend class Scheduler;
     friend class WaitQueueBase;

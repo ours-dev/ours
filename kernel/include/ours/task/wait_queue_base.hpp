@@ -67,11 +67,6 @@ class WaiterState {
     }
 
     [[nodiscard]]
-    auto wait_queue() const -> WaitQueueBase const * {
-        return m_waitqueue;
-    }
-
-    [[nodiscard]]
     auto is_interruptible() const -> bool {
         return m_interruptible == Interruptible::Yes;
     }
@@ -129,21 +124,8 @@ class WaiterState {
         return m_pi_profile.inherited_weight;
     }
 
-    /// The full profile values contributed by this waiter to its blocking owned wait queue.
-    [[nodiscard]]
-    FORCE_INLINE
-    auto pi_profile() const noexcept -> InheritedProfile const & {
-        return m_pi_profile;
-    }
-
-    /// Whether this waiter holds an active priority-inheritance edge into its blocking queue.
-    [[nodiscard]]
-    FORCE_INLINE
-    auto has_pi_contribution() const noexcept -> bool {
-        return m_has_pi_edge;
-    }
-
   private:
+    friend class Scheduler;
     friend class WaitQueueBase;
     friend class OwnedWaitQueue;
 

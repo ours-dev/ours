@@ -162,7 +162,7 @@ namespace {
         std::array<BalanceWorker, MAX_WORKERS> workers{};
         std::array<Thread *, MAX_WORKERS> threads{};
         // Long capacity (60 ms / 100 ms) so the running thread on |busy| holds |busy| while the
-        // remaining threads sit queued in |busy|'s DeadlineRunQueue waiting to be pulled.
+        // remaining threads sit queued in |busy|'s DeadlineScheduler waiting tree.
         DeadlineParams const params{to_sched_duration(Milliseconds(60)),
                                     to_sched_duration(Milliseconds(100))};
 
