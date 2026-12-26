@@ -227,13 +227,11 @@ class OwnedWaitQueue final: public WaitQueueBase {
     /// Answers how many threads it woke.
     auto wake_threads(usize max_wake, INotifyRequeueHook &, WakeOption) -> usize;
 
-    /// What the queue weighs to its owner: the weights of its waiters, which a propagation writes
-    /// into it, and nothing of its own.
+    /// What the queue lends to its owner: the aggregated normal weight and deadline reservation of
+    /// its waiters.
     [[nodiscard]]
     auto effective_profile() const -> EffectiveProfile {
-        auto profile = EffectiveProfile{};
-        profile.weight = m_ipv.inherited_weight;
-        return profile;
+        return m_effective;
     }
 
   private:
@@ -436,6 +434,20 @@ class OwnedWaitQueue final: public WaitQueueBase {
 
     auto reset_owner() -> void;
 
+    constexpr auto recompute_effective_profile() -> void {
+        m_effective.weight = m_ipv.inherited_weight;
+        m_effective.uncapped_utilization = m_ipv.uncapped_utilization;
+        if (m_ipv.has_deadline()) {
+            auto const capped = std::min(m_ipv.uncapped_utilization, MAX_DEADLINE_UTILIZATION);
+            m_effective.discipline = Discipline::Deadline;
+            m_effective.deadline = DeadlineParams{capped, m_ipv.min_deadline};
+        } else {
+            m_effective.discipline = Discipline::Normal;
+            m_effective.deadline = DeadlineParams{};
+        }
+    }
+
+    friend class Scheduler;
     friend class WaitQueueBase;
 
     /// The chain-walk test builds a chain by hand and calls what is private.
@@ -447,7 +459,9 @@ class OwnedWaitQueue final: public WaitQueueBase {
     }
 
     Thread *m_owner;
-    InheritedProfile m_ipv;
+    InheritedProfile m_ipv{};
+    EffectiveProfile m_effective{};
+    DeadlineDynamicState m_dynamic_deadline{};
 
     ustl::collections::intrusive::ListMemberHook<> m_managed_hook;
 

@@ -366,6 +366,12 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
         return m_runqueue_state;
     }
 
+    [[nodiscard]]
+    FORCE_INLINE
+    auto runqueue_state() const -> RunQueueState const & {
+        return m_runqueue_state;
+    }
+
     FORCE_INLINE
     auto cpu_affinity() -> CpuAffinity & {
         return m_affinity;

@@ -226,5 +226,5 @@ many threads it woke.
 auto effective_profile() const -> EffectiveProfile;
 ```
 
-What the queue weighs to its owner: the weights of its waiters, which a
-propagation writes into it, and nothing of its own.
+What the queue lends to its owner: the aggregated normal weight and deadline
+reservation of its waiters.

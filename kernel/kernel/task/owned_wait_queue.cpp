@@ -294,7 +294,7 @@ auto OwnedWaitQueue::disown_all_queues(Thread *thread) -> void {
         }
         Transaction::finalize();
 
-        owq.reset_owner();
+        Self::begin_propagate(owq, *thread, REMOVE_SINGLE_EDGE_OP);
         return true;
     };
 
@@ -323,7 +323,7 @@ auto OwnedWaitQueue::override_thread_base_profile(Thread *thread, BaseProfile co
         // changes its place in the queue alone.
         auto &waiter = thread->waiter_state();
         auto *const owq = as_owned(waiter.wait_queue());
-        bool const passes_on = owq != nullptr && waiter.pi_contribution() != Weight{};
+        bool const passes_on = owq != nullptr && waiter.has_pi_contribution();
         bool const locks_chain = waiter.wait_queue() != nullptr;
 
         PiChainLock chain{sync::ChainSpinLock::Result::Ok, nullptr, false};
@@ -351,11 +351,9 @@ auto OwnedWaitQueue::override_thread_base_profile(Thread *thread, BaseProfile co
         Scheduler::thread_base_profile_changed(*thread);
 
         if (passes_on) {
-            // What the thread has added is what it weighed; what it adds now
-            // is what it weighs.
-            InheritedProfile const added{.inherited_weight = context.m_profile.effective.weight};
-            InheritedProfile const lost{.inherited_weight = waiter.pi_contribution()};
-            waiter.m_pi_contribution = added.inherited_weight;
+            InheritedProfile const added = context.m_profile.inheritable_profile();
+            InheritedProfile const lost = waiter.pi_profile();
+            waiter.m_pi_profile = added;
             Self::complete_propagate(*thread, *owq, &added, &lost, BASE_PROFILE_OVERRIDED_OP,
                                      chain.cycle_at);
         }
@@ -753,20 +751,39 @@ auto OwnedWaitQueue::walks_ended_by_a_wake() -> u64 {
 /// long as the queue.
 TA_NO_THREAD_SAFETY_ANALYSIS
 auto OwnedWaitQueue::ipv_is_the_waiters_sum() const -> bool {
-    auto sum = Weight{};
+    auto sum_weight = Weight{};
+    auto sum_util = Utilization{};
+    auto min_dl = SchedDuration::max();
     for (auto const &waiter: m_waiters) {
-        sum += waiter.pi_contribution();
+        if (!waiter.has_pi_contribution()) {
+            continue;
+        }
+        auto const &contrib = waiter.pi_profile();
+        sum_weight += contrib.inherited_weight;
+        sum_util += contrib.uncapped_utilization;
+        if (contrib.has_deadline()) {
+            min_dl = std::min(min_dl, contrib.min_deadline);
+        }
     }
-    return sum == m_ipv.inherited_weight;
+    return sum_weight == m_ipv.inherited_weight && sum_util == m_ipv.uncapped_utilization &&
+           min_dl == m_ipv.min_deadline;
 }
 
 TA_NO_THREAD_SAFETY_ANALYSIS
 auto OwnedWaitQueue::inherited_is_the_owned_sum(Thread &thread) -> bool {
-    auto sum = Weight{};
+    auto sum_weight = Weight{};
+    auto sum_util = Utilization{};
+    auto min_dl = SchedDuration::max();
     for (auto const &owq: thread.m_owned_wait_queues) {
-        sum += owq.m_ipv.inherited_weight;
+        sum_weight += owq.m_ipv.inherited_weight;
+        sum_util += owq.m_ipv.uncapped_utilization;
+        if (owq.m_ipv.has_deadline()) {
+            min_dl = std::min(min_dl, owq.m_ipv.min_deadline);
+        }
     }
-    return sum == thread.scheduler_state().m_profile.inherited.inherited_weight;
+    auto const &inh = thread.scheduler_state().m_profile.inherited;
+    return sum_weight == inh.inherited_weight && sum_util == inh.uncapped_utilization &&
+           min_dl == inh.min_deadline;
 }
 
 auto OwnedWaitQueue::profile_of(Thread &thread) -> Profile const & {
@@ -792,14 +809,16 @@ auto OwnedWaitQueue::begin_propagate(Upstream &upstream, Downstream &downstream,
         if constexpr (Op == PropagateOp::AddSingleEdge) {
             DEBUG_ASSERT(waiter.m_waitqueue == &downstream,
                          "an edge is added to the queue the thread waits in");
-            DEBUG_ASSERT(waiter.m_pi_contribution == Weight{}, "a waiter adds its weight once");
-            waiter.m_pi_contribution = thread.scheduler_state().m_profile.effective.weight;
-            added.inherited_weight = waiter.m_pi_contribution;
+            DEBUG_ASSERT(!waiter.m_has_pi_edge, "a waiter adds its profile once");
+            waiter.m_pi_profile = thread.scheduler_state().m_profile.inheritable_profile();
+            waiter.m_has_pi_edge = true;
+            added = waiter.m_pi_profile;
         } else {
             // The waker has taken the thread off the queue already, so the
             // queue is not in its record; the record is the whole of it.
-            lost.inherited_weight = waiter.m_pi_contribution;
-            waiter.m_pi_contribution = Weight{};
+            lost = waiter.m_pi_profile;
+            waiter.m_pi_profile = InheritedProfile{};
+            waiter.m_has_pi_edge = false;
         }
     } else {                         // From OWQ to Thread.
         Self &owq = upstream;        // Type annotation.
@@ -822,14 +841,22 @@ template <OwnedWaitQueue::PropagateOp Op, typename Upstream, typename Downstream
 auto OwnedWaitQueue::complete_propagate(Upstream &upstream, Downstream &downstream,
                                         InheritedProfile const *added, InheritedProfile const *lost,
                                         PropagateTag<Op>, void const *const cycle_at) -> void {
-    auto delta = Weight{};
+    auto delta_weight = Weight{};
+    auto delta_util = Utilization{};
+    auto added_min_deadline = SchedDuration::max();
+    auto lost_min_deadline = SchedDuration::max();
     if (added != nullptr) {
-        delta += added->inherited_weight;
+        delta_weight += added->inherited_weight;
+        delta_util += added->uncapped_utilization;
+        added_min_deadline = added->min_deadline;
     }
     if (lost != nullptr) {
-        delta -= lost->inherited_weight;
+        delta_weight -= lost->inherited_weight;
+        delta_util -= lost->uncapped_utilization;
+        lost_min_deadline = lost->min_deadline;
     }
-    if (delta == Weight{}) {
+    if (delta_weight == Weight{} && delta_util == Utilization{} &&
+        added_min_deadline == lost_min_deadline) {
         return;
     }
 
@@ -865,11 +892,37 @@ auto OwnedWaitQueue::complete_propagate(Upstream &upstream, Downstream &downstre
         if (queue != nullptr) {
             auto &owq = *queue;
             queue = nullptr;
-            DEBUG_ASSERT(node_lock(owq).is_held(), "a queue is written under its own lock");
+            owq.get_lock().assert_held();
 
-            owq.m_ipv.inherited_weight += delta;
+            owq.m_ipv.inherited_weight += delta_weight;
+            owq.m_ipv.uncapped_utilization += delta_util;
+            if (owq.m_ipv.uncapped_utilization <= Utilization{0}) {
+                owq.m_ipv.uncapped_utilization = Utilization{0};
+                owq.m_ipv.min_deadline = SchedDuration::max();
+            } else if (lost_min_deadline <= owq.m_ipv.min_deadline) {
+                auto min_dl = SchedDuration::max();
+                for (auto const &w: owq.m_waiters) {
+                    if (w.has_pi_contribution() && w.pi_profile().has_deadline()) {
+                        min_dl = std::min(min_dl, w.pi_profile().min_deadline);
+                    }
+                }
+                owq.m_ipv.min_deadline = min_dl != SchedDuration::max()
+                                             ? min_dl
+                                             : std::min(owq.m_ipv.min_deadline, added_min_deadline);
+            } else {
+                owq.m_ipv.min_deadline = std::min(owq.m_ipv.min_deadline, added_min_deadline);
+            }
+
+            if constexpr (Op == PropagateOp::AddSingleEdge) {
+                Scheduler::join_node_to_pi_graph(upstream, owq);
+            } else if constexpr (Op == PropagateOp::RemoveSingleEdge) {
+                Scheduler::split_node_from_pi_graph(upstream, owq);
+            } else {
+                Scheduler::upstream_thread_base_profile_changed(upstream, owq);
+            }
+
             DEBUG_ASSERT(cycle_at != nullptr || owq.ipv_is_the_waiters_sum(),
-                         "a queue's weight is its waiters' weights");
+                         "a queue's profile is its waiters' profiles");
 
             thread = owq.m_owner;
             continue;
@@ -877,10 +930,30 @@ auto OwnedWaitQueue::complete_propagate(Upstream &upstream, Downstream &downstre
 
         auto &target = *thread;
         thread = nullptr;
-        DEBUG_ASSERT(node_lock(target).is_held(), "a thread is written under its PI lock");
+        target.get_pi_lock().assert_held();
 
         auto &profile = target.scheduler_state().m_profile;
-        profile.inherited.inherited_weight += delta;
+        profile.inherited.inherited_weight += delta_weight;
+        profile.inherited.uncapped_utilization += delta_util;
+        if (profile.inherited.uncapped_utilization <= Utilization{0}) {
+            profile.inherited.uncapped_utilization = Utilization{0};
+            profile.inherited.min_deadline = SchedDuration::max();
+        } else if (lost_min_deadline <= profile.inherited.min_deadline) {
+            auto min_dl = SchedDuration::max();
+            for (auto const &owned: target.m_owned_wait_queues) {
+                if (owned.m_ipv.has_deadline()) {
+                    min_dl = std::min(min_dl, owned.m_ipv.min_deadline);
+                }
+            }
+            profile.inherited.min_deadline =
+                min_dl != SchedDuration::max()
+                    ? min_dl
+                    : std::min(profile.inherited.min_deadline, added_min_deadline);
+        } else {
+            profile.inherited.min_deadline =
+                std::min(profile.inherited.min_deadline, added_min_deadline);
+        }
+
         if constexpr (Op == PropagateOp::AddSingleEdge) {
             Scheduler::join_node_to_pi_graph(upstream, target);
         } else if constexpr (Op == PropagateOp::RemoveSingleEdge) {
@@ -888,26 +961,30 @@ auto OwnedWaitQueue::complete_propagate(Upstream &upstream, Downstream &downstre
         } else {
             Scheduler::upstream_thread_base_profile_changed(upstream, target);
         }
-        if (delta > Weight{}) {
+        if (delta_util > Utilization{} ||
+            (delta_util == Utilization{} && delta_weight > Weight{})) {
             PI_PROMOTIONS.add(1);
-        } else {
+        } else if (delta_util < Utilization{} ||
+                   (delta_util == Utilization{} && delta_weight < Weight{})) {
             PI_DEMOTIONS.add(1);
         }
         DEBUG_ASSERT(cycle_at != nullptr || Self::inherited_is_the_owned_sum(target),
-                     "a thread's inherited weight is its owned queues' weights");
+                     "a thread's inherited profile is its owned queues' profiles");
 
-        // A thread that waits in an owned queue, and has added its weight to
-        // it, passes on what its own weight has changed by: the difference
-        // from what it added, which for a node that has been in step is
-        // |delta|.
         auto &waiter = target.waiter_state();
         auto *const waits_in = as_owned(waiter.wait_queue());
-        if (waits_in == nullptr || waiter.m_pi_contribution == Weight{}) {
+        if (waits_in == nullptr || !waiter.has_pi_contribution()) {
             break;
         }
-        delta = profile.effective.weight - waiter.m_pi_contribution;
-        waiter.m_pi_contribution = profile.effective.weight;
-        if (delta == Weight{}) {
+        auto const next_contrib = profile.inheritable_profile();
+        auto const prev_contrib = waiter.pi_profile();
+        waiter.m_pi_profile = next_contrib;
+        delta_weight = next_contrib.inherited_weight - prev_contrib.inherited_weight;
+        delta_util = next_contrib.uncapped_utilization - prev_contrib.uncapped_utilization;
+        added_min_deadline = next_contrib.min_deadline;
+        lost_min_deadline = prev_contrib.min_deadline;
+        if (delta_weight == Weight{} && delta_util == Utilization{} &&
+            added_min_deadline == lost_min_deadline) {
             break;
         }
         queue = waits_in;

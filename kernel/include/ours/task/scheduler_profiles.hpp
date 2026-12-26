@@ -287,6 +287,7 @@ struct EffectiveProfile {
         : weight(bp.weight)
         , initial_timeslice_ns()
         , deadline(bp.deadline)
+        , uncapped_utilization(bp.deadline.utilization)
         , discipline(bp.discipline) {}
 
     auto notify_base_profile_overrided() -> void {}
@@ -294,6 +295,7 @@ struct EffectiveProfile {
     Weight weight{};
     SchedDuration initial_timeslice_ns{};
     DeadlineParams deadline{};
+    Utilization uncapped_utilization{};
     Discipline discipline{Discipline::Normal};
 };
 
@@ -343,6 +345,7 @@ struct Profile {
         effective.weight = base.weight + inherited.inherited_weight;
 
         auto const total_util = total_deadline_utilization();
+        effective.uncapped_utilization = total_util;
         if (total_util > Utilization{0}) {
             auto min_dl = inherited.min_deadline;
             if (base.discipline == Discipline::Deadline) {

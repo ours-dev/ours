@@ -379,6 +379,12 @@ namespace task {
             return m_waiter_state;
         }
 
+        [[nodiscard]]
+        FORCE_INLINE
+        auto waiter_state() const -> WaiterState const & {
+            return m_waiter_state;
+        }
+
         FORCE_INLINE
         auto preemption_state() -> PreemptionState & {
             return m_preemption_state;
