@@ -2,32 +2,27 @@
 /// Copyright (c) 2026 ours Developers
 #include <sched_domain/sched_domain.hpp>
 
-#include <algorithm>
 #include <array>
 #include <vector>
 
-#include <ffl/fixed.hpp>
 #include <gtest/gtest.h>
 
 namespace {
-using sched_domain::build_domains;
+using sched_domain::build_node_topology;
+using sched_domain::build_topology;
 using sched_domain::CpuMask;
 using sched_domain::CpuNum;
-using sched_domain::Domain;
-using sched_domain::Domains;
-using Load = ffl::Fixed<i64, 16>;
-using sched_domain::Knob;
-using sched_domain::MAX_BATCH;
-using sched_domain::MAX_DOMAINS;
-using sched_domain::pull_amount;
-using sched_domain::PullBudget;
-using sched_domain::TierKind;
+using sched_domain::DomainFlags;
+using sched_domain::DomainLevel;
+using sched_domain::has_flag;
+using sched_domain::SchedDomain;
+using sched_domain::SchedGroup;
+using sched_domain::TopologyRelations;
+using sched_domain::TopologyStorage;
 
-// The shapes below name CPUs up to 7.
-static_assert(ours::MAX_CPU >= 8, "the test machines have up to eight CPUs");
+static_assert(ours::MAX_CPU >= 16, "four-level topology test uses sixteen CPUs");
 
-/// The CPUs of |cpus| as a mask.
-auto mask_of(std::vector<CpuNum> const &cpus) -> CpuMask {
+auto mask_of(std::initializer_list<CpuNum> const cpus) -> CpuMask {
     CpuMask mask;
     for (auto const cpu: cpus) {
         mask.set(cpu);
@@ -35,419 +30,240 @@ auto mask_of(std::vector<CpuNum> const &cpus) -> CpuMask {
     return mask;
 }
 
-/// The domains of |owner| on a machine whose CPU i is on node |nodes[i]|.
-auto domains_on(std::vector<int> const &nodes, CpuNum const owner) -> Domains {
-    CpuMask possible;
-    for (CpuNum cpu = 0; cpu < nodes.size(); ++cpu) {
-        possible.set(cpu);
+auto possible_for(usize const count) -> CpuMask {
+    CpuMask mask;
+    for (CpuNum cpu = 0; cpu < count; ++cpu) {
+        mask.set(cpu);
     }
-    return build_domains(owner, possible, [&nodes](CpuNum const cpu) { return nodes[cpu]; });
+    return mask;
 }
 
-TEST(SchedDomain, OneNodeHasOneTier) {
-    auto const domains = domains_on({0, 0, 0, 0}, 0);
-    ASSERT_EQ(domains.count(), 1u);
-    EXPECT_TRUE(domains.view()[0].span == mask_of({1, 2, 3}));
-    EXPECT_EQ(domains.view()[0].kind, TierKind::SameNode);
-}
-
-TEST(SchedDomain, TwoNodesHaveTheNodeFirstAndTheRestAfter) {
-    auto const domains = domains_on({0, 0, 1, 1}, 0);
-    ASSERT_EQ(domains.count(), 2u);
-    EXPECT_TRUE(domains.view()[0].span == mask_of({1}));
-    EXPECT_EQ(domains.view()[0].kind, TierKind::SameNode);
-    EXPECT_TRUE(domains.view()[1].span == mask_of({2, 3}));
-    EXPECT_EQ(domains.view()[1].kind, TierKind::OtherNode);
-}
-
-TEST(SchedDomain, AnOwnerAloneOnItsNodeHasNoNodeTier) {
-    auto const domains = domains_on({0, 1, 1, 1}, 0);
-    ASSERT_EQ(domains.count(), 1u);
-    EXPECT_TRUE(domains.view()[0].span == mask_of({1, 2, 3}));
-    EXPECT_EQ(domains.view()[0].kind, TierKind::OtherNode);
-}
-
-TEST(SchedDomain, TheViewIsTheOwnersOwn) {
-    auto const domains = domains_on({0, 1, 1, 1}, 2);
-    ASSERT_EQ(domains.count(), 2u);
-    EXPECT_TRUE(domains.view()[0].span == mask_of({1, 3}));
-    EXPECT_TRUE(domains.view()[1].span == mask_of({0}));
-}
-
-TEST(SchedDomain, AFullListRefusesAnotherTier) {
-    Domains domains;
-    for (usize i = 0; i < MAX_DOMAINS; ++i) {
-        EXPECT_TRUE(domains.push(Domain{.span = mask_of({1}), .kind = TierKind::SameNode}));
+auto collect_groups(SchedDomain const &domain) -> std::vector<CpuMask> {
+    std::vector<CpuMask> spans;
+    for (auto const &group: domain.groups()) {
+        spans.push_back(group.span);
     }
-    EXPECT_FALSE(domains.push(Domain{.span = mask_of({2}), .kind = TierKind::SameNode}));
-    EXPECT_EQ(domains.count(), MAX_DOMAINS);
+    return spans;
 }
 
-TEST(SchedDomain, OneCpuHasNoTier) {
-    EXPECT_EQ(domains_on({0}, 0).count(), 0u);
+auto collect_peers(SchedDomain const &domain) -> std::vector<CpuMask> {
+    std::vector<CpuMask> spans;
+    for (auto const &group: domain.peer_groups()) {
+        spans.push_back(group.span);
+    }
+    return spans;
 }
 
-TEST(SchedDomain, ACpuThatCannotExistIsInNoTier) {
+// NOLINTBEGIN(modernize-use-trailing-return-type): TEST expands to a definition without a trailing return type.
+TEST(SchedDomain, SingleCpuCollapsesAllDomains) {
+    TopologyStorage topology;
+    build_node_topology(topology, possible_for(1), [](CpuNum) { return 0; });
+
+    EXPECT_EQ(topology.sched_domain(0), nullptr);
+    EXPECT_EQ(topology.llc_domain(0), nullptr);
+}
+
+TEST(SchedDomain, SingleNodeHasOneLlcDomainWithCircularSingleCpuGroups) {
+    TopologyStorage topology;
+    build_node_topology(topology, possible_for(4), [](CpuNum) { return 0; });
+
+    for (CpuNum cpu = 0; cpu < 4; ++cpu) {
+        auto const *sd = topology.sched_domain(cpu);
+        ASSERT_NE(sd, nullptr);
+        EXPECT_EQ(sd->parent(), nullptr);
+        EXPECT_EQ(sd->child(), nullptr);
+        EXPECT_EQ(sd->level(), DomainLevel::Llc);
+        EXPECT_TRUE(has_flag(sd->flags(), DomainFlags::ShareLlc));
+        EXPECT_TRUE(has_flag(sd->flags(), DomainFlags::SharePkgResources));
+        EXPECT_FALSE(has_flag(sd->flags(), DomainFlags::Numa));
+        EXPECT_EQ(sd->span(), mask_of({0, 1, 2, 3}));
+        EXPECT_EQ(sd->local_group().span, mask_of({cpu}));
+        EXPECT_EQ(topology.llc_domain(cpu), sd);
+
+        auto const groups = collect_groups(*sd);
+        ASSERT_EQ(groups.size(), 4u);
+        EXPECT_EQ(groups[0], mask_of({cpu}));
+
+        CpuMask union_mask;
+        for (auto const &g: groups) {
+            EXPECT_EQ(g.count(), 1u);
+            EXPECT_TRUE((union_mask & g).none());
+            union_mask |= g;
+        }
+        EXPECT_EQ(union_mask, sd->span());
+    }
+
+    // All CPUs in the same domain share the same physical SchedGroup ring nodes.
+    EXPECT_EQ(topology.sched_domain(0)->local_group().next,
+              &topology.sched_domain(1)->local_group());
+}
+
+TEST(SchedDomain, TwoSymmetricNodesBuildLlcChildAndNumaParent) {
+    std::array<int, 4> const nodes = {0, 0, 1, 1};
+    TopologyStorage topology;
+    build_node_topology(topology, possible_for(4), [&nodes](CpuNum const c) { return nodes[c]; });
+
+    auto const *sd0 = topology.sched_domain(0);
+    ASSERT_NE(sd0, nullptr);
+    EXPECT_EQ(sd0->level(), DomainLevel::Llc);
+    EXPECT_EQ(sd0->span(), mask_of({0, 1}));
+    EXPECT_EQ(collect_groups(*sd0), (std::vector<CpuMask>{mask_of({0}), mask_of({1})}));
+    EXPECT_EQ(collect_peers(*sd0), (std::vector<CpuMask>{mask_of({1})}));
+    EXPECT_EQ(topology.llc_domain(0), sd0);
+
+    auto const *numa0 = sd0->parent();
+    ASSERT_NE(numa0, nullptr);
+    EXPECT_EQ(numa0->child(), sd0);
+    EXPECT_EQ(numa0->parent(), nullptr);
+    EXPECT_EQ(numa0->level(), DomainLevel::Numa);
+    EXPECT_TRUE(has_flag(numa0->flags(), DomainFlags::Numa));
+    EXPECT_FALSE(has_flag(numa0->flags(), DomainFlags::ShareLlc));
+    EXPECT_EQ(numa0->span(), mask_of({0, 1, 2, 3}));
+    EXPECT_EQ(collect_groups(*numa0), (std::vector<CpuMask>{mask_of({0, 1}), mask_of({2, 3})}));
+    EXPECT_EQ(collect_peers(*numa0), (std::vector<CpuMask>{mask_of({2, 3})}));
+
+    auto const *numa2 = topology.sched_domain(2)->parent();
+    ASSERT_NE(numa2, nullptr);
+    EXPECT_EQ(collect_groups(*numa2), (std::vector<CpuMask>{mask_of({2, 3}), mask_of({0, 1})}));
+    // Shared ring across nodes at the Numa level.
+    EXPECT_EQ(numa0->local_group().next, &numa2->local_group());
+    EXPECT_EQ(numa2->local_group().next, &numa0->local_group());
+}
+
+TEST(SchedDomain, AsymmetricSingletonNodeCollapsesLocalDomainOnlyForSingletonCpu) {
+    std::array<int, 4> const nodes = {0, 1, 1, 1};
+    TopologyStorage topology;
+    build_node_topology(topology, possible_for(4), [&nodes](CpuNum const c) { return nodes[c]; });
+
+    // CPU 0 is alone on node 0: no intra-node domain, straight to Numa.
+    auto const *sd0 = topology.sched_domain(0);
+    ASSERT_NE(sd0, nullptr);
+    EXPECT_EQ(sd0->level(), DomainLevel::Numa);
+    EXPECT_EQ(sd0->parent(), nullptr);
+    EXPECT_EQ(topology.llc_domain(0), nullptr);
+    EXPECT_EQ(collect_groups(*sd0), (std::vector<CpuMask>{mask_of({0}), mask_of({1, 2, 3})}));
+
+    // CPU 2 shares node 1 with CPUs 1 and 3: has both Llc and Numa, sharing the Numa group ring.
+    auto const *sd2 = topology.sched_domain(2);
+    ASSERT_NE(sd2, nullptr);
+    EXPECT_EQ(sd2->level(), DomainLevel::Llc);
+    EXPECT_EQ(sd2->span(), mask_of({1, 2, 3}));
+    EXPECT_EQ(topology.llc_domain(2), sd2);
+    ASSERT_NE(sd2->parent(), nullptr);
+    EXPECT_EQ(sd2->parent()->level(), DomainLevel::Numa);
+    EXPECT_EQ(sd0->local_group().next, &sd2->parent()->local_group());
+}
+
+TEST(SchedDomain, SparsePossibleMaskExcludesImpossibleCpus) {
     CpuMask const possible = mask_of({0, 2});
     std::array<int, 3> const nodes = {0, 0, 1};
-    auto const domains =
-        build_domains(0, possible, [&nodes](CpuNum const cpu) { return nodes[cpu]; });
-    ASSERT_EQ(domains.count(), 1u);
-    EXPECT_TRUE(domains.view()[0].span == mask_of({2}));
-    EXPECT_EQ(domains.view()[0].kind, TierKind::OtherNode);
+    TopologyStorage topology;
+    build_node_topology(topology, possible, [&nodes](CpuNum const c) { return nodes[c]; });
+
+    EXPECT_EQ(topology.sched_domain(1), nullptr);
+    auto const *sd0 = topology.sched_domain(0);
+    ASSERT_NE(sd0, nullptr);
+    EXPECT_EQ(sd0->level(), DomainLevel::Numa);
+    EXPECT_EQ(sd0->span(), mask_of({0, 2}));
+    EXPECT_EQ(collect_groups(*sd0), (std::vector<CpuMask>{mask_of({0}), mask_of({2})}));
 }
 
-TEST(SchedDomain, CpusNobodyHasPlacedCountAsOneNode) {
-    // Every unplaced CPU answers the same sentinel; they are one node.
-    constexpr int UNPLACED = 99;
-    auto const domains = domains_on({UNPLACED, UNPLACED, UNPLACED}, 1);
-    ASSERT_EQ(domains.count(), 1u);
-    EXPECT_TRUE(domains.view()[0].span == mask_of({0, 2}));
+TEST(SchedDomain, FourLevelHierarchyBuildsSmtLlcPackageAndNuma) {
+    // 16 CPUs:
+    // - 2 NUMA nodes: {0..7}, {8..15}
+    // - 1 package per node (8 CPUs), 2 LLCs per package (4 CPUs each: {0..3}, {4..7}, {8..11}, {12..15})
+    // - 2 cores per LLC (2 SMT threads each: {0,1}, {2,3}, ...)
+    // Notice core and LLC IDs intentionally repeat per package/node to verify top-down scoping.
+    TopologyStorage topology;
+    build_topology(
+        topology, possible_for(16),
+        TopologyRelations{
+            .same_core = [](CpuNum const a, CpuNum const b) { return (a / 2) % 2 == (b / 2) % 2; },
+            .same_llc = [](CpuNum const a, CpuNum const b) { return (a / 4) % 2 == (b / 4) % 2; },
+            .same_package = [](CpuNum const a, CpuNum const b) { return (a / 8) == (b / 8); },
+            .same_node = [](CpuNum const a, CpuNum const b) { return (a / 8) == (b / 8); },
+        });
+
+    // Here Package == Node ({0..7} vs {8..15}), so Smt -> Llc -> Package (3 domains) + Numa (4th)!
+    auto const *smt = topology.sched_domain(5);
+    ASSERT_NE(smt, nullptr);
+    EXPECT_EQ(smt->level(), DomainLevel::Smt);
+    EXPECT_TRUE(has_flag(smt->flags(), DomainFlags::ShareCpuCapacity));
+    EXPECT_TRUE(has_flag(smt->flags(), DomainFlags::ShareLlc));
+    EXPECT_EQ(smt->span(), mask_of({4, 5}));
+    EXPECT_EQ(collect_groups(*smt), (std::vector<CpuMask>{mask_of({5}), mask_of({4})}));
+
+    auto const *llc = smt->parent();
+    ASSERT_NE(llc, nullptr);
+    EXPECT_EQ(llc->level(), DomainLevel::Llc);
+    EXPECT_FALSE(has_flag(llc->flags(), DomainFlags::ShareCpuCapacity));
+    EXPECT_TRUE(has_flag(llc->flags(), DomainFlags::ShareLlc));
+    EXPECT_EQ(llc->span(), mask_of({4, 5, 6, 7}));
+    EXPECT_EQ(collect_groups(*llc), (std::vector<CpuMask>{mask_of({4, 5}), mask_of({6, 7})}));
+    EXPECT_EQ(topology.llc_domain(5), llc);
+
+    auto const *pkg = llc->parent();
+    ASSERT_NE(pkg, nullptr);
+    EXPECT_EQ(pkg->level(), DomainLevel::Package);
+    EXPECT_FALSE(has_flag(pkg->flags(), DomainFlags::ShareLlc));
+    EXPECT_TRUE(has_flag(pkg->flags(), DomainFlags::SharePkgResources));
+    EXPECT_EQ(pkg->span(), mask_of({0, 1, 2, 3, 4, 5, 6, 7}));
+    EXPECT_EQ(collect_groups(*pkg),
+              (std::vector<CpuMask>{mask_of({4, 5, 6, 7}), mask_of({0, 1, 2, 3})}));
+
+    auto const *numa = pkg->parent();
+    ASSERT_NE(numa, nullptr);
+    EXPECT_EQ(numa->level(), DomainLevel::Numa);
+    EXPECT_TRUE(has_flag(numa->flags(), DomainFlags::Numa));
+    EXPECT_EQ(numa->span(), possible_for(16));
+    EXPECT_EQ(numa->local_group().span, mask_of({0, 1, 2, 3, 4, 5, 6, 7}));
+    EXPECT_EQ(collect_peers(*numa),
+              (std::vector<CpuMask>{mask_of({8, 9, 10, 11, 12, 13, 14, 15})}));
+    EXPECT_EQ(numa->parent(), nullptr);
 }
 
-TEST(SchedDomain, TheTiersPartitionTheOtherCpusOnEveryShape) {
+TEST(SchedDomain, GroupsPartitionEveryDomainAcrossArbitraryNodeShapes) {
     std::vector<std::vector<int>> const shapes = {
         {0},          {0, 0},          {0, 1},
         {0, 0, 1, 1}, {0, 1, 0, 1},    {0, 1, 2, 3},
         {0, 0, 0, 1}, {1, 0, 0, 0, 0}, {2, 2, 0, 0, 1, 1, 0, 2},
     };
     for (auto const &nodes: shapes) {
+        TopologyStorage topology;
+        auto const possible = possible_for(nodes.size());
+        build_node_topology(topology, possible, [&nodes](CpuNum const c) { return nodes[c]; });
+
         for (CpuNum owner = 0; owner < nodes.size(); ++owner) {
-            auto const domains = domains_on(nodes, owner);
-            CpuMask seen;
-            CpuMask others;
-            for (CpuNum cpu = 0; cpu < nodes.size(); ++cpu) {
-                if (cpu != owner) {
-                    others.set(cpu);
-                }
+            auto const *sd = topology.sched_domain(owner);
+            if (nodes.size() == 1) {
+                EXPECT_EQ(sd, nullptr);
+                continue;
             }
-            for (auto const &domain: domains.view()) {
-                EXPECT_TRUE(domain.span.any());
-                EXPECT_TRUE((seen & domain.span).none()) << "a CPU is in two tiers";
-                EXPECT_FALSE(domain.span.test(owner)) << "the owner is in its own tier";
-                seen |= domain.span;
-            }
-            EXPECT_TRUE(seen == others) << "the tiers are not every other CPU";
-        }
-    }
-}
+            ASSERT_NE(sd, nullptr);
+            SchedDomain const *last = nullptr;
+            for (auto const *cur = sd; cur != nullptr; cur = cur->parent()) {
+                EXPECT_EQ(cur->child(), last);
+                EXPECT_TRUE(cur->span().test(owner));
+                EXPECT_TRUE(cur->local_group().span.test(owner));
 
-TEST(SchedDomain, EachCpuIsInTheTierOfItsKindOfDistance) {
-    std::vector<int> const nodes = {2, 2, 0, 0, 1, 1, 0, 2};
-    for (CpuNum owner = 0; owner < nodes.size(); ++owner) {
-        auto const domains = domains_on(nodes, owner);
-        for (auto const &domain: domains.view()) {
-            domain.span.for_each([&](CpuNum const cpu) {
-                auto expected = TierKind::OtherNode;
-                if (nodes[cpu] == nodes[owner]) {
-                    expected = TierKind::SameNode;
+                auto const groups = collect_groups(*cur);
+                EXPECT_GE(groups.size(), 2u);
+                CpuMask seen;
+                for (auto const &g: groups) {
+                    EXPECT_TRUE(g.any());
+                    EXPECT_TRUE((seen & g).none());
+                    seen |= g;
                 }
-                EXPECT_EQ(domain.kind, expected) << "CPU " << cpu << " seen from CPU " << owner;
-            });
-        }
-    }
-}
-
-// The load of n equal threads, as the scheduler weighs them.
-auto threads(i64 const n) -> Load {
-    return Load{n};
-}
-
-TEST(PullAmount, ABusyCpuHandsAnIdleOneItsShareOfTheMean) {
-    // One CPU holds eight threads, three hold none: the mean is two.
-    EXPECT_EQ(pull_amount(threads(0), threads(8), threads(2)), threads(2));
-}
-
-TEST(PullAmount, NoMoreThanTheBusiestHasAboveTheMean) {
-    // Mean 3: the busiest has one above it, the idle one is three below.
-    EXPECT_EQ(pull_amount(threads(0), threads(4), threads(3)), threads(1));
-}
-
-TEST(PullAmount, NothingWhenTheCpuIsAtOrAboveTheMean) {
-    EXPECT_EQ(pull_amount(threads(2), threads(5), threads(2)), threads(0));
-    EXPECT_EQ(pull_amount(threads(3), threads(5), threads(2)), threads(0));
-}
-
-TEST(PullAmount, NothingWhenTheBusiestIsNotAboveTheMean) {
-    EXPECT_EQ(pull_amount(threads(0), threads(2), threads(2)), threads(0));
-    EXPECT_EQ(pull_amount(threads(0), threads(1), threads(2)), threads(0));
-}
-
-TEST(PullAmount, KeepsAFractionOfAThread) {
-    // Three threads over two CPUs: the mean is one and a half.
-    auto const mean = threads(3) / 2;
-    EXPECT_EQ(pull_amount(threads(0), threads(3), mean), mean);
-}
-
-TEST(PullAmount, WorksOnPlainCounts) {
-    EXPECT_EQ(pull_amount(0, 8, 2), 2);
-    EXPECT_EQ(pull_amount(0, 3, 2), 1);
-}
-
-TEST(PullAmount, TheMeanSettlesAnEightThreadMachineInThreeLooks) {
-    // The example the scheduler was designed against: eight threads on CPU 0
-    // of four, three CPUs look in turn.
-    std::array<i64, 4> loads = {8, 0, 0, 0};
-    for (usize looker = 1; looker < loads.size(); ++looker) {
-        i64 total = 0;
-        for (auto const load: loads) {
-            total += load;
-        }
-        auto const mean = threads(total) / static_cast<i64>(loads.size());
-        usize busiest = 0;
-        for (usize cpu = 0; cpu < loads.size(); ++cpu) {
-            if (cpu != looker && loads[cpu] > loads[busiest]) {
-                busiest = cpu;
-            }
-        }
-        auto const amount = pull_amount(threads(loads[looker]), threads(loads[busiest]), mean);
-        auto const moved = static_cast<i64>(amount.floor());
-        loads[busiest] -= moved;
-        loads[looker] += moved;
-    }
-    EXPECT_EQ(loads, (std::array<i64, 4>{2, 2, 2, 2}));
-}
-
-TEST(PullBudget, TheFirstThreadIsTakenWhateverItWeighs) {
-    PullBudget<Load> budget{threads(1) / 2, 4, true};
-    EXPECT_TRUE(budget.offer(threads(3)));
-    EXPECT_EQ(budget.taken(), 1u);
-    EXPECT_TRUE(budget.done());
-}
-
-TEST(PullBudget, LaterThreadsMustFitWhatIsLeft) {
-    PullBudget<Load> budget{threads(5) / 2, 4, true};
-    EXPECT_TRUE(budget.offer(threads(1)));
-    EXPECT_TRUE(budget.offer(threads(1)));
-    EXPECT_FALSE(budget.done());
-    EXPECT_FALSE(budget.offer(threads(1))) << "half a thread is left";
-    EXPECT_EQ(budget.taken(), 2u);
-}
-
-TEST(PullBudget, AHeavyThreadIsSkippedAndALightOneBehindItTaken) {
-    PullBudget<Load> budget{threads(2), 4, true};
-    EXPECT_TRUE(budget.offer(threads(1)));
-    EXPECT_FALSE(budget.offer(threads(3))) << "more than is left";
-    EXPECT_TRUE(budget.offer(threads(1)));
-    EXPECT_TRUE(budget.done());
-}
-
-TEST(PullBudget, StopsAtTheBatch) {
-    PullBudget<Load> budget{threads(100), 3, true};
-    EXPECT_TRUE(budget.offer(threads(1)));
-    EXPECT_TRUE(budget.offer(threads(1)));
-    EXPECT_TRUE(budget.offer(threads(1)));
-    EXPECT_TRUE(budget.done());
-    EXPECT_FALSE(budget.offer(threads(1)));
-    EXPECT_EQ(budget.taken(), 3u);
-}
-
-TEST(PullBudget, IsNotDoneOneThreadBeforeTheBatchIsFull) {
-    PullBudget<Load> budget{threads(100), 3, true};
-    EXPECT_TRUE(budget.offer(threads(1)));
-    EXPECT_TRUE(budget.offer(threads(1)));
-    EXPECT_FALSE(budget.done()) << "one more is allowed";
-    EXPECT_TRUE(budget.offer(threads(1)));
-    EXPECT_TRUE(budget.done());
-}
-
-TEST(PullBudget, TakesTheFirstThreadEvenWhenNothingIsToBeMoved) {
-    PullBudget<Load> budget{threads(0), 4, true};
-    EXPECT_TRUE(budget.offer(threads(1)));
-    EXPECT_FALSE(budget.offer(threads(1))) << "and nothing after it";
-    EXPECT_TRUE(budget.done());
-}
-
-TEST(PullBudget, ABatchOfNoneIsABatchOfOne) {
-    PullBudget<Load> budget{threads(100), 0, true};
-    EXPECT_TRUE(budget.offer(threads(1)));
-    EXPECT_FALSE(budget.offer(threads(1)));
-    EXPECT_TRUE(budget.done());
-}
-
-TEST(Knob, EveryKnobHasAUniqueNameThatFindsIt) {
-    for (usize i = 0; i < sched_domain::NUM_KNOBS; ++i) {
-        auto const knob = static_cast<Knob>(i);
-        auto const name = sched_domain::knob_info(knob).name;
-        EXPECT_FALSE(name.empty());
-        Knob found = Knob::Enabled;
-        ASSERT_TRUE(sched_domain::find_knob(name, found)) << name;
-        EXPECT_EQ(found, knob) << name;
-    }
-}
-
-TEST(Knob, TheTableSaysWhatEachKnobIs) {
-    // Pinned as literals: the names are the console command's and the boot
-    // options', the defaults are what the kernel does when nobody says.
-    struct Row {
-        Knob knob;
-        char const *name;
-        usize default_value;
-        usize lowest;
-        usize highest;
-    };
-    std::array<Row, 6> const rows = {{
-        {Knob::Enabled, "enabled", 1, 0, 1},
-        {Knob::MinRunnableSameNode, "min-runnable-same-node", 2, 2, 1024},
-        {Knob::MinRunnableOtherNode, "min-runnable-other-node", 3, 2, 1024},
-        {Knob::MaxBatchSameNode, "max-batch-same-node", 4, 1, 8},
-        {Knob::MaxBatchOtherNode, "max-batch-other-node", 4, 1, 8},
-        {Knob::BalancePeriodMs, "balance-period-ms", 32, 0, 10000},
-    }};
-    ASSERT_EQ(rows.size(), sched_domain::NUM_KNOBS);
-    for (auto const &row: rows) {
-        auto const info = sched_domain::knob_info(row.knob);
-        EXPECT_EQ(info.name, row.name);
-        EXPECT_EQ(info.default_value, row.default_value) << row.name;
-        EXPECT_EQ(info.lowest, row.lowest) << row.name;
-        EXPECT_EQ(info.highest, row.highest) << row.name;
-    }
-    EXPECT_EQ(MAX_BATCH, 8u);
-}
-
-TEST(Knob, ANameMustMatchWholeToFindAKnob) {
-    Knob found = Knob::Enabled;
-    EXPECT_FALSE(sched_domain::find_knob("enabledx", found));
-    EXPECT_FALSE(sched_domain::find_knob("max-batch-same-nod", found));
-    EXPECT_FALSE(sched_domain::find_knob("max-batch-same-node ", found));
-    EXPECT_FALSE(sched_domain::find_knob("Enabled", found));
-}
-
-TEST(Knob, ANonKnobHasNothingInItsRange) {
-    auto const nothing = static_cast<Knob>(sched_domain::NUM_KNOBS + 2);
-    for (usize value: {usize{0}, usize{1}, usize{4}, usize{1024}}) {
-        EXPECT_FALSE(sched_domain::knob_accepts(nothing, value)) << value;
-    }
-}
-
-TEST(Knob, ANameThatIsNotAKnobFindsNothing) {
-    Knob found = Knob::MaxBatchOtherNode;
-    EXPECT_FALSE(sched_domain::find_knob("max-batch", found));
-    EXPECT_FALSE(sched_domain::find_knob("", found));
-    EXPECT_EQ(found, Knob::MaxBatchOtherNode) << "and leaves what it was given";
-}
-
-TEST(Knob, EveryDefaultIsAValueTheKnobAccepts) {
-    for (usize i = 0; i < sched_domain::NUM_KNOBS; ++i) {
-        auto const knob = static_cast<Knob>(i);
-        EXPECT_TRUE(sched_domain::knob_accepts(knob, sched_domain::knob_info(knob).default_value));
-    }
-}
-
-TEST(Knob, ARangeIncludesBothEndsAndNothingBeyond) {
-    for (usize i = 0; i < sched_domain::NUM_KNOBS; ++i) {
-        auto const knob = static_cast<Knob>(i);
-        auto const info = sched_domain::knob_info(knob);
-        EXPECT_TRUE(sched_domain::knob_accepts(knob, info.lowest));
-        EXPECT_TRUE(sched_domain::knob_accepts(knob, info.highest));
-        EXPECT_FALSE(sched_domain::knob_accepts(knob, info.highest + 1));
-        if (info.lowest > 0) {
-            EXPECT_FALSE(sched_domain::knob_accepts(knob, info.lowest - 1));
-        }
-    }
-}
-
-TEST(Knob, TheBatchNeverExceedsWhatTheCallerKeepsRoomFor) {
-    EXPECT_TRUE(sched_domain::knob_accepts(Knob::MaxBatchSameNode, MAX_BATCH));
-    EXPECT_FALSE(sched_domain::knob_accepts(Knob::MaxBatchSameNode, MAX_BATCH + 1));
-    EXPECT_FALSE(sched_domain::knob_accepts(Knob::MaxBatchOtherNode, 0));
-    EXPECT_FALSE(sched_domain::knob_accepts(Knob::MinRunnableSameNode, 0));
-    EXPECT_FALSE(sched_domain::knob_accepts(Knob::MinRunnableSameNode, 1))
-        << "a thread must wait behind the running one";
-    EXPECT_FALSE(sched_domain::knob_accepts(Knob::MinRunnableOtherNode, 1));
-    EXPECT_TRUE(sched_domain::knob_accepts(Knob::MinRunnableOtherNode, 2));
-}
-
-TEST(Knob, EnabledIsOffOrOn) {
-    EXPECT_TRUE(sched_domain::knob_accepts(Knob::Enabled, 0));
-    EXPECT_TRUE(sched_domain::knob_accepts(Knob::Enabled, 1));
-    EXPECT_FALSE(sched_domain::knob_accepts(Knob::Enabled, 2));
-}
-
-TEST(Knob, EachKindOfTierHasItsOwnKnobs) {
-    EXPECT_EQ(sched_domain::min_runnable_knob(TierKind::SameNode), Knob::MinRunnableSameNode);
-    EXPECT_EQ(sched_domain::min_runnable_knob(TierKind::OtherNode), Knob::MinRunnableOtherNode);
-    EXPECT_EQ(sched_domain::max_batch_knob(TierKind::SameNode), Knob::MaxBatchSameNode);
-    EXPECT_EQ(sched_domain::max_batch_knob(TierKind::OtherNode), Knob::MaxBatchOtherNode);
-}
-
-TEST(PullBudget, ACpuThatIsRunningSomethingWithNoGapMustFitEverythingItTakes) {
-    PullBudget<Load> budget{threads(1) / 2, 4, false};
-    EXPECT_FALSE(budget.done());
-    EXPECT_FALSE(budget.offer(threads(1))) << "more than is left, and the first has no claim";
-    EXPECT_TRUE(budget.offer(threads(1) / 4));
-    EXPECT_TRUE(budget.offer(threads(1) / 4));
-    EXPECT_TRUE(budget.done());
-}
-
-TEST(PullBudget, ACpuThatIsRunningSomethingTakesNothingWhenNothingIsToMove) {
-    PullBudget<Load> budget{threads(0), 4, false};
-    EXPECT_TRUE(budget.done());
-    EXPECT_FALSE(budget.offer(threads(1)));
-    EXPECT_EQ(budget.taken(), 0u);
-}
-
-TEST(PullBudget, ACpuThatIsRunningSomethingTakesOneThreadThatLeavesTheOtherNoLighter) {
-    // 3, 1, 1, 1: half a thread short of the mean, two threads lighter than the victim.
-    PullBudget<Load> budget{threads(1) / 2, 4, false, threads(2)};
-    EXPECT_FALSE(budget.done());
-    EXPECT_FALSE(budget.offer(threads(2))) << "would leave the victim the lighter one";
-    EXPECT_FALSE(budget.done()) << "a lighter one may be behind it";
-    EXPECT_TRUE(budget.offer(threads(1)));
-    EXPECT_TRUE(budget.done());
-    EXPECT_FALSE(budget.offer(threads(1))) << "nothing is left to move";
-}
-
-TEST(PullBudget, ACpuThatIsRunningSomethingLeavesADifferenceOfOneThread) {
-    PullBudget<Load> budget{threads(0), 4, false, threads(1)};
-    EXPECT_FALSE(budget.offer(threads(1))) << "it would only change places with the victim";
-    EXPECT_EQ(budget.taken(), 0u);
-}
-
-TEST(PullBudget, BusyCpusEvenOutToWithinOneThreadFromEveryStart) {
-    // Every split of up to this many threads over four CPUs that all run one.
-    constexpr i64 MOST = 12;
-    for (i64 code = 0; code < MOST * MOST * MOST * MOST; ++code) {
-        std::array<i64, 4> loads{};
-        i64 rest = code;
-        i64 total = 0;
-        for (auto &load: loads) {
-            load = 1 + rest % MOST;
-            rest /= MOST;
-            total += load;
-        }
-        auto const mean = threads(total) / static_cast<i64>(loads.size());
-        // Each CPU looks in turn until a whole round moves nothing.
-        auto moved = true;
-        for (usize round = 0; moved; ++round) {
-            ASSERT_LT(round, static_cast<usize>(total)) << "threads go to and fro from " << code;
-            moved = false;
-            for (usize looker = 0; looker < loads.size(); ++looker) {
-                usize busiest = 0;
-                for (usize cpu = 1; cpu < loads.size(); ++cpu) {
-                    if (loads[cpu] > loads[busiest]) {
-                        busiest = cpu;
-                    }
+                EXPECT_EQ(seen, cur->span());
+                if (last != nullptr) {
+                    EXPECT_EQ(last->span(), cur->local_group().span);
                 }
-                auto const here = threads(loads[looker]);
-                auto const there = threads(loads[busiest]);
-                PullBudget<Load> budget{pull_amount(here, there, mean), 4, false,
-                                        here < there ? there - here : Load{}};
-                while (budget.offer(threads(1))) {
-                    loads[busiest] -= 1;
-                    loads[looker] += 1;
-                    moved = true;
-                }
+                last = cur;
             }
+            EXPECT_EQ(last->span(), possible);
         }
-        auto const [least, most] = std::ranges::minmax(loads);
-        ASSERT_LE(most - least, 1) << "from " << code;
     }
 }
-
-TEST(PullBudget, NothingIsDoneBeforeTheFirstOffer) {
-    PullBudget<Load> budget{threads(0), 4, true};
-    EXPECT_FALSE(budget.done());
-}
+// NOLINTEND(modernize-use-trailing-return-type)
 
 } // namespace

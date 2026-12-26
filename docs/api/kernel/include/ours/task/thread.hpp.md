@@ -197,10 +197,12 @@ FORCE_INLINE
 auto is_idle_thread() const -> bool;
 ```
 
-Reads m_flags without its lock, on purpose: Idle is set once, before the thread
-is published (IdleThread::init), and never changes, so there is nothing for the
-lock to order against. The callers are scheduler paths that hold the runqueue
-lock, not the PI lock. Detached is the only bit of m_flags that moves.
+Whether this thread is a per-CPU idle thread.
+
+**Behavior**
+
+reads m_flags without its lock because Idle is set once during
+IdlePowerThread::init() before publication and never changes.
 
 ## ours::task::Thread::get_resource_lock
 

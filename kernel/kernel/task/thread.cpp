@@ -9,7 +9,7 @@
 #include <ours/object/process_dispatcher.hpp>
 #include <ours/object/thread_dispatcher.hpp>
 #include <ours/task/auto_preempt_disabler.hpp>
-#include <ours/task/idle_thread.hpp>
+#include <ours/task/idle_power_thread.hpp>
 #include <ours/task/scheduler.hpp>
 #include <ours/task/thread.hpp>
 #include <ours/time/clock.hpp>
@@ -611,9 +611,9 @@ auto Thread::Current::become_idle() -> void {
     current_thread->m_canary.verify<Self>();
 
     DEBUG_ASSERT(current_thread->is_idle_thread());
-    DEBUG_ASSERT(&IdleThread::Current::get().thread() == current_thread);
+    DEBUG_ASSERT(&IdlePowerThread::Current::get().thread() == current_thread);
 
-    // No renaming here. IdleThread::init() already named this thread after the
+    // No renaming here. IdlePowerThread::init() already named this thread after the
     // CPU it belongs to, and it is the only place that can name the idlers of
     // CPUs that are not running yet -- task::init() builds all of them from the
     // boot CPU. Formatting a second, differently-spelled name ("Idle[{}]" over
@@ -626,7 +626,7 @@ auto Thread::Current::become_idle() -> void {
     arch::local_irq_enable();
     current_thread->preemption_state().enable_preemption();
 
-    IdleThread::Current::run();
+    IdlePowerThread::Current::run();
     unreachable();
 }
 

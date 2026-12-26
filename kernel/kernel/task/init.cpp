@@ -1,6 +1,6 @@
 #include <ours/koid.hpp>
 #include <ours/mm/stack.hpp>
-#include <ours/task/idle_thread.hpp>
+#include <ours/task/idle_power_thread.hpp>
 #include <ours/task/init.hpp>
 #include <ours/task/scheduler.hpp>
 
@@ -10,23 +10,21 @@
 namespace ours::task {
 namespace {
     /// The boot CPU's thread until the idlers exist. Static storage, since it is constructed before
-    /// the slab. Not an IdleThread: the boot context and the idle loop are separate roles, and
-    /// IdleThread::init() spawns, which allocates a stack, so it cannot run this early.
+    /// the slab. Not an IdlePowerThread: the boot context and the idle loop are separate roles, and
+    /// IdlePowerThread::init() spawns, which allocates a stack, so it cannot run this early.
     ustl::LazyInit<Thread> BOOT_THREAD;
 
     /// Brings up the idler of |cpunum|, which need not be the running CPU.
     /// Requires CpuLocal::init() to have filled in the per-CPU offsets.
     INIT_CODE
     auto init_idle_task_percpu(CpuNum cpunum) -> void {
-        auto &idler = IdleThread::Current::get(cpunum);
+        auto &idler = IdlePowerThread::Current::get(cpunum);
         idler.init(cpunum);
 
         Thread::Current::set(&idler.thread(), cpunum);
 
-        // Thread::Current now says the idler is what this CPU is running, and the scheduler has to
-        // say the same: reschedule_common() asserts curr == m_cpu.m_curr_thread, which only a
-        // context switch writes. The idler is also the thread this scheduler idles to, the other
-        // field only this call fills in.
+        // Synchronize Scheduler's running and fallback idle slots with Thread::Current before the
+        // first reschedule checks curr == m_curr_thread.
         Scheduler::init_first_thread(&idler.thread(), cpunum);
     }
 } // namespace

@@ -1,3 +1,5 @@
+/// SPDX-License-Identifier: MIT
+/// Copyright (c) 2026 ours Developers
 #include <ours/arch/mp.hpp>
 #include <ours/cpu.hpp>
 #include <ours/cpu_mask.hpp>
@@ -5,9 +7,9 @@
 #include <ours/koid.hpp>
 #include <ours/lockdep.hpp>
 #include <ours/task/auto_preempt_disabler.hpp>
-#include <ours/task/balancer.hpp>
 #include <ours/task/cpu_hotplug.hpp>
-#include <ours/task/idle_thread.hpp>
+#include <ours/task/idle_power_thread.hpp>
+#include <ours/task/schedule.hpp>
 #include <ours/task/scheduler.hpp>
 #include <ours/time/clock.hpp>
 #include <ours/time/timer_queue.hpp>
@@ -101,14 +103,14 @@ namespace {
     }
 } // namespace
 
-auto IdleThread::num_halts(CpuNum const cpu) -> u64 {
+auto IdlePowerThread::num_halts(CpuNum const cpu) -> u64 {
     return static_cast<u64>(IDLE_HALTS.get(cpu));
 }
 
-/// The acquire load of the sequence orders the field loads after it, and the
-/// acquire fence orders them before the second load of the sequence: if both
-/// loads see the same even count, no write overlapped the reads.
-auto IdleThread::halted_time(CpuNum const cpu, TimePoint<> const now) -> Duration {
+auto IdlePowerThread::halted_time(CpuNum const cpu, TimePoint<> const now) -> Duration {
+    // The acquire load of the sequence orders the field loads after it, and the
+    // acquire fence orders them before the second load of the sequence: if both
+    // loads see the same even count, no write overlapped the reads.
     auto const &clock = CpuLocal::access(HALT_CLOCK, cpu);
     for (;;) {
         auto const before = clock.sequence.load(std::memory_order_acquire);
@@ -132,7 +134,7 @@ auto IdleThread::halted_time(CpuNum const cpu, TimePoint<> const now) -> Duratio
 }
 
 // Ordered as the members are declared (-Wreorder).
-IdleThread::IdleThread(CpuNum cpunum)
+IdlePowerThread::IdlePowerThread(CpuNum cpunum)
     : m_states({.current = State::Booting, .target = State::Running})
     , m_cpu(cpunum)
     , m_arch()
@@ -141,10 +143,10 @@ IdleThread::IdleThread(CpuNum cpunum)
     , m_halted(false)
     , m_last_halt() {}
 
-// |cpunum| is the CPU this idler belongs to, which is not necessarily the one
-// running this code: the boot CPU sets up every CPU's idler during task::init().
-auto IdleThread::init(CpuNum cpunum) -> void {
-    new (this) IdleThread(cpunum);
+auto IdlePowerThread::init(CpuNum cpunum) -> void {
+    // |cpunum| is the CPU this idler belongs to, which need not be the caller: the boot CPU builds
+    // every CPU's idler during task::init().
+    new (this) IdlePowerThread(cpunum);
 
     constexpr auto dummy_start_routine = [](void *) -> i32 {
         auto const cpunum = Cpu::id();
@@ -179,7 +181,7 @@ auto IdleThread::init(CpuNum cpunum) -> void {
     }
 }
 
-auto IdleThread::run() -> void {
+auto IdlePowerThread::run() -> void {
     // Running from here on: while the state is Booting, transition() answers BadState, so the CPU
     // could not be taken offline.
     m_states.store({.current = State::Running, .target = State::Running},
@@ -187,13 +189,13 @@ auto IdleThread::run() -> void {
     loop();
 }
 
-auto IdleThread::loop() -> void {
+auto IdlePowerThread::loop() -> void {
     auto &scheduler = Scheduler::current();
     for (;;) {
         // Whether there is work is decided with interrupts off, so a wakeup cannot land between the
         // check and the halt and be slept through: idle() re-enables interrupts only as part of the
         // halt itself (`sti; hlt` or `sti; mwait`), which a pending interrupt or a waker's write
-        // (ArchIdleThread::wake()) ends.
+        // (ArchIdlePowerThread::wake()) ends.
         {
             arch::AutoInterruptDisabler irq_disabler;
             // Before anything else: the scheduler switched here because a transition is due,
@@ -210,17 +212,15 @@ auto IdleThread::loop() -> void {
             //     this thread back with threads still queued, and it would halt on them, the
             //     interrupt that announced the request already taken. A preemption asked for
             //     before the halt comes with an interrupt or a write to the monitored word
-            //     (ArchIdleThread::wake()), and either ends the halt at once;
+            //     (ArchIdlePowerThread::wake()), and either ends the halt at once;
             //   - on the way out of it, the time read would be the end of whatever ran next, not
             //     the halt's.
             //
             // A preemption asked for meanwhile is taken as this goes, after the count.
             AutoPreemptDisabler const no_preemption;
-            // Before halting, take a thread that waits behind another on a busier CPU. A CPU gets
-            // here when it goes idle, comes back (come_back(), with no pick) or is woken from a
-            // halt (Balancer::idle_cpu_for()).
-            if (!scheduler.num_runnable() &&
-                0 == Scheduler::Balancer::steal_work(Cpu::id(), Cpu::online_mask())) {
+            // Before halting, pull a thread waiting behind another on a busier CPU. A CPU enters
+            // here when going idle, returning online (come_back()), or woken from a halt.
+            if (!scheduler.num_runnable() && 0 == scheduler.balance(BalanceMode::Idle)) {
                 auto const now = start_halt();
                 m_arch.idle(m_last_halt, until_next_deadline(now));
                 m_last_halt = end_halt();
@@ -236,20 +236,12 @@ auto IdleThread::loop() -> void {
     }
 }
 
-auto IdleThread::claim(StateMachine asked, State const on_the_way) -> bool {
+auto IdlePowerThread::claim(StateMachine asked, State const on_the_way) -> bool {
     return m_states.compare_exchange_strong(asked, {.current = on_the_way, .target = asked.target},
                                             std::memory_order_acq_rel, std::memory_order_acquire);
 }
 
-/// Offline needs this CPU to run its idle thread, which the next reschedule there does; Running
-/// needs the halted CPU started again. A start that fails leaves the CPU offline and the target as
-/// it was.
-///
-/// The CPU and the caller race at |deadline|: the CPU to claim the transition (claim()), the caller
-/// to withdraw it. Both are a compare-and-swap from the state asked for, so exactly one succeeds. A
-/// caller that withdrew may leave: the CPU, when it looks, finds nothing asked of it. A caller that
-/// lost has a CPU already on its way, past the point of turning back, and waits for it to arrive.
-auto IdleThread::transition(State const target, time::Deadline const deadline) -> Status {
+auto IdlePowerThread::transition(State const target, time::Deadline const deadline) -> Status {
     DEBUG_ASSERT(target == State::Offline || target == State::Running);
     auto const states = m_states.load(std::memory_order_acquire);
     if (states.current == State::Booting || states.current != states.target) {
@@ -280,6 +272,8 @@ auto IdleThread::transition(State const target, time::Deadline const deadline) -
     if (waited != Status::TimeOut) {
         return waited;
     }
+    // The CPU and the caller race at |deadline|: one CAS decides whether the CPU claimed the
+    // transition or the caller withdrew it.
     auto withdrawn = asked;
     if (m_states.compare_exchange_strong(withdrawn, states, std::memory_order_acq_rel,
                                          std::memory_order_acquire)) {
@@ -288,23 +282,12 @@ auto IdleThread::transition(State const target, time::Deadline const deadline) -
     return m_transitioned.wait(time::Deadline::infinite());
 }
 
-/// The CPU's own two steps first, then every subsystem's (run_offline_hooks()):
-///
-///   1. no thread placed here, and the queued ones moved (deactivate());
-///   2. out of the online mask, which every IPI and TLB shootdown sender reads first;
-///   3. the hooks, from the highest level down (ours/cpu_hotplug_hook.hpp): the IPI mailbox
-///      closed, for a sender that read the mask just before; the CPU's own timers cancelled;
-///      then the tick stopped, so the queue another CPU takes over holds only timers that
-///      belong to it.
-///
-/// Then the halt, whose flag is the last thing written: the control thread resets the CPU with an
-/// INIT once it sees it, and a CPU reset while it held a lock, here in the signal or the log, would
-/// hold it for ever. The state is Leaving from loop()'s claim until Offline is stored: transition()
-/// can no longer withdraw, and waits for the signal below.
-auto IdleThread::go_offline_and_halt() -> void {
+auto IdlePowerThread::go_offline_and_halt() -> void {
     DEBUG_ASSERT(arch::irqs_disabled());
     DEBUG_ASSERT(Cpu::id() == m_cpu);
 
+    // Drain queued work, leave the online mask before running subsystem offline hooks, and set
+    // m_halted last so the controller never sends INIT while this CPU still holds a lock.
     Scheduler::deactivate();
     Cpu::set_state(Cpu::State::Online, false);
     run_offline_hooks();
@@ -315,21 +298,11 @@ auto IdleThread::go_offline_and_halt() -> void {
     arch_cpu_halt_offline(m_halted);
 }
 
-/// Going offline in reverse: the hooks from the lowest level up, then the online mask and Active.
-/// INIT has flushed the TLB, so the shootdowns the CPU missed while away are not missed. Interrupts
-/// go on before the loop, as Thread::Current::become_idle() turns them on at boot; this thread's
-/// preemption state is as the loop left it when the CPU halted. The claim comes before anything is
-/// touched: a CPU that arrives after transition() gave up on it finds the start withdrawn and halts
-/// again, taking no lock, since the next start resets it with an INIT, which must not catch it
-/// holding one.
-///
-/// From the signal on, the CPU may be asked to go offline again. So Running is stored once, before
-/// it, and nothing after it writes the state: a thread already queued here runs as soon as
-/// interrupts go on, and what then brings this one back may be that request, not yet looked at.
-auto IdleThread::come_back() -> void {
+auto IdlePowerThread::come_back() -> void {
     DEBUG_ASSERT(arch::irqs_disabled());
     DEBUG_ASSERT(Cpu::id() == m_cpu);
 
+    // Claim before touching hooks: a withdrawn start halts offline without taking any lock.
     if (!claim({.current = State::Offline, .target = State::Running}, State::Booting)) {
         arch_cpu_halt_offline(m_halted);
     }

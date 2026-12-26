@@ -53,12 +53,16 @@ auto arch_cpu_halt_offline(std::atomic<bool> &halted) -> void;
 [[nodiscard]]
 auto arch_deactivate_cpu(CpuNum cpu) -> Status;
 
-/// Starts |cpu| again through the trampoline, after arch_deactivate_cpu():
-/// INIT, then two startup IPIs. It comes up on its idle thread's stack and
-/// runs x86_start_nonboot_cpu(), which sets its hardware up again and hands
-/// it back to its idle thread (task::IdleThread::come_back()). Returns once
-/// the IPIs are sent; whether the CPU arrives is for the caller to wait for.
-/// NotSupported without CPU hotplug; BadState when an IPI was not accepted.
+/// Starts |cpu| again through the trampoline, after arch_deactivate_cpu().
+///
+/// Behavior: sends INIT and two startup IPIs so |cpu| enters x86_start_nonboot_cpu() on its idle
+/// stack and resumes task::IdlePowerThread::come_back(). Returns once the IPIs are sent; waiting
+/// for arrival belongs to the caller.
+///
+/// Returns:
+///   - Status::Ok: the startup IPIs were accepted.
+///   - Status::NotSupported: CPU hotplug is disabled.
+///   - Status::BadState: an IPI was rejected.
 [[nodiscard]]
 auto arch_activate_cpu(CpuNum cpu) -> Status;
 

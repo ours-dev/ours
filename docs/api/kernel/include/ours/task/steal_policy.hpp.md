@@ -9,42 +9,34 @@
 class StealPolicy
 ```
 
-The numbers that steer a look for threads to take: whether it happens, how deep
-a queue must be to be worth taking from and how many threads a look takes, each
-by tier kind (sched_domain::Knob names them and says what each may be).
+Runtime values of the work-stealing knobs (`kernel.sched.steal.<name>`).
 
-Given a first value from the boot options (kernel.sched.steal.&lt;name>) at
-InitLevel::Threading, and changeable while the machine runs by the boot hook,
-the console command `steal.policy` and the tests, which run alone because a
-test's restore would overwrite a setting made meanwhile.
-
-Each knob is a word of its own, written and read relaxed, because each alone is
-a complete and valid setting: a look that reads the new threshold with the old
-batch is one of the settings someone could have asked for, and a look reads a
-tier's pair once. What a setting touches is a hint confirmed under a lock
-afterwards, and the range of each (sched_domain::knob_info()) keeps it
-meaningful; the code that uses a batch size clamps it as well.
-
-Before InitLevel::Threading every knob reads 0, not enabled.
+Initialized at InitLevel::Threading from boot options and adjustable via
+`steal.policy`. Each knob is stored as an independent relaxed atomic word within
+its validated range.
 
 ## ours::task::StealPolicy::get
 
 ```cpp
 [[nodiscard]]
-static auto get(sched_domain::Knob knob) -> usize;
+static auto get(Knob knob) -> usize;
 ```
 
-|knob|'s value now.
+The current value of |knob|.
 
 ## ours::task::StealPolicy::set
 
 ```cpp
 [[nodiscard]]
-static auto set(sched_domain::Knob knob, usize value) -> bool;
+static auto set(Knob knob, usize value) -> bool;
 ```
 
-Sets |knob| to |value| if the knob accepts it, and says whether it did; a value
-out of range changes nothing.
+Updates |knob| to |value| when accepted by its range.
+
+**Returns**
+
+- true: |value| was in range and stored.
+- false: |value| was out of range and nothing changed.
 
 ## ours::task::StealPolicy::enabled
 
@@ -53,18 +45,26 @@ out of range changes nothing.
 static auto enabled() -> bool;
 ```
 
-Whether a CPU looks for threads to take, idle or busy, and whether an idle CPU
-is woken for a thread that waits.
+Whether cross-CPU work pulling and idle-peer wakeups are enabled.
 
 ## ours::task::StealPolicy::min_runnable
 
 ```cpp
 [[nodiscard]]
-static auto min_runnable(sched_domain::TierKind const kind) -> usize;
+static auto min_runnable(bool const is_numa) -> usize;
 ```
 
-How many threads a CPU of a tier of |kind| must hold, the one it runs counted,
-to be taken from.
+Minimum runnable threads a victim in |is_numa| domain must hold before pulling
+from it.
+
+## ours::task::StealPolicy::min_runnable
+
+```cpp
+[[nodiscard]]
+static auto min_runnable(sched_domain::SchedDomain const &domain) -> usize;
+```
+
+Minimum runnable threads a victim in |domain| must hold before pulling from it.
 
 ## ours::task::StealPolicy::balance_period
 
@@ -73,13 +73,23 @@ to be taken from.
 static auto balance_period() -> Milliseconds;
 ```
 
-How often a CPU that stays busy looks for a busier one; zero for never.
+Minimum period between periodic balance looks on a busy CPU, or zero when
+disabled.
 
 ## ours::task::StealPolicy::max_batch
 
 ```cpp
 [[nodiscard]]
-static auto max_batch(sched_domain::TierKind const kind) -> usize;
+static auto max_batch(bool const is_numa) -> usize;
 ```
 
-The most threads one look takes from a tier of |kind|.
+Maximum threads pulled in one look across |is_numa| domain.
+
+## ours::task::StealPolicy::max_batch
+
+```cpp
+[[nodiscard]]
+static auto max_batch(sched_domain::SchedDomain const &domain) -> usize;
+```
+
+Maximum threads pulled in one look across |domain|.

@@ -245,7 +245,7 @@ class Timeslice {
 
   private:
     friend class Scheduler;
-    friend class Fair;
+    friend class FairScheduler;
     friend struct SchedulerTestAccess;
 
     u32 m_base;
@@ -264,7 +264,7 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
         , m_metrics()
         , m_profile(profile)
         // Zero, which is also a CPU's number: a thread never placed is told by its Initial state
-        // (Balancer::select_target_cpu()), not by these fields.
+        // (Scheduler::select_cpu_for()), not by these fields.
         , m_last_cpu()
         , m_placement()
         , m_wake_cpu()
@@ -356,12 +356,18 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
         return m_affinity;
     }
 
+    [[nodiscard]]
+    FORCE_INLINE
+    auto cpu_affinity() const -> CpuAffinity const & {
+        return m_affinity;
+    }
+
     template <typename NodeTraits>
     struct WaitQueueTraits;
 
   private:
     friend class Scheduler;
-    friend class Fair;
+    friend class FairScheduler;
     friend class task::OwnedWaitQueue;
     friend struct SchedulerTestAccess;
 

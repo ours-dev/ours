@@ -185,10 +185,13 @@ nothing would rotate without pause.
 auto steal_option(usize const index) const -> ustl::Option<u32>;
 ```
 
-What the image's command line said of the |index|-th work-stealing knob
-(STEAL_OPTIONS), or none if it said nothing or something the option does not
-take. The first is a boolean, the others counts. The value is not checked
-against what the knob accepts: that is sched_domain::knob_accepts().
+The command-line value of the |index|-th work-stealing knob (STEAL_OPTIONS), or
+none when absent or malformed.
+
+**Behavior**
+
+index 0 is parsed as a boolean and the remaining entries as unsigned counts;
+range validation belongs to task::knob_accepts().
 
 ## ours::boot::setup_options
 

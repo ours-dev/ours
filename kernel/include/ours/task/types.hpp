@@ -17,7 +17,7 @@ using ThreadStartRoutine = auto (*)(void *arg) -> i32;
 using ThreadTrampolineRoutine = auto() -> void;
 
 class Thread;
-class IdleThread;
+class IdlePowerThread;
 
 class AutoPreemptDisabler;
 class AutoEagerReschedDisabler;

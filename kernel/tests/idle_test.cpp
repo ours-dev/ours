@@ -10,9 +10,9 @@
 // A timer interrupt is a run of the CPU's expired timers
 // (TimerQueue::num_runs()), whichever device or IPI delivered it; a halt is
 // one wait in the idle loop, `hlt` or `mwait`, and the time halted is the
-// wait alone (IdleThread::num_halts(), halted_time()). With `mwait`, a wait a
+// wait alone (IdlePowerThread::num_halts(), halted_time()). With `mwait`, a wait a
 // waker ended by writing the CPU's monitor word, not by an IPI, is counted
-// too (ArchIdleThread::num_monitor_wakes()).
+// too (ArchIdlePowerThread::num_monitor_wakes()).
 //
 // Why an in-kernel test: the counters are the timer queue's and the idle
 // threads' own accounting, and the measurement sleeps the calling thread so
@@ -20,7 +20,7 @@
 // neither the counters nor an idle loop to watch.
 #include <ours/cpu.hpp>
 #include <ours/cpu_mask.hpp>
-#include <ours/task/idle_thread.hpp>
+#include <ours/task/idle_power_thread.hpp>
 #include <ours/task/thread.hpp>
 #include <ours/time/clock.hpp>
 #include <ours/time/tick_device.hpp>
@@ -32,7 +32,7 @@
 
 namespace ours {
 namespace {
-    using task::IdleThread;
+    using task::IdlePowerThread;
 
     /// One CPU's counters at one moment.
     struct Sample {
@@ -55,9 +55,9 @@ namespace {
         out->cpus.for_each([out](CpuNum const cpu) {
             out->per_cpu[cpu] = Sample{
                 .timer_interrupts = time::TimerQueue::num_runs(cpu),
-                .halts = IdleThread::num_halts(cpu),
-                .monitor_wakes = ArchIdleThread::num_monitor_wakes(cpu),
-                .halted = IdleThread::halted_time(cpu, out->at),
+                .halts = IdlePowerThread::num_halts(cpu),
+                .monitor_wakes = ArchIdlePowerThread::num_monitor_wakes(cpu),
+                .halted = IdlePowerThread::halted_time(cpu, out->at),
             };
         });
     }
@@ -122,7 +122,7 @@ namespace {
     /// One line per CPU online across the window, under |name|.
     auto report(char const *const name, u64 const seconds) -> void {
         auto const cpus = BEFORE.cpus & AFTER.cpus;
-        auto const mwait = ArchIdleThread::waits_in_mwait();
+        auto const mwait = ArchIdlePowerThread::waits_in_mwait();
         auto how = "hlt";
         if (mwait) {
             how = "mwait";
@@ -172,7 +172,7 @@ namespace {
     /// Wakes |cpu| WAKES times, each by a thread placed on it, and answers
     /// how many of its waits a write ended meanwhile.
     auto wake_by_threads(CpuNum const cpu) -> ustl::Option<u64> {
-        auto const before = ArchIdleThread::num_monitor_wakes(cpu);
+        auto const before = ArchIdlePowerThread::num_monitor_wakes(cpu);
         for (usize i = 0; i < WAKES; ++i) {
             auto *const thread =
                 task::Thread::spawn("idle.test/wake", do_nothing, nullptr, task::DEFAULT_PRIORITY);
@@ -186,7 +186,7 @@ namespace {
                 return ustl::NONE;
             }
         }
-        return ustl::Option<u64>(ArchIdleThread::num_monitor_wakes(cpu) - before);
+        return ustl::Option<u64>(ArchIdlePowerThread::num_monitor_wakes(cpu) - before);
     }
 
     KTEST(Idle, CountersMakeSenseOnAQuietMachine) {
@@ -216,7 +216,7 @@ namespace {
             EXPECT_TRUE(none_woken, "with no tick, no CPU takes more than a few timer interrupts");
         }
 
-        if (ArchIdleThread::waits_in_mwait()) {
+        if (ArchIdlePowerThread::waits_in_mwait()) {
             auto target = INVALID_CPU_NUM;
             cpus.for_each([&target](CpuNum const cpu) {
                 if (cpu != Cpu::id()) {

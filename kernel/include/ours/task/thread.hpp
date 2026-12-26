@@ -346,10 +346,10 @@ namespace task {
             return !!(ktl::read_once(m_state) & State::Runnable);
         }
 
-        /// Reads m_flags without its lock, on purpose: Idle is set once, before the thread is
-        /// published (IdleThread::init), and never changes, so there is nothing for the lock to
-        /// order against. The callers are scheduler paths that hold the runqueue lock, not the PI
-        /// lock. Detached is the only bit of m_flags that moves.
+        /// Whether this thread is a per-CPU idle thread.
+        ///
+        /// Behavior: reads m_flags without its lock because Idle is set once during
+        /// IdlePowerThread::init() before publication and never changes.
         TA_NO_THREAD_SAFETY_ANALYSIS
         FORCE_INLINE
         auto is_idle_thread() const -> bool {
@@ -471,6 +471,11 @@ namespace task {
         }
 
         FORCE_INLINE
+        auto scheduler_state() const -> SchedulerState const & {
+            return m_scheduler_state;
+        }
+
+        FORCE_INLINE
         auto set_state_ready() -> void {
             ktl::write_once(m_state, State::Ready);
         }
@@ -513,13 +518,12 @@ namespace task {
         friend class mm::ObjectCache<Thread>;
 
         friend ArchThread;
-        friend IdleThread;
+        friend IdlePowerThread;
 
         friend Scheduler;
-        // For the walk over a CPU's queued threads, which turns each queued
-        // context back into its thread (RunQueue::for_each_thread()).
-        friend RunQueue;
-        friend Fair;
+        // Discipline schedulers translate queued SchedulerState nodes back to their owning Thread.
+        friend ISchedule;
+        friend FairScheduler;
         friend class object::ProcessDispatcher;
 
         friend WaitQueueBase;

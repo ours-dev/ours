@@ -39,7 +39,7 @@ if (is_kernel) {
       "start.S",
       "string.S",
       "syscall.S",
-      "task/idle_thread.cpp",
+      "task/idle_power_thread.cpp",
       "task/thread.cpp",
       "time/hpet.cpp",
       "time/time.cpp",

@@ -11,36 +11,32 @@
 #include <lockdep/lock_class.hpp>
 
 namespace ours::task {
-/// Takes |cpu| offline, from any CPU, |cpu| included. In order:
+/// Takes |cpu| offline from any CPU, |cpu| included.
 ///
-///   1. its Dpc workers stop (DpcRunner::stop_workers()), within |deadline|;
-///   2. its idle thread takes it offline (IdleThread::transition()): its queued threads move to
-///      other active CPUs, it leaves the active and online masks, closes its IPI mailbox,
-///      stops its tick, and waits with interrupts off;
-///   3. it halts, and is held in INIT (arch_deactivate_cpu());
-///   4. the calling CPU takes over its timers and its queued Dpcs.
+/// Behavior: stops Dpc workers within |deadline|, asks IdlePowerThread::transition() to drain
+/// movable threads and halt within |deadline|, holds |cpu| in INIT, and transfers its timers and
+/// Dpcs to the caller. A thread hard-pinned to |cpu| remains queued until |cpu| returns.
 ///
-/// Step 2 is bounded by |deadline| too, since a thread spinning with preemption off can hold the
-/// reschedule off indefinitely: a CPU that has not taken the transition up by then is left as it
-/// was, its Dpc workers started again, and TimeOut is answered.
-///
-/// No thread may be left that can run only on |cpu|, beyond its idle thread and Dpc workers: one
-/// that is queued stays queued until the CPU is back, and one that wakes while it is offline fails
-/// selection's assertion.
-///
-/// Errors: InvArgs for a CPU that is not possible; NotSupported without CPU hotplug (build argument
-/// cpu_hotplug) and for the CPU that owns jiffies, the boot CPU; BadState when |cpu| is not online
-/// or no other CPU is active to take its threads; TimeOut from stop_workers() (the workers that
-/// stopped stay stopped) or from step 2.
+/// Returns:
+///   - Status::Ok: |cpu| is offline and its timers and Dpcs were transferred.
+///   - Status::InvArgs: |cpu| is not in the possible mask.
+///   - Status::NotSupported: CPU hotplug is disabled or |cpu| owns the default clock source.
+///   - Status::BadState: |cpu| is not online or no other active CPU remains.
+///   - Status::TimeOut: Dpc stop or offline transition missed |deadline|.
 [[nodiscard]]
 auto take_cpu_offline(CpuNum cpu, time::Deadline deadline) -> Status;
 
-/// Brings |cpu| back: started again through the AP trampoline (arch_activate_cpu()), its idle
-/// thread takes back up what it put down, in reverse (IdleThread::come_back()), and its Dpc workers
-/// start again. InvArgs for a CPU that is not possible; NotSupported without CPU hotplug; BadState
-/// unless it is offline or when the start-up IPIs were not taken; TimeOut when it did not arrive
-/// within a second, after which it is left offline and halts again should it arrive later, so a
-/// retry starts it afresh.
+/// Restarts an offline |cpu| through the AP trampoline and restarts its Dpc workers.
+///
+/// Behavior: |cpu| resumes through IdlePowerThread::come_back(); if it does not arrive within the
+/// bring-up timeout, the start is withdrawn and |cpu| remains offline.
+///
+/// Returns:
+///   - Status::Ok: |cpu| is online and active again.
+///   - Status::InvArgs: |cpu| is not in the possible mask.
+///   - Status::NotSupported: CPU hotplug is disabled.
+///   - Status::BadState: |cpu| is not offline or rejected startup IPIs.
+///   - Status::TimeOut: |cpu| did not arrive in time and was left offline.
 [[nodiscard]]
 auto bring_cpu_online(CpuNum cpu) -> Status;
 
@@ -50,11 +46,10 @@ auto bring_cpu_online(CpuNum cpu) -> Status;
 [[nodiscard]]
 auto cpu_hotplug_lock() -> lockdep::Lock<sync::Mutex> &;
 
-/// Every registered CpuHotplugHook's offline half, from the highest level to
-/// the lowest, and within a level last registered first; then, coming back,
-/// every online half the other way round. On the CPU changing state, in its
-/// idle thread, interrupts off (IdleThread::go_offline_and_halt(),
-/// IdleThread::come_back()).
+/// Runs registered CpuHotplugHook offline callbacks from highest to lowest level.
+///
+/// Pre:
+///   - Called on the departing CPU in IdlePowerThread::go_offline_and_halt() with interrupts off.
 auto run_offline_hooks() -> void;
 auto run_online_hooks() -> void;
 } // namespace ours::task
