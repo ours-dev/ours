@@ -245,7 +245,7 @@ class Timeslice {
 
   private:
     friend class Scheduler;
-    friend class Fair;
+    friend class FairScheduler;
     friend struct SchedulerTestAccess;
 
     u32 m_base;
@@ -361,7 +361,7 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
 
   private:
     friend class Scheduler;
-    friend class Fair;
+    friend class FairScheduler;
     friend class task::OwnedWaitQueue;
     friend struct SchedulerTestAccess;
 

@@ -104,6 +104,7 @@
         "FairRequest",
         "Handoff",
         "Hotplug",
+        "ISchedule",
         "Idle",
         "Keep",
         "Placement",

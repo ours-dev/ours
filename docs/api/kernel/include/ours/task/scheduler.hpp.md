@@ -11,9 +11,9 @@ class Scheduler
 
 The root of one CPU's scheduling.
 
-It owns the CPU's run queue lock and facts, ranks the disciplines, switches
-threads and moves them between CPUs. What a discipline does with its own threads
-it asks of an `IScheduleOp`.
+Owns the CPU's run queue lock, monotonic queue clock, running/idle thread slots,
+topology roots, and cross-CPU migration locks, dispatching discipline-local
+queue policy to `ISchedule` children in `DISCIPLINES_BY_RANK` order.
 
 ## ours::task::Scheduler::current
 
@@ -49,8 +49,8 @@ the caller.
 static auto trampoline_handoff() -> void;
 ```
 
-First thing a freshly spawned thread must do: the far end of the switch to it
-(switch_context()), and interrupts on.
+Completes the incoming half of the first context switch into a freshly spawned
+thread and enables local interrupts.
 
 ## ours::task::Scheduler::on_thread_init
 
@@ -59,8 +59,8 @@ static auto on_thread_init(Thread *thread, BaseProfile const &profile,
                            CpuNum target_cpu = INVALID_CPU_NUM) -> void;
 ```
 
-|target_cpu| pins the thread instead of selecting for it; see the note on
-Thread::spawn_etc(), which is where it comes from.
+Initializes affinity, selects an initial CPU unless |target_cpu| pins |thread|,
+and invokes the discipline's spawn hook.
 
 ## ours::task::Scheduler::init_first_thread
 
@@ -80,6 +80,15 @@ falls back to.
 **Postconditions**
 
 - |thread| is pinned to |cpunum| and recorded as running there.
+
+## ours::task::Scheduler::on_thread_dead
+
+```cpp
+static auto on_thread_dead(Thread *thread) -> void;
+```
+
+Notifies |thread|'s discipline that |thread| is permanently off every CPU and
+queue prior to destruction.
 
 ## ours::task::Scheduler::park_thread
 
@@ -155,14 +164,13 @@ lock orders a queued thread's next dispatch after the signal update.
 static auto on_preemption_deadline() -> void;
 ```
 
-Asks for a reschedule because this CPU's preemption deadline, the end of the
-running thread's slice, has passed.
+Requests a reschedule when this CPU's armed preemption timer fires.
 
 **Behavior**
 
-the request is paid at the exit of the timer interrupt this is called from
-(TimerQueue::run_expired_timers()), where the pick sets the next deadline
-(set_slice_deadline()).
+sets the local pending reschedule bit, paid on exit from the timer interrupt
+(`TimerQueue::run_expired_timers()`), where the pick arms the next event
+deadline.
 
 ## ours::task::Scheduler::set_cpu_affinity
 
@@ -186,7 +194,8 @@ caller changing its own affinity moves before return.
 static auto thread_base_profile_changed(Thread &thread) -> void;
 ```
 
-The base profile of |thread| was replaced.
+Recomputes |thread|'s effective profile and queue placement after its base
+profile changed.
 
 ## ours::task::Scheduler::upstream_thread_base_profile_changed
 
@@ -196,8 +205,8 @@ static auto upstream_thread_base_profile_changed(Thread const &upstream, Target 
     -> void;
 ```
 
-The base profile of |upstream|, a thread whose weight reaches |target| down the
-inheritance chain, was replaced.
+Recomputes |target|'s effective profile after |upstream|'s base profile changed
+along a PI chain.
 
 ## ours::task::Scheduler::join_node_to_pi_graph
 
@@ -206,8 +215,8 @@ template <typename Upstream, typename Target>
 static auto join_node_to_pi_graph(Upstream const &upstream, Target &target) -> void;
 ```
 
-|upstream|, the node an edge was added at, lends its weight to |target|, a node
-down the chain from it.
+Propagates |upstream|'s inherited profile across a newly added PI edge into
+|target|.
 
 ## ours::task::Scheduler::split_node_from_pi_graph
 
@@ -216,8 +225,7 @@ template <typename Upstream, typename Target>
 static auto split_node_from_pi_graph(Upstream &upstream, Target &target) -> void;
 ```
 
-|upstream|, the node an edge was removed at, stops lending its weight to
-|target|, a node down the chain from it.
+Withdraws |upstream|'s inherited profile across a removed PI edge from |target|.
 
 ## ours::task::Scheduler::peek_idle_mask
 
@@ -246,11 +254,10 @@ Stops this CPU taking threads and moves those that can run elsewhere.
 
 **Behavior**
 
-the idle thread, running here with interrupts off, clears Active under the run
-queue lock, then walks the queue (for_each_waiting()) and moves each thread that
-may run on another active CPU. A thread that may run only here stays queued
-until the CPU is back. One that wakes once the CPU is out of the online mask has
-nowhere to go, and selection asserts.
+the idle thread, running here with interrupts off, clears Active and notifies
+disciplines under the run queue lock, then walks waiting queues
+(`for_each_waiting()`) and migrates each thread that can run on another active
+CPU.
 
 ## ours::task::Scheduler::reactivate
 
@@ -258,7 +265,7 @@ nowhere to go, and selection asserts.
 static auto reactivate() -> void;
 ```
 
-Marks this CPU Active again under its run queue lock.
+Marks this CPU Active again and notifies disciplines under its run queue lock.
 
 **Preconditions**
 
@@ -361,11 +368,8 @@ template <typename Option>
 class RunQueueGuard
 ```
 
-One change to a run queue: holds its lock, and charges its running thread on
-taking it.
-
-Every change to what a run queue holds or to its order is made under one of
-these, so the running thread is charged for what it ran before anything moves.
+Scoped run-queue lock holder that advances the CPU clock and charges the running
+thread on entry so every operation under the lock observes a single instant.
 
 ## ours::task::RunQueueGuard::unguard
 
@@ -373,8 +377,8 @@ these, so the running thread is charged for what it ran before anything moves.
 auto unguard() -> void;
 ```
 
-Gives up the lock to whoever releases it in this guard's stead, as
-Guard::unguard().
+Transfers lock ownership to a caller that releases it manually across a context
+switch.
 
 **Postconditions**
 

@@ -471,6 +471,11 @@ namespace task {
         }
 
         FORCE_INLINE
+        auto scheduler_state() const -> SchedulerState const & {
+            return m_scheduler_state;
+        }
+
+        FORCE_INLINE
         auto set_state_ready() -> void {
             ktl::write_once(m_state, State::Ready);
         }
@@ -516,10 +521,9 @@ namespace task {
         friend IdlePowerThread;
 
         friend Scheduler;
-        // For the walk over a CPU's queued threads, which turns each queued
-        // context back into its thread (RunQueue::for_each_thread()).
-        friend RunQueue;
-        friend Fair;
+        // Discipline schedulers translate queued SchedulerState nodes back to their owning Thread.
+        friend ISchedule;
+        friend FairScheduler;
         friend class object::ProcessDispatcher;
 
         friend WaitQueueBase;

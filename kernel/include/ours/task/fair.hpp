@@ -4,25 +4,21 @@
 #define OURS_TASK_FAIR_HPP 1
 
 #include <ours/compiler.hpp>
-#include <ours/status.hpp>
+#include <ours/task/schedule.hpp>
 #include <ours/task/scheduler_common.hpp>
 #include <ours/task/scheduler_state.hpp>
 #include <ours/task/scheduler_types.hpp>
 
 #include <gktl/canary.hpp>
 #include <ustl/collections/intrusive/set.hpp>
+#include <ustl/function/function.hpp>
 #include <ustl/option.hpp>
 
 namespace ours::task {
-/// Fair (EEVDF) discipline's per-CPU run queue -- all of the Fair
-/// discipline's per-CPU state. Held directly by the per-CPU RunQueue (see
-/// RunQueue::queue<Discipline::Normal>()) rather than through its own CpuLocal
-/// instance: the RunQueue is already per CPU, so a second, independent
-/// per-CPU mechanism just for this queue would be redundant.
+/// Fair (EEVDF) discipline's per-CPU waiting tree, running pointer, and virtual-time sums.
 ///
-/// `Discipline` is fixed at compile time, so `RunQueue` holds each discipline's
-/// queue directly instead of a type-erased slot. `Schedule` already separates
-/// Fair's algorithm from `Scheduler`; this is only where the per-CPU data lives.
+/// Held directly inside each CPU's `FairScheduler` instance under outer `Scheduler`'s run queue
+/// lock.
 class FairRunQueue {
     using Self = FairRunQueue;
 
@@ -32,42 +28,44 @@ class FairRunQueue {
         m_canary.verify<Self>();
     }
 
+    /// Inserts |object| into the deadline-ordered waiting tree and updates the tree sums.
     auto enqueue_object(SchedulerState &object) -> void;
 
+    /// Removes |object| from the waiting tree and subtracts its contribution from the tree sums.
     auto dequeue_object(SchedulerState &object) -> void;
 
-    /// |object| is the thread now running on this CPU. It is off the tree, and
-    /// part of the average for as long as it is active (`sums()`).
+    /// Records |object| as the entity executing on this CPU.
+    ///
+    /// Behavior: |object| stays off the waiting tree and contributes to `sums()` while active.
     FORCE_INLINE
     auto set_current(SchedulerState &object) -> void {
         current_ = &object;
     }
 
-    /// The running thread is going back to the tree, or has stopped wanting
-    /// to run.
+    /// Clears the executing entity slot when it returns to the tree or stops competing.
     FORCE_INLINE
     auto clear_current() -> void {
         current_ = nullptr;
     }
 
-    /// The weighted mean of the virtual times of everything that wants to run
-    /// here, the running thread included. It is the point of the queue at which
-    /// a thread owes nothing and is owed nothing, and a thread is placed on it
-    /// less the lag it carried.
+    /// The entity executing on this CPU under Fair, or null when Fair owns no running thread here.
+    [[nodiscard]]
+    FORCE_INLINE
+    auto current() const -> SchedulerState * {
+        return current_;
+    }
+
+    /// The weighted mean virtual time of all active entities on this CPU, running thread included.
     ///
-    /// Moves the queue's zero to the mean on the way (`recenter()`), which is
-    /// why it is not const. An empty queue has no mean and answers its zero.
+    /// Behavior: recenters `zero_vruntime()` to the mean on the way, and returns `zero_vruntime()`
+    /// unchanged when no active weight is present.
     auto avg_vruntime() -> SchedDuration;
 
-    /// Moves the zero to the weighted mean. The sums are valid for any zero, but
-    /// an offset converts into `WeightedTime` only up to about 39 hours, so the
-    /// zero has to follow the threads: it is moved at every placement and lag
-    /// (`avg_vruntime()`) and whenever a request is replenished
-    /// (`Fair::update_thread()`), which is what keeps a thread that is only ever
-    /// re-picked from running away from it.
+    /// Shifts `zero_vruntime()` to the weighted mean so per-entity offsets remain bounded within
+    /// `WeightedTime` range.
     auto recenter() -> void;
 
-    /// Returns the lag of |object| relative to this runqueue.
+    /// The virtual-time lag of |object| relative to `avg_vruntime()`.
     FORCE_INLINE
     auto lag_of(SchedulerState &object) -> SchedDuration {
         return avg_vruntime() - object.vruntime();
@@ -116,13 +114,13 @@ class FairRunQueue {
         return is_eligible(object, sums());
     }
 
-    /// The weights of what is in the mean: the tree and the running thread.
+    /// The combined weight of the waiting tree and any active running thread.
     FORCE_INLINE
     auto total_weight() const -> Weight {
         return sums().weight;
     }
 
-    /// The weighted sum of what is in the mean: the tree and the running thread.
+    /// The weighted virtual-time offset sum of the waiting tree and any active running thread.
     FORCE_INLINE
     auto total_vruntime() const -> WeightedTime {
         return sums().total;
@@ -143,14 +141,10 @@ class FairRunQueue {
         return queue_.end();
     }
 
-    /// Calls |visit| on every queued entity, from the earliest virtual deadline,
-    /// until it answers false: this queue's part of RunQueue::for_each_thread(),
-    /// which every discipline's queue type supplies. Under the run queue lock.
+    /// Visits every queued entity in virtual-deadline order until |visit| returns false.
     ///
-    /// The running thread is off the tree and is not visited, though it is in
-    /// the mean while it is active (`current_`, `sums()`). Under
-    /// SCHED_DELAY_DEQUEUE the tree also holds the sleepers whose dequeue was
-    /// delayed, and the walk visits them.
+    /// Behavior: excludes `current()`. When `SCHED_DELAY_DEQUEUE` is enabled, delayed sleepers
+    /// still residing in the tree are visited as well.
     template <typename Visit>
     auto for_each(Visit &&visit) -> void {
         for (auto &object: queue_) {
@@ -165,34 +159,30 @@ class FairRunQueue {
         return m_num_queued;
     }
 
-    /// Tracks how many threads the scheduler considers logically queued.
-    /// Deliberately separate from enqueue_object/dequeue_object -- those
-    /// also run for a thread that's merely being repositioned around a
-    /// run (see Fair::put_prev_thread/set_next_object), which must not
-    /// move this count.
+    /// Increments the count of logically queued waiting entities.
+    ///
+    /// Behavior: kept separate from `enqueue_object()` / `dequeue_object()` because context-switch
+    /// repositioning around `current_` must not move the logical queue depth.
     FORCE_INLINE
     auto inc_queued() -> void {
         m_num_queued += 1;
     }
 
+    /// Decrements the count of logically queued waiting entities.
     FORCE_INLINE
     auto dec_queued() -> void {
         m_num_queued -= 1;
     }
 
   private:
-    /// |object|'s term in the weighted sum, see weighted_offset().
     [[nodiscard]]
     FORCE_INLINE
     auto term_of(SchedulerState const &object) const -> WeightedTime {
         return weighted_offset(object.vruntime() - zero_vruntime_, object.weight());
     }
 
-    /// Moves the zero by |delta|, and the sum of the tree with it.
-    auto update_zero_vruntime(SchedDuration const delta) -> void;
+    auto update_zero_vruntime(SchedDuration delta) -> void;
 
-    /// Earliest virtual deadline first; the pick takes the first eligible one
-    /// (Fair::evaluate_next_thread()).
     using Lesser = decltype([](SchedulerState const &x, SchedulerState const &y) noexcept {
         return x.virtual_deadline() < y.virtual_deadline();
     });
@@ -202,90 +192,84 @@ class FairRunQueue {
 
     gktl::Canary m_canary{this};
     Queue queue_;
-    /// The thread running on this CPU if it is one of Fair's. Not in `queue_`.
+    /// The thread running on this CPU if it belongs to Fair. Not in `queue_`.
     SchedulerState *current_ = nullptr;
     /// The weights of what is in `queue_`.
     Weight weight_sum_;
     /// `weight * (vruntime - zero_vruntime_)` summed over what is in `queue_`.
     WeightedTime total_vruntime_;
-    /// The point the offsets are taken from. A thread's term is its distance
-    /// from it, so any value would do for the sums; keeping it at the mean
-    /// keeps them small.
+    /// The origin offsets are measured against; kept near the mean to prevent overflow.
     SchedDuration zero_vruntime_;
     usize m_num_queued = 0;
 };
 
-/// Stateless EEVDF scheduling algorithm for Discipline::Normal.
-///
-/// Per-CPU state lives in FairRunQueue on the owning RunQueue, and per-thread state lives in
-/// SchedulerState::m_fair.
-class Fair final {
+/// Per-CPU EEVDF scheduler for `Discipline::Normal`, owning its `FairRunQueue` and directed-yield
+/// nomination slot directly.
+class FairScheduler final: public ISchedule {
+    friend struct SchedulerTestAccess;
+
   public:
-    /// Places |thread| into |runtime|'s Fair queue with |options|.
-    ///
-    /// Returns:
-    ///   - Status::Ok: |thread| joined the discipline as active.
-    static auto enqueue_thread(RunQueue &runtime, Thread *thread, EnqueueOptions options) -> Status;
+    /// Binds this per-CPU schedule instance to |cpu|.
+    auto init(CpuNum const cpu) -> void {
+        m_cpu = cpu;
+    }
 
-    /// Removes |thread| from |runtime|'s Fair queue according to |options|.
-    ///
-    /// Returns:
-    ///   - Status::Ok: |thread| left the discipline.
-    ///   - Status::Delayed: an ineligible sleeper stayed queued under delayed dequeue.
-    static auto dequeue_thread(RunQueue &runtime, Thread *thread, DequeueOptions options) -> Status;
-
-    /// Selects the earliest-deadline eligible thread on |runtime|, considering |curr|.
-    ///
-    /// Returns:
-    ///   - Non-null: the thread chosen to run next, which may be |curr|.
-    ///   - Null: no active Normal thread is runnable on |runtime|.
+    auto enqueue_thread(Thread &thread, EnqueueOptions options) -> void override;
     [[nodiscard]]
-    static auto evaluate_next_thread(RunQueue &runtime, Thread *curr) -> Thread *;
+    auto dequeue_thread(Thread &thread, DequeueOptions options) -> bool override;
 
-    /// Computes the remaining real execution time before |next| must yield or be re-evaluated on
-    /// |runtime|.
+    auto yield_thread(Thread &curr) -> void override;
     [[nodiscard]]
-    static auto slice_left(RunQueue &runtime, Thread *next) -> SchedDuration;
+    auto yield_to_thread(Thread &curr, Thread &next) -> bool override;
 
-    /// Charges |elapsed| of real execution time to |curr| on |runtime| and renews spent requests.
-    static auto update_thread(RunQueue &runtime, Thread *curr, SchedDuration elapsed) -> void;
-
-    /// Forfeits the remainder of |curr|'s request on |runtime| and defers |curr| behind eligible
-    /// waiters.
-    static auto yield_thread(RunQueue &runtime, Thread *curr) -> void;
-
-    /// Nominates |next| to run at the upcoming pick on |runtime| on behalf of |curr|.
-    ///
-    /// Returns:
-    ///   - Status::Ok: |next| was recorded as nominated.
     [[nodiscard]]
-    static auto yield_to_thread(RunQueue &runtime, Thread *curr, Thread *next) -> Status;
+    auto pick_thread(Thread &curr) -> Thread * override;
+    auto put_prev_thread(Thread &prev) -> void override;
+    auto set_next_thread(Thread &next) -> void override;
 
-    /// Reports whether |thread|'s arrival or reweight from |old_weight| preempts |curr| on
-    /// |runtime|.
     [[nodiscard]]
-    static auto evaluate_preempt(RunQueue &runtime, Thread *curr, Thread *thread,
-                                 ustl::Option<Weight> old_weight) -> bool;
+    auto update_thread(Thread &curr, SchedDuration elapsed) -> bool override;
+    [[nodiscard]]
+    auto next_event(SchedTime at) -> ustl::Option<SchedTime> override;
+    [[nodiscard]]
+    auto unpark_preempt(Thread &curr, Thread &thread) -> bool override;
 
-    /// Returns |prev| from the CPU slot back to |runtime|'s waiting tree if still active.
-    static auto put_prev_thread(RunQueue &runtime, Thread *prev) -> void;
+    [[nodiscard]]
+    auto profile_changed(Thread &curr, Thread &target, EffectiveProfile const &old_ep)
+        -> bool override;
+    auto switched_from(Thread &target) -> void override;
+    [[nodiscard]]
+    auto switched_to(Thread &curr, Thread &target) -> bool override;
 
-    /// Installs |next| as |runtime|'s active running thread, removing it from the waiting tree.
-    static auto set_next_thread(RunQueue &runtime, Thread *next) -> void;
+    [[nodiscard]]
+    auto on_thread_unpark(Thread &curr, Thread &thread, bool preempted) -> CpuMask override;
 
-    /// Records wakeup placement metadata on |thread| after enqueue into |runtime|.
-    static auto on_thread_unpark(RunQueue &runtime, Thread *thread) -> void;
+    [[nodiscard]]
+    auto select_thread_cpu(Thread &thread, CpuNum prev_cpu, UnparkOptions options)
+        -> CpuNum override;
+    auto on_cpu_offline() -> void override;
+    auto for_each_waiting(ustl::function::Function<bool(Thread &)> const &visit) -> void override;
 
   private:
-    static auto try_to_delay_dequeue(RunQueue &runtime, SchedulerState &ctx, DequeueOptions options)
-        -> bool;
-    static auto adjust_vlag(RunQueue &runtime, SchedulerState &ctx, EnqueueOptions options) -> void;
-    static auto update_vlag(RunQueue &runtime, SchedulerState &object) -> void;
+    [[nodiscard]]
+    auto evaluate_next_thread(Thread &curr) -> Thread *;
+    [[nodiscard]]
+    auto try_to_delay_dequeue(SchedulerState &ctx, DequeueOptions options) const -> bool;
+    auto adjust_vlag(SchedulerState &ctx, EnqueueOptions options) -> void;
+    auto update_vlag(SchedulerState &object) -> void;
+    auto collect_debt() -> void;
+
     static auto start_request(SchedulerState &object) -> void;
     static auto resume_request(SchedulerState &object) -> void;
+    [[nodiscard]]
     static auto owed_limit(SchedulerState const &object) -> WeightedTime;
+    [[nodiscard]]
     static auto take_owed(SchedulerState &object, bool is_alone) -> WeightedTime;
-    static auto collect_debt(RunQueue &runtime) -> void;
+
+    FairRunQueue m_queue;
+    Thread *m_nominated = nullptr;
+    CpuNum m_cpu = 0;
+    bool m_had_cpu = false;
 };
 
 } // namespace ours::task

@@ -9,6 +9,7 @@
 #include <ours/lockdep.hpp>
 #include <ours/sync/chain_spin_lock.hpp>
 #include <ours/sync/spin_lock.hpp>
+#include <ours/task/fair.hpp>
 #include <ours/task/schedule.hpp>
 #include <ours/task/scheduler.hpp>
 #include <ours/task/thread.hpp>
@@ -16,21 +17,16 @@
 #include <arch/auto_interrupt_disabler.hpp>
 
 namespace ours::task {
-/// What the tests read of a CPU's scheduler and ask of it, each in one hold of its run queue lock.
-/// The scheduler's one friend among the tests, so it is defined once, here.
+/// Test-only inspection and probe helpers over a CPU's Scheduler and FairScheduler under m_rqlock.
 struct SchedulerTestAccess {
     static constexpr usize CAPACITY = 16;
 
-    /// The slice of the threads whose turns a test times: tens of times what a wakeup, a timer or a
-    /// busy host adds, which the scheduling period is not. The rules that end a turn do not depend
-    /// on the length.
     static constexpr SchedDuration LONG_SLICE = to_sched_duration(Milliseconds(64));
 
     static auto placement(Thread &thread) -> task::Placement::Value {
         return Scheduler::state_of(thread).placement();
     }
 
-    /// What |thread| has been charged so far. Its own to read while it runs.
     static auto exec_runtime(Thread &thread) -> SchedDuration {
         return Scheduler::state_of(thread).exec_runtime();
     }
@@ -43,41 +39,60 @@ struct SchedulerTestAccess {
         return Scheduler::state_of(thread).virtual_deadline();
     }
 
-    /// Takes |cpu|'s run queue lock through RunQueueGuard, charging its running thread.
     static auto charge_cpu(CpuNum const cpu) -> void {
         auto &scheduler = Scheduler::of(cpu);
         task::RunQueueGuard guard{scheduler};
     }
 
-    /// Marks |cpu|'s running thread preempt-pending from the calling CPU under |cpu|'s run queue
-    /// lock.
     static auto mark_preempt_pending(CpuNum const cpu) -> void {
         auto &scheduler = Scheduler::of(cpu);
         Guard<sync::SpinLock, IrqSave> guard{scheduler.get_lock()};
-        scheduler.m_cpu.mark_preempt_pending();
+        scheduler.m_curr_thread->preemption_state().add_pending(scheduler.m_which_cpu);
     }
 
-    /// The calling thread's switch counts, sampled without a preemption between them.
+    static auto nominate_fair(CpuNum const cpu, Thread &curr, Thread &next) -> bool {
+        auto &scheduler = Scheduler::of(cpu);
+        task::RunQueueGuard guard{scheduler};
+        return scheduler.m_fair.yield_to_thread(curr, next);
+    }
+
+    static auto fair_nominee(CpuNum const cpu) -> Thread * {
+        auto &scheduler = Scheduler::of(cpu);
+        Guard<sync::SpinLock, IrqSave> guard{scheduler.get_lock()};
+        return scheduler.m_fair.m_nominated;
+    }
+
+    static auto fair_next_event(CpuNum const cpu) -> ustl::Option<SchedTime> {
+        auto &scheduler = Scheduler::of(cpu);
+        task::RunQueueGuard guard{scheduler};
+        return scheduler.m_fair.next_event(scheduler.m_clock);
+    }
+
+    static auto fair_next_event_delta(CpuNum const cpu) -> ustl::Option<SchedDuration> {
+        auto &scheduler = Scheduler::of(cpu);
+        task::RunQueueGuard guard{scheduler};
+        auto const now = scheduler.m_clock;
+        if (auto const when = scheduler.m_fair.next_event(now)) {
+            return ustl::Option<SchedDuration>(*when - now);
+        }
+        return ustl::none();
+    }
+
     static auto current_switches() -> SchedulerState::Metrics {
         arch::AutoInterruptDisabler const no_interrupts;
         return Scheduler::state_of(*Thread::Current::get()).m_metrics;
     }
 
-    /// Gives |thread|, which has not run yet, a slice of |slice| in place of the scheduling period,
-    /// and with it a request of that length under Fair.
     static auto set_slice(Thread &thread, SchedDuration const slice) -> void {
         auto &timeslice = Scheduler::state_of(thread).m_timeslice;
         timeslice.m_base = static_cast<u32>(slice.raw());
         timeslice.m_extension |= Timeslice::TIMESLICE_CUSTOM_BIT;
     }
 
-    /// A thread's weights, and whether it is parked, read in one hold of its PI lock, under which
-    /// all of them are written.
     struct Standing {
         Weight base{};
         Weight inherited{};
         Weight effective{};
-        /// What it has added to the owned queue it waits in, zero if it waits in none.
         Weight contribution{};
         bool parked = false;
     };
@@ -92,8 +107,6 @@ struct SchedulerTestAccess {
                 .parked = thread.is_state_parked()};
     }
 
-    /// The threads waiting in the CPU's queue, from the head, the thread running there, and how
-    /// many times it has switched threads.
     struct Snapshot {
         static constexpr usize CAPACITY = SchedulerTestAccess::CAPACITY;
         Thread *queued[CAPACITY]{};
@@ -102,18 +115,12 @@ struct SchedulerTestAccess {
         usize switches = 0;
     };
 
-    /// What each thread that waited in a CPU's queue was owed just before it was taken out of the
-    /// queue and placed in it again, and just after.
     struct Placements {
         SchedDuration before[CAPACITY]{};
         SchedDuration after[CAPACITY]{};
         usize count = 0;
     };
 
-    /// Where each thread that waits in a CPU's queue stands: its virtual time, and the virtual time
-    /// its request ends at. A waiting thread is charged nothing, so both are what it left the CPU,
-    /// or was placed, with. What it is owed moves with the thread that runs, and is as of the last
-    /// time that one was charged.
     struct Requests {
         struct Entry {
             Thread *thread = nullptr;
@@ -129,7 +136,7 @@ struct SchedulerTestAccess {
         auto &scheduler = Scheduler::of(cpu);
         Requests requests;
         Guard<sync::SpinLock, IrqSave> guard{scheduler.get_lock()};
-        auto &queue = scheduler.m_fair.m_run_queue.queue<Discipline::Normal>();
+        auto &queue = scheduler.m_fair.m_queue;
         queue.for_each([&queue, &requests](SchedulerState &ctx) -> bool {
             if (requests.count == CAPACITY) {
                 return false;
@@ -144,10 +151,6 @@ struct SchedulerTestAccess {
         return requests;
     }
 
-    /// The thread running on a CPU as Fair's pick sees it: what it is owed, how much of its request
-    /// is left, both in its own virtual time and as of the last time it was charged, and the weights
-    /// of everything that wants to run there. |thread| is null if the CPU runs no thread that
-    /// competes.
     struct Running {
         Thread *thread = nullptr;
         SchedDuration lag{};
@@ -161,22 +164,21 @@ struct SchedulerTestAccess {
     static auto running(CpuNum const cpu) -> Running {
         auto &scheduler = Scheduler::of(cpu);
         Guard<sync::SpinLock, IrqSave> guard{scheduler.get_lock()};
-        return running_locked(scheduler, scheduler.m_fair.m_run_queue.queue<Discipline::Normal>());
+        return running_locked(scheduler, scheduler.m_fair.m_queue);
     }
 
-    /// Whether the count and weight agree with the waiting and running competitors on |cpu|.
     static auto accounting_matches(CpuNum const cpu) -> bool {
         auto &scheduler = Scheduler::of(cpu);
         Guard<sync::SpinLock, IrqSave> guard{scheduler.get_lock()};
-        auto &rq = scheduler.m_fair.m_run_queue;
+        auto &queue = scheduler.m_fair.m_queue;
         usize count = 0;
         Weight total{};
-        rq.queue<Discipline::Normal>().for_each([&](SchedulerState &ctx) -> bool {
+        queue.for_each([&](SchedulerState &ctx) -> bool {
             ++count;
             total += ctx.weight();
             return true;
         });
-        auto &current = Scheduler::state_of(*rq.current());
+        auto &current = Scheduler::state_of(*scheduler.m_curr_thread);
         if (current.runqueue_state().is_active()) {
             ++count;
             total += current.weight();
@@ -189,20 +191,18 @@ struct SchedulerTestAccess {
         Snapshot shot;
         Guard<sync::SpinLock, IrqSave> guard{scheduler.get_lock()};
         shot.switches = scheduler.m_num_switches;
-        shot.current = scheduler.m_cpu.current();
-        scheduler.m_fair.m_run_queue.queue<Discipline::Normal>().for_each(
-            [&shot](SchedulerState &ctx) -> bool {
-                if (shot.num_queued == Snapshot::CAPACITY) {
-                    return false;
-                }
-                shot.queued[shot.num_queued] = Scheduler::thread_of(ctx);
-                shot.num_queued += 1;
-                return true;
-            });
+        shot.current = scheduler.m_curr_thread;
+        scheduler.m_fair.m_queue.for_each([&shot](SchedulerState &ctx) -> bool {
+            if (shot.num_queued == Snapshot::CAPACITY) {
+                return false;
+            }
+            shot.queued[shot.num_queued] = Scheduler::thread_of(ctx);
+            shot.num_queued += 1;
+            return true;
+        });
         return shot;
     }
 
-    /// The threads on a CPU's queue, the one it runs counted, and the weight it counts for them.
     struct Load {
         usize num_runnable = 0;
         Weight weight{};
@@ -214,7 +214,6 @@ struct SchedulerTestAccess {
         return {.num_runnable = scheduler.num_runnable(), .weight = scheduler.load()};
     }
 
-    /// How many times |cpu| has switched threads.
     static auto num_switches(CpuNum const cpu) -> usize {
         auto &scheduler = Scheduler::of(cpu);
         Guard<sync::SpinLock, IrqSave> guard{scheduler.get_lock()};
@@ -225,33 +224,27 @@ struct SchedulerTestAccess {
         Scheduler::reschedule_mask(CpuMask::of(cpu));
     }
 
-    /// The number of picks on |cpu| that have left the running thread where it was.
     [[nodiscard]]
     static auto num_kept(CpuNum const cpu) -> u64 {
         return Scheduler::num_kept(cpu);
     }
 
-    /// How many reschedules a change of profile has sent |cpu|.
     [[nodiscard]]
     static auto num_profile_reschedules(CpuNum const cpu) -> u64 {
         return Scheduler::num_profile_reschedules(cpu);
     }
 
-    /// Takes each waiting thread of |cpu| out of the queue and places it again, one after another.
-    /// Nothing runs and nothing is charged in between, so a thread is owed the same before and
-    /// after.
     static auto place_waiting_again(CpuNum const cpu) -> Placements {
         auto &scheduler = Scheduler::of(cpu);
         task::RunQueueGuard guard{scheduler};
-        return place_again_locked(scheduler,
-                                  scheduler.m_fair.m_run_queue.queue<Discipline::Normal>());
+        return place_again_locked(scheduler, scheduler.m_fair.m_queue);
     }
 
   private:
     TA_REQUIRES(scheduler.get_lock())
     static auto running_locked(Scheduler &scheduler, FairRunQueue &queue) -> Running {
         Running running;
-        auto *const thread = scheduler.m_cpu.current();
+        auto *const thread = scheduler.m_curr_thread;
         auto &ctx = Scheduler::state_of(*thread);
         if (ctx.discipline() == Discipline::Normal && ctx.runqueue_state().is_active()) {
             running = {.thread = thread,
@@ -293,10 +286,8 @@ struct SchedulerTestAccess {
         auto *const thread = Scheduler::thread_of(ctx);
         [[maybe_unused]]
         auto const dequeued = scheduler.dequeue_thread(thread, DequeueOptions::None);
-        DEBUG_ASSERT(Status::Ok == dequeued);
-        [[maybe_unused]]
-        auto const enqueued = scheduler.enqueue_thread(thread, EnqueueOptions::None);
-        DEBUG_ASSERT(Status::Ok == enqueued);
+        DEBUG_ASSERT(dequeued);
+        scheduler.enqueue_thread(thread, EnqueueOptions::None);
     }
 };
 } // namespace ours::task
