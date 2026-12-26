@@ -9,7 +9,11 @@
 class Scheduler
 ```
 
-The core scheduler per cpu.
+The root of one CPU's scheduling.
+
+It owns the CPU's run queue lock and facts, ranks the disciplines, switches
+threads and moves them between CPUs. What a discipline does with its own threads
+it asks of an `IScheduleOp`.
 
 ## ours::task::Scheduler::current
 
@@ -243,10 +247,10 @@ Stops this CPU taking threads and moves those that can run elsewhere.
 **Behavior**
 
 the idle thread, running here with interrupts off, clears Active under the run
-queue lock, then walks the queue (RunQueue::for_each_thread()) and moves each
-thread that may run on another active CPU. A thread that may run only here stays
-queued until the CPU is back. One that wakes once the CPU is out of the online
-mask has nowhere to go, and selection asserts.
+queue lock, then walks the queue (for_each_waiting()) and moves each thread that
+may run on another active CPU. A thread that may run only here stays queued
+until the CPU is back. One that wakes once the CPU is out of the online mask has
+nowhere to go, and selection asserts.
 
 ## ours::task::Scheduler::reactivate
 
@@ -310,15 +314,11 @@ This CPU's run queue lock.
 
 **Behavior**
 
-TA_RETURN_CAPABILITY makes it one capability with `m_run_queue.m_rqlock` and
-RunQueue::lock() to the analysis. Scheduler's own methods say
-`TA_REQUIRES(get_lock())`, Schedule's methods say `TA_REQUIRES(first.lock())`,
-|first| being the run queue, and enqueue_thread() calls the latter while holding
-the former.
+TA_RETURN_CAPABILITY makes it one capability with `m_rqlock` to the analysis.
 
 **Postconditions**
 
-- `TA_RETURN_CAPABILITY(m_run_queue.m_rqlock)`
+- `TA_RETURN_CAPABILITY(m_rqlock)`
 
 ## ours::task::RunQueueGuard
 

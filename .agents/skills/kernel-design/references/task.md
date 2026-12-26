@@ -14,22 +14,18 @@
   fix beyond a plain seeding or ordering defect.
 - The framework around the algorithm may be restructured boldly; what the user
   protects is the scheduling algorithm, not the size of a change.
-- A discipline is a plain class with no base class and no virtual function,
-  reached through a `ustl::Ref<Schedule>` (`ustl/dyn.hpp`; the user's call of
-  2026-11-03, design in `.agents/tasks/sched-facade/DESIGN.md`).
-  Both lookup helpers live in the anonymous namespace in `scheduler.cpp`.
-  `find_schedule(Discipline)` switches over the closed enum and returns an
-  empty reference for an unimplemented discipline (Deadline today).
-  `schedule_of()` requires an implemented discipline and asserts in debug
-  builds. Six methods are required (`enqueue_thread`, `dequeue_thread`,
-  `evaluate_next_thread`, `slice_left`, `on_thread_tick`, `num_queued`); the
-  others are
-  optional and their defaults sit beside them in `schedule.hpp`. The named
-  accessor (the user's call of 2026-11-07) carries the call-site lock
-  requirement. `TA_REQUIRES(first.lock())` in the declaration names the
-  supplied run queue, and concrete methods can use `TA_REQUIRES(rq.lock())`
-  to check their bodies. One discipline outranks another if its enumerator
-  is later (Deadline over Normal), not by address.
+- The scheduler is a tree (the user's design, 2026-12-25): `Scheduler` is the
+  root of a CPU, owning its run queue lock and facts (`CpuSlot`), and each
+  discipline has a child that owns its queue and implements `IScheduleOp`
+  (`FairScheduler`). A child takes no lock and calls nothing of `Scheduler`; the
+  children are `TA_GUARDED` members of the root. `IScheduleOp` is an abstract
+  class (the user's choice of 2026-12-25, over a `concept` and over
+  `ustl::Dyn`), which costs 51 instructions and 96 ns a switch against the
+  static switch it replaced. `FairScheduler` hands `Fair` a `RunQueue`, its
+  queue and a view of `CpuSlot`, so that `fair.*` stayed as it was. Two levels:
+  a child has no children. One discipline outranks another if its enumerator is
+  later (Deadline over Normal), and the pick asks them in that order.
+  Design: `.agents/tasks/sched-tree/DESIGN.md`.
 - A thread that comes to a busy CPU makes it pick again under Fair, rather than
   being weighed first: the pick is how the CPU sets its deadline for the new
   waiter, and a count found next to no arrival that changed neither

@@ -509,19 +509,20 @@ def cpus(debugger: lldb.SBDebugger, command: str, exe_ctx: lldb.SBExecutionConte
                 continue
             if bad:
                 notes.append(f"scheduler {bad}")
-            queue = sched.GetChildMemberWithName("m_run_queue")
-            queued = _shown(_word(_child(queue, "m_normal_queue", "m_num_queued")))
+            slot = sched.GetChildMemberWithName("m_cpu")
+            queued = _shown(_word(_child(sched, "m_fair", "m_run_queue", "m_normal_queue",
+                                         "m_num_queued")))
             total = _fixed(sched.GetChildMemberWithName("m_total_weight"))
             weight = "?" if total is None else f"{total:.4f}"
-            current = _word(queue.GetChildMemberWithName("m_curr_thread"))
+            current = _word(slot.GetChildMemberWithName("m_curr_thread"))
             if current is None:
                 notes.append("curr_thread ?")
             via_sched = current or 0
-            # The run queue records the CPU it belongs to. If that disagrees with
+            # The scheduler records the CPU it belongs to. If that disagrees with
             # the offset we used to reach it, the per-CPU offset table and the
             # scheduler disagree about who this is -- worth more than anything
             # else on the line.
-            which = _word(queue.GetChildMemberWithName("m_which_cpu"))
+            which = _word(slot.GetChildMemberWithName("m_which_cpu"))
             if which != cpu:
                 notes.append(f"which_cpu={_shown(which)}")
 

@@ -24,7 +24,7 @@ namespace {
         Thread::Current::set(&idler.thread(), cpunum);
 
         // Thread::Current now says the idler is what this CPU is running, and the scheduler has to
-        // say the same: reschedule_common() asserts curr == m_run_queue.m_curr_thread, which only a
+        // say the same: reschedule_common() asserts curr == m_cpu.m_curr_thread, which only a
         // context switch writes. The idler is also the thread this scheduler idles to, the other
         // field only this call fills in.
         Scheduler::init_first_thread(&idler.thread(), cpunum);

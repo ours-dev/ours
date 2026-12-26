@@ -7,8 +7,10 @@
 #include <ours/mm/cpu_local.hpp>
 #include <ours/platform/timer.hpp>
 #include <ours/sync/spin_lock.hpp>
+#include <ours/task/fair_scheduler.hpp>
 #include <ours/task/run_queue.hpp>
 #include <ours/task/schedule.hpp>
+#include <ours/task/schedule_op.hpp>
 #include <ours/task/scheduler_config.hpp>
 #include <ours/task/scheduler_types.hpp>
 #include <ours/task/thread.hpp>
@@ -33,7 +35,10 @@ namespace ours::task {
 template <typename Option = IrqSave>
 class RunQueueGuard;
 
-/// The core scheduler per cpu.
+/// The root of one CPU's scheduling.
+///
+/// It owns the CPU's run queue lock and facts, ranks the disciplines, switches threads and moves
+/// them between CPUs. What a discipline does with its own threads it asks of an `IScheduleOp`.
 class Scheduler {
     using Self = Scheduler;
 
@@ -43,7 +48,7 @@ class Scheduler {
     enum class Mode {
         Regular,
         Preempt,
-        /// The caller gives the CPU up and stays runnable (Schedule's yield_thread).
+        /// The caller gives the CPU up and stays runnable (IScheduleOp::yield_thread).
         Yield,
         /// The caller has stopped being runnable (park_thread()).
         Block,
@@ -195,7 +200,7 @@ class Scheduler {
     ///
     /// Behavior: the idle thread, running here with interrupts off, clears
     /// Active under the run queue lock, then walks the queue
-    /// (RunQueue::for_each_thread()) and moves each thread that may run on
+    /// (for_each_waiting()) and moves each thread that may run on
     /// another active CPU. A thread that may run only here stays queued until
     /// the CPU is back. One that wakes once the CPU is out of the online mask has
     /// nowhere to go, and selection asserts.
@@ -233,20 +238,14 @@ class Scheduler {
 
     FORCE_INLINE
     auto is_state_active() const -> bool {
-        return STATES[usize(State::Active)]
-            .load(std::memory_order_relaxed)
-            .test(m_run_queue.m_which_cpu);
+        return STATES[usize(State::Active)].load(std::memory_order_relaxed).test(m_cpu.m_which_cpu);
     }
 
     /// This CPU's run queue lock.
     ///
-    /// Behavior: TA_RETURN_CAPABILITY makes it one capability with `m_run_queue.m_rqlock` and
-    /// RunQueue::lock() to the analysis. Scheduler's own methods say `TA_REQUIRES(get_lock())`,
-    /// Schedule's methods say `TA_REQUIRES(first.lock())`, |first| being the run queue, and
-    /// enqueue_thread() calls the latter while holding the former.
-    TA_RETURN_CAPABILITY(m_run_queue.m_rqlock)
-    FORCE_INLINE auto get_lock() -> lockdep::Lock<sync::SpinLock> & {
-        return m_run_queue.m_rqlock;
+    /// Behavior: TA_RETURN_CAPABILITY makes it one capability with `m_rqlock` to the analysis.
+    TA_RETURN_CAPABILITY(m_rqlock) FORCE_INLINE auto get_lock() -> lockdep::Lock<sync::SpinLock> & {
+        return m_rqlock;
     }
 
     /// How much a pull may take from a source, by weight and by count.
@@ -321,7 +320,7 @@ class Scheduler {
     ///
     /// |f| takes a RunQueueGuard &, whose scheduler() is that CPU's. The analysis does not follow a
     /// lock into a lambda, so an |f| that needs the lock starts with
-    /// m_run_queue.m_rqlock.assert_held().
+    /// guard.scheduler().get_lock().assert_held().
     template <typename Option = IrqSave, typename F>
     static auto with_target_rq(Thread *thread, CpuNum first, F f) -> CpuNum;
 
@@ -378,6 +377,19 @@ class Scheduler {
     /// On the thread switched to: the one switched from is off its stack.
     TA_NO_THREAD_SAFETY_ANALYSIS
     static auto complete_context_switch() -> void;
+
+    /// The child that schedules |discipline|.
+    ///
+    /// Pre:
+    ///   - |discipline| is implemented.
+    TA_REQUIRES(get_lock())
+    auto op_of(Discipline discipline) -> IScheduleOp &;
+
+    /// Calls |visit| on every thread waiting on this CPU, the highest rank first, until it answers
+    /// false. The running thread is not visited.
+    template <typename Visit>
+    TA_REQUIRES(get_lock())
+    auto for_each_waiting(Visit &&visit) -> void;
 
     TA_REQUIRES(get_lock())
     auto enqueue_thread(Thread *thread, EnqueueOptions options) -> Status;
@@ -489,8 +501,23 @@ class Scheduler {
     TA_REQUIRES(get_lock())
     auto set_next_thread(Thread *thread) -> void;
 
+    static_assert(std::to_underlying(Discipline::Normal) == 0, "m_ops starts with Normal's child");
+    static constexpr auto NUM_DISCIPLINES = std::to_underlying(Discipline::Count);
+
     gktl::Canary m_canary{this};
-    RunQueue m_run_queue;
+
+    /// Held with interrupts off by every holder because timer interrupt handlers also wake threads.
+    lockdep::Lock<sync::SpinLock> m_rqlock{lockdep::lock_class<struct RunQueueLock>()};
+
+    // Written under m_rqlock, and by init() and init_first_thread() before the CPU schedules. No
+    // TA_GUARDED: the CPU it describes reads current() with interrupts off and no lock.
+    CpuSlot m_cpu;
+
+    FairScheduler m_fair TA_GUARDED(m_rqlock){m_cpu};
+
+    /// The children by Discipline, none for one that is not implemented.
+    std::array<ustl::Option<IScheduleOp &>, NUM_DISCIPLINES> m_ops TA_GUARDED(m_rqlock){
+        ustl::some_ref<IScheduleOp>(m_fair)};
 
     // The run queue lock serializes writers. Unlocked readers (Balancer) need independent hints.
     std::atomic<Weight> m_total_weight{};
@@ -558,6 +585,27 @@ class TA_SCOPED_CAPABILITY RunQueueGuard {
 };
 
 RunQueueGuard(Scheduler &) -> RunQueueGuard<IrqSave>;
+
+FORCE_INLINE
+inline auto Scheduler::op_of(Discipline const discipline) -> IScheduleOp & {
+    auto const op = m_ops[std::to_underlying(discipline)];
+    DEBUG_ASSERT(op, "No scheduler for discipline[{}]", std::to_underlying(discipline));
+    return *op;
+}
+
+template <typename Visit>
+auto Scheduler::for_each_waiting(Visit &&visit) -> void {
+    bool more = true;
+    for (auto const discipline: DISCIPLINES_BY_RANK) {
+        if (auto const op = m_ops[std::to_underlying(discipline)]; op && more) {
+            // Two references, so that it fits a Function however much |visit| captures.
+            op->for_each_thread([&visit, &more](Thread &thread) -> bool {
+                more = visit(thread);
+                return more;
+            });
+        }
+    }
+}
 
 template <typename Option, typename F>
 auto Scheduler::with_thread_rq(Thread &thread, F f) -> void {
