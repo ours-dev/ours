@@ -54,7 +54,7 @@ struct SchedulerTestAccess {
     static auto mark_preempt_pending(CpuNum const cpu) -> void {
         auto &scheduler = Scheduler::of(cpu);
         Guard<sync::SpinLock, IrqSave> guard{scheduler.get_lock()};
-        scheduler.m_run_queue.mark_preempt_pending();
+        scheduler.m_cpu.mark_preempt_pending();
     }
 
     /// The calling thread's switch counts, sampled without a preemption between them.
@@ -129,7 +129,7 @@ struct SchedulerTestAccess {
         auto &scheduler = Scheduler::of(cpu);
         Requests requests;
         Guard<sync::SpinLock, IrqSave> guard{scheduler.get_lock()};
-        auto &queue = scheduler.m_run_queue.queue<Discipline::Normal>();
+        auto &queue = scheduler.m_fair.m_run_queue.queue<Discipline::Normal>();
         queue.for_each([&queue, &requests](SchedulerState &ctx) -> bool {
             if (requests.count == CAPACITY) {
                 return false;
@@ -161,14 +161,14 @@ struct SchedulerTestAccess {
     static auto running(CpuNum const cpu) -> Running {
         auto &scheduler = Scheduler::of(cpu);
         Guard<sync::SpinLock, IrqSave> guard{scheduler.get_lock()};
-        return running_locked(scheduler, scheduler.m_run_queue.queue<Discipline::Normal>());
+        return running_locked(scheduler, scheduler.m_fair.m_run_queue.queue<Discipline::Normal>());
     }
 
     /// Whether the count and weight agree with the waiting and running competitors on |cpu|.
     static auto accounting_matches(CpuNum const cpu) -> bool {
         auto &scheduler = Scheduler::of(cpu);
         Guard<sync::SpinLock, IrqSave> guard{scheduler.get_lock()};
-        auto &rq = scheduler.m_run_queue;
+        auto &rq = scheduler.m_fair.m_run_queue;
         usize count = 0;
         Weight total{};
         rq.queue<Discipline::Normal>().for_each([&](SchedulerState &ctx) -> bool {
@@ -189,8 +189,8 @@ struct SchedulerTestAccess {
         Snapshot shot;
         Guard<sync::SpinLock, IrqSave> guard{scheduler.get_lock()};
         shot.switches = scheduler.m_num_switches;
-        shot.current = scheduler.m_run_queue.current();
-        scheduler.m_run_queue.queue<Discipline::Normal>().for_each(
+        shot.current = scheduler.m_cpu.current();
+        scheduler.m_fair.m_run_queue.queue<Discipline::Normal>().for_each(
             [&shot](SchedulerState &ctx) -> bool {
                 if (shot.num_queued == Snapshot::CAPACITY) {
                     return false;
@@ -243,14 +243,15 @@ struct SchedulerTestAccess {
     static auto place_waiting_again(CpuNum const cpu) -> Placements {
         auto &scheduler = Scheduler::of(cpu);
         task::RunQueueGuard guard{scheduler};
-        return place_again_locked(scheduler, scheduler.m_run_queue.queue<Discipline::Normal>());
+        return place_again_locked(scheduler,
+                                  scheduler.m_fair.m_run_queue.queue<Discipline::Normal>());
     }
 
   private:
     TA_REQUIRES(scheduler.get_lock())
     static auto running_locked(Scheduler &scheduler, FairRunQueue &queue) -> Running {
         Running running;
-        auto *const thread = scheduler.m_run_queue.current();
+        auto *const thread = scheduler.m_cpu.current();
         auto &ctx = Scheduler::state_of(*thread);
         if (ctx.discipline() == Discipline::Normal && ctx.runqueue_state().is_active()) {
             running = {.thread = thread,

@@ -81,7 +81,7 @@ auto Scheduler::Pi::common(Upstream &upstream, Thread &thread,
     auto resched_cpu = INVALID_CPU_NUM;
     with_thread_rq(thread, [&](auto &guard) {
         auto &scheduler = guard.scheduler();
-        scheduler.m_run_queue.m_rqlock.assert_held();
+        scheduler.get_lock().assert_held();
 
         auto const old_ep = context.m_profile.effective;
         auto const recompute = [&] {
@@ -108,7 +108,7 @@ auto Scheduler::Pi::common(Upstream &upstream, Thread &thread,
 
         // One that is on its way to sleep gives the CPU up by itself, and never asks for one.
         if (thread.is_state_runnable() && scheduler.evaluate_preempt(thread, old_ep.weight)) {
-            resched_cpu = scheduler.m_run_queue.cpu();
+            resched_cpu = scheduler.m_cpu.cpu();
         }
     });
 
