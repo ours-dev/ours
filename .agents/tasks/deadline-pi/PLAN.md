@@ -1,7 +1,7 @@
 # deadline-pi: implementation plan for dynamic PI propagation and DeadlineScheduler
 
 **Date**: 2026-12-25
-**Status**: Accepted
+**Status**: Implemented
 
 ## Request
 

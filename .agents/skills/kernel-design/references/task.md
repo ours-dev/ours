@@ -30,6 +30,24 @@
   `Normal`), and `pick_thread()`, `arm_preemption_deadline()` (via unified
   `next_event()`), and `balance()` consult disciplines in
   `DISCIPLINES_BY_RANK` order. Design: `docs/design/261225/ischedule.md`.
+- `Discipline::Deadline` is implemented by `DeadlineScheduler`
+  (`kernel/include/ours/task/deadline.hpp`, `kernel/kernel/task/deadline.cpp`,
+  the user's choices of 2026-12-25): Zircon-style non-throttling CBS/EDF using
+  `Utilization = ffl::Fixed<i64, 30>`, `DeadlineParams`, and
+  `DeadlineDynamicState` (`start_time`, `finish_time`, `time_slice_ns`), with
+  $O(1)$ multi-period rollover on slice exhaustion (`advance_exhausted`), CBS
+  wakeup anti-amplification (`activate_wakeup`), single-period bounded
+  `yield_thread()` (`forfeit_slice`), and outer-locked `PullBudget<Utilization>`
+  balancing across `SchedDomain`s. `WaiterState::QueueKey` ranks waiters by
+  `(Discipline, finish, seq)` so `Deadline` waiters wake ahead of `Normal` in
+  EDF order without dividing by `Weight{0}`. Dynamic CBS lag
+  ($L = s - (f - t) \cdot U$) and urgent `finish_time` are conserved at PI graph
+  sinks (unlinked/runnable/plain-queue `Thread`s and unowned `OwnedWaitQueue`s)
+  across `Scheduler::thread_base_profile_changed()`,
+  `upstream_thread_base_profile_changed()`, `join_node_to_pi_graph()`, and
+  `split_node_from_pi_graph()`, while `Normal <-> Deadline` PI transitions
+  compose directly with untouched `FairScheduler` `Save`/`Restore` and
+  `debt_aside`. Design: `docs/design/261225/deadline-pi.md`.
 - A thread that comes to a busy CPU makes it pick again under Fair, rather than
   being weighed first: the pick is how the CPU sets its deadline for the new
   waiter, and a count found next to no arrival that changed neither

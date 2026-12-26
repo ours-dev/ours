@@ -95,18 +95,6 @@ class DeadlineRunQueue {
         return m_num_queued;
     }
 
-    /// Increments the count of logically queued waiting entities.
-    FORCE_INLINE
-    auto inc_queued() -> void {
-        m_num_queued += 1;
-    }
-
-    /// Decrements the count of logically queued waiting entities.
-    FORCE_INLINE
-    auto dec_queued() -> void {
-        m_num_queued -= 1;
-    }
-
   private:
     using Lesser = decltype([](SchedulerState const &x, SchedulerState const &y) noexcept {
         auto const &dx = x.deadline_state();
@@ -183,8 +171,16 @@ class DeadlineScheduler final: public ISchedule {
     auto switched_to(Thread &curr, Thread &target) -> bool override;
 
     [[nodiscard]]
+    auto on_thread_unpark(Thread &curr, Thread &thread, bool preempted, CpuMask const &pending)
+        -> CpuMask override;
+    [[nodiscard]]
+    auto on_thread_affinity_changed(Thread &thread) -> CpuMask override;
+
+    [[nodiscard]]
     auto select_thread_cpu(Thread &thread, CpuNum prev_cpu, UnparkOptions options)
         -> CpuNum override;
+    [[nodiscard]]
+    auto balance(BalanceMode mode, Puller &puller) -> usize override;
     auto for_each_waiting(ustl::function::Function<bool(Thread &)> const &visit) -> void override;
 
   private:
@@ -199,6 +195,9 @@ class DeadlineScheduler final: public ISchedule {
     static auto pick_near(CpuNum from, Utilization needed, CpuMask const &candidates) -> CpuNum;
 
     [[nodiscard]]
+    auto find_idle_peer(Thread const &waiter, CpuMask const &except) const -> CpuMask;
+
+    [[nodiscard]]
     FORCE_INLINE
     auto evaluate_next_thread(Thread &curr) -> Thread *;
 
@@ -207,6 +206,7 @@ class DeadlineScheduler final: public ISchedule {
     std::atomic<usize> m_num_runnable{};
     static_assert(decltype(m_utilization)::is_always_lock_free);
     static_assert(decltype(m_num_runnable)::is_always_lock_free);
+    TimePoint<> m_next_balance{};
     CpuNum m_cpu = 0;
 
     static inline std::array<DeadlineScheduler *, MAX_CPU> INSTANCES{};

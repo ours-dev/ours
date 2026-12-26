@@ -93,24 +93,6 @@ auto num_queued() const -> usize;
 
 The number of waiting deadline entities in the tree, excluding `current()`.
 
-## ours::task::DeadlineRunQueue::inc_queued
-
-```cpp
-FORCE_INLINE
-auto inc_queued() -> void;
-```
-
-Increments the count of logically queued waiting entities.
-
-## ours::task::DeadlineRunQueue::dec_queued
-
-```cpp
-FORCE_INLINE
-auto dec_queued() -> void;
-```
-
-Decrements the count of logically queued waiting entities.
-
 ## ours::task::DeadlineScheduler
 
 ```cpp

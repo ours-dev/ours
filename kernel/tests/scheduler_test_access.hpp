@@ -224,6 +224,7 @@ struct SchedulerTestAccess {
             deadline_total += ctx.deadline_params().utilization;
             return true;
         });
+        auto const deadline_waiting = deadline_count;
 
         auto &current = Scheduler::state_of(*scheduler.m_curr_thread);
         if (current.runqueue_state().is_active()) {
@@ -238,6 +239,7 @@ struct SchedulerTestAccess {
         return scheduler.num_runnable() == fair_count + deadline_count &&
                scheduler.m_fair.num_runnable() == fair_count &&
                scheduler.m_fair.load() == fair_total &&
+               scheduler.m_deadline.m_queue.num_queued() == deadline_waiting &&
                scheduler.m_deadline.num_runnable() == deadline_count &&
                scheduler.m_deadline.utilization() == deadline_total;
     }

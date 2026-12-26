@@ -1,7 +1,7 @@
 # deadline-pi: dynamic priority-inheritance propagation and CBS/EDF deadline scheduling
 
 **Date**: 2026-12-25
-**Status**: Accepted
+**Status**: Implemented
 
 ## Problem
 
