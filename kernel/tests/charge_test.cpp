@@ -5,7 +5,7 @@
 #include <ours/cpu.hpp>
 #include <ours/cpu_mask.hpp>
 #include <ours/task/auto_preempt_disabler.hpp>
-#include <ours/task/idle_thread.hpp>
+#include <ours/task/idle_power_thread.hpp>
 #include <ours/task/thread.hpp>
 #include <ours/time/clock.hpp>
 
@@ -110,7 +110,7 @@ namespace {
 
     KTEST(Charge, IdleThreadStaysOutOfFairAccounting) {
         auto const here = Cpu::id();
-        auto &local_idle = task::IdleThread::Current::get(here).thread();
+        auto &local_idle = task::IdlePowerThread::Current::get(here).thread();
         EXPECT_EQ(SchedulerTestAccess::vruntime(local_idle), task::SchedDuration{0},
                   "local idle thread accrues no Fair virtual runtime");
         EXPECT_EQ(SchedulerTestAccess::virtual_deadline(local_idle), task::SchedTime{0},
@@ -120,7 +120,7 @@ namespace {
             if (cpu == here) {
                 return;
             }
-            auto &idle = task::IdleThread::Current::get(cpu).thread();
+            auto &idle = task::IdlePowerThread::Current::get(cpu).thread();
             auto const before = SchedulerTestAccess::exec_runtime(idle);
             spin_for(Milliseconds(1));
             SchedulerTestAccess::charge_cpu(cpu);

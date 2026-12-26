@@ -3,7 +3,7 @@ source_set("task") {
     "cpu_hotplug.cpp",
     "cpu_stopper.cpp",
     "dpc.cpp",
-    "idle_thread.cpp",
+    "idle_power_thread.cpp",
     "init.cpp",
     "ipi_service.cpp",
     "irq_rcu.cpp",

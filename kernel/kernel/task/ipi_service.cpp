@@ -81,7 +81,7 @@ namespace {
 /// Builds every CPU's mailbox. A Mailbox holds a SpinLock and an intrusive list, which is not a
 /// valid empty list when merely zeroed (its sentinel must point at itself), and the per-CPU
 /// template memory starts zeroed; placement-new over each CPU's copy is how Scheduler::init(),
-/// IdleThread::init() and DpcRunner::init() answer the same thing. Every possible CPU is built from
+/// IdlePowerThread::init() and DpcRunner::init() answer the same thing. Every possible CPU is built from
 /// the boot CPU, since an AP can take a generic IPI from the moment it enables interrupts and the
 /// sender fills the target's mailbox before that.
 INIT_CODE

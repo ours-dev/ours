@@ -196,7 +196,7 @@ auto DpcRunner::Queue::do_work() -> i32 {
 /// Constructs |cpu|'s runner before anything touches it. CpuLocal hands out zero-filled storage,
 /// and a zeroed Queue is not an empty one: its intrusive list header is {null, null} rather than
 /// self-pointing, so the first Dpc ever queued would fault in List::insert(). Every other per-CPU
-/// object is built the same way (Scheduler::init(), IdleThread::init(), IpiService::init()).
+/// object is built the same way (Scheduler::init(), IdlePowerThread::init(), IpiService::init()).
 auto DpcRunner::init(CpuNum cpu) -> void {
     new (&Current::get(cpu)) Self();
 }

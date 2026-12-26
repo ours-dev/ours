@@ -52,7 +52,7 @@
 #include <ours/sampler.hpp>
 #include <ours/task/auto_preempt_disabler.hpp>
 #include <ours/task/cpu_hotplug.hpp>
-#include <ours/task/idle_thread.hpp>
+#include <ours/task/idle_power_thread.hpp>
 #include <ours/task/scheduler.hpp>
 #include <ours/task/thread.hpp>
 #include <ours/time/clock.hpp>
@@ -70,7 +70,7 @@
 
 namespace ours {
 namespace {
-    using task::IdleThread;
+    using task::IdlePowerThread;
     using task::Thread;
 
     constexpr auto LOST_AFTER = Seconds(5);
@@ -274,8 +274,8 @@ namespace {
                     "while the thread sleeps there, its timer on the CPU's queue");
         EXPECT_TRUE(
             !Cpu::is_online(target) && !task::Scheduler::peek_active_mask().test(target) &&
-                IdleThread::Current::get(target).state() == IdleThread::State::Offline &&
-                IdleThread::Current::get(target).has_halted(),
+                IdlePowerThread::Current::get(target).state() == IdlePowerThread::State::Offline &&
+                IdlePowerThread::Current::get(target).has_halted(),
             "and is neither online nor active, and its idle thread says Offline and halted");
 
         EXPECT_TRUE(join(sleeper) && state.woke_on.load(std::memory_order_relaxed) != target &&
@@ -325,7 +325,8 @@ namespace {
             return false;
         }
         EXPECT_TRUE(Cpu::is_online(target) && task::Scheduler::peek_active_mask().test(target) &&
-                        IdleThread::Current::get(target).state() == IdleThread::State::Running,
+                        IdlePowerThread::Current::get(target).state() ==
+                            IdlePowerThread::State::Running,
                     "and is online and active again");
 
         check_runs_there(state);
@@ -479,7 +480,7 @@ namespace {
 
     /// A CPU asked to go offline whose idle thread cannot run before the
     /// deadline: the transition is withdrawn, and the CPU goes on as it was
-    /// (IdleThread::transition()). Asked of the idle thread directly, under
+    /// (IdlePowerThread::transition()). Asked of the idle thread directly, under
     /// the hotplug lock, as take_cpu_offline() asks it: through
     /// take_cpu_offline() the blocker would hold up the Dpc workers' stop
     /// first, and the transition would not be asked for at all.
@@ -499,14 +500,15 @@ namespace {
             return;
         }
 
-        auto &idler = IdleThread::Current::get(target);
+        auto &idler = IdlePowerThread::Current::get(target);
         auto asked = Status::Ok;
         {
             Guard<sync::Mutex> guard{task::cpu_hotplug_lock()};
-            asked = idler.transition(IdleThread::State::Offline, deadline_after(WITHDRAW_AFTER));
+            asked =
+                idler.transition(IdlePowerThread::State::Offline, deadline_after(WITHDRAW_AFTER));
         }
         EXPECT_TRUE(asked == Status::TimeOut, "asked to go offline, the CPU misses the deadline");
-        EXPECT_TRUE(idler.state() == IdleThread::State::Running &&
+        EXPECT_TRUE(idler.state() == IdlePowerThread::State::Running &&
                         !idler.has_pending_transition() && Cpu::is_online(target) &&
                         task::Scheduler::peek_active_mask().test(target),
                     "and the transition is withdrawn: online, active, and asked nothing");
@@ -518,7 +520,7 @@ namespace {
 
     /// A start whose deadline has passed by the time the start-up IPIs are
     /// sent: it is withdrawn while the CPU is on its way in. The CPU arrives,
-    /// finds nothing asked of it, and halts again (IdleThread::come_back());
+    /// finds nothing asked of it, and halts again (IdlePowerThread::come_back());
     /// it stays offline, and a second start brings it back.
     auto check_start_withdrawn(State &state) -> void {
         auto const target = state.target;
@@ -528,11 +530,11 @@ namespace {
             return;
         }
 
-        auto &idler = IdleThread::Current::get(target);
+        auto &idler = IdlePowerThread::Current::get(target);
         auto started = Status::Ok;
         {
             Guard<sync::Mutex> guard{task::cpu_hotplug_lock()};
-            started = idler.transition(IdleThread::State::Running,
+            started = idler.transition(IdlePowerThread::State::Running,
                                        time::Deadline::at(time::SteadyClock::now()));
         }
         if (started == Status::Ok) {
@@ -550,7 +552,7 @@ namespace {
         EXPECT_TRUE(poll_until([&idler] { return idler.has_halted(); }),
                     "and, arriving late, halts again");
         EXPECT_TRUE(!Cpu::is_online(target) && !task::Scheduler::peek_active_mask().test(target) &&
-                        idler.state() == IdleThread::State::Offline,
+                        idler.state() == IdlePowerThread::State::Offline,
                     "and stays offline");
         auto const online = task::bring_cpu_online(target);
         EXPECT_OK(online, "a second start brings it back");

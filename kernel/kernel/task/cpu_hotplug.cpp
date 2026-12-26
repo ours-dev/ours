@@ -8,7 +8,7 @@
 #include <ours/lockdep.hpp>
 #include <ours/sync/mutex.hpp>
 #include <ours/task/cpu_hotplug.hpp>
-#include <ours/task/idle_thread.hpp>
+#include <ours/task/idle_power_thread.hpp>
 #include <ours/task/scheduler.hpp>
 #include <ours/time/clock.hpp>
 #include <ours/time/clock_source.hpp>
@@ -78,7 +78,7 @@ auto take_cpu_offline(CpuNum const cpu, [[maybe_unused]] time::Deadline const de
         return status;
     }
     auto const status =
-        IdleThread::Current::get(cpu).transition(IdleThread::State::Offline, deadline);
+        IdlePowerThread::Current::get(cpu).transition(IdlePowerThread::State::Offline, deadline);
     if (status != Status::Ok) {
         // Refused before it was asked for, or withdrawn at |deadline| before
         // the CPU took it up: either way the CPU is as it was.
@@ -89,7 +89,7 @@ auto take_cpu_offline(CpuNum const cpu, [[maybe_unused]] time::Deadline const de
     // The CPU halts straight after it says it is offline; reset it only once it has, so no lock it
     // took is left held. Not bounded by |deadline|: what is left is a cache write-back and a store,
     // with interrupts off.
-    auto &idler = IdleThread::Current::get(cpu);
+    auto &idler = IdlePowerThread::Current::get(cpu);
     while (!idler.has_halted()) {
         arch::spin_hint();
     }
@@ -111,12 +111,12 @@ auto bring_cpu_online(CpuNum const cpu) -> Status {
     return Status::NotSupported;
 #else
     Guard<sync::Mutex> guard{HOTPLUG_LOCK};
-    auto &idler = IdleThread::Current::get(cpu);
-    if (idler.state() != IdleThread::State::Offline) {
+    auto &idler = IdlePowerThread::Current::get(cpu);
+    if (idler.state() != IdlePowerThread::State::Offline) {
         return Status::BadState;
     }
     if (auto const status =
-            idler.transition(IdleThread::State::Running,
+            idler.transition(IdlePowerThread::State::Running,
                              time::Deadline::at(time::SteadyClock::now() + COMING_BACK_WITHIN));
         status != Status::Ok) {
         return status;

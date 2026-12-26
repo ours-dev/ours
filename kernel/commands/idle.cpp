@@ -9,7 +9,7 @@
 // alone.
 #include <ours/cpu.hpp>
 #include <ours/cpu_mask.hpp>
-#include <ours/task/idle_thread.hpp>
+#include <ours/task/idle_power_thread.hpp>
 #include <ours/task/thread.hpp>
 #include <ours/time/clock.hpp>
 #include <ours/time/timer_queue.hpp>
@@ -23,7 +23,7 @@
 
 namespace ours {
 namespace {
-    using task::IdleThread;
+    using task::IdlePowerThread;
 
     /// The longest window idle.stats measures, so a mistyped number cannot hold the console for
     /// hours.
@@ -51,9 +51,9 @@ namespace {
         out->cpus.for_each([out](CpuNum const cpu) {
             out->per_cpu[cpu] = Sample{
                 .timer_interrupts = time::TimerQueue::num_runs(cpu),
-                .halts = IdleThread::num_halts(cpu),
-                .monitor_wakes = ArchIdleThread::num_monitor_wakes(cpu),
-                .halted = IdleThread::halted_time(cpu, out->at),
+                .halts = IdlePowerThread::num_halts(cpu),
+                .monitor_wakes = ArchIdlePowerThread::num_monitor_wakes(cpu),
+                .halted = IdlePowerThread::halted_time(cpu, out->at),
             };
         });
     }
@@ -116,7 +116,7 @@ namespace {
     /// One line per CPU online across the window, under |name|.
     auto report(char const *const name, u64 const seconds) -> void {
         auto const cpus = BEFORE.cpus & AFTER.cpus;
-        auto const mwait = ArchIdleThread::waits_in_mwait();
+        auto const mwait = ArchIdlePowerThread::waits_in_mwait();
         auto how = "hlt";
         if (mwait) {
             how = "mwait";

@@ -23,7 +23,7 @@ extern bool FEATURE_HAS_SMAP;
 
 /// Whether the CPU has MONITOR and MWAIT, so that an idle CPU waits in MWAIT
 /// on a word a waker writes, instead of in HLT for an interrupt
-/// (ArchIdleThread). Cached for the reason FEATURE_HAS_SMAP is: the idle loop
+/// (ArchIdlePowerThread). Cached for the reason FEATURE_HAS_SMAP is: the idle loop
 /// and every reschedule ask.
 extern bool FEATURE_HAS_MONITOR;
 

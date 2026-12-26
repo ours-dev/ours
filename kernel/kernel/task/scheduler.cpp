@@ -65,7 +65,7 @@
 #include <ours/lockdep.hpp>
 #include <ours/task/auto_preempt_disabler.hpp>
 #include <ours/task/balancer.hpp>
-#include <ours/task/idle_thread.hpp>
+#include <ours/task/idle_power_thread.hpp>
 #include <ours/task/schedule.hpp>
 #include <ours/task/scheduler.hpp>
 #include <ours/task/scheduler_state.hpp>
@@ -548,7 +548,7 @@ auto Scheduler::pick_next_thread(Thread *curr, bool const is_blocking) -> Thread
     // the CPU offline, and it would otherwise run only once nothing else
     // wanted to, which on a busy CPU is never. Checked first and without
     // consuming a nomination, which is left for after the transition.
-    if (IdleThread::Current::get().has_pending_transition()) [[unlikely]] {
+    if (IdlePowerThread::Current::get().has_pending_transition()) [[unlikely]] {
         return m_idle_thread;
     }
 

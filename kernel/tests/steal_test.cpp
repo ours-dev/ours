@@ -35,7 +35,7 @@
 //
 // Steal.IdleThreadPreemptedInItsLookLooksAgain: an idle thread that is preempted
 // in its look, before it halts, does not halt on what it saw before
-// (IdleThread::run()). A thread is woken on a CPU just as its idle thread looks,
+// (IdlePowerThread::run()). A thread is woken on a CPU just as its idle thread looks,
 // and runs there; the CPU is then asked to go offline, which runs the idle thread
 // again with that thread still queued. The CPU goes offline at once, and does not
 // halt first until its next timer.

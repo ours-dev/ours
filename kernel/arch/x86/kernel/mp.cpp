@@ -1,5 +1,5 @@
 #include <ours/arch/apic.hpp>
-#include <ours/arch/idle_thread.hpp>
+#include <ours/arch/idle_power_thread.hpp>
 #include <ours/arch/mp.hpp>
 #include <ours/arch/x86/bootstrap.hpp>
 #include <ours/arch/x86/descriptor.hpp>
@@ -14,7 +14,7 @@
 #include <ours/mm/cpu_local.hpp>
 #include <ours/mm/vm_aspace.hpp>
 #include <ours/start.hpp>
-#include <ours/task/idle_thread.hpp>
+#include <ours/task/idle_power_thread.hpp>
 #include <ours/task/thread.hpp>
 #include <ours/time/clock.hpp>
 #include <ours/time/tick_broadcast.hpp>
@@ -58,11 +58,11 @@ auto arch_mp_send_ipi_mask(CpuMask const &cpus, IpiEvent event) -> void {
 }
 
 /// A CPU waiting in MWAIT on its monitor word is woken by writing the word,
-/// and needs no IPI (ArchIdleThread::wake()). Its idle loop then looks at its
+/// and needs no IPI (ArchIdlePowerThread::wake()). Its idle loop then looks at its
 /// run queue and transitions itself, which is all a reschedule IPI to an idle
 /// CPU is for.
 auto arch_mp_reschedule(CpuNum cpu) -> void {
-    if (ArchIdleThread::wake(cpu)) {
+    if (ArchIdlePowerThread::wake(cpu)) {
         return;
     }
     apic_send_ipi_unicast(cpu, arch::IrqVec::IpiResched, ApicDeliveryMode::Fixed);
@@ -71,7 +71,7 @@ auto arch_mp_reschedule(CpuNum cpu) -> void {
 auto arch_mp_reschedule_mask(CpuMask const &cpus) -> void {
     auto to_interrupt = CpuMask();
     cpus.for_each([&to_interrupt](CpuNum const cpu) {
-        if (!ArchIdleThread::wake(cpu)) {
+        if (!ArchIdlePowerThread::wake(cpu)) {
             to_interrupt.set(cpu);
         }
     });
@@ -197,7 +197,7 @@ namespace {
     /// address space's active mask, its I/O ports in the TSS -- are kept as
     /// for any switch between threads. That puts two conditions on when it
     /// may run. After x86_init_percpu(), which sets the TSS up. And on a CPU
-    /// coming back, after IdleThread::come_back() has claimed the start: the
+    /// coming back, after IdlePowerThread::come_back() has claimed the start: the
     /// switch takes the I/O bitmap's lock, and a start withdrawn before the
     /// claim is retried with an INIT that must not catch the CPU holding one.
     /// So the first boot calls this from x86_start_nonboot_cpu(), and a CPU
@@ -284,8 +284,8 @@ auto x86_start_nonboot_cpu(CpuNum cpunum, task::Thread *thread) -> void {
     DEBUG_ASSERT(task::Thread::Current::get() == thread,
                  "CPU[{}] attached to the wrong per-CPU unit", cpunum);
 
-    auto &idler = task::IdleThread::Current::get();
-    auto const coming_back = idler.state() == task::IdleThread::State::Offline;
+    auto &idler = task::IdlePowerThread::Current::get();
+    auto const coming_back = idler.state() == task::IdlePowerThread::State::Offline;
     if (coming_back) {
         restore_local_apic_percpu();
     } else {

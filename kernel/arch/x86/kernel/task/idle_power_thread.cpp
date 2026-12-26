@@ -1,4 +1,6 @@
-#include <ours/arch/idle_thread.hpp>
+/// SPDX-License-Identifier: MIT
+/// Copyright (c) 2026 ours Developers
+#include <ours/arch/idle_power_thread.hpp>
 #include <ours/arch/x86/feature.hpp>
 #include <ours/init.hpp>
 #include <ours/mm/cpu_local.hpp>
@@ -38,7 +40,7 @@ namespace {
     CPU_LOCAL MonitorLine MONITOR;
 
     /// The states an idle CPU may wait in, the boot CPU's, which every CPU
-    /// is taken to share: C1 alone until ArchIdleThread::find_states() has
+    /// is taken to share: C1 alone until ArchIdlePowerThread::find_states() has
     /// asked CPUID, and never written again after.
     idle_states::IdleStates IDLE_STATES;
 
@@ -100,28 +102,10 @@ namespace {
     GKTL_INIT_HOOK(LogIdleStates, log_idle_states, gktl::InitLevel::Platform);
 } // namespace
 
-/// Without MONITOR, halt until the next interrupt, enabling interrupts as
-/// part of the halt. `sti` takes effect after the instruction that follows
-/// it, so `sti; hlt` cannot be split by an interrupt: the CPU either halts
-/// with interrupts enabled or is woken by the very interrupt that arrived.
-/// The caller decides there is nothing to run with interrupts disabled and
-/// relies on this to close the window between that decision and the halt.
-///
-/// With MONITOR, the same wait in MWAIT, which also ends when another CPU
-/// writes this CPU's monitor word, so a waker that finds the word saying
-/// Waiting writes it instead of sending an IPI (wake()). The window between
-/// the caller's decision and the wait is closed the same way, `sti; mwait`,
-/// and one more is closed by the order below. A waker that comes before the
-/// word says Waiting reads NotWaiting and sends its IPI, which waits, pending,
-/// for the `sti`. One that comes after it but before MONITOR is armed has
-/// written NotWaiting already, and the check after MONITOR sees it and does
-/// not wait. One that comes after MONITOR is armed writes a watched line, and
-/// MWAIT does not sleep or wakes at once.
-///
-/// Interrupts are left enabled on return; the caller's interrupt-state guard
-/// restores whatever it had.
-auto ArchIdleThread::idle(Duration const last_idle, Duration const until_deadline) -> void {
+auto ArchIdlePowerThread::idle(Duration const last_idle, Duration const until_deadline) -> void {
     if (!FEATURE_HAS_MONITOR) {
+        // `sti` takes effect after the next instruction, so `sti; hlt` closes the window between
+        // checking for runnable work with interrupts off and halting.
         asm volatile("sti; hlt" ::: "memory");
         return;
     }
@@ -150,20 +134,18 @@ auto ArchIdleThread::idle(Duration const last_idle, Duration const until_deadlin
     }
 }
 
-/// Release: whatever the waker did before -- queued a thread, set a
-/// transition -- is seen by the CPU once it reads the word.
-auto ArchIdleThread::wake(CpuNum const cpu) -> bool {
+auto ArchIdlePowerThread::wake(CpuNum const cpu) -> bool {
     if (!FEATURE_HAS_MONITOR) {
         return false;
     }
+    // Release orders prior queue mutations or power-state updates before the monitor wakeup.
     return mm::CpuLocal::access(MONITOR, cpu)
                .state.exchange(MonitorState::NotWaiting, std::memory_order_acq_rel) ==
            MonitorState::Waiting;
 }
 
-/// Without MONITOR an idle CPU waits in HLT, and C1 is all there is.
 INIT_CODE
-auto ArchIdleThread::find_states() -> void {
+auto ArchIdlePowerThread::find_states() -> void {
     if (!FEATURE_HAS_MONITOR) {
         return;
     }
@@ -187,11 +169,11 @@ auto ArchIdleThread::find_states() -> void {
     });
 }
 
-auto ArchIdleThread::waits_in_mwait() -> bool {
+auto ArchIdlePowerThread::waits_in_mwait() -> bool {
     return FEATURE_HAS_MONITOR;
 }
 
-auto ArchIdleThread::num_monitor_wakes(CpuNum const cpu) -> u64 {
+auto ArchIdlePowerThread::num_monitor_wakes(CpuNum const cpu) -> u64 {
     return static_cast<u64>(IDLE_MONITOR_WAKES.get(cpu));
 }
 } // namespace ours

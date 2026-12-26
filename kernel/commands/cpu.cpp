@@ -10,7 +10,7 @@
 #include <ours/cpu.hpp>
 #include <ours/cpu_mask.hpp>
 #include <ours/task/cpu_hotplug.hpp>
-#include <ours/task/idle_thread.hpp>
+#include <ours/task/idle_power_thread.hpp>
 #include <ours/task/scheduler.hpp>
 #include <ours/time/clock.hpp>
 
@@ -28,18 +28,17 @@ namespace {
     /// How long a Dpc worker of the CPU going offline may take to finish the callback it is in.
     constexpr auto STOP_WORKERS_WITHIN = Seconds(5);
 
-
-    auto to_string(task::IdleThread::State const state) -> char const * {
+    auto to_string(task::IdlePowerThread::State const state) -> char const * {
         switch (state) {
-            case task::IdleThread::State::Booting:
+            case task::IdlePowerThread::State::Booting:
                 return "booting";
-            case task::IdleThread::State::Running:
+            case task::IdlePowerThread::State::Running:
                 return "running";
-            case task::IdleThread::State::Leaving:
+            case task::IdlePowerThread::State::Leaving:
                 return "leaving";
-            case task::IdleThread::State::Offline:
+            case task::IdlePowerThread::State::Offline:
                 return "offline";
-            case task::IdleThread::State::Suspend:
+            case task::IdlePowerThread::State::Suspend:
                 return "suspend";
         }
         return "?";
@@ -52,7 +51,7 @@ namespace {
             log::info("cpu {}: {}, {}, idle thread {}", cpu,
                       Cpu::is_online(cpu) ? "online" : "not online",
                       active.test(cpu) ? "active" : "inactive",
-                      to_string(task::IdleThread::Current::get(cpu).state()));
+                      to_string(task::IdlePowerThread::Current::get(cpu).state()));
         });
         return 0;
     }
