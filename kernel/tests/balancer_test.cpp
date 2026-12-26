@@ -7,7 +7,6 @@
 #include <ours/cpu_mask.hpp>
 #include <ours/mm/cpu_node_map.hpp>
 #include <ours/sync/event.hpp>
-#include <ours/task/balancer.hpp>
 #include <ours/task/scheduler.hpp>
 #include <ours/task/steal_policy.hpp>
 #include <ours/task/thread.hpp>
@@ -23,6 +22,11 @@ namespace ours {
 namespace {
     using task::Scheduler;
     using task::Thread;
+
+    template <typename S>
+    concept HasLoad = requires(S const &s) { s.load(); };
+
+    static_assert(!HasLoad<Scheduler>, "root Scheduler stays free of Weight load accounting");
 
     constexpr auto LOST_AFTER = Seconds(5);
     constexpr auto SETTLE = Milliseconds(100);
@@ -81,7 +85,8 @@ namespace {
         // Both spinners stay runnable until STOP. Other work can come and go between reads.
         auto const &scheduler = Scheduler::of(remote);
         auto const count = scheduler.num_runnable();
-        auto const load = scheduler.load();
+        auto const fair_count = task::SchedulerTestAccess::fair_num_runnable(remote);
+        auto const load = task::SchedulerTestAccess::fair_load(remote);
         auto const loaded = task::SchedulerTestAccess::accounting_matches(remote);
         STOP.store(true, std::memory_order_release);
         bool joined = true;
@@ -93,6 +98,7 @@ namespace {
 
         ASSERT_TRUE(started && joined, "both pinned threads ran and finished");
         EXPECT_GE(count, 2u, "both threads count even when one runs");
+        EXPECT_GE(fair_count, 2u, "FairScheduler tracks its own runnable count");
         constexpr auto WEIGHT = task::priority_to_weight(task::DEFAULT_PRIORITY);
         EXPECT_TRUE(load >= WEIGHT + WEIGHT, "both weights visible to a remote reader");
         EXPECT_TRUE(loaded && drained, "locked totals match membership before and after exit");
@@ -147,7 +153,7 @@ namespace {
 
         auto either = CpuMask::of(busy);
         either.set(idle);
-        auto const steals = task::Scheduler::Balancer::num_steals(idle);
+        auto const steals = Scheduler::num_steals(idle);
         for (auto *const thread: threads) {
             if (thread != nullptr) {
                 thread->set_cpu_affinity_hard(either);
@@ -155,7 +161,7 @@ namespace {
         }
         // Nothing but the change of affinity tells |idle|. Short, as a timer may wake it later.
         _ = Thread::Current::sleep_for(TAKEN_WITHIN, task::Interruptible::No);
-        auto const taken = task::Scheduler::Balancer::num_steals(idle) - steals;
+        auto const taken = Scheduler::num_steals(idle) - steals;
 
         STOP.store(true, std::memory_order_release);
         bool joined = true;
@@ -199,7 +205,7 @@ namespace {
             }
         }
 
-        auto const steals = task::Scheduler::Balancer::num_steals(other);
+        auto const steals = Scheduler::num_steals(other);
         auto either = CpuMask::of(crowded);
         either.set(other);
         for (auto *const thread: extra) {
@@ -209,7 +215,7 @@ namespace {
         }
         // Both CPUs stay busy throughout, so no idle loop looks for them.
         auto _ = Thread::Current::sleep_for(WINDOW, task::Interruptible::No);
-        auto const taken = task::Scheduler::Balancer::num_steals(other) - steals;
+        auto const taken = Scheduler::num_steals(other) - steals;
 
         STOP.store(true, std::memory_order_release);
         bool joined = true;

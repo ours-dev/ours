@@ -264,7 +264,7 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
         , m_metrics()
         , m_profile(profile)
         // Zero, which is also a CPU's number: a thread never placed is told by its Initial state
-        // (Balancer::select_target_cpu()), not by these fields.
+        // (Scheduler::select_cpu_for()), not by these fields.
         , m_last_cpu()
         , m_placement()
         , m_wake_cpu()
@@ -353,6 +353,12 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
 
     FORCE_INLINE
     auto cpu_affinity() -> CpuAffinity & {
+        return m_affinity;
+    }
+
+    [[nodiscard]]
+    FORCE_INLINE
+    auto cpu_affinity() const -> CpuAffinity const & {
         return m_affinity;
     }
 

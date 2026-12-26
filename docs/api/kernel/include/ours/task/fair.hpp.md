@@ -216,8 +216,9 @@ Decrements the count of logically queued waiting entities.
 class FairScheduler final: public ISchedule
 ```
 
-Per-CPU EEVDF scheduler for `Discipline::Normal`, owning its `FairRunQueue` and
-directed-yield nomination slot directly.
+Per-CPU EEVDF scheduler for `Discipline::Normal`, owning its `FairRunQueue`,
+nomination slot, atomic weight hints, and hierarchical `SchedDomain` balancing
+policy directly.
 
 ## ours::task::FairScheduler::init
 
@@ -225,4 +226,34 @@ directed-yield nomination slot directly.
 auto init(CpuNum const cpu) -> void;
 ```
 
-Binds this per-CPU schedule instance to |cpu|.
+Binds this per-CPU schedule instance to |cpu| and publishes it in the peer-hint
+table.
+
+## ours::task::FairScheduler::num_runnable
+
+```cpp
+[[nodiscard]]
+FORCE_INLINE
+auto num_runnable() const -> usize;
+```
+
+The number of active Normal threads on this CPU, running thread included.
+
+**Behavior**
+
+exact under this CPU's run queue lock, and a relaxed hint when read unlocked.
+
+## ours::task::FairScheduler::load
+
+```cpp
+[[nodiscard]]
+FORCE_INLINE
+auto load() const -> Weight;
+```
+
+The combined weight of active Normal threads counted by `num_runnable()`.
+
+**Behavior**
+
+exact under this CPU's run queue lock, and an independent relaxed hint without
+it.

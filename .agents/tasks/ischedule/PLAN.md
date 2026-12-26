@@ -1,7 +1,7 @@
 # ischedule: four-step migration to ISchedule, IdlePowerThread, and hierarchical SchedDomain
 
 **Date**: 2026-12-25
-**Status**: Accepted
+**Status**: Implemented
 
 ## Request
 

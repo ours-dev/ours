@@ -14,18 +14,22 @@
   fix beyond a plain seeding or ordering defect.
 - The framework around the algorithm may be restructured boldly; what the user
   protects is the scheduling algorithm, not the size of a change.
-- The scheduler is a tree (the user's design, 2026-12-25): `Scheduler` is the
-  root of a CPU, owning its run queue lock and facts (`CpuSlot`), and each
-  discipline has a child that owns its queue and implements `IScheduleOp`
-  (`FairScheduler`). A child takes no lock and calls nothing of `Scheduler`; the
-  children are `TA_GUARDED` members of the root. `IScheduleOp` is an abstract
-  class (the user's choice of 2026-12-25, over a `concept` and over
-  `ustl::Dyn`), which costs 51 instructions and 96 ns a switch against the
-  static switch it replaced. `FairScheduler` hands `Fair` a `RunQueue`, its
-  queue and a view of `CpuSlot`, so that `fair.*` stayed as it was. Two levels:
-  a child has no children. One discipline outranks another if its enumerator is
-  later (Deadline over Normal), and the pick asks them in that order.
-  Design: `.agents/tasks/sched-tree/DESIGN.md`.
+- The scheduler is a fixed two-level tree (the user's design, 2026-12-25):
+  `Scheduler` is the root of a CPU, owning its run queue lock (`m_rqlock`),
+  monotonic queue clock (`m_clock`), running/idle thread slots, topology roots
+  (`sched_domain()`, `llc_domain()`), and two-lock migration transport
+  (`ISchedule::Puller`), and each discipline has a stateful child implementing
+  the virtual `ISchedule` interface (`kernel/include/ours/task/schedule.hpp`)
+  that directly owns its own discipline run queue (`FairScheduler` in `fair.*`,
+  owning `FairRunQueue`, its directed-yield nominee `m_nominated`, atomic
+  `m_load` and `m_num_runnable`, and `m_next_balance`). There is no composite
+  `RunQueue`, `CpuSlot`, or `Scheduler::Balancer`, and root `Scheduler` does
+  not mention `Weight`. Every queue mutation runs under outer `Scheduler`'s
+  `m_rqlock`; `ISchedule` children never acquire locks or send IPIs. One
+  discipline outranks another if its enumerator is later (`Deadline` over
+  `Normal`), and `pick_thread()`, `arm_preemption_deadline()` (via unified
+  `next_event()`), and `balance()` consult disciplines in
+  `DISCIPLINES_BY_RANK` order. Design: `docs/design/261225/ischedule.md`.
 - A thread that comes to a busy CPU makes it pick again under Fair, rather than
   being weighed first: the pick is how the CPU sets its deadline for the new
   waiter, and a count found next to no arrival that changed neither
@@ -37,55 +41,30 @@
   discipline renews a spent slice in `update_thread()` (2026-12-23; not a change
   to each discipline's `set_next_thread()`, which would have meant editing
   `fair.cpp`).
-- Which CPU a thread should be on is `Scheduler::Balancer`'s to decide
-  (`select_target_cpu()`, `steal_work()`), and it keeps each CPU's time of its
-  next look. It is nested in `Scheduler` as `Pi` is, and defined in
-  `balancer.hpp` for its callers outside; not a by-value member of
-  `Scheduler`, which would put its whole definition in `scheduler.hpp` (the
-  user's call of 2026-12-24). Taking a thread off one queue and
-  onto another is `Scheduler`'s (`pull_queued()`), which alone knows which
-  threads may move (2026-12-23; not a balancer that walks run queues itself,
-  which would have to keep `on_cpu` and placement right a second time). Work
-  stealing is a pull by a CPU for itself, made by its idle thread before it
-  halts (`Scheduler::Balancer::steal_work()`, from `IdleThread::run()`; the
-  user's call of 2026-11-05) and callable by any CPU for any CPU, so that a load
-  balancer can make one CPU take work for another (the user's call of
-  2026-11-06). It holds preemption off for the whole call, takes no lock on
-  entry, and two calls at once for one thief are not serialised (repair item
-  36). Not in `pick_next_thread()`, which is where Zircon puts it: a CPU that
-  comes back online enters the idle loop through `IdleThread::come_back()` and
-  never picks, and a pull from the pick would have to drop the CPU's own run
-  queue lock in the middle of the pick. It moves a thread in two steps, each
-  under one run queue lock and never both, as `Scheduler::Current::deactivate()`
-  does; no order of run queue locks is defined. What the scheduler looks at is a
-  table, not a question to the memory manager: each CPU's
-  `Scheduler::Balancer` holds its tiers nearest first, each of a kind
-  (`domains()`), built once from the node table in
-  `kernel/kernel/task/scheduler_domains.cpp`, the one file of the scheduler that
-  knows `mm::CpuNodeMap`; the pure part is `kernel/lib/sched_domain` (the
-  user's call of 2026-11-05; it is the role of Linux's `sched_domain` and
-  Zircon's `CpuSearchSet`). Every walk of the tiers goes through the one in
-  `Balancer` (2026-12-24, the user's call; not a shared table behind a free
-  function). A new kind of distance is one more kind of tier,
-  built there, and its knobs. The numbers that say how deep a queue must be to
-  be worth taking from and how many threads one look takes are knobs, named by
-  `sched_domain::Knob` with a default and a range, kept by `task::StealPolicy`
-  as relaxed atomics (each is valid alone, so no snapshot is needed), given a
-  first value by `kernel.sched.steal.<name>` boot options and changed while the
-  machine runs by the `steal.policy` console command (the user's call of
-  2026-11-05). A user-space interface to them waits for a user-space consumer
-  that needs one. How many threads a look takes is a load-balancing calculation,
-  not a constant (the user's call of 2026-11-05): enough to bring the CPU up to
-  the mean load of itself and the tiers so far, and no more than the victim
-  holds above that mean (`sched_domain::pull_amount()`, after Linux's
-  `calculate_imbalance()`), the first thread whatever it weighs for a CPU with
-  nothing to run, and every thread while it fits for a CPU running something
-  (`sched_domain::PullBudget`). A CPU running something may also take one that
-  does not fit if the victim still holds at least as much as it does afterwards
-  (2026-12-23, without which 3, 1, 1, 1 never evened out; not comparing the two
-  CPUs alone, which would drop the mean that sizes a batch). Load is the run
-  queue's weight sum for now; the calculation reads one `load()`, so a sampled
-  load can replace it.
+- Cross-CPU placement and balancing split policy from locking along Linux's
+  `struct sched_class` boundary while keeping all locks in outer `Scheduler`
+  (the user's call of 2026-12-25): each `ISchedule` child decides target CPU
+  placement (`select_thread_cpu()`), wakeup/affinity peer kicks
+  (`on_thread_unpark()`, `on_thread_affinity_changed()`), and domain imbalance
+  (`balance(BalanceMode, Puller &)`), whereas outer `Scheduler` owns
+  `Scheduler::balance()` and `ISchedule::Puller::pull_from()`, which acquires
+  `victim.m_rqlock`, filters ready off-stack affinity-compatible waiters,
+  detaches the batch (`Placement::Migrating`), drops `victim.m_rqlock`, takes
+  `thief.m_rqlock` (or routes via `finish_migration()` if `thief` deactivated),
+  and sends IPIs. Idle balancing runs from `IdlePowerThread::loop()`
+  (`scheduler.balance(BalanceMode::Idle)`) before halting and is also callable
+  remotely for any thief CPU with a restricted victim mask; periodic balancing
+  runs from `Scheduler::preempt()` (`BalanceMode::Periodic`). Each CPU's
+  hierarchical topology (`SchedDomain` bottom-up `parent`/`child` chain with
+  owner-inclusive `span` and a shared circular `SchedGroup` ring per
+  `DomainLevel::{Smt, Llc, Package, Numa}`) lives in pure
+  `kernel/lib/sched_domain`, built once from `mm::CpuNodeMap` in
+  `kernel/kernel/task/scheduler_domains.cpp` and attached to `Scheduler` as
+  `sched_domain()` and `llc_domain()`. Work-stealing knobs (`task::Knob`,
+  `task::StealPolicy`, `kernel.sched.steal.<name>`, `steal.policy`) and batch
+  sizing (`task::pull_amount()`, `task::PullBudget<Weight>`) live in
+  `ours::task` (`steal_budget.hpp`, `steal_policy.hpp`), decoupled from
+  `kernel/lib/sched_domain`.
 - A woken thread is placed from the CPU it was last on (the user's call of
   2026-12-24; not the waker's, which crowds busy wakers and interrupt CPUs, and
   which Zircon takes only for a synchronous wake): that CPU if idle, else the
@@ -489,17 +468,19 @@ decided before it is built:
   of 2026-10-13 (decision ii in
   `.agents/tasks/archive/2610/idle-power/DESIGN.md`). A slice ends at the CPU's
   preemption deadline, the slot in its `TimerQueue`.
-  `Scheduler::set_next_thread()` sets it at every pick, the running thread
-  picked again included, from the discipline's `slice_left()`, and empties it
-  for the idle thread, so an idle CPU is woken by its timers alone. With no tick
-  to look again on, `slice_left()` is also where a discipline says when a
-  waiting thread should get the CPU by the passing of time alone, as Fair does
-  for one that owes a little, or that waits for the running thread to owe. A
-  passed deadline only asks for a reschedule
-  (`Scheduler::Current::on_preemption_deadline()`, Zircon
-  `Scheduler::TimerTick()`); the reschedule charges and rotates. The scheduler
-  sets it under its run queue lock, so that lock comes before the timer queue's.
-  A periodic tick finds a passed deadline at the next tick.
+  `Scheduler::arm_preemption_deadline()` sets it at every pick, the running
+  thread picked again included, from the earliest `ISchedule::next_event()`
+  across disciplines down to the picked thread's discipline (or across all
+  disciplines when running `IdlePowerThread`), and clears it to `INFINITE_TIME`
+  when all answer `none`, so an idle CPU is woken by its timers (including any
+  throttled discipline replenishment timer) alone. With no tick to look again
+  on, `next_event()` is also where a discipline says when a waiting thread
+  should get the CPU by the passing of time alone, as `FairScheduler` does for
+  one that owes a little, or that waits for the running thread to owe. A passed
+  deadline only asks for a reschedule (`Scheduler::on_preemption_deadline()`,
+  Zircon `Scheduler::TimerTick()`); the reschedule charges and rotates. The
+  scheduler sets it under its run queue lock, so that lock comes before the
+  timer queue's. A periodic tick finds a passed deadline at the next tick.
 - A CPU enters one-shot when its own timer device is enrolled, on that CPU,
   and never leaves; it is not a switch of a running tick. The boot option
   `kernel.time.oneshot` decides, so one kernel serves both settings: the dev
@@ -568,14 +549,14 @@ The user's call, 2026-10-13 (deep idle and tickless both,
 
 - An idle CPU waits in MWAIT, C1 for now, on a per-CPU monitor word alone
   on its cache line when CPUID reports MONITOR, and in HLT otherwise
-  (`ArchIdleThread::idle()`), one wait per call: the idle loop looks again
-  at its run queue and transition whatever ended it.
+  (`IdlePowerThread` / `ArchIdlePowerThread::idle()`), one wait per call: the
+  idle loop looks again at its run queue and transition whatever ended it.
 - A reschedule to a CPU waiting on its word writes the word instead of
-  sending an IPI (`ArchIdleThread::wake()` in `arch_mp_reschedule()`), after
-  Zircon's `arch_mp_reschedule()` and `ArchIdlePowerThread::EnterIdleState()`
-  (`zircon/kernel/arch/x86/mp.cc`). The word says Waiting only inside
-  `idle()`, so a waker that finds it so knows the target is the idle thread,
-  and that its loop will see what it was woken for.
+  sending an IPI (`ArchIdlePowerThread::wake()` in `arch_mp_reschedule()`),
+  after Zircon's `arch_mp_reschedule()` and
+  `ArchIdlePowerThread::EnterIdleState()` (`zircon/kernel/arch/x86/mp.cc`). The
+  word says Waiting only inside `idle()`, so a waker that finds it so knows the
+  target is the idle thread, and that its loop will see what it was woken for.
 - Which state each wait enters is the governor's
   (`idle_states::IdleStates::pick()`, `kernel/arch/x86/lib/idle_states`):
   Zircon's rule, the deepest enabled state whose exit latency is under three

@@ -167,6 +167,14 @@ struct SchedulerTestAccess {
         return running_locked(scheduler, scheduler.m_fair.m_queue);
     }
 
+    static auto fair_load(CpuNum const cpu) -> Weight {
+        return Scheduler::of(cpu).m_fair.load();
+    }
+
+    static auto fair_num_runnable(CpuNum const cpu) -> usize {
+        return Scheduler::of(cpu).m_fair.num_runnable();
+    }
+
     static auto accounting_matches(CpuNum const cpu) -> bool {
         auto &scheduler = Scheduler::of(cpu);
         Guard<sync::SpinLock, IrqSave> guard{scheduler.get_lock()};
@@ -183,7 +191,8 @@ struct SchedulerTestAccess {
             ++count;
             total += current.weight();
         }
-        return scheduler.num_runnable() == count && scheduler.load() == total;
+        return scheduler.num_runnable() == count && scheduler.m_fair.num_runnable() == count &&
+               scheduler.m_fair.load() == total;
     }
 
     static auto snapshot(CpuNum const cpu) -> Snapshot {
@@ -211,7 +220,7 @@ struct SchedulerTestAccess {
     static auto load(CpuNum const cpu) -> Load {
         auto &scheduler = Scheduler::of(cpu);
         Guard<sync::SpinLock, IrqSave> guard{scheduler.get_lock()};
-        return {.num_runnable = scheduler.num_runnable(), .weight = scheduler.load()};
+        return {.num_runnable = scheduler.m_fair.num_runnable(), .weight = scheduler.m_fair.load()};
     }
 
     static auto num_switches(CpuNum const cpu) -> usize {

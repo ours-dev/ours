@@ -45,8 +45,8 @@
 #include <ours/mm/alloc_flags.hpp>
 #include <ours/mm/cpu_node_map.hpp>
 #include <ours/task/auto_preempt_disabler.hpp>
-#include <ours/task/balancer.hpp>
 #include <ours/task/cpu_hotplug.hpp>
+#include <ours/task/schedule.hpp>
 #include <ours/task/scheduler.hpp>
 #include <ours/task/scheduler_common.hpp>
 #include <ours/task/steal_policy.hpp>
@@ -64,7 +64,7 @@
 namespace ours {
 namespace {
     using task::AutoPreemptDisabler;
-    using Balancer = task::Scheduler::Balancer;
+    using task::BalanceMode;
     using task::Scheduler;
     using task::StealPolicy;
     using task::Thread;
@@ -286,8 +286,8 @@ namespace {
         // An idle thief is halted, with no tick: it looks at the queues when
         // something wakes it, so the test wakes it, as the reschedule request a
         // real wakeup would send.
-        auto const looks_before = Balancer::num_steal_looks(pair.thief);
-        auto const steals_before = Balancer::num_steals(pair.thief);
+        auto const looks_before = Scheduler::num_steal_looks(pair.thief);
+        auto const steals_before = Scheduler::num_steals(pair.thief);
         // Before the ask: a thief that is woken can run what it took before the
         // call that woke it has returned.
         auto const asked_at = time::SteadyClock::now();
@@ -300,7 +300,7 @@ namespace {
             // on.
             AutoPreemptDisabler const no_preemption;
             round.caller = Cpu::id();
-            round.taken = Balancer::steal_work(pair.thief, round.victims);
+            round.taken = Scheduler::of(pair.thief).balance(BalanceMode::Idle, round.victims);
         }
 
         auto const give_up = time::SteadyClock::now() + round.watch;
@@ -336,8 +336,8 @@ namespace {
         for (usize i = round.movable; i < foreign; ++i) {
             round.pinned_seen_on_thief |= seen_on(state->spinners[i], pair.thief);
         }
-        round.looks = Balancer::num_steal_looks(pair.thief) - looks_before;
-        round.steals = Balancer::num_steals(pair.thief) - steals_before;
+        round.looks = Scheduler::num_steal_looks(pair.thief) - looks_before;
+        round.steals = Scheduler::num_steals(pair.thief) - steals_before;
 
         state->stop.store(true, std::memory_order_release);
         auto joined = true;
@@ -664,8 +664,8 @@ namespace {
         EXPECT_TRUE(deep.movable_seen_on_thief, "an idle CPU takes a thread that waits");
         EXPECT_GE(deep.steals, u64{1}, "and counts it");
         // The time it spent: some, and the longest call no longer than all of them.
-        auto const in_all = Balancer::steal_nanoseconds(pair.thief);
-        auto const longest = Balancer::longest_steal_nanoseconds(pair.thief);
+        auto const in_all = Scheduler::steal_nanoseconds(pair.thief);
+        auto const longest = Scheduler::longest_steal_nanoseconds(pair.thief);
         EXPECT_TRUE(in_all > 0 && longest > 0 && longest <= in_all, "and times its looks");
 
         // One waits behind the one running: taken on the same node only.
@@ -797,12 +797,12 @@ namespace {
     /// the time it has run, and the waker would then not ask for its preemption.
     auto resume_in_look(CpuNum const cpu, Thread *const thread) -> bool {
         AutoPreemptDisabler const no_preemption;
-        auto const looks = Balancer::num_steal_looks(cpu);
+        auto const looks = Scheduler::num_steal_looks(cpu);
         auto const give_up = time::SteadyClock::now() + LOOK_WITHIN;
         IpiService::send_event(cpu, IpiService::Event::Generic);
         auto seen = false;
         while (!seen && time::SteadyClock::now() < give_up) {
-            seen = Balancer::num_steal_looks(cpu) != looks;
+            seen = Scheduler::num_steal_looks(cpu) != looks;
         }
         auto _ = thread->resume();
         return seen;

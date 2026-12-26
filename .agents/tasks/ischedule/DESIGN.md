@@ -1,7 +1,7 @@
 # ischedule: stateful per-CPU discipline schedulers with outer locking and hierarchical domains
 
 **Date**: 2026-12-25
-**Status**: Accepted
+**Status**: Implemented
 
 ## Problem
 

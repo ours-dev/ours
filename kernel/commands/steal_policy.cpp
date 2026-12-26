@@ -13,7 +13,6 @@
 // kernel.sched.steal.<name> on the command line gives the first value.
 #include <ours/cpu.hpp>
 #include <ours/cpu_mask.hpp>
-#include <ours/task/balancer.hpp>
 #include <ours/task/scheduler.hpp>
 #include <ours/task/steal_policy.hpp>
 
@@ -26,7 +25,6 @@
 
 namespace ours {
 namespace {
-    using Balancer = task::Scheduler::Balancer;
     using task::find_knob;
     using task::Knob;
     using task::knob_info;
@@ -44,8 +42,8 @@ namespace {
         Cpu::online_mask().for_each([](CpuNum const cpu) -> void {
             log::info("steal.policy: cpu {}: looked {} times, took {} threads, {} ns in all, "
                       "longest {} ns",
-                      cpu, Balancer::num_steal_looks(cpu), Balancer::num_steals(cpu),
-                      Balancer::steal_nanoseconds(cpu), Balancer::longest_steal_nanoseconds(cpu));
+                      cpu, Scheduler::num_steal_looks(cpu), Scheduler::num_steals(cpu),
+                      Scheduler::steal_nanoseconds(cpu), Scheduler::longest_steal_nanoseconds(cpu));
         });
         return 0;
     }

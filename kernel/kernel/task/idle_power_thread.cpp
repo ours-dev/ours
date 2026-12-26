@@ -7,9 +7,9 @@
 #include <ours/koid.hpp>
 #include <ours/lockdep.hpp>
 #include <ours/task/auto_preempt_disabler.hpp>
-#include <ours/task/balancer.hpp>
 #include <ours/task/cpu_hotplug.hpp>
 #include <ours/task/idle_power_thread.hpp>
+#include <ours/task/schedule.hpp>
 #include <ours/task/scheduler.hpp>
 #include <ours/time/clock.hpp>
 #include <ours/time/timer_queue.hpp>
@@ -218,11 +218,9 @@ auto IdlePowerThread::loop() -> void {
             //
             // A preemption asked for meanwhile is taken as this goes, after the count.
             AutoPreemptDisabler const no_preemption;
-            // Before halting, take a thread that waits behind another on a busier CPU. A CPU gets
-            // here when it goes idle, comes back (come_back(), with no pick) or is woken from a
-            // halt (Balancer::idle_cpu_for()).
-            if (!scheduler.num_runnable() &&
-                0 == Scheduler::Balancer::steal_work(Cpu::id(), Cpu::online_mask())) {
+            // Before halting, pull a thread waiting behind another on a busier CPU. A CPU enters
+            // here when going idle, returning online (come_back()), or woken from a halt.
+            if (!scheduler.num_runnable() && 0 == scheduler.balance(BalanceMode::Idle)) {
                 auto const now = start_halt();
                 m_arch.idle(m_last_halt, until_next_deadline(now));
                 m_last_halt = end_halt();

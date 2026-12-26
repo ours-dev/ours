@@ -70,6 +70,15 @@ auto allowed_victims() const -> CpuMask const &;
 
 The candidate CPUs permitted as pull sources during this balance pass.
 
+## ours::task::ISchedule::Puller::note_look
+
+```cpp
+auto note_look() -> void;
+```
+
+Records that the discipline passed its policy and rate-limit gates and began
+scanning topology domains.
+
 ## ours::task::ISchedule::Puller::pull_from
 
 ```cpp
@@ -248,11 +257,12 @@ Initializes discipline-specific state on |thread| at spawn time.
 ```cpp
 [[nodiscard]]
 virtual auto on_thread_unpark([[maybe_unused]] Thread &curr, [[maybe_unused]] Thread &thread,
-                              [[maybe_unused]] bool preempted) -> CpuMask;
+                              [[maybe_unused]] bool preempted,
+                              [[maybe_unused]] CpuMask const &pending) -> CpuMask;
 ```
 
 Records wakeup metadata after |thread| joins this CPU's queue beside |curr| and
-returns any peer CPUs to kick.
+returns any peer CPUs not already in |pending| to kick.
 
 **Behavior**
 
@@ -266,6 +276,16 @@ virtual auto on_thread_migrated([[maybe_unused]] Thread &thread,
 ```
 
 Notifies this discipline that |thread| completed migration onto |dest_cpu|.
+
+## ours::task::ISchedule::on_thread_affinity_changed
+
+```cpp
+[[nodiscard]]
+virtual auto on_thread_affinity_changed([[maybe_unused]] Thread &thread) -> CpuMask;
+```
+
+Returns any idle peer CPUs to kick after |thread|'s affinity widens while queued
+here.
 
 ## ours::task::ISchedule::on_thread_dead
 

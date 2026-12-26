@@ -3,6 +3,7 @@
 #ifndef OURS_TASK_SCHEDULE_HPP
 #define OURS_TASK_SCHEDULE_HPP 1
 
+#include <ours/chrono.hpp>
 #include <ours/compiler.hpp>
 #include <ours/cpu_mask.hpp>
 #include <ours/task/scheduler_profiles.hpp>
@@ -106,6 +107,10 @@ class ISchedule {
             return m_allowed_victims;
         }
 
+        /// Records that the discipline passed its policy and rate-limit gates and began scanning
+        /// topology domains.
+        auto note_look() -> void;
+
         /// Locks |victim|, invokes |select| on its schedule for this discipline, and migrates the
         /// chosen threads.
         ///
@@ -118,12 +123,19 @@ class ISchedule {
       private:
         friend class Scheduler;
 
-        Puller(CpuNum const thief, Discipline const discipline, CpuMask const &allowed_victims)
-            : m_thief(thief), m_discipline(discipline), m_allowed_victims(allowed_victims) {}
+        Puller(CpuNum const thief, Discipline const discipline, CpuMask const &allowed_victims,
+               bool &looked, TimePoint<> &look_start)
+            : m_thief(thief)
+            , m_discipline(discipline)
+            , m_allowed_victims(allowed_victims)
+            , m_looked(looked)
+            , m_look_start(look_start) {}
 
         CpuNum m_thief;
         Discipline m_discipline;
         CpuMask m_allowed_victims;
+        bool &m_looked;
+        TimePoint<> &m_look_start;
     };
 
     /// Inserts |thread| into this discipline's active set with |options|.
@@ -211,18 +223,25 @@ class ISchedule {
     virtual auto on_thread_init([[maybe_unused]] Thread &thread) -> void {}
 
     /// Records wakeup metadata after |thread| joins this CPU's queue beside |curr| and returns any
-    /// peer CPUs to kick.
+    /// peer CPUs not already in |pending| to kick.
     ///
     /// Behavior: |preempted| indicates whether |thread| already claimed a reschedule of this CPU.
     [[nodiscard]]
     virtual auto on_thread_unpark([[maybe_unused]] Thread &curr, [[maybe_unused]] Thread &thread,
-                                  [[maybe_unused]] bool preempted) -> CpuMask {
+                                  [[maybe_unused]] bool preempted,
+                                  [[maybe_unused]] CpuMask const &pending) -> CpuMask {
         return {};
     }
 
     /// Notifies this discipline that |thread| completed migration onto |dest_cpu|.
     virtual auto on_thread_migrated([[maybe_unused]] Thread &thread,
                                     [[maybe_unused]] CpuNum dest_cpu) -> void {}
+
+    /// Returns any idle peer CPUs to kick after |thread|'s affinity widens while queued here.
+    [[nodiscard]]
+    virtual auto on_thread_affinity_changed([[maybe_unused]] Thread &thread) -> CpuMask {
+        return {};
+    }
 
     /// Releases any discipline-scoped state held for |thread| once it is permanently off every CPU
     /// and queue.

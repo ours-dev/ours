@@ -11,7 +11,6 @@
 #include <ours/task/schedule.hpp>
 #include <ours/task/scheduler_config.hpp>
 #include <ours/task/scheduler_types.hpp>
-#include <ours/task/steal_budget.hpp>
 #include <ours/task/thread.hpp>
 #include <ours/time/clock.hpp>
 #include <ours/time/timer.hpp>
@@ -37,8 +36,8 @@ class RunQueueGuard;
 /// The root of one CPU's scheduling.
 ///
 /// Owns the CPU's run queue lock, monotonic queue clock, running/idle thread slots, topology
-/// roots, and cross-CPU migration locks, dispatching discipline-local queue policy to `ISchedule`
-/// children in `DISCIPLINES_BY_RANK` order.
+/// roots, and cross-CPU migration locks, dispatching discipline-local queue and balancing policy
+/// to `ISchedule` children in `DISCIPLINES_BY_RANK` order.
 class Scheduler {
     using Self = Scheduler;
 
@@ -63,7 +62,6 @@ class Scheduler {
     };
 
     class Pi;
-    class Balancer;
 
     /// The scheduler of the calling CPU.
     ///
@@ -199,28 +197,50 @@ class Scheduler {
     ///   - Called on this CPU, with interrupts off.
     static auto reactivate() -> void;
 
+    /// The number of balance looks executed on behalf of |cpu|.
+    [[nodiscard]]
+    static auto num_steal_looks(CpuNum cpu) -> u64;
+
+    /// The total number of waiting threads pulled onto |cpu| during balance passes.
+    [[nodiscard]]
+    static auto num_steals(CpuNum cpu) -> u64;
+
+    /// Cumulative nanoseconds spent executing balance looks for |cpu|.
+    [[nodiscard]]
+    static auto steal_nanoseconds(CpuNum cpu) -> u64;
+
+    /// Nanoseconds spent in the single longest balance look for |cpu|.
+    [[nodiscard]]
+    static auto longest_steal_nanoseconds(CpuNum cpu) -> u64;
+
     /// Sets up the scheduler of |cpunum|, which need not be the CPU running this: the boot CPU does
     /// it for every possible CPU.
     INIT_CODE
     auto init(CpuNum cpunum) -> void;
 
-    /// The number of runnable threads on this CPU, including the running thread but not the idler.
+    /// Runs a cross-CPU balance pass across online peer CPUs in rank order under |mode|.
     ///
-    /// Behavior: exact under this CPU's run queue lock. Without the lock this is a hint and
-    /// may describe a different instant than load().
+    /// Returns:
+    ///   - The number of waiting threads pulled onto this CPU.
+    TA_EXCLUDES(get_lock())
+    [[nodiscard]]
+    auto balance(BalanceMode mode) -> usize;
+
+    /// Runs a cross-CPU balance pass restricted to |victims| in rank order under |mode|.
+    ///
+    /// Returns:
+    ///   - The number of waiting threads pulled onto this CPU.
+    TA_EXCLUDES(get_lock())
+    [[nodiscard]]
+    auto balance(BalanceMode mode, CpuMask const &victims) -> usize;
+
+    /// The number of runnable threads on this CPU across all disciplines, excluding the idler.
+    ///
+    /// Behavior: exact under this CPU's run queue lock, and a relaxed hint when read unlocked.
     [[nodiscard]]
     FORCE_INLINE
     auto num_runnable() const -> usize {
         return m_num_runnable.load(std::memory_order_relaxed);
-    }
-
-    /// The combined weight of the threads counted by num_runnable().
-    ///
-    /// Behavior: exact under this CPU's run queue lock, an independent hint without it.
-    [[nodiscard]]
-    FORCE_INLINE
-    auto load() const -> Weight {
-        return m_total_weight.load(std::memory_order_relaxed);
     }
 
     FORCE_INLINE
@@ -259,13 +279,8 @@ class Scheduler {
         m_llc_domain = llc;
     }
 
-    /// How much a pull may take from a source, by weight and by count.
-    using PullBudget = task::PullBudget<Weight>;
-    /// Asked of a pull's source, under its run queue lock, with its count and load as they stand.
-    using PullBudgetFor =
-        ustl::function::Function<ustl::Option<PullBudget>(usize num_runnable, Weight load)>;
-
   private:
+    friend class ISchedule::Puller;
     friend class Thread::Current;
     template <typename>
     friend class RunQueueGuard;
@@ -312,10 +327,6 @@ class Scheduler {
 
     template <typename Option = sync::NoIrqSave, typename F>
     static auto with_thread_rq(Thread &thread, F f) -> void;
-
-    TA_EXCLUDES(get_lock())
-    [[nodiscard]]
-    auto pull_queued(CpuNum source, PullBudgetFor const &budget_for) -> ustl::Option<usize>;
 
     TA_EXCLUDES(get_lock())
     auto reschedule_common(Thread *curr, Mode mode) -> void;
@@ -402,22 +413,15 @@ class Scheduler {
     auto arm_preemption_deadline(Thread const *next) -> void;
 
     TA_REQUIRES(get_lock())
-    auto clear_preemption_deadline() -> void;
+    auto account_enqueue() -> void;
 
     TA_REQUIRES(get_lock())
-    auto account_enqueue(Weight weight) -> void;
-
-    TA_REQUIRES(get_lock())
-    auto account_dequeue(Weight weight) -> void;
+    auto account_dequeue() -> void;
 
     TA_EXCLUDES(m_migrating_threads_lock)
     auto drain_migrations() -> void;
 
     static auto finish_migration(Thread *thread, CpuMask &pending) -> void;
-
-    TA_REQUIRES(get_lock())
-    [[nodiscard]]
-    auto reschedule_targets(Thread &thread, bool preempt, CpuMask const &pending) -> CpuMask;
 
     auto set_state(State state, bool on) -> void;
 
@@ -449,9 +453,7 @@ class Scheduler {
     /// Per-discipline schedule table; null entries mark unimplemented disciplines.
     std::array<ISchedule *, NUM_DISCIPLINES> m_schedules{&m_fair};
 
-    std::atomic<Weight> m_total_weight{};
     std::atomic<usize> m_num_runnable{};
-    static_assert(decltype(m_total_weight)::is_always_lock_free);
     static_assert(decltype(m_num_runnable)::is_always_lock_free);
 
     Thread *m_prev_thread;

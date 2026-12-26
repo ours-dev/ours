@@ -13,7 +13,8 @@ The root of one CPU's scheduling.
 
 Owns the CPU's run queue lock, monotonic queue clock, running/idle thread slots,
 topology roots, and cross-CPU migration locks, dispatching discipline-local
-queue policy to `ISchedule` children in `DISCIPLINES_BY_RANK` order.
+queue and balancing policy to `ISchedule` children in `DISCIPLINES_BY_RANK`
+order.
 
 ## ours::task::Scheduler::current
 
@@ -271,6 +272,42 @@ Marks this CPU Active again and notifies disciplines under its run queue lock.
 
 - Called on this CPU, with interrupts off.
 
+## ours::task::Scheduler::num_steal_looks
+
+```cpp
+[[nodiscard]]
+static auto num_steal_looks(CpuNum cpu) -> u64;
+```
+
+The number of balance looks executed on behalf of |cpu|.
+
+## ours::task::Scheduler::num_steals
+
+```cpp
+[[nodiscard]]
+static auto num_steals(CpuNum cpu) -> u64;
+```
+
+The total number of waiting threads pulled onto |cpu| during balance passes.
+
+## ours::task::Scheduler::steal_nanoseconds
+
+```cpp
+[[nodiscard]]
+static auto steal_nanoseconds(CpuNum cpu) -> u64;
+```
+
+Cumulative nanoseconds spent executing balance looks for |cpu|.
+
+## ours::task::Scheduler::longest_steal_nanoseconds
+
+```cpp
+[[nodiscard]]
+static auto longest_steal_nanoseconds(CpuNum cpu) -> u64;
+```
+
+Nanoseconds spent in the single longest balance look for |cpu|.
+
 ## ours::task::Scheduler::init
 
 ```cpp
@@ -281,6 +318,42 @@ auto init(CpuNum cpunum) -> void;
 Sets up the scheduler of |cpunum|, which need not be the CPU running this: the
 boot CPU does it for every possible CPU.
 
+## ours::task::Scheduler::balance
+
+```cpp
+[[nodiscard]]
+auto balance(BalanceMode mode) -> usize;
+```
+
+Runs a cross-CPU balance pass across online peer CPUs in rank order under
+|mode|.
+
+**Returns**
+
+- The number of waiting threads pulled onto this CPU.
+
+**Preconditions**
+
+- `TA_EXCLUDES(get_lock())`
+
+## ours::task::Scheduler::balance
+
+```cpp
+[[nodiscard]]
+auto balance(BalanceMode mode, CpuMask const &victims) -> usize;
+```
+
+Runs a cross-CPU balance pass restricted to |victims| in rank order under
+|mode|.
+
+**Returns**
+
+- The number of waiting threads pulled onto this CPU.
+
+**Preconditions**
+
+- `TA_EXCLUDES(get_lock())`
+
 ## ours::task::Scheduler::num_runnable
 
 ```cpp
@@ -289,27 +362,12 @@ FORCE_INLINE
 auto num_runnable() const -> usize;
 ```
 
-The number of runnable threads on this CPU, including the running thread but not
-the idler.
+The number of runnable threads on this CPU across all disciplines, excluding the
+idler.
 
 **Behavior**
 
-exact under this CPU's run queue lock. Without the lock this is a hint and may
-describe a different instant than load().
-
-## ours::task::Scheduler::load
-
-```cpp
-[[nodiscard]]
-FORCE_INLINE
-auto load() const -> Weight;
-```
-
-The combined weight of the threads counted by num_runnable().
-
-**Behavior**
-
-exact under this CPU's run queue lock, an independent hint without it.
+exact under this CPU's run queue lock, and a relaxed hint when read unlocked.
 
 ## ours::task::Scheduler::get_lock
 
