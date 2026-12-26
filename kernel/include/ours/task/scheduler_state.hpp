@@ -310,20 +310,6 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
         return m_profile.effective.weight;
     }
 
-    /// The effective constant-bandwidth deadline reservation of this thread.
-    [[nodiscard]]
-    FORCE_INLINE
-    auto deadline_params() const -> DeadlineParams const & {
-        return m_profile.effective.deadline;
-    }
-
-    /// The active CBS period window and remaining slice of this thread.
-    [[nodiscard]]
-    FORCE_INLINE
-    auto deadline_state() const -> DeadlineDynamicState const & {
-        return m_deadline;
-    }
-
     /// The CPU this thread last left (Scheduler::put_prev_thread()).
     ///
     /// Behavior: one that has left none answers its own CPU if it is an idle thread, else 0, which
@@ -366,12 +352,6 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
         return m_runqueue_state;
     }
 
-    [[nodiscard]]
-    FORCE_INLINE
-    auto runqueue_state() const -> RunQueueState const & {
-        return m_runqueue_state;
-    }
-
     FORCE_INLINE
     auto cpu_affinity() -> CpuAffinity & {
         return m_affinity;
@@ -390,6 +370,7 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
     friend class Scheduler;
     friend class FairScheduler;
     friend class DeadlineScheduler;
+    friend class WaitQueueBase;
     friend class task::OwnedWaitQueue;
     friend struct SchedulerTestAccess;
 

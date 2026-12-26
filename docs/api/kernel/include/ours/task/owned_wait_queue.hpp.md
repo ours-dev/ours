@@ -218,13 +218,3 @@ auto wake_threads(usize max_wake, INotifyRequeueHook &, WakeOption) -> usize;
 
 The whole wake, for a caller with nothing to do between the halves. Answers how
 many threads it woke.
-
-## ours::task::OwnedWaitQueue::effective_profile
-
-```cpp
-[[nodiscard]]
-auto effective_profile() const -> EffectiveProfile;
-```
-
-What the queue lends to its owner: the aggregated normal weight and deadline
-reservation of its waiters.

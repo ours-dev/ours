@@ -135,7 +135,9 @@ namespace {
             EXPECT_EQ(arena->workers[i]->join(nullptr, join_dl), Status::Ok,
                       "stress worker joined cleanly");
             auto const &inh = OwnedWaitQueueTestAccess::profile_of(*arena->workers[i]).inherited;
-            EXPECT_TRUE(inh.is_empty(), "worker holds zero residual inherited profile on exit");
+            EXPECT_TRUE(inh.inherited_weight == task::Weight{0} &&
+                            inh.uncapped_utilization == task::Utilization{0},
+                        "worker holds zero residual inherited profile on exit");
         }
         EXPECT_GT(arena->acquisitions.load(std::memory_order_relaxed), 0u,
                   "workers made mutex progress under concurrent overrides");

@@ -133,17 +133,19 @@ passed empty placeholder lambdas into `Scheduler::Pi::common`. As a consequence:
     `m_deadline.finish_time` solely to key their position in their blocking
     queue's `m_waiters` tree.
 
-#### `DeadlineRunQueue` and `DeadlineScheduler` (`deadline.hpp`, `deadline.cpp`)
+#### `DeadlineScheduler` (`deadline.hpp`, `deadline.cpp`)
 
-- `DeadlineRunQueue` holds an intrusive red-black `MultiSet` over
-  `SchedulerState::m_runqueue_hook` ordered by `(finish_time, start_time)`
-  ascending, an active running pointer `m_current` kept off the tree, and exact
-  tree depth `m_num_queued`.
-- `DeadlineScheduler final : public ISchedule` owns `DeadlineRunQueue m_queue`,
-  relaxed atomic `m_utilization` and `m_num_runnable` hints, and
-  `m_next_balance`, registered in `Scheduler::m_schedules[Discipline::Deadline]`.
-- `Scheduler::queue_clock() const -> SchedTime` asserts `m_rqlock.assert_held()`
-  and returns `m_clock`.
+- `DeadlineScheduler final : public ISchedule` directly owns its intrusive
+  red-black `MultiSet` `m_queue` over `SchedulerState::m_runqueue_hook` ordered
+  by `(finish_time, start_time)` ascending, active running pointer `m_current`
+  kept off the tree, exact tree depth `m_num_queued`, relaxed atomic
+  `m_utilization` and `m_num_runnable` hints, and `m_next_balance`, registered
+  in `Scheduler::m_schedules[Discipline::Deadline]`.
+- `DeadlineDynamicState` stays a pure three-field value struct; CBS period
+  wakeup, exhaustion rollover, and slice forfeiture live as local lambdas in
+  `deadline.cpp`, while lag conservation and reconstruction live as local
+  lambdas in `scheduler_pi.cpp` (leaving `Scheduler::Pi` with only its two
+  `common` templates).
 
 ### 3. Dynamic CBS/EDF PI conservation equations
 
@@ -155,7 +157,7 @@ $$L(X, t) = s - (f - t) \cdot U$$
 
 - Period rollover $(f, s) \mapsto (f + k D, s + k C)$ leaves $L(X, t)$
   algebraically invariant.
-- `DeadlineDynamicState::reconstruct` clamps lag to `[-2 * C', C']`, rolls
+- `reconstruct_cbs` in `scheduler_pi.cpp` clamps lag to `[-2 * C', C']`, rolls
   forward in $O(1)$ whole periods when `s <= 0`, and pulls `f` earlier when
   `s > C'` so `0 < time_slice_ns <= C'` and `finish_time - start_time == D'`
   always hold.
@@ -180,7 +182,7 @@ $$L(X, t) = s - (f - t) \cdot U$$
 | **T3: Thread (`Normal`, Queued or Running)** | Cannot happen (`is_active()`) | Enqueued in `FairScheduler` | Restored in `FairScheduler` | `FairScheduler::dequeue_thread` | `FairScheduler::update_thread` | `FairScheduler::yield_thread` | `Fair` `Save` -> recompute; if `new == Deadline`, `Fair::switched_from`, fresh `[at, at+D]`, `Deadline::enqueue(Restore)` -> `T6` | If `upstream` has `Deadline`: `Fair` `Save` -> `Fair::switched_from` -> absorb lag/deadline -> `Deadline::enqueue(Restore)` -> `T6` | Stays `T3` (`Fair` `Save`/`Restore`) | Cannot happen (`on_thread_dead` requires `OffQueue`) |
 | **T4: Thread (`Deadline`, OffQueue / Sleeping)** | CBS wakeup check at `at` -> `T6` (`Queued`) | Cannot happen (`OffQueue`) | Cannot happen (`!is_active()`) | Cannot happen (`!is_active()`) | Cannot happen | Cannot happen | Conserves CBS lag into new `DeadlineParams` (`T4`), or clears `m_deadline` -> `T1` if `Normal` | Absorbs `upstream` lag & `min` deadline (`T4`) | Deducts `upstream` proportional lag; stays `T4` or demotes to `T1` | `disown_all_queues`; `DeadlineScheduler::on_thread_dead` |
 | **T5: Thread (`Deadline`, Parked in wait queue)** | Dequeued first (`T4`), then `enqueue(WakeUp)` -> `T6` | Cannot happen (`OffQueue`) | Cannot happen (`!is_active()`) | Cannot happen (`!is_active()`) | Cannot happen | Cannot happen | Updates `base` & CBS/key, re-keys `QueueKey`, propagates delta -> `T5` or `T2` | Updates `InheritedProfile` & key, absorbs lag if plain-queue sink -> `T5` | Splits lag at final sink into `upstream`; re-keys -> `T5` or `T2` | Cannot happen (`Dead` is not `Parked`) |
-| **T6: Thread (`Deadline`, Queued or Running)** | Cannot happen (`is_active()`) | Preserves `(start, finish, slice)`, inserts into destination `DeadlineRunQueue` | Inserts into `m_queue` or `m_current` with reconstructed CBS state | Removes from `m_queue` (if `Queued`), clears `Active`, updates atomic hints | `slice -= elapsed`; if `slice <= 0`, advances $k$ periods in $O(1)$ and returns `true` | If `at >= start_time`, forfeits slice into next period; else no-op | `Deadline` `Save` -> conserve lag (or demote via `Deadline::switched_from` + `Fair::enqueue(Restore)` -> `T3`), resched/timer check | `Deadline` `Save` -> merge `upstream` lag & `min` deadline -> `Deadline::enqueue(Restore)` -> `T6` | `Deadline` `Save` -> charge CPU, return proportional lag to `upstream`; `Restore` in `Deadline` (`T6`) or `Fair` (`T3`) | Cannot happen (`on_thread_dead` requires `OffQueue`) |
+| **T6: Thread (`Deadline`, Queued or Running)** | Cannot happen (`is_active()`) | Preserves `(start, finish, slice)`, inserts into destination `m_queue` | Inserts into `m_queue` or `m_current` with reconstructed CBS state | Removes from `m_queue` (if `Queued`), clears `Active`, updates atomic hints | `slice -= elapsed`; if `slice <= 0`, advances $k$ periods in $O(1)$ and returns `true` | If `at >= start_time`, forfeits slice into next period; else no-op | `Deadline` `Save` -> conserve lag (or demote via `Deadline::switched_from` + `Fair::enqueue(Restore)` -> `T3`), resched/timer check | `Deadline` `Save` -> merge `upstream` lag & `min` deadline -> `Deadline::enqueue(Restore)` -> `T6` | `Deadline` `Save` -> charge CPU, return proportional lag to `upstream`; `Restore` in `Deadline` (`T6`) or `Fair` (`T3`) | Cannot happen (`on_thread_dead` requires `OffQueue`) |
 | **Q1: `OwnedWaitQueue` (No `Deadline` waiters)** | N/A | N/A | N/A | N/A | N/A | N/A | N/A | If `upstream` is `Deadline`: updates `m_ipv`, becomes `Q2` (unowned sink) or `Q3` (owned) | Stays `Q1` | `~OwnedWaitQueue` asserts unowned & empty |
 | **Q2: `OwnedWaitQueue` (`Deadline` waiters, `m_owner == nullptr` — Sink)** | N/A | N/A | N/A | N/A | N/A | N/A | N/A | Merges `upstream` lag & `min` deadline into `m_dynamic_deadline` | Evaluates live lag at `at`, returns proportional lag to `upstream`; stays `Q2` or becomes `Q1` | `~OwnedWaitQueue` after waiters wake |
 | **Q3: `OwnedWaitQueue` (`Deadline` waiters, `m_owner != nullptr` — Non-sink)** | N/A | N/A | N/A | N/A | N/A | N/A | N/A | Updates `m_ipv`; forwards lag merge to final sink | Updates `m_ipv` (rescanning `m_waiters` when `min_deadline` loosens); final sink deposits lag into `upstream` | `disown_all_queues` / `assign_owner(nullptr)` (`Q3 -> Q2`) |

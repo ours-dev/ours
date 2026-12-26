@@ -99,6 +99,10 @@ struct OwnedWaitQueueTestAccess {
         return queue.m_ipv;
     }
 
+    static auto effective_profile(OwnedWaitQueue const &queue) -> EffectiveProfile const & {
+        return queue.m_effective;
+    }
+
     static auto profile_of(Thread &thread) -> Profile const & {
         return OwnedWaitQueue::profile_of(thread);
     }

@@ -580,7 +580,8 @@ namespace {
         auto _ = waiter->resume();
         ASSERT_TRUE(wait_until([&] { return waiter->is_state_parked(); }),
                     "waiter parked on unowned queue");
-        EXPECT_EQ(c->queue.effective_profile().discipline, Discipline::Deadline,
+        EXPECT_EQ(OwnedWaitQueueTestAccess::effective_profile(c->queue).discipline,
+                  Discipline::Deadline,
                   "unowned queue reports Discipline::Deadline effective profile");
 
         auto const waiter_finish = SchedulerTestAccess::deadline_state(*waiter).finish_time;
