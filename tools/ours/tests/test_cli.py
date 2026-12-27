@@ -144,7 +144,9 @@ class Tests(unittest.TestCase):
 
     def test_the_runtime_image_is_built_from_the_disk_and_the_firmware(self):
         self.make_bootable()
-        with mock.patch.object(qemu_boot, "build_esp", self.fake_disk):
+        # The firmware under the checkout's prebuilt/ is the macOS table's.
+        with mock.patch.object(qemu_boot, "build_esp", self.fake_disk), \
+                mock.patch.object(qemu_boot.platform, "system", return_value="Darwin"):
             self.assertEqual(self.run_cli("package", "--tag", "ours:t")[0], 0)
         context = self.out / "docker-runtime"
         self.assertEqual((context / "esp.img").read_text(), "shim+image")

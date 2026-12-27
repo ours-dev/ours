@@ -8,11 +8,18 @@
 #include <gktl/report.hpp>
 
 #include <gtest/gtest.h>
+#include <logz4/domain.hpp>
 
 // The host's stand-in for where a failed assertion ends -- defined once for
 // this binary, beside the suite that first needs it (options_test.cpp).
 
 namespace {
+
+// A hosted ELF program linking logz4 has to declare a Domain: the list of
+// domains is read off a linker section, which does not exist without one
+// (see logz4/src/domain.cpp). The report prints under no domain of its own.
+[[gnu::used]]
+constexpr auto &DOMAIN = logz4::Domain::NAMED<"gktl-test">;
 
 constexpr std::string_view HOW_CHOICES[] = {"panic", "panic-locked", "panic-smp"};
 
