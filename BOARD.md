@@ -20,3 +20,4 @@ Written by `./ours ticket`; do not edit.
 | T-0014 | Medium | open | 2027-01-10 | - | kernel/task | Nightly: 4 timing ktests and the numa step fail on CI |
 | T-0015 | Medium | open | 2027-01-10 | - | tools/ours | A third of kernel sources are in no test scope and run only smoke |
 | T-0016 | Low | open | 2027-02-25 | - | kernel/task | Balancer.AWokenThreadTakesAnIdleCpuOfItsNodeBeforeAnother fails on --numa 2: expects one CPU of a node with seven |
+| T-0017 | High | open | 2026-12-30 | - | build | Build, tests and CI require a macOS arm64 host |
