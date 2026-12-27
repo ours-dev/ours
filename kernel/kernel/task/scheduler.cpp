@@ -569,15 +569,52 @@ auto Scheduler::arm_preemption_deadline(Thread const *const next) -> void {
 }
 
 FORCE_INLINE
-auto Scheduler::account_enqueue() -> void {
+auto Scheduler::account_enqueue(EnqueueOptions const options) -> void {
     m_num_runnable.store(num_runnable() + 1, std::memory_order_relaxed);
+    // Save and Restore take a thread off and put it back under one hold of the lock, so the CPU
+    // never held one fewer: a watch is told of neither half.
+    if (!(options & EnqueueOptions::Restore)) {
+        log_count();
+    }
 }
 
 FORCE_INLINE
-auto Scheduler::account_dequeue() -> void {
+auto Scheduler::account_dequeue(DequeueOptions const options) -> void {
     auto const count = num_runnable();
     DEBUG_ASSERT(count > 0, "Dequeueing from empty runqueue on CPU[{}]", m_which_cpu);
     m_num_runnable.store(count - 1, std::memory_order_relaxed);
+    if (!(options & DequeueOptions::Save)) {
+        log_count();
+    }
+}
+
+FORCE_INLINE
+auto Scheduler::log_count() -> void {
+    if (m_count_log != nullptr) [[unlikely]] {
+        m_count_log->record(to_time_point(m_clock), num_runnable());
+    }
+}
+
+auto Scheduler::watch_count(CountLog &log) -> ustl::Option<CountWatch> {
+    m_canary.verify<Self>();
+
+    Guard<sync::SpinLock, IrqSave> guard{get_lock()};
+    if (m_count_log != nullptr) {
+        return ustl::NONE;
+    }
+    // Under the lock, so no change falls between the count the log begins with and its first entry.
+    log = CountLog{num_runnable()};
+    m_count_log = &log;
+    return CountWatch{*this};
+}
+
+Scheduler::CountWatch::~CountWatch() {
+    if (m_scheduler == nullptr) {
+        return;
+    }
+    // Under the lock, so that once this returns no CPU is still writing the log.
+    Guard<sync::SpinLock, IrqSave> guard{m_scheduler->get_lock()};
+    m_scheduler->m_count_log = nullptr;
 }
 
 auto Scheduler::set_next_thread(Thread *next) -> void {
@@ -746,7 +783,7 @@ auto Scheduler::enqueue_thread(Thread *thread, EnqueueOptions const options) -> 
     DEBUG_ASSERT(!so.runqueue_state().is_active(), "Enqueueing thread {} again on CPU[{}]",
                  thread->name(), m_which_cpu);
     schedule_of(so.discipline()).enqueue_thread(*thread, options);
-    account_enqueue();
+    account_enqueue(options);
 }
 
 auto Scheduler::dequeue_thread(Thread *thread, DequeueOptions const options) -> bool {
@@ -760,7 +797,7 @@ auto Scheduler::dequeue_thread(Thread *thread, DequeueOptions const options) -> 
         return false;
     }
 
-    account_dequeue();
+    account_dequeue(options);
     return true;
 }
 

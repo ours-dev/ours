@@ -7,6 +7,7 @@
 #include <ours/mm/cpu_local.hpp>
 #include <ours/platform/timer.hpp>
 #include <ours/sync/spin_lock.hpp>
+#include <ours/task/count_log.hpp>
 #include <ours/task/deadline.hpp>
 #include <ours/task/fair.hpp>
 #include <ours/task/schedule.hpp>
@@ -63,6 +64,39 @@ class Scheduler {
     };
 
     class Pi;
+
+    /// A watch on one CPU's thread count. While it lives, every change of num_runnable() goes into
+    /// the CountLog it was made with, except a thread being taken off and put back to apply a new
+    /// profile.
+    class CountWatch {
+      public:
+        CountWatch(CountWatch &&other) noexcept
+            : m_scheduler(std::exchange(other.m_scheduler, nullptr)) {}
+        CountWatch(CountWatch const &) = delete;
+        auto operator=(CountWatch const &) -> CountWatch & = delete;
+        auto operator=(CountWatch &&) -> CountWatch & = delete;
+        ~CountWatch();
+
+      private:
+        friend class Scheduler;
+
+        explicit CountWatch(Scheduler &scheduler) : m_scheduler(&scheduler) {}
+
+        /// Null once the watch has been moved from.
+        Scheduler *m_scheduler;
+    };
+
+    /// Watches this CPU's thread count, beginning |log| anew with the count it holds.
+    ///
+    /// Returns:
+    ///   - The watch: |log| is being written.
+    ///   - NONE: the CPU is already watched, and |log| is as it was.
+    ///
+    /// Pre:
+    ///   - |log| outlives the watch.
+    ///   - Nothing reads |log| until the watch has ended.
+    [[nodiscard]]
+    TA_EXCLUDES(get_lock()) auto watch_count(CountLog &log) -> ustl::Option<CountWatch>;
 
     /// The scheduler of the calling CPU.
     ///
@@ -415,10 +449,13 @@ class Scheduler {
     auto arm_preemption_deadline(Thread const *next) -> void;
 
     TA_REQUIRES(get_lock())
-    auto account_enqueue() -> void;
+    auto account_enqueue(EnqueueOptions options) -> void;
 
     TA_REQUIRES(get_lock())
-    auto account_dequeue() -> void;
+    auto account_dequeue(DequeueOptions options) -> void;
+
+    TA_REQUIRES(get_lock())
+    auto log_count() -> void;
 
     TA_EXCLUDES(m_migrating_threads_lock)
     auto drain_migrations() -> void;
@@ -459,6 +496,9 @@ class Scheduler {
 
     std::atomic<usize> m_num_runnable{};
     static_assert(decltype(m_num_runnable)::is_always_lock_free);
+
+    /// The log of the watch on this CPU, or null when nothing watches it.
+    CountLog *m_count_log TA_GUARDED(m_rqlock) = nullptr;
 
     Thread *m_prev_thread;
     usize m_num_switches;

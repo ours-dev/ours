@@ -16,6 +16,36 @@ topology roots, and cross-CPU migration locks, dispatching discipline-local
 queue and balancing policy to `ISchedule` children in `DISCIPLINES_BY_RANK`
 order.
 
+## ours::task::Scheduler::CountWatch
+
+```cpp
+class CountWatch
+```
+
+A watch on one CPU's thread count. While it lives, every change of
+num_runnable() goes into the CountLog it was made with, except a thread being
+taken off and put back to apply a new profile.
+
+## ours::task::Scheduler::watch_count
+
+```cpp
+[[nodiscard]]
+ auto watch_count(CountLog &log) -> ustl::Option<CountWatch>;
+```
+
+Watches this CPU's thread count, beginning |log| anew with the count it holds.
+
+**Returns**
+
+- The watch: |log| is being written.
+- NONE: the CPU is already watched, and |log| is as it was.
+
+**Preconditions**
+
+- `TA_EXCLUDES(get_lock())`
+- |log| outlives the watch.
+- Nothing reads |log| until the watch has ended.
+
 ## ours::task::Scheduler::current
 
 ```cpp

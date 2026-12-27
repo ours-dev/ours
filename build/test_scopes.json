@@ -97,6 +97,7 @@
         "BlockWeight",
         "BootOptions",
         "Charge",
+        "CountWatch",
         "DeadlineBalance",
         "DeadlinePi",
         "DeadlinePiStress",

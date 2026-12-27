@@ -38,6 +38,9 @@ _kernel_tests = [
     name = "bti_stress"
   },
   {
+    name = "count_watch"
+  },
+  {
     name = "cpu_local"
   },
   {
