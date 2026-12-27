@@ -68,6 +68,9 @@ manual scans. Run any Python script with `--help` for exact flags.
   one in the background and leave it running (Ctrl-] detaches), `list`, `show`,
   `stop`, and `add-disk` to hot-plug a block device over QMP. Every worktree's
   builds and boots queue for machine-wide slots (`tools/ours/common/host_gate.py`).
+- `./ours monitor [NAME]` — A web page of a running emulator's kernel counters,
+  a line a CPU, per second of host time. It reads guest memory through the QMP
+  socket `./ours emu start` opens; the guest runs no code for it.
 - `./ours out` — The build directories of every worktree with their size and
   age. `out rm DIR...` or `out rm --older-than DAYS` says what it would delete;
   `--yes` deletes. Directories in use are kept, and nothing that is not a build

@@ -1,0 +1,299 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ours monitor</title>
+<style>
+  :root {
+    color-scheme: light;
+    --surface: #ffffff; --plane: #f5f5f4; --ink: #191919; --ink-2: #666666;
+    --grid: #e6e6e4; --bad: #c0282d;
+    --s1: #257de0; --s2: #f47230; --s3: #00b894; --s4: #f2a600;
+    --s5: #ee7fac; --s6: #008a17; --s7: #6a4ce2; --s8: #ec4647;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      color-scheme: dark;
+      --surface: #191919; --plane: #101010; --ink: #efefef; --ink-2: #9c9c9c;
+      --grid: #2e2e2e; --bad: #eb6263;
+      --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05;
+      --s5: #e24d8b; --s6: #0aac23; --s7: #9887ef; --s8: #eb6263;
+    }
+  }
+  body { margin: 0; padding: 16px 20px 40px; background: var(--plane); color: var(--ink);
+         font: 13px/1.45 system-ui, sans-serif; }
+  header { display: flex; flex-wrap: wrap; gap: 4px 20px; align-items: baseline; }
+  h1 { font-size: 17px; margin: 0; }
+  h2 { font-size: 13px; margin: 0 0 8px; }
+  /* Groups share rows, each as wide as its charts need. */
+  main { display: flex; flex-wrap: wrap; gap: 16px 20px; margin-top: 16px; }
+  section { min-width: min(300px, 100%); }
+  .muted { color: var(--ink-2); }
+  #error { color: var(--bad); margin: 8px 0 0; }
+  .key { display: inline-block; width: 10px; height: 3px; border-radius: 2px;
+         margin-right: 4px; vertical-align: middle; }
+  .grid { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); }
+  .card { background: var(--surface); border-radius: 8px; padding: 10px 12px; position: relative; }
+  .name { font-weight: 600; overflow-wrap: anywhere; }
+  .now { display: flex; flex-wrap: wrap; gap: 2px 12px; margin: 2px 0 4px;
+         font-variant-numeric: tabular-nums; }
+  .plot { position: relative; }
+  svg { display: block; width: 100%; height: 96px; touch-action: none; }
+  path { fill: none; stroke-width: 2; vector-effect: non-scaling-stroke;
+         stroke-linejoin: round; stroke-linecap: round; }
+  line { stroke: var(--grid); stroke-width: 1; vector-effect: non-scaling-stroke; }
+  line.cross { stroke: var(--ink-2); }
+  .top { position: absolute; left: 0; top: -2px; font-size: 11px; color: var(--ink-2); }
+  #tip { position: fixed; display: none; pointer-events: none; background: var(--surface);
+         border: 1px solid var(--grid); border-radius: 6px; padding: 6px 10px;
+         box-shadow: 0 4px 14px rgb(0 0 0 / 18%); font-variant-numeric: tabular-nums; }
+  details { margin-top: 20px; }
+  table { border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  th, td { text-align: right; padding: 2px 10px; border-bottom: 1px solid var(--grid); }
+  th:first-child, td:first-child { text-align: left; }
+</style>
+</head>
+<body>
+<header>
+  <h1>ours monitor</h1>
+  <span id="state" class="muted">连接中</span>
+  <span id="legend"></span>
+</header>
+<p id="error" hidden></p>
+<main id="groups"></main>
+<details><summary id="quiet-title">没有变化的计数器</summary><p id="quiet" class="muted"></p></details>
+<details><summary>表格（最新值）</summary><table id="table"></table></details>
+<div id="tip"></div>
+<script>
+"use strict";
+const SVG = "http://www.w3.org/2000/svg";
+const WIDTH = 300, HEIGHT = 96, TOP = 14;
+const cards = new Map();   // counter name -> its elements
+let data = null;
+let hover = null;          // {name, x, clientX, clientY}
+
+const el = (tag, className, text) => {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+};
+const svg = (tag, attributes) => {
+  const node = document.createElementNS(SVG, tag);
+  for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, value);
+  return node;
+};
+const short = value => {
+  if (value === null || value === undefined) return "—";
+  const size = Math.abs(value);
+  if (size >= 1e9) return (value / 1e9).toFixed(1) + "G";
+  if (size >= 1e6) return (value / 1e6).toFixed(1) + "M";
+  if (size >= 1e4) return (value / 1e3).toFixed(1) + "k";
+  return String(Math.round(value * 10) / 10);
+};
+
+// One line a CPU while they have a color each; past that, one line that folds
+// them as the counter folds, and the CPUs are named in the tooltip.
+const folded = () => data.cpus > 8;
+const fold = (counter, row) => {
+  let values = row.filter(v => v !== null);
+  if (counter.fold === "min") values = values.filter(v => v !== 0);
+  if (!values.length) return null;
+  if (counter.fold === "max") return Math.max(...values);
+  if (counter.fold === "min") return Math.min(...values);
+  return values.reduce((a, b) => a + b, 0);
+};
+const seriesOf = (counter, index) => folded()
+  ? [{label: {sum: "合计", max: "最大", min: "最小"}[counter.fold], color: "var(--s1)",
+      values: data.points.map(p => fold(counter, p[index]))}]
+  : Array.from({length: data.cpus}, (_, cpu) => ({
+      label: "CPU " + cpu, color: `var(--s${cpu + 1})`,
+      values: data.points.map(p => p[index][cpu])}));
+
+// A rate is quiet when nothing was counted in the window, a value when it did not move.
+const quiet = (counter, index) => {
+  const first = data.points[0]?.[index];
+  return data.points.every(p => p[index].every(
+    (v, cpu) => counter.rate ? !v : v === first[cpu]));
+};
+
+const span = () => data.history * data.interval;
+const xOf = i => WIDTH - (data.times.at(-1) - data.times[i]) / span() * WIDTH;
+
+function path(values, yOf) {
+  let d = "", drawing = false;
+  values.forEach((value, i) => {
+    // A missing sample, or a stretch nothing was read in, breaks the line.
+    if (i && data.times[i] - data.times[i - 1] > 3 * data.interval) drawing = false;
+    if (value === null) { drawing = false; return; }
+    d += `${drawing ? "L" : "M"}${xOf(i).toFixed(1)} ${yOf(value).toFixed(1)}`;
+    drawing = true;
+  });
+  return d;
+}
+
+function card(name) {
+  if (cards.has(name)) return cards.get(name);
+  const root = el("div", "card");
+  const title = el("div");
+  const unit = el("span", "muted");
+  title.append(el("span", "name", name), " ", unit);
+  const now = el("div", "now");
+  const plot = el("div", "plot");
+  const top = el("span", "top");
+  const chart = svg("svg", {viewBox: `0 0 ${WIDTH} ${HEIGHT}`, preserveAspectRatio: "none",
+                            role: "img", "aria-label": name});
+  plot.append(chart, top);
+  root.append(title, now, plot);
+  const follow = event => {
+    const box = chart.getBoundingClientRect();
+    hover = {name, x: (event.clientX - box.left) / box.width * WIDTH,
+             clientX: event.clientX, clientY: event.clientY};
+    draw();
+  };
+  chart.addEventListener("pointermove", follow);
+  chart.addEventListener("pointerleave", () => { hover = null; draw(); });
+  const made = {root, unit, now, chart, top};
+  cards.set(name, made);
+  return made;
+}
+
+function drawCard(counter, index) {
+  const {root, unit, now, chart, top} = card(counter.name);
+  const series = seriesOf(counter, index);
+  const all = series.flatMap(s => s.values).filter(v => v !== null);
+  const low = Math.min(0, ...all), high = Math.max(1, ...all);
+  const yOf = v => HEIGHT - 1 - (v - low) / (high - low) * (HEIGHT - 1 - TOP);
+
+  unit.textContent = counter.rate ? "每秒增加" : "当前值";
+  top.textContent = short(high);
+  now.replaceChildren(...series.map(s => {
+    const item = el("span");
+    const key = el("span", "key");
+    key.style.background = s.color;
+    item.append(key, short(s.values.at(-1)));
+    item.title = s.label;
+    return item;
+  }));
+  chart.replaceChildren(
+    svg("line", {x1: 0, x2: WIDTH, y1: TOP, y2: TOP}),
+    svg("line", {x1: 0, x2: WIDTH, y1: yOf(0), y2: yOf(0)}),
+    ...series.map(s => {
+      const line = svg("path", {d: path(s.values, yOf)});
+      line.style.stroke = s.color;
+      return line;
+    }));
+  if (hover?.name === counter.name) drawTip(counter, index, chart);
+  return root;
+}
+
+function drawTip(counter, index, chart) {
+  let at = 0;
+  data.times.forEach((_, i) => {
+    if (Math.abs(xOf(i) - hover.x) < Math.abs(xOf(at) - hover.x)) at = i;
+  });
+  chart.append(svg("line", {class: "cross", x1: xOf(at), x2: xOf(at), y1: TOP, y2: HEIGHT}));
+  const tip = document.getElementById("tip");
+  const ago = data.times.at(-1) - data.times[at];
+  const rows = data.points[at][index].map((value, cpu) => {
+    const row = el("div");
+    const key = el("span", "key");
+    key.style.background = folded() ? "var(--s1)" : `var(--s${cpu + 1})`;
+    const strong = el("strong", "", short(value));
+    row.append(key, strong, el("span", "muted", " CPU " + cpu));
+    return row;
+  });
+  tip.replaceChildren(el("div", "muted", ago < 0.5 ? "最新" : `${ago.toFixed(0)} 秒前`), ...rows);
+  tip.style.display = "block";
+  const right = hover.clientX + 14 + tip.offsetWidth < innerWidth;
+  tip.style.left = (right ? hover.clientX + 14 : hover.clientX - 14 - tip.offsetWidth) + "px";
+  tip.style.top = Math.min(hover.clientY + 14, innerHeight - tip.offsetHeight - 4) + "px";
+}
+
+function drawTable() {
+  const table = document.getElementById("table");
+  if (!table.closest("details").open) return;
+  const head = el("tr");
+  head.append(el("th", "", "计数器"), el("th", "", "含义"),
+              ...Array.from({length: data.cpus}, (_, cpu) => el("th", "", "CPU " + cpu)));
+  const latest = data.points.at(-1);
+  table.replaceChildren(head, ...ordered().map(({counter, index}) => {
+    const row = el("tr");
+    row.append(el("td", "", counter.name), el("td", "", counter.rate ? "每秒增加" : "当前值"),
+               ...latest[index].map(v => el("td", "", short(v))));
+    return row;
+  }));
+}
+
+const ordered = () => data.counters
+  .map((counter, index) => ({counter, index}))
+  .sort((a, b) => a.counter.name.localeCompare(b.counter.name));
+
+function draw() {
+  if (!data || !data.points.length) return;
+  if (!hover) document.getElementById("tip").style.display = "none";
+  const groups = new Map(), idle = [];
+  for (const {counter, index} of ordered()) {
+    if (quiet(counter, index)) { idle.push(counter.name); continue; }
+    const group = counter.name.split(".")[0];
+    if (!groups.has(group)) groups.set(group, []);
+    groups.get(group).push(drawCard(counter, index));
+  }
+  const main = document.getElementById("groups");
+  // Rebuilt only when the set of charts changes, so that a hovered one stays put.
+  const shape = [...groups].map(([g, list]) => g + list.length + list.map(c => c.querySelector(".name").textContent)).join();
+  if (main.dataset.shape !== shape) {
+    main.dataset.shape = shape;
+    main.replaceChildren(...[...groups].map(([group, list]) => {
+      const grid = el("div", "grid");
+      grid.append(...list);
+      const section = el("section");
+      const wide = Math.min(list.length, 4);
+      section.style.flex = `${wide} ${wide} ${wide * 310}px`;
+      section.append(el("h2", "", group), grid);
+      return section;
+    }));
+  }
+  document.getElementById("quiet-title").textContent = `没有变化的计数器（${idle.length}）`;
+  document.getElementById("quiet").textContent = idle.join("　");
+  drawTable();
+}
+
+function legend() {
+  const items = folded()
+    ? [el("span", "muted", `${data.cpus} 个 CPU，图上画合计；悬停看各 CPU`)]
+    : Array.from({length: data.cpus}, (_, cpu) => {
+        const item = el("span", "", "");
+        const key = el("span", "key");
+        key.style.background = `var(--s${cpu + 1})`;
+        item.append(key, `CPU ${cpu}　`);
+        return item;
+      });
+  document.getElementById("legend").replaceChildren(...items);
+}
+
+async function poll() {
+  const state = document.getElementById("state");
+  const error = document.getElementById("error");
+  let next = 1;
+  try {
+    data = await (await fetch("/data", {cache: "no-store"})).json();
+    next = data.interval;
+    error.hidden = !data.error;
+    error.textContent = data.error ? "读不到虚拟机：" + data.error : "";
+    state.textContent = data.error ? "已停止更新，图上是最后读到的数据"
+      : data.points.length ? `每 ${data.interval} 秒读一次，按宿主机时间计` : "等待第二次读数";
+    legend();
+    draw();
+  } catch (failure) {
+    state.textContent = "监视器进程已结束";
+  }
+  setTimeout(poll, next * 1000);
+}
+
+document.querySelector("#table").closest("details").addEventListener("toggle", draw);
+poll();
+</script>
+</body>
+</html>

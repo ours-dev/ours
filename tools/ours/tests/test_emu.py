@@ -39,7 +39,8 @@ from ours.emu import instances as emu_instances, qemu
 for slot in emu_instances.acquire():
     os.set_inheritable(slot.fileno(), True)
 console = qemu.take_console(os.environ)
-emu_instances.register(os.environ, image="stand-in.obi", smp=4, mem=512, console=console)
+emu_instances.register(os.environ, image="stand-in.obi", smp=4, mem=512, console=console,
+                       qmp=os.environ.get("QMP"))
 print({emu.END_MARKER!r}, flush=True)
 os.execv("/bin/cat", ["cat"])
 """
@@ -56,7 +57,7 @@ class Emu(unittest.TestCase):
         self.addCleanup(patch.stop)
         for name in ("OURS_GATE", "OURS_GATE_HELD", "CI",
                      "OURS_EMU_NAME", "OURS_EMU_KIND", "OURS_EMU_WHAT", "OURS_EMU_LOG",
-                     "OURS_EMU_CONSOLE"):
+                     "OURS_EMU_CONSOLE", "QMP"):
             os.environ.pop(name, None)
         launcher = mock.patch.object(emu, "LAUNCHER", [sys.executable, "-c", STAND_IN])
         launcher.start()
@@ -89,6 +90,21 @@ class Emu(unittest.TestCase):
         self.assertIn("stand-in.obi", self.run_emu("show", "demo")[1])
         self.assertEqual(self.run_emu("stop", "demo")[0], 0)
         self.assertEqual(self.names(), [])
+
+    def test_each_started_emulator_serves_qmp_on_a_socket_of_its_own(self):
+        for name in ("a", "b"):
+            self.assertEqual(self.run_emu("start", "--name", name)[0], 0)
+        sockets = [i["qmp"] for i in emu_instances.instances()]
+        self.assertEqual(len(set(sockets)), 2, sockets)
+        for path in sockets:
+            # What a Unix socket's address holds.
+            self.assertLess(len(path), 104)
+            self.assertTrue(Path(path).parent.is_dir())
+
+    def test_a_callers_qmp_socket_is_the_one_served(self):
+        with mock.patch.dict(os.environ, {"QMP": "/a/socket"}):
+            self.assertEqual(self.run_emu("start", "--name", "demo")[0], 0)
+        self.assertEqual(emu_instances.instances()[0]["qmp"], "/a/socket")
 
     def test_a_name_in_use_is_refused(self):
         self.assertEqual(self.run_emu("start", "--name", "demo")[0], 0)
@@ -233,6 +249,23 @@ class Emu(unittest.TestCase):
             qemu_boot.main([])
         take.assert_called_once()
         self.assertEqual(register.call_args.kwargs["console"], "/a/pipe")
+
+    def test_the_record_says_where_qmp_is_served(self):
+        files = {name: self.directory / name for name in ("shim", "image")}
+        for path in files.values():
+            path.write_text("x")
+        socket = str(self.directory / "qmp")
+        environment = {"SHIM": str(files["shim"]), "IMAGE": str(files["image"]),
+                       "WORK": str(self.directory), "QMP": socket}
+        with mock.patch.dict(os.environ, environment), \
+                mock.patch.object(qemu_boot, "build_esp", return_value=files["image"]), \
+                mock.patch.object(qemu_boot.shutil, "copy2"), \
+                mock.patch.object(qemu_boot.emu_instances, "acquire", return_value=[]), \
+                mock.patch.object(qemu_boot.emu_instances, "register") as register, \
+                mock.patch.object(qemu_boot.os, "execve") as execve:
+            qemu_boot.main([])
+        self.assertEqual(register.call_args.kwargs["qmp"], socket)
+        self.assertIn(f"unix:{socket},server,nowait", execve.call_args.args[1])
 
     def test_every_qemu_is_counted_and_listed_as_it_starts(self):
         files = {name: self.directory / name for name in ("shim", "image")}
