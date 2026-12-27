@@ -87,13 +87,7 @@ auto ISchedule::Puller::pull_from(CpuNum const victim_cpu, SelectFn const &selec
         auto const active_mask = Scheduler::peek_active_mask();
         auto const thief_cpu = m_thief;
         IsMovableFn const is_movable = [thief_cpu, active_mask](Thread const &queued) -> bool {
-            if (!queued.is_state_ready() || queued.scheduler_state().on_cpu()) {
-                return false;
-            }
-            return queued.scheduler_state()
-                .cpu_affinity()
-                .get_available_mask(active_mask)
-                .test(thief_cpu);
+            return Scheduler::is_movable(queued, thief_cpu, active_mask);
         };
 
         count = select(victim.schedule_of(m_discipline), is_movable, batch);
@@ -132,6 +126,42 @@ auto ISchedule::Puller::pull_from(CpuNum const victim_cpu, SelectFn const &selec
         Scheduler::reschedule_mask(CpuMask::of(m_thief));
     }
     return ustl::Option<usize>(count);
+}
+
+auto Scheduler::is_movable(Thread const &queued, CpuNum const thief, CpuMask const &active)
+    -> bool {
+    if (!queued.is_state_ready() || queued.scheduler_state().on_cpu()) {
+        return false;
+    }
+    return queued.scheduler_state().cpu_affinity().get_available_mask(active).test(thief);
+}
+
+auto Scheduler::waiter_for(CpuNum const thief) -> ustl::Option<Waiter> {
+    m_canary.verify<Self>();
+
+    Guard<sync::SpinLock, IrqSave> guard{get_lock()};
+    if (!is_state_active()) {
+        return ustl::NONE;
+    }
+    // One object to capture: the walk's callback holds no more than three pointers' worth.
+    struct {
+        CpuNum thief;
+        CpuMask active;
+        usize num_left;
+        ustl::Option<Thread &> found;
+    } walk{thief, peek_active_mask(), MAX_SCAN, ustl::NONE};
+    m_fair.for_each_waiting([&walk](Thread &queued) -> bool {
+        if (is_movable(queued, walk.thief, walk.active)) {
+            walk.found = ustl::Option<Thread &>{queued};
+            return false;
+        }
+        walk.num_left -= 1;
+        return walk.num_left > 0;
+    });
+    if (walk.found.is_none()) {
+        return ustl::NONE;
+    }
+    return Waiter{walk.found->m_name, num_runnable()};
 }
 
 auto Scheduler::wait_until_off_cpu(Thread &thread) -> void {

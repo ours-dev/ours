@@ -120,6 +120,7 @@
         "Steal",
         "StealPolicy",
         "ThreadJoin",
+        "WaiterFor",
         "WakePlace",
         "YieldTo"
       ]

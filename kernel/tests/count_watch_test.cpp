@@ -1,20 +1,24 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
 //
-// CountWatch.*: what a watch on a CPU's thread count records (Scheduler::watch_count()). The test
-// thread keeps to one CPU and watches another, where it puts one thread of its own: one that is
-// blocked until woken, or one that never blocks. Any other thread that wakes there is recorded too,
-// so a window that must hold exactly the test's own changes is tried more than once.
+// CountWatch.*: what a watch on a CPU's thread count records (Scheduler::watch_count()).
+// WaiterFor.*: which waiting thread of one CPU another may take (Scheduler::waiter_for()).
+//
+// The test thread keeps to one CPU and looks at another, where it puts threads of its own: one
+// that is blocked until woken, or ones that never block. Any other thread that wakes there is seen
+// too, so a moment that must hold exactly the test's own threads is tried more than once.
 #include <ours/cpu.hpp>
 #include <ours/cpu_mask.hpp>
 #include <ours/mm/alloc_flags.hpp>
 #include <ours/sync/event.hpp>
 #include <ours/task/count_log.hpp>
 #include <ours/task/scheduler.hpp>
+#include <ours/task/steal_policy.hpp>
 #include <ours/task/thread.hpp>
 #include <ours/time/clock.hpp>
 
 #include <atomic>
+#include <string_view>
 
 #include <heap/new.hpp>
 #include <ktest/ktest.hpp>
@@ -24,6 +28,7 @@ namespace {
     using task::BaseProfile;
     using task::CountLog;
     using task::Scheduler;
+    using task::StealPolicy;
     using task::Thread;
 
     constexpr CpuNum TESTER_CPU = 0;
@@ -33,6 +38,7 @@ namespace {
     /// Long enough for a new thread to start and, if it is going to, block.
     constexpr auto SETTLE = Milliseconds(20);
     constexpr usize ATTEMPTS = 20;
+    constexpr char const *RESIDENT_NAME = "count-watch";
 
     auto sleep_for(Duration const duration) -> void {
         auto _ = Thread::Current::sleep_for(duration, task::Interruptible::No);
@@ -54,6 +60,30 @@ namespace {
         ~StayAway() {
             Thread::Current::get()->set_cpu_affinity_hard(cpu_all_mask());
         }
+    };
+
+    /// Turns stealing off while it lives, so that the idle tester CPU leaves a thread it may run
+    /// where it waits.
+    class StealingOff {
+      public:
+        StealingOff() : m_before(StealPolicy::get(task::Knob::Enabled)) {
+            m_took = StealPolicy::set(task::Knob::Enabled, 0);
+        }
+        StealingOff(StealingOff const &) = delete;
+        auto operator=(StealingOff const &) -> StealingOff & = delete;
+        ~StealingOff() {
+            // The value saved was one the knob held, so it takes it.
+            auto _ = StealPolicy::set(task::Knob::Enabled, m_before);
+        }
+
+        [[nodiscard]]
+        auto took() const -> bool {
+            return m_took;
+        }
+
+      private:
+        usize m_before;
+        bool m_took = false;
     };
 
     /// What the thread on WATCHED_CPU shares with the test.
@@ -82,7 +112,7 @@ namespace {
         return 0;
     }
 
-    /// The one thread the test keeps on WATCHED_CPU. stop() ends and joins it.
+    /// A thread the test keeps on WATCHED_CPU. stop() ends and joins it.
     class Resident {
       public:
         auto start(i32 (*const routine)(void *)) -> bool {
@@ -90,7 +120,7 @@ namespace {
             if (m_shared == nullptr) {
                 return false;
             }
-            m_thread = Thread::spawn("count-watch", routine, m_shared, task::DEFAULT_PRIORITY);
+            m_thread = Thread::spawn(RESIDENT_NAME, routine, m_shared, task::DEFAULT_PRIORITY);
             if (m_thread == nullptr) {
                 return false;
             }
@@ -226,6 +256,56 @@ namespace {
         EXPECT_EQ(log.entries().size(), kept);
         EXPECT_EQ(log.highest(), highest);
         EXPECT_TRUE(sleeper.stop(), "the sleeper ends");
+    }
+
+    KTEST(WaiterFor, OffersOnlyAThreadThatWaitsAndMayMove) {
+        if (!has_a_second_cpu()) {
+            KTEST_SKIP("needs a second CPU");
+        }
+        StealingOff const quiet;
+        ASSERT_TRUE(quiet.took(), "stealing off");
+        StayAway const away;
+        auto &scheduler = Scheduler::of(WATCHED_CPU);
+
+        // One spinner runs and nothing waits behind it. Both CPUs may run it, so only its running
+        // keeps it where it is.
+        Resident first;
+        ASSERT_TRUE(first.start(spinner_routine), "the first spinner starts");
+        first.thread().set_cpu_affinity_hard(CpuMask::of(WATCHED_CPU) | CpuMask::of(TESTER_CPU));
+        auto none_waiting = false;
+        for (usize i = 0; i < ATTEMPTS && !none_waiting; ++i) {
+            sleep_for(POLL_INTERVAL);
+            none_waiting = scheduler.waiter_for(TESTER_CPU).is_none();
+        }
+        EXPECT_TRUE(none_waiting, "a running thread is not offered");
+        first.thread().set_cpu_affinity_hard(CpuMask::of(WATCHED_CPU));
+
+        // Two that may run only here: one of them waits at any moment.
+        Resident second;
+        ASSERT_TRUE(second.start(spinner_routine), "the second spinner starts");
+        auto pinned_offered = false;
+        for (usize i = 0; i < ATTEMPTS; ++i) {
+            sleep_for(POLL_INTERVAL);
+            auto const waiter = scheduler.waiter_for(TESTER_CPU);
+            pinned_offered |=
+                waiter.is_some() && std::string_view{waiter->name.data()} == RESIDENT_NAME;
+        }
+        EXPECT_TRUE(!pinned_offered, "a thread pinned here is not offered");
+
+        // Let the tester CPU run them: the one that waits is offered, with the count.
+        first.thread().set_cpu_affinity_hard(CpuMask::of(WATCHED_CPU) | CpuMask::of(TESTER_CPU));
+        second.thread().set_cpu_affinity_hard(CpuMask::of(WATCHED_CPU) | CpuMask::of(TESTER_CPU));
+        auto offered = false;
+        for (usize i = 0; i < ATTEMPTS && !offered; ++i) {
+            sleep_for(POLL_INTERVAL);
+            auto const waiter = scheduler.waiter_for(TESTER_CPU);
+            offered = waiter.is_some() && std::string_view{waiter->name.data()} == RESIDENT_NAME &&
+                      waiter->num_runnable == 2;
+        }
+        EXPECT_TRUE(offered, "a waiting thread the other CPU may run is offered");
+
+        EXPECT_TRUE(second.stop(), "the second spinner ends");
+        EXPECT_TRUE(first.stop(), "the first spinner ends");
     }
 } // namespace
 } // namespace ours

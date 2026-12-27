@@ -98,6 +98,26 @@ class Scheduler {
     [[nodiscard]]
     TA_EXCLUDES(get_lock()) auto watch_count(CountLog &log) -> ustl::Option<CountWatch>;
 
+    /// A thread that waits on a CPU's queue, copied out: the thread is the queue's to read only
+    /// while its lock is held.
+    struct Waiter {
+        Thread::Name name;
+        /// The CPU's thread count, the running one included.
+        usize num_runnable;
+    };
+
+    /// A thread that waits on this CPU and that |thief| may run: what a pull asks of a victim,
+    /// without the pull.
+    ///
+    /// Behavior: Fair threads only, and no more than MAX_SCAN of them are looked at, so one further
+    /// back is not seen.
+    ///
+    /// Returns:
+    ///   - The thread and this CPU's count, as they were at one moment.
+    ///   - NONE: none of those looked at may move to |thief|, or this CPU is not active.
+    [[nodiscard]]
+    TA_EXCLUDES(get_lock()) auto waiter_for(CpuNum thief) -> ustl::Option<Waiter>;
+
     /// The scheduler of the calling CPU.
     ///
     /// Behavior: the same per-CPU slot as of(). The lookup neither locks the
@@ -456,6 +476,12 @@ class Scheduler {
 
     TA_REQUIRES(get_lock())
     auto log_count() -> void;
+
+    /// Whether |queued| may be moved to |thief|, one of the CPUs of |active|.
+    ///
+    /// Pre:
+    ///   - The caller holds the lock of the run queue |queued| is on.
+    static auto is_movable(Thread const &queued, CpuNum thief, CpuMask const &active) -> bool;
 
     TA_EXCLUDES(m_migrating_threads_lock)
     auto drain_migrations() -> void;

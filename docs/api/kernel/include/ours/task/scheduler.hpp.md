@@ -46,6 +46,39 @@ Watches this CPU's thread count, beginning |log| anew with the count it holds.
 - |log| outlives the watch.
 - Nothing reads |log| until the watch has ended.
 
+## ours::task::Scheduler::Waiter
+
+```cpp
+struct Waiter
+```
+
+A thread that waits on a CPU's queue, copied out: the thread is the queue's to
+read only while its lock is held.
+
+## ours::task::Scheduler::waiter_for
+
+```cpp
+[[nodiscard]]
+ auto waiter_for(CpuNum thief) -> ustl::Option<Waiter>;
+```
+
+A thread that waits on this CPU and that |thief| may run: what a pull asks of a
+victim, without the pull.
+
+**Behavior**
+
+Fair threads only, and no more than MAX_SCAN of them are looked at, so one
+further back is not seen.
+
+**Returns**
+
+- The thread and this CPU's count, as they were at one moment.
+- NONE: none of those looked at may move to |thief|, or this CPU is not active.
+
+**Preconditions**
+
+- `TA_EXCLUDES(get_lock())`
+
 ## ours::task::Scheduler::current
 
 ```cpp
