@@ -1,7 +1,7 @@
 # sched-idle-checker: report a CPU that stays idle while a thread waits elsewhere
 
 **Date**: 2026-12-25
-**Status**: Proposed
+**Status**: Implemented
 
 ## Problem
 Nothing notices a CPU that stays idle while a thread waits on another CPU's run queue. Lozi et al., "The Linux Scheduler: a Decade of Wasted Cores" (EuroSys 2016), found four bugs of that shape with a periodic checker.
@@ -84,7 +84,7 @@ The paper's checker is a patch of its own, not a Linux function. Zircon has not 
 | A second watch on one CPU, when two idle CPUs suspect the same one | refused, the checker sharing one log per CPU; a list of watches | refused | - | one watch per CPU (2026-12-27) |
 
 ## Testing and verification
-Host tests of the judgement and classification. In the kernel: on one node with stealing on, both classes stay at zero under load; with stealing off, a waiting thread beside an idle CPU counts as "allowed by policy", which shows the checker can fire; on `--numa`, two spinners on one node and an idle CPU on the other count the same way. Not yet run.
+Host tests of the judgement and classification. In the kernel: on one node with stealing on, both classes stay at zero under load; with stealing off, a waiting thread beside an idle CPU counts as "allowed by policy", which shows the checker can fire; on `--numa`, two spinners on one node and an idle CPU on the other count the same way. Run: see `RESULT.md`.
 
 ## Open questions
 - Deadline's balancing has not been compared with the four bugs.
