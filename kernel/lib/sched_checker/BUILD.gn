@@ -1,0 +1,33 @@
+# The scheduler's sanity checker: whether a CPU stays idle while a thread that
+# may run there waits on another. The judgement is pure, so it builds in the
+# host toolchain too, where its tests run.
+group("sched_checker") {
+  public_deps = [ ":headers" ]
+  visibility = [ "*" ]
+}
+
+# The headers are a target of their own so that a dependant needing only the
+# declarations does not pull in the sources -- see
+# //build/cpp/cpp_interface.gni.
+cpp_interface("headers") {
+  public = [ "include/sched_checker/judge.hpp" ]
+  public_configs = [ ":kernel_include" ]
+  public_deps = [
+    "//system/lib/ustl:headers",
+    "//system/public",
+  ]
+  visibility = [ "*" ]
+}
+
+# Host unit tests; wired into //:default.
+group("tests") {
+  testonly = true
+  public_deps = [ "test:judge($host_toolchain)" ]
+}
+
+# The header includes <ours/task/count_log.hpp>, which is the kernel's. A
+# dependant in the kernel has the path already; one in the host toolchain does
+# not.
+config("kernel_include") {
+  include_dirs = [ "//kernel/include" ]
+}

@@ -1,0 +1,10 @@
+# Host-side tests of the checker's judgement. They link googletest and run on
+# the build machine.
+host_test("judge") {
+  sources = [ "judge_test.cpp" ]
+  deps = [
+    "//kernel/lib/sched_checker",
+    "//vendor/googletest:gtest_main",
+  ]
+  visibility = [ "*" ]
+}
