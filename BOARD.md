@@ -13,3 +13,4 @@ Written by `./ours ticket`; do not edit.
 | T-0007 | Low | open | 2027-02-24 | - | tools/ours | ./ours worktree --help takes --help as a branch name and crashes |
 | T-0008 | Low | open | 2027-02-24 | - | tools/ours | debug.py comment pairs the dev images with the wrong kernel binaries |
 | T-0009 | Medium | open | 2027-01-09 | - | tools/ours | test_qemu_device.py is always skipped: its paths predate the tools/ours layout |
+| T-0010 | Low | open | 2027-02-24 | - | kernel/sync | sync.spinlock.num_held is flagged Monotonic but goes down |
