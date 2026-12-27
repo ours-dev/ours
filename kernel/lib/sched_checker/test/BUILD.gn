@@ -3,7 +3,7 @@
 host_test("judge") {
   sources = [ "judge_test.cpp" ]
   deps = [
-    "//kernel/lib/sched_checker",
+    "//kernel/lib/sched_checker:judge",
     "//vendor/googletest:gtest_main",
   ]
   visibility = [ "*" ]

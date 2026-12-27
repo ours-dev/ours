@@ -89,6 +89,7 @@
       "paths": [
         "kernel/include/ours/task/",
         "kernel/kernel/task/",
+        "kernel/lib/sched_checker/",
         "kernel/lib/sched_domain/"
       ],
       "suites": [
@@ -114,6 +115,7 @@
         "Keep",
         "Placement",
         "Preempt",
+        "SchedChecker",
         "SchedDomains",
         "SchedStress",
         "Scheduler",

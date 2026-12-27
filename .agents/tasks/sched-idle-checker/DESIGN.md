@@ -81,6 +81,7 @@ The paper's checker is a patch of its own, not a Linux function. Zircon has not 
 | How it is turned on and read | a console command `schedcheck on\|off\|status`; that and a boot option | command only | - | command only (2026-12-26) |
 | What a window keeps of the events | the lowest and highest count; a log of each change | lowest and highest | - | a log of each change (2026-12-26) |
 | What a full log keeps | the earliest entries, counting the rest as dropped; the latest, overwriting | earliest | - | earliest (2026-12-26) |
+| A second watch on one CPU, when two idle CPUs suspect the same one | refused, the checker sharing one log per CPU; a list of watches | refused | - | one watch per CPU (2026-12-27) |
 
 ## Testing and verification
 Host tests of the judgement and classification. In the kernel: on one node with stealing on, both classes stay at zero under load; with stealing off, a waiting thread beside an idle CPU counts as "allowed by policy", which shows the checker can fire; on `--numa`, two spinners on one node and an idle CPU on the other count the same way. Not yet run.

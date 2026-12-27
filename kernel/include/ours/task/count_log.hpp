@@ -30,6 +30,26 @@ class CountLog {
     /// Begins a log of a queue that holds |count| threads.
     explicit CountLog(usize const count) : m_lowest(count), m_highest(count) {}
 
+    CountLog(CountLog const &other) noexcept {
+        *this = other;
+    }
+
+    auto operator=(CountLog const &other) noexcept -> CountLog & {
+        if (this != &other) {
+            m_lowest = other.m_lowest;
+            m_highest = other.m_highest;
+            m_num_dropped = other.m_num_dropped;
+            m_entries.clear();
+            for (auto const &entry: other.entries()) {
+                // Both hold CAPACITY entries, so there is room.
+                auto _ = m_entries.push_back(entry);
+            }
+        }
+        return *this;
+    }
+
+    ~CountLog() = default;
+
     /// Takes in a change at |at| that left the queue holding |count| threads.
     ///
     /// Behavior: the bounds take in every change. A full log keeps the entries it has and only

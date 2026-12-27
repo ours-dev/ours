@@ -77,5 +77,20 @@ TEST(CountLog, ALogBegunAgainHoldsNothingOfTheLastWatch) {
     EXPECT_TRUE(log.entries().empty());
     EXPECT_EQ(log.num_dropped(), 0U);
 }
+TEST(CountLog, ACopyHoldsWhatTheLogHeld) {
+    CountLog log{2};
+    log.record(at(10), 3);
+    CountLog copy{9};
+    copy.record(at(1), 8);
+
+    copy = log;
+    log.record(at(20), 0);
+
+    EXPECT_EQ(copy.lowest(), 2U);
+    EXPECT_EQ(copy.highest(), 3U);
+    ASSERT_EQ(copy.entries().size(), 1U);
+    EXPECT_EQ(copy.entries()[0].at, at(10));
+    EXPECT_EQ(CountLog{copy}.entries().size(), 1U);
+}
 // NOLINTEND(modernize-use-trailing-return-type)
 } // namespace

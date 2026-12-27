@@ -77,7 +77,7 @@ class Name {
         return set(name, CharTraits::length(name));
     }
 
-    auto operator=(Name const &other) -> Self & {
+    auto operator=(Name const &other) noexcept -> Self & {
         if (this != &other) {
             CharTraits::copy(name_, other.name_, N);
         }
