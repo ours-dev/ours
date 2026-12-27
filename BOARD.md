@@ -15,3 +15,4 @@ Written by `./ours ticket`; do not edit.
 | T-0009 | Medium | open | 2027-01-09 | - | tools/ours | test_qemu_device.py is always skipped: its paths predate the tools/ours layout |
 | T-0010 | Low | open | 2027-02-24 | - | kernel/sync | sync.spinlock.num_held is flagged Monotonic but goes down |
 | T-0011 | Low | open | 2027-02-24 | - | kernel | Seven counters are declared and never updated |
+| T-0012 | Low | open | 2027-02-25 | - | kernel/commands | The lockup command's comment and the verify skill quote a syntax the shell rejects |
