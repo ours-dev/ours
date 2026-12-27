@@ -2,6 +2,17 @@ config("kernel_include") {
   include_dirs = [ "//kernel/include" ]
 }
 
+host_test("count_log") {
+  sources = [ "count_log_test.cpp" ]
+  configs += [ ":kernel_include" ]
+  deps = [
+    "//system/lib/ustl:headers",
+    "//system/public",
+    "//vendor/googletest:gtest_main",
+  ]
+  visibility = [ "*" ]
+}
+
 host_test("deadline_profile") {
   sources = [ "deadline_profile_test.cpp" ]
   configs += [ ":kernel_include" ]
@@ -28,6 +39,7 @@ host_test("steal_budget") {
 group("tests") {
   testonly = true
   public_deps = [
+    ":count_log($host_toolchain)",
     ":deadline_profile($host_toolchain)",
     ":steal_budget($host_toolchain)",
   ]
