@@ -61,7 +61,8 @@ Environment:
             also still the serial console
     QMP     a path: serve the QEMU Machine Protocol on a Unix socket there,
             so a host script can add and query devices while the machine
-            runs (`./ours emu add-disk`). Without it QEMU serves no QMP.
+            runs (`./ours emu add-disk`). Without it QEMU serves no QMP;
+            `./ours emu start` names one itself.
 
 Anything after the options is forwarded to QEMU untouched, which is how
 `./ours debug` adds -S -gdb.
@@ -414,7 +415,7 @@ def main(argv: list[str]) -> int:
     # Last, so that the programs run above did not read what was typed for the guest.
     console = take_console(env)
     try:
-        emu_instances.register(env, image=str(image), smp=smp, mem=mem, console=console)
+        emu_instances.register(env, image=str(image), smp=smp, mem=mem, console=console, qmp=qmp)
     except emu_instances.NameTaken as taken:
         die(f"an emulator called {taken} is already there; see ./ours emu list")
 

@@ -93,6 +93,7 @@ FORWARDS = {
     ("run", "vmware"): ("emu.vmware", ()),
     ("out",): ("build.outdirs", ()),
     ("emu",): ("emu.manage", ()),
+    ("monitor",): ("monitor.run", ()),
     ("qemu",): ("emu.qemu", ()),
     ("debug",): ("emu.debug", ()),
     ("disk", "gpt"): ("emu.disk", ("gpt",)),

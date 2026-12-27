@@ -13,6 +13,9 @@
     ./ours emu stop [NAME] [--all]
     ./ours emu add-disk ...       hot-plug a disk (emu/device.py)
 
+`start` gives the machine a QMP socket, which `show` names and `./ours monitor`
+reads it through.
+
 What follows `--` after `start` goes to QEMU. The variables of `./ours qemu`
 (IMAGE, SMP, MEM, DISK and the others) pass through. An emulator holds one of
 the machine's QEMU slots until it ends, and the kernel never exits by itself:
@@ -31,9 +34,11 @@ import signal
 import subprocess
 import sys
 import time
+import uuid
 from pathlib import Path
 
 from ours.emu import instances as emu_instances
+from ours.common import host_gate
 from ours.test import profiles
 from ours.emu.logdir import log_directory
 from ours.test.serial_log import END_MARKER, IMAGES
@@ -61,9 +66,25 @@ def boot_env(args: argparse.Namespace) -> tuple[dict, Path]:
     return env, out
 
 
+def serve_qmp(env: dict) -> None:
+    """Gives the machine of |env| a QMP socket, for `./ours monitor` to read it
+    through, unless the caller named one."""
+    if env.get("QMP"):
+        return
+    path = host_gate.directory() / "qmp" / f"{uuid.uuid4().hex[:12]}.sock"
+    # A Unix socket's address holds 103 bytes, and QEMU does not boot on a
+    # longer one.
+    if len(os.fsencode(path)) > 103:
+        print(f"emu: no QMP socket, the path is too long: {path}", file=sys.stderr)
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    env["QMP"] = str(path)
+
+
 def console(args: argparse.Namespace, qemu_args: list[str]) -> int:
     env, _ = boot_env(args)
     env["OURS_EMU_WHAT"] = "emu start --console"
+    serve_qmp(env)
     sys.stdout.flush()
     os.execve(LAUNCHER[0], [*LAUNCHER, *qemu_args], env)
 
@@ -93,6 +114,7 @@ def start(args: argparse.Namespace, qemu_args: list[str]) -> int:
     pipe.unlink(missing_ok=True)
     os.mkfifo(pipe, 0o600)
     env["OURS_EMU_CONSOLE"] = str(pipe)
+    serve_qmp(env)
     with open(log, "wb") as serial:
         proc = subprocess.Popen([*LAUNCHER, *qemu_args], cwd=ROOT, env=env,
                                 stdin=subprocess.DEVNULL, stdout=serial, stderr=subprocess.STDOUT,
