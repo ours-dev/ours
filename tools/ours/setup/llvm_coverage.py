@@ -17,8 +17,7 @@ tools in place no longer report its version, so the next run fetches again; no
 edit to this file is involved.
 
 The compiler it looks at is the first of prebuilt/clang/llvm-* (highest number
-first) whose bin/clang runs on this host, so on macOS that is llvm-23 and in the
-dev container llvm-22. When the tools already work for it, including the case
+first) whose bin/clang runs on this host. When the tools already work for it, including the case
 where they sit next to the real compiler that bin/clang points into, nothing is
 downloaded.
 

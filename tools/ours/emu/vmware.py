@@ -38,14 +38,6 @@ def find_vmrun() -> Path | None:
     return None
 
 
-def tool_env() -> dict[str, str]:
-    env = dict(os.environ)
-    env["DYLD_FALLBACK_LIBRARY_PATH"] = (
-        f"{ROOT}/prebuilt/qemu/lib:{ROOT}/prebuilt/grub/lib")
-    env["PATH"] = f"{ROOT}/prebuilt/grub/bin:{env.get('PATH', '')}"
-    return env
-
-
 def write_vmx(path: Path, esp_img: Path, serial_log: Path) -> None:
     """An EFI guest whose only disk is the ESP and whose COM1 is a file."""
     path.write_text(
@@ -91,7 +83,7 @@ def main(argv: list[str] | None = None) -> int:
 
     # build_esp removes `work` first, so the serial path has to be recreated
     # after the ESP exists.
-    esp_img = qemu_boot.build_esp(work, shim, image, tool_env())
+    esp_img = qemu_boot.build_esp(work, shim, image, qemu_boot.host_tools().environ())
     serial_log.parent.mkdir(parents=True, exist_ok=True)
     copied = work / "esp" / "boot" / "image.obi"
     image_sha = qemu_boot.digest(image)

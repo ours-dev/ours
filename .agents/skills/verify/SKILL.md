@@ -279,7 +279,8 @@ cache.
 GitHub Actions runs `./ours ci all` on every push to `main` or
 `baseline/**` and on every pull request into them
 (`.github/workflows/ci.yaml`). That is this skill's `./ours test`, with a
-180-second timeout and `--out out/ci.x86`, plus the pre-commit checks over
+180-second timeout and `--out out/ci.x86`, one job per target architecture
+(`--arch`, `x86` alone so far), plus the pre-commit checks over
 every file changed since the merge base, plus the scripts' unit tests. The
 workflow only checks out, restores caches and calls the script, so a red run
 reproduces locally with the same command:
@@ -314,9 +315,12 @@ SHIM=$PWD/rel/bootshim IMAGE=$PWD/rel/kernel.dev.obi \
   ./ours emu start --console
 ```
 
-CI runs on `macos-15`, the oldest macOS the pinned tools run on. Host
-executables link the compiler's own static libc++
-(`//build/config:mac_host_libcxx`), so `otool -L` on one lists no
+CI runs on x86_64 Linux (`ubuntu-24.04`); a developer's machine may be that or
+macOS arm64, and `./ours setup prebuilt` installs the tools pinned for the one
+it is on. On Linux, QEMU, the firmware and GRUB are the distribution's:
+`apt-get install qemu-system-x86 ovmf grub-common grub-efi-amd64-bin mtools`.
+Host executables link the compiler's own static libc++
+(`//build/config/host:libcxx`), so `otool -L` on a macOS one lists no
 `libc++.1.dylib`; one that does was built from a `prebuilt/` without
 `lib/libc++.a`, which `./ours setup prebuilt --check` reports.
 
@@ -442,10 +446,11 @@ which is why both stop at the first failure.
 
 ## Gotchas
 
-- Build and boot on the macOS host with `prebuilt/` only. Never use the
-  `dev-common` container, never build the `ours-dev` image, never install into
-  system directories. If a prebuilt tool is missing, say so and stop rather
-  than substituting something close and calling it verified.
+- Build and boot on the host with `prebuilt/` (and, on Linux, the
+  distribution's QEMU and GRUB) only. Never use the `dev-common` container,
+  never build the `ours-dev` image, never install into system directories. If
+  a prebuilt tool is missing, say so and stop rather than substituting
+  something close and calling it verified.
 - `qemu-system-x86_64` is not on PATH (`./ours qemu` uses `prebuilt/qemu`),
   there is no `timeout` command, and the kernel never exits. Never run `./ours
   emu start --console` in the foreground; it hangs the session. Without

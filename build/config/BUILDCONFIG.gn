@@ -192,9 +192,12 @@ if (is_freestanding_kernel) {
 default_common_binary_configs -= toolchain_variant.remove_common_configs
 default_common_binary_configs += toolchain_variant.configs
 
-# macOS host sysroot (no-op everywhere except macOS host).
+# The host's platform headers and the compiler's own C++ headers.
 if (is_host_toolchain) {
-  default_common_binary_configs += [ "//build/config/mac:mac_host_sysroot" ]
+  default_common_binary_configs += [
+    "//build/config/host:libcxx_headers",
+    "//build/config/host:sysroot",
+  ]
 }
 
 # Warnings-as-errors: applied after variant configs so variants can
@@ -212,9 +215,9 @@ if (is_freestanding_kernel) {
   ]
 }
 
-# macOS host executables link the compiler's own static libc++ runtime.
+# Host executables link the compiler's own static libc++ runtime.
 if (is_host_toolchain) {
-  default_executable_configs += [ "//build/config/mac:mac_host_libcxx" ]
+  default_executable_configs += [ "//build/config/host:libcxx" ]
 }
 default_executable_configs -= toolchain_variant.remove_executable_configs
 default_executable_configs += toolchain_variant.executable_configs

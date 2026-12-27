@@ -83,7 +83,7 @@ class Fixture(unittest.TestCase):
         return digest
 
     def write_manifest(self, tools) -> None:
-        self.manifest.write_text(json.dumps({"host": fetch.host(), "tools": tools}))
+        self.manifest.write_text(json.dumps({"hosts": {fetch.host(): tools}}))
 
     def run_script(self, *args):
         output = io.StringIO()
@@ -203,6 +203,30 @@ class RefusalTest(Fixture):
         entry = self.llvm_entry()
         entry["check"]["expect"] = "clang version 99"
         self.assert_refused(entry, "expected 'clang version 99'")
+
+
+class ManifestTest(Fixture):
+    def test_each_host_gets_its_own_table(self):
+        self.manifest.write_text(json.dumps({"hosts": {
+            "other-cpu": {"clang": {}}, fetch.host(): {"gn": {}}}}))
+        self.assertEqual(list(fetch.load_tools(self.manifest)), ["gn"])
+
+    def test_a_host_with_no_table_is_named_with_those_that_have_one(self):
+        self.manifest.write_text(json.dumps({"hosts": {"other-cpu": {}}}))
+        code, output = self.run_script()
+        self.assertNotEqual(code, 0)
+        self.assertIn(f"nothing is pinned for {fetch.host()}", output)
+        self.assertIn("other-cpu", output)
+
+    def test_the_two_hosts_build_with_the_same_releases(self):
+        hosts = json.loads(fetch.MANIFEST.read_text())["hosts"]
+        mac, linux = hosts["mac-arm64"], hosts["linux-x64"]
+        # QEMU and GRUB come from the distribution on Linux.
+        self.assertEqual(set(linux), set(mac) - {"qemu", "grub"})
+        for tool in set(linux) - {"gcc"}:
+            self.assertEqual(linux[tool]["dest"], mac[tool]["dest"], tool)
+            self.assertEqual(linux[tool].get("files"), mac[tool].get("files"), tool)
+            self.assertEqual(linux[tool]["check"], mac[tool]["check"], tool)
 
 
 class FakeResponse(io.BytesIO):

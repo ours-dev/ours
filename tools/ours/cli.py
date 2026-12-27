@@ -211,18 +211,15 @@ class Cli:
 
         self.ninja()
         context = self.out / "docker-runtime"
-        grub = self.root / "prebuilt/grub"
-        env = dict(os.environ,
-                   DYLD_FALLBACK_LIBRARY_PATH=f"{self.root}/prebuilt/qemu/lib:{grub}/lib",
-                   PATH=f"{grub}/bin:{os.environ.get('PATH', '')}")
+        tools = qemu_boot.host_tools(root=self.root)
         # build_esp() empties its directory first, so the disk is made in a
         # directory of its own inside the context.
-        disk = qemu_boot.build_esp(context / "work", self.out / qemu_boot.SHIM, self.out / RUNTIME_IMAGE, env)
+        disk = qemu_boot.build_esp(context / "work", self.out / qemu_boot.SHIM, self.out / RUNTIME_IMAGE,
+                                   tools.environ())
         shutil.copy2(disk, context / "esp.img")
         shutil.rmtree(context / "work")
-        firmware = self.root / "prebuilt/qemu/share/qemu"
-        shutil.copy2(firmware / "edk2-x86_64-code.fd", context / "code.fd")
-        shutil.copy2(firmware / "edk2-i386-vars.fd", context / "vars.fd")
+        shutil.copy2(tools.firmware_code, context / "code.fd")
+        shutil.copy2(tools.firmware_vars, context / "vars.fd")
         if context_only:
             print(f"context    {context}")
             return

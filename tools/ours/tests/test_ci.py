@@ -4,6 +4,7 @@ import io
 import json
 import os
 import subprocess
+import re
 import sys
 import tempfile
 import unittest
@@ -13,6 +14,8 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from ours import ci  # noqa: E402
+from ours.build import configure  # noqa: E402
+from ours.emu import qemu  # noqa: E402
 from ours.common import gitdiff  # noqa: E402
 
 
@@ -223,6 +226,39 @@ class VerifyTest(unittest.TestCase):
         self.assertEqual(skipped, list(ci.KTEST_SKIPPED))
         self.assertIn("Timer.OneShotLatenessIsUnderAFifthOfATick", skipped)
         self.assertIn("--all", command)
+
+
+class ArchTest(unittest.TestCase):
+    def verified(self, *argv):
+        with mock.patch.object(ci, "run_step", return_value=True) as run_step:
+            self.assertEqual(ci.main(["verify", *argv]), 0)
+        command = run_step.call_args.args[1]
+        return [command[command.index(flag) + 1] for flag in ("--product", "--out")]
+
+    def test_the_target_architecture_picks_the_product_and_the_build_directory(self):
+        self.assertEqual(self.verified(), ["bringup.x86", "out/ci.x86"])
+        self.assertEqual(self.verified("--arch", "riscv"), ["bringup.riscv", "out/ci.riscv"])
+        self.assertEqual(self.verified("--arch", "riscv", "--out", "out/y"),
+                         ["bringup.riscv", "out/y"])
+
+
+class WorkflowTest(unittest.TestCase):
+    def test_ci_runs_a_job_per_architecture_and_release_takes_the_x86_one(self):
+        workflows = Path(__file__).resolve().parents[3] / ".github/workflows"
+        verify = (workflows / "ci.yaml").read_text()
+        archs = re.search(r"arch: \[([\w, ]+)\]", verify).group(1).split(", ")
+        self.assertIn("x86", archs)
+        self.assertLessEqual(set(archs), set(configure.VALID_CPUS))
+        for text in ('--arch "$ARCH"', "name: ours-${{ matrix.arch }}-${{ github.sha }}"):
+            self.assertIn(text, verify)
+        self.assertIn("name: ours-x86-${{ github.sha }}", (workflows / "release.yaml").read_text())
+
+    def test_the_boots_run_on_x86_linux_with_the_packages_qemu_is_taken_from(self):
+        workflows = Path(__file__).resolve().parents[3] / ".github/workflows"
+        for name in ("ci.yaml", "nightly.yaml"):
+            text = (workflows / name).read_text()
+            self.assertEqual(re.findall(r"runs-on: (\S+)", text), ["ubuntu-24.04"], name)
+            self.assertIn(f"apt-get install -y {qemu.LINUX_PACKAGES}", text, name)
 
 
 class NightlyTest(unittest.TestCase):

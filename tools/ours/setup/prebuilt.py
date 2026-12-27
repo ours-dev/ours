@@ -10,7 +10,8 @@ that has never had it -- a CI runner above all -- gets it here, from upstream
 releases pinned by SHA-256, and ends with the same versions any other machine
 has.
 
-Each entry of the manifest's "tools" is one directory under prebuilt/
+The manifest's "hosts" holds one table of tools per machine, and this installs
+the table of the one it runs on. Each entry is one directory under prebuilt/
 ("dest"), built from one or more archives ("sources") plus a few small files
 written verbatim ("files"). A source is one of:
 
@@ -400,11 +401,13 @@ def build(name: str, entry: dict, destination: Path, downloads: Path) -> None:
         staging.rename(destination)
 
 
-def load_manifest(path: Path) -> dict:
-    manifest = json.loads(path.read_text(encoding="utf-8"))
-    if manifest.get("host") != host():
-        raise FetchError(f"{path} pins tools for {manifest.get('host')}; this host is {host()}")
-    return manifest
+def load_tools(path: Path) -> dict:
+    """The tool table of the machine this runs on."""
+    hosts = json.loads(path.read_text(encoding="utf-8")).get("hosts", {})
+    if host() not in hosts:
+        raise FetchError(f"{path}: nothing is pinned for {host()}; "
+                         f"it pins {', '.join(hosts) or 'no host'}")
+    return hosts[host()]
 
 
 def main(argv: list[str]) -> int:
@@ -422,8 +425,7 @@ def main(argv: list[str]) -> int:
     args = parser.parse_args(argv)
 
     try:
-        manifest = load_manifest(args.manifest)
-        tools = manifest["tools"]
+        tools = load_tools(args.manifest)
         names = args.only or list(tools)
         unknown = [name for name in names if name not in tools]
         if unknown:

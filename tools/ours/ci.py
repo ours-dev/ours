@@ -24,7 +24,7 @@ base with HEAD is fewest commits behind it. Unlike the hook, a
 checker that cannot run fails the check: on a CI runner that is a broken
 setup, not a missing tool on somebody's laptop.
 
-verify: the verify skill's `./ours test` on --out (default out/ci.x86): build
+verify: the verify skill's `./ours test` on --out (default out/ci.<arch>): build
 bringup.x86, run the host tests, boot both images. The timeout is three times
 the skill's, for a runner slower than a workstation.
 
@@ -66,9 +66,10 @@ from ours.emu.logdir import log_directory  # noqa: E402
 from ours.common.gitdiff import BASE_VARIABLE, git_env  # noqa: E402
 from ours.emu.qemu import SHIM  # noqa: E402
 
-DEFAULT_OUT = "out/ci.x86"
+# The target architecture, not the machine CI runs on. Each has its own product
+# and build directory, so one job per architecture can run beside the others.
+DEFAULT_ARCH = "x86"
 DEFAULT_DEST = "out/ci-artifacts"
-PRODUCT = "bringup.x86"
 # `./ours test`'s default is 60 s a boot; a CI runner has a third of the cores.
 DEFAULT_TIMEOUT = 180
 # The kernel tests CI leaves out of `ktest`, and why. This one measures how late
@@ -226,16 +227,16 @@ def check(base: str) -> bool:
     return all(results)
 
 
-def runner_test(out: str, timeout: float, *flags: str) -> list[str]:
+def runner_test(out: str, timeout: float, *flags: str, arch: str = DEFAULT_ARCH) -> list[str]:
     """`./ours test` as a CI runner runs it: full ktest without KTEST_SKIPPED."""
     extra = () if "--no-tests" in flags else ("--all",)
     skip = [flag for name in KTEST_SKIPPED for flag in ("--ktest-skip", name)]
-    return [*command("test"), "--out", out, "--product", PRODUCT,
+    return [*command("test"), "--out", out, "--product", f"bringup.{arch}",
             "--timeout", str(timeout), *extra, *skip, *flags]
 
 
-def verify(out: str, timeout: float) -> bool:
-    return run_step("verify", runner_test(out, timeout))
+def verify(out: str, timeout: float, arch: str = DEFAULT_ARCH) -> bool:
+    return run_step("verify", runner_test(out, timeout, arch=arch))
 
 
 def nightly(timeout: float) -> bool:
@@ -310,19 +311,23 @@ def main(argv: list[str]) -> int:
             command.add_argument("--base", required=True,
                                  help="the revision the push or pull request starts from")
         if name in ("verify", "artifacts", "all", "release"):
-            command.add_argument("--out", default=DEFAULT_OUT, help=f"build directory (default: {DEFAULT_OUT})")
+            command.add_argument("--arch", default=DEFAULT_ARCH,
+                                 help=f"target architecture (default: {DEFAULT_ARCH})")
+            command.add_argument("--out", help="build directory (default: out/ci.<arch>)")
         if name in ("verify", "all", "release", "nightly"):
             command.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT,
                                  help=f"seconds per boot (default: {DEFAULT_TIMEOUT})")
         if name in ("artifacts", "all", "release"):
             command.add_argument("--dest", default=DEFAULT_DEST, help=f"where artifacts go (default: {DEFAULT_DEST})")
     args = parser.parse_args(argv)
+    if "out" in args and not args.out:
+        args.out = f"out/ci.{args.arch}"
 
     results = []
     if args.command in ("check", "all"):
         results.append(check(args.base))
     if args.command in ("verify", "all", "release"):
-        results.append(verify(args.out, args.timeout))
+        results.append(verify(args.out, args.timeout, args.arch))
     if args.command in ("artifacts", "all", "release"):
         results.append(artifacts(args.out, args.dest))
     if args.command == "nightly":
