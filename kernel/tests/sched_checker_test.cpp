@@ -4,6 +4,9 @@
 // SchedChecker.*: the checker on a live machine (sched_checker::turn_on()). The test thread keeps to
 // one CPU, two or three spinners start on a second and may run on a third, which is left idle.
 //
+// Across two NUMA nodes two threads are one short of what a CPU asks before it takes from the other
+// node, so with stealing on the state lasts too, and must be called allowed.
+//
 // With stealing off the idle CPU takes none of them, so the state lasts and the checker must say the
 // rules allow it. With stealing on it takes one at once, and no look may confirm anything. A window
 // cut short by turn_off() must leave no watch behind.
@@ -12,6 +15,7 @@
 #include <ours/cpu.hpp>
 #include <ours/cpu_mask.hpp>
 #include <ours/mm/alloc_flags.hpp>
+#include <ours/mm/cpu_node_map.hpp>
 #include <ours/task/count_log.hpp>
 #include <ours/task/scheduler.hpp>
 #include <ours/task/steal_policy.hpp>
@@ -23,6 +27,7 @@
 
 #include <heap/new.hpp>
 #include <ktest/ktest.hpp>
+#include <logz4/log.hpp>
 #include <sched_checker/checker.hpp>
 
 namespace ours {
@@ -168,6 +173,21 @@ namespace {
         return Cpu::online_mask().count() > IDLE_CPU;
     }
 
+    auto idle_cpu_is_on_another_node() -> bool {
+        return mm::CpuNodeMap::node_of(IDLE_CPU) != mm::CpuNodeMap::node_of(CROWDED_CPU);
+    }
+
+    /// Says what the checker counted since |before|, for the log of a run.
+    auto report(char const *const what, sched_checker::Counters const &before) -> void {
+        auto const now = sched_checker::status().counters;
+        log::info("sched_checker.test: {}: {} looks, {} suspects: {} dismissed, {} missed, {} "
+                  "allowed by policy, {} abandoned",
+                  what, now.looks - before.looks, now.suspects - before.suspects,
+                  now.dismissed - before.dismissed, now.missed - before.missed,
+                  now.allowed_by_policy - before.allowed_by_policy,
+                  now.abandoned - before.abandoned);
+    }
+
     KTEST(SchedChecker, AThreadLeftWaitingWithStealingOffIsAllowedByPolicy) {
         if (!has_three_cpus()) {
             KTEST_SKIP("needs a third CPU");
@@ -200,6 +220,33 @@ namespace {
         }
         EXPECT_TRUE(now.counters.allowed_by_policy > before.allowed_by_policy, "it is counted");
         EXPECT_EQ(now.counters.missed, before.missed);
+        report("stealing off, 2 spinners", before);
+    }
+
+    KTEST(SchedChecker, AcrossNodesOneWaiterIsAllowedByPolicy) {
+        if (!has_three_cpus() || !idle_cpu_is_on_another_node()) {
+            KTEST_SKIP("needs the idle CPU on another node than the crowded one");
+        }
+        constexpr u64 SUSPECTS = 5;
+        Stealing const on{true};
+        ASSERT_TRUE(on.took(), "stealing on");
+        Crowd const crowd{2};
+        ASSERT_EQ(crowd.size(), 2U);
+        auto const before = sched_checker::status().counters;
+
+        Checking const checking;
+        auto const judged = poll_until(
+            [&before] {
+                auto const now = sched_checker::status().counters;
+                return ended(now) - ended(before) >= SUSPECTS;
+            },
+            Milliseconds(50));
+
+        EXPECT_TRUE(judged, "each look suspects the idle CPU");
+        auto const now = sched_checker::status().counters;
+        EXPECT_GE(now.allowed_by_policy - before.allowed_by_policy, SUSPECTS - 1);
+        EXPECT_EQ(now.missed, before.missed);
+        report("stealing on, 2 spinners", before);
     }
 
     KTEST(SchedChecker, NothingIsConfirmedWhileStealingWorks) {
@@ -221,6 +268,7 @@ namespace {
         auto const now = sched_checker::status().counters;
         EXPECT_EQ(now.missed, before.missed);
         EXPECT_EQ(now.allowed_by_policy, before.allowed_by_policy);
+        report("stealing on, 3 spinners", before);
     }
 
     KTEST(SchedChecker, AWindowCutShortIsAbandonedAndWatchesNothing) {
