@@ -1,7 +1,7 @@
 # linux-host: the steps to an x86_64 Linux build
 
 **Date**: 2026-12-27
-**Status**: Accepted
+**Status**: Implemented
 
 ## Request
 "Make a plan, then keep going by it": stop depending on macOS for building and

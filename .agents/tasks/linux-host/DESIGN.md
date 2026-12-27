@@ -1,7 +1,7 @@
 # linux-host: build and test ours on an x86_64 Linux host
 
 **Date**: 2026-12-27
-**Status**: Accepted
+**Status**: Implemented
 
 ## Problem
 Every CI job runs on `macos-15`, and GitHub often cannot assign one: the runs
