@@ -21,3 +21,4 @@ Written by `./ours ticket`; do not edit.
 | T-0015 | Medium | open | 2027-01-10 | - | tools/ours | A third of kernel sources are in no test scope and run only smoke |
 | T-0016 | Low | open | 2027-02-25 | - | kernel/task | Balancer.AWokenThreadTakesAnIdleCpuOfItsNodeBeforeAnother fails on --numa 2: expects one CPU of a node with seven |
 | T-0017 | High | claimed | 2026-12-30 | agents/claude-code/895e2c75 | build | Build, tests and CI require a macOS arm64 host |
+| T-0018 | Medium | open | 2027-01-10 | - | kernel | TimerShare.NotStarvedByASlowerTimer is flaky on the Linux CI runner |
