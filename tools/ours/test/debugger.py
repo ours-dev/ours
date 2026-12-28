@@ -18,20 +18,47 @@ from ours.test.serial_log import IMAGES
 # The second stop's commands. The first stop is a breakpoint in the boot and the
 # third a line typed into the kernel shell, so the paths `./ours debug --break`
 # and `--type` take are run too.
-EARLY = "start_kernel"
+EARLY = "ours::task::Thread::Current::become_idle"
+EARLY_COMMANDS = ["bt", "p $cpu", "p $current->m_tid", "p $sched->m_which_cpu"]
 TYPED = "help"
-COMMANDS = ["cpus", "nodes", "kthread {cpu}", "cl CpuLocal::CURRENT_CPUNUM {cpu}"]
+COMMANDS = ["cpus", "nodes", "kthread {cpu}", "cl CpuLocal::CURRENT_CPUNUM {cpu}",
+            # The names of lldb_prefix.h: the stopped CPU's, then, `cpu` having
+            # visited every CPU, the last one's.
+            "p $cpu", "p $current->m_tid", "cpu {cpu}", "p $current->m_tid",
+            "p $sched->m_which_cpu"]
 # What the check reads besides the kernel: a pass is of these bytes too.
 SOURCES = tuple(Path(gdb_session.__file__).with_name(name)
-                for name in ("lldb_ours.py", "lldb_probe.py", "gdb_session.py", "debug.py")) + (
+                for name in ("lldb_ours.py", "lldb_prefix.h", "lldb_probe.py", "gdb_session.py", "debug.py")) + (
     Path(__file__),)
 CPU_ROW = re.compile(r"\s*\d+  '.*?\s\d+\s+[\d.]+\s*")  # queued, rqweight, no note
+
+
+def last_number(text: str) -> str | None:
+    found = re.search(r"-?\d+$", text.strip())
+    return found.group(0) if found else None
+
+
+def judge_breakpoint(runs: list) -> list[str]:
+    """What is wrong at the breakpoint: a backtrace through it, and $cpu and
+    $sched being those of the CPU that hit it."""
+    wrong = [f"{asked}: {text.strip()[-200:]}" for asked, succeeded, text in runs if not succeeded]
+    texts = {asked: text for asked, succeeded, text in runs if succeeded}
+    if EARLY.rsplit("::", 1)[-1] not in texts.get("bt", ""):
+        wrong.append(f"no backtrace through {EARLY} at its breakpoint")
+    cpu = last_number(texts.get("p $cpu", ""))
+    if cpu is None or cpu.startswith("-"):
+        wrong.append("the variables point at no CPU at the breakpoint")
+    elif last_number(texts.get("p $sched->m_which_cpu", "")) != cpu:
+        wrong.append(f"$sched is not CPU {cpu}'s scheduler at the breakpoint")
+    return wrong
 
 
 def judge(report: dict) -> list[str]:
     """What is wrong in the probe's |report|; nothing when every command read
     what it asked for."""
     vcpus, wrong = report["vcpus"], []
+    tids: dict[str, str] = {}  # CPU: the thread `kthread` found on it
+    looked_at = None           # the CPU the variables should point at
     if vcpus < 1:
         wrong.append("lldb saw no CPU")
     for asked, succeeded, text in report["runs"]:
@@ -47,6 +74,22 @@ def judge(report: dict) -> list[str]:
             if "?" in line or "!!" in line:
                 complain(line.strip())
         name, *arguments = asked.split()
+        value = last_number(text)
+        if asked == "p $cpu":
+            looked_at = value
+            if value is None or value.startswith("-"):
+                complain("the variables point at no CPU")
+        elif name == "cpu":
+            looked_at = arguments[0]
+            found = re.search(r"\btid=(\d+)", text)
+            if not found or found.group(1) != tids.get(looked_at):
+                complain(f"not the thread of CPU {looked_at}: {text.strip()}")
+        elif asked.startswith("p $current") and value != tids.get(looked_at):
+            complain(f"not the thread of CPU {looked_at}: {text.strip()}")
+        elif asked.startswith("p $sched") and value != looked_at:
+            complain(f"not the scheduler of CPU {looked_at}: {text.strip()}")
+        if name == "kthread" and (tid := re.search(r"\btid=(\d+)", text)):
+            tids[arguments[0]] = tid.group(1)
         if name == "cpus":
             rows = [line for line in lines if re.match(r"\s*\d+  ", line)]
             for row in rows:
@@ -73,7 +116,8 @@ def check(root: Path, out: Path, logdir: Path, timeout: float) -> tuple[list[str
     """One session on the dbg image: what is wrong, and a summary of what ran."""
     report = gdb_session.session(
         root, out, out / IMAGES["dbg"], kernel_elf(out), logdir, timeout=timeout,
-        stops=[{"breaks": [EARLY], "commands": ["bt"]}, {"breaks": [], "commands": COMMANDS},
+        stops=[{"breaks": [EARLY], "commands": EARLY_COMMANDS},
+               {"breaks": [], "commands": COMMANDS},
                {"breaks": [], "commands": [], "type": TYPED}])
     if isinstance(report, str) or "error" in report:
         return [report if isinstance(report, str) else report["error"]], ""
@@ -82,8 +126,7 @@ def check(root: Path, out: Path, logdir: Path, timeout: float) -> tuple[list[str
             return [f"never got to the stop: {stop['why']}"], ""
     early, booted, _ = report["stops"]
     wrong = judge({"vcpus": report["vcpus"], "runs": booted["runs"]})
-    if not any(succeeded and EARLY in text for _, succeeded, text in early["runs"]):
-        wrong.append(f"no backtrace through {EARLY} at its breakpoint")
+    wrong += judge_breakpoint(early["runs"])
     return wrong, f"{len(booted['runs'])} commands read {report['vcpus']} CPUs"
 
 

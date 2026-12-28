@@ -73,8 +73,8 @@ OFFSETS_SYMBOL = "ours::mm::CpuLocal::CPU_OFFSETS"
 TEMPLATE_BOUNDS = ("__cpu_local_start", "__cpu_local_end")
 
 
-def _err(result: lldb.SBCommandReturnObject, message: str) -> None:
-    result.SetError(f"cl: {message}")
+def _err(result: lldb.SBCommandReturnObject, message: str, command: str = "cl") -> None:
+    result.SetError(f"{command}: {message}")
 
 
 def _find_global(target: lldb.SBTarget, name: str) -> lldb.SBValue | None:
@@ -320,6 +320,46 @@ def cl(debugger: lldb.SBDebugger, command: str, exe_ctx: lldb.SBExecutionContext
     result.AppendMessage("\n".join(lines))
 
 
+def _cpu_of(target: lldb.SBTarget, frame: lldb.SBFrame) -> int | None:
+    """The CPU whose per-CPU unit |frame|'s registers name, or None."""
+    offset, _ = _offset_for_current(frame)
+    _, count, why = _offsets_table(target)
+    if offset is None or why:
+        return None
+    return next((n for n in range(count) if _offset_for_cpu(target, n)[0] == offset), None)
+
+
+def cpu(debugger: lldb.SBDebugger, command: str, exe_ctx: lldb.SBExecutionContext,
+        result: lldb.SBCommandReturnObject, _internal) -> None:
+    """cpu [n]: select CPU n's thread, so that $current, $sched and $cpu (see
+    lldb_prefix.h), `bt` and the registers are that CPU's; says what it runs."""
+    target = exe_ctx.GetTarget()
+    words = command.split()
+    if len(words) > 1 or not all(word.isdigit() for word in words):
+        _err(result, "usage: cpu [n]", "cpu")
+        return
+    frame = exe_ctx.GetFrame()
+    number = int(words[0]) if words else _cpu_of(target, frame)
+    if number is None:
+        _err(result, "the selected thread has no per-CPU unit yet; name a CPU: cpu <n>", "cpu")
+        return
+    offset, why = _offset_for_cpu(target, number)
+    if offset is None:
+        _err(result, why, "cpu")
+        return
+    process = target.GetProcess()
+    for thread in process:
+        if _cpu_of(target, thread.GetFrameAtIndex(0)) == number:
+            process.SetSelectedThread(thread)
+            break
+    else:
+        _err(result, f"no thread of the debugger runs on CPU {number}", "cpu")
+        return
+    running = _percpu(target, CURRENT_THREAD, offset)
+    address = running.GetValueAsUnsigned() if running is not None else 0
+    result.AppendMessage(f"cpu {number}: {_thread_summary(target, address)}")
+
+
 def __lldb_init_module(debugger: lldb.SBDebugger, _internal) -> None:
     # Objects record "." as their compilation directory and name every source
     # relative to the checkout root (//build/config:relative_paths):
@@ -330,9 +370,12 @@ def __lldb_init_module(debugger: lldb.SBDebugger, _internal) -> None:
     # to. It is a setting of every target created after it, so it goes in
     # before the launch configuration's target create.
     debugger.HandleCommand(f'settings append target.source-map . "{ROOT}"')
-    for name in ("cl", "cpus", "nodes", "kthread"):
+    for name in ("cl", "cpus", "cpu", "nodes", "kthread"):
         debugger.HandleCommand(f"command script add -o -f {__name__}.{name} {name}")
-    print("ours: cl <var> [cpu] | cpus | nodes | kthread [cpu|0xaddr]")
+    prefix = Path(__file__).with_name("lldb_prefix.h")
+    debugger.HandleCommand(f'settings set target.expr-prefix "{prefix}"')
+    print("ours: cl <var> [cpu] | cpus | cpu [n] | nodes | kthread [cpu|0xaddr] | "
+          "in expressions: $current $sched $cpu")
 
 
 # --------------------------------------------------------------------------

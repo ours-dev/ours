@@ -57,6 +57,9 @@ def die(message: str) -> None:
 
 def import_lldb():
     path = subprocess.run([LLDB, "-P"], capture_output=True, text=True).stdout.strip()
+    # No interpreter has lldb's module on its path, not even the one it is
+    # built for; only lldb knows where it is.
+    sys.path.insert(0, path)
     try:
         import lldb
     except ImportError as err:
