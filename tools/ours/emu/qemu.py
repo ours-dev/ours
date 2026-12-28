@@ -71,9 +71,11 @@ Anything after the options is forwarded to QEMU untouched, which is how
 from __future__ import annotations
 
 from ours import ROOT
+import dataclasses
 import datetime
 import hashlib
 import os
+import platform
 import shutil
 import subprocess
 import sys
@@ -125,6 +127,64 @@ GRUB_MODULES = [
 
 def die(message: str) -> "typing.NoReturn":  # noqa: F821
     sys.exit(f"qemu-boot: {message}")
+
+
+# What a Linux host installs: the distribution's QEMU, firmware and GRUB.
+LINUX_PACKAGES = ("qemu-system-x86 ovmf grub-common grub-efi-amd64-bin mtools")
+
+
+@dataclasses.dataclass(frozen=True)
+class HostTools:
+    """QEMU, the UEFI firmware and GRUB of the machine this runs on."""
+
+    qemu: Path
+    firmware_code: Path
+    firmware_vars: Path
+    grub_mkimage: str
+    grub_modules: Path  # of GRUB's x86_64-efi platform
+    path: str = ""      # searched before PATH
+    libraries: str = "" # where dyld finds what the bottles record elsewhere
+
+    def environ(self, base: dict[str, str] | None = None) -> dict[str, str]:
+        """|base|, or this process's environment, able to run these tools."""
+        env = dict(os.environ if base is None else base)
+        if self.path:
+            env["PATH"] = f"{self.path}:{env.get('PATH', '')}"
+        if self.libraries:
+            env["DYLD_FALLBACK_LIBRARY_PATH"] = self.libraries
+        return env
+
+    def require(self, exists=Path.exists) -> None:
+        """Stops, saying how to get it, when a file of these is not there."""
+        for needed in (self.qemu, self.firmware_code, self.firmware_vars, self.grub_modules):
+            if not exists(needed):
+                how = (f"apt-get install {LINUX_PACKAGES}" if str(needed).startswith("/usr/")
+                       else "./ours setup prebuilt")
+                die(f"missing {needed}; get it with: {how}")
+
+
+def host_tools(system: str | None = None, root: Path = ROOT) -> HostTools:
+    system = system or platform.system()
+    if system == "Darwin":
+        # Homebrew bottles, extracted into prebuilt/ and never installed.
+        prebuilt = root / "prebuilt"
+        firmware = prebuilt / "qemu/share/qemu"
+        return HostTools(
+            qemu=prebuilt / "qemu/bin/qemu-system-x86_64",
+            firmware_code=firmware / "edk2-x86_64-code.fd",
+            firmware_vars=firmware / "edk2-i386-vars.fd",
+            grub_mkimage="x86_64-elf-grub-mkimage",
+            grub_modules=prebuilt / "grub/lib/x86_64-elf/grub/x86_64-efi",
+            path=f"{prebuilt}/grub/bin",
+            libraries=f"{prebuilt}/qemu/lib:{prebuilt}/grub/lib")
+    if system == "Linux":
+        return HostTools(
+            qemu=Path("/usr/bin/qemu-system-x86_64"),
+            firmware_code=Path("/usr/share/OVMF/OVMF_CODE_4M.fd"),
+            firmware_vars=Path("/usr/share/OVMF/OVMF_VARS_4M.fd"),
+            grub_mkimage="grub-mkimage",
+            grub_modules=Path("/usr/lib/grub/x86_64-efi"))
+    die(f"no QEMU and GRUB are known for {system}")
 
 
 def digest(path: Path) -> str:
@@ -179,9 +239,9 @@ def build_esp(work: Path, shim: Path, image: Path, env: dict[str, str]) -> Path:
     identify("via shim", shim, digest(esp / "boot" / "bootshim"))
     (esp / "boot" / "grub" / "grub.cfg").write_text(GRUB_CFG)
 
-    platform = ROOT / "prebuilt/grub/lib/x86_64-elf/grub/x86_64-efi"
+    tools = host_tools()
     mkimage = subprocess.run(
-        ["x86_64-elf-grub-mkimage", "-d", str(platform), "-O", "x86_64-efi",
+        [tools.grub_mkimage, "-d", str(tools.grub_modules), "-O", "x86_64-efi",
          "-p", "/boot/grub", "-o", str(esp / "EFI/BOOT/BOOTX64.EFI")] + GRUB_MODULES,
         env=env, capture_output=True, text=True,
     )
@@ -322,16 +382,14 @@ def main(argv: list[str]) -> int:
     if not image.is_file():
         die(f"missing image: {image}")
 
-    env = dict(os.environ)
-    env["DYLD_FALLBACK_LIBRARY_PATH"] = (
-        f"{ROOT}/prebuilt/qemu/lib:{ROOT}/prebuilt/grub/lib")
-    env["PATH"] = f"{ROOT}/prebuilt/grub/bin:{env.get('PATH', '')}"
+    tools = host_tools()
+    tools.require()
+    env = tools.environ()
 
     esp_img = build_esp(work, shim, image, env)
 
-    firmware = ROOT / "prebuilt/qemu/share/qemu"
-    shutil.copy2(firmware / "edk2-x86_64-code.fd", work / "code.fd")
-    shutil.copy2(firmware / "edk2-i386-vars.fd", work / "vars.fd")
+    shutil.copy2(tools.firmware_code, work / "code.fd")
+    shutil.copy2(tools.firmware_vars, work / "vars.fd")
 
     # A count, not a flag: NUMA=1 still means the designed four-node machine,
     # and anything above it is that many generated nodes.
@@ -373,7 +431,7 @@ def main(argv: list[str]) -> int:
     # default qemu64 model is roughly v1 -- it does not advertise POPCNT, so the
     # first popcntq the compiler emits raises #UD. Nehalem is the canonical v2
     # baseline.
-    qemu = ROOT / "prebuilt/qemu/bin/qemu-system-x86_64"
+    qemu = tools.qemu
     disk = os.environ.get("DISK")
     nvme_disk = os.environ.get("NVME_DISK")
     # The QMP socket, served when QMP= names a path: the hot-plug demo's

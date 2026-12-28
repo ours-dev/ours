@@ -5,9 +5,8 @@
 
 # Prints the active macOS SDK path (`xcrun --sdk macosx --show-sdk-path`),
 # or nothing on failure. Only invoked when host_os == "mac"; the prebuilt
-# Clang used there has no baked-in default sysroot, unlike the container's
-# apt-installed llvm-22, which resolves headers against the Linux system
-# root it was installed into.
+# Clang used there has no baked-in default sysroot, unlike on Linux, where
+# clang finds the system's headers by itself.
 
 import subprocess
 import sys

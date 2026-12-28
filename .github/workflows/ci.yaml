@@ -39,12 +39,18 @@ permissions:
 
 jobs:
   verify:
-    # macOS 15 on Apple silicon, the oldest macOS the tools in
-    # build/prebuilt.json run on (the Homebrew bottles are arm64_sequoia).
-    # Host tools link the prebuilt's own static libc++, so the system's
-    # libc++ sets no floor of its own (//build/config:mac_host_libcxx).
-    runs-on: macos-15
+    # x86_64 Linux, which GitHub has to hand where it often has no Apple
+    # silicon runner to give. The build's tools are build/prebuilt.json's
+    # linux-x64 table; a developer's macOS runs the same checks locally.
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
+    # One job per target architecture, so that they run beside each other and
+    # one failing does not hide the others. An architecture joins the list when
+    # `./ours configure bringup.<arch>` succeeds for it.
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -57,8 +63,14 @@ jobs:
           # ours-dev ones by SSH URL, which the action rewrites to https.
           submodules: recursive
 
+      # QEMU, the UEFI firmware and GRUB (tools/ours/emu/qemu.py host_tools).
+      - name: packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-system-x86 ovmf grub-common grub-efi-amd64-bin mtools
+
       # The scripts' Python packages (PyYAML, copier), in a virtual
-      # environment because the runner's Homebrew Python refuses a plain pip
+      # environment because the runner's system Python refuses a plain pip
       # install; first on PATH, so every later `python3` is this one.
       - name: python
         run: |
@@ -90,38 +102,41 @@ jobs:
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: ~/Library/Caches/ours-ccache
-          key: ccache-${{ github.ref_name }}-${{ github.sha }}
+          key: ccache-${{ matrix.arch }}-${{ github.ref_name }}-${{ github.sha }}
           restore-keys: |
-            ccache-${{ github.base_ref }}-
-            ccache-${{ github.ref_name }}-
-            ccache-baseline/
-            ccache-main-
+            ccache-${{ matrix.arch }}-${{ github.base_ref }}-
+            ccache-${{ matrix.arch }}-${{ github.ref_name }}-
+            ccache-${{ matrix.arch }}-baseline/
+            ccache-${{ matrix.arch }}-main-
 
       # A push or a pull request has a base to check from; manual dispatch
       # defaults to HEAD~1; a tag runs release mode with no diff check.
+      # The source checks and the scripts' tests do not depend on the target,
+      # so the x86 job alone runs them.
       - name: ci
         env:
-          MODE: ${{ inputs.mode || 'all' }}
+          ARCH: ${{ matrix.arch }}
+          MODE: ${{ matrix.arch == 'x86' && (inputs.mode || 'all') || 'release' }}
           BASE: ${{ github.event.pull_request.base.sha || github.event.before || inputs.base || 'HEAD~1' }}
         run: |
           if [ "$MODE" = release ]; then
-            ./ours ci release
+            ./ours ci release --arch "$ARCH"
           else
-            ./ours ci all --base "$BASE"
+            ./ours ci all --arch "$ARCH" --base "$BASE"
           fi
 
       - if: always() && github.event_name == 'push'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: ~/Library/Caches/ours-ccache
-          key: ccache-${{ github.ref_name }}-${{ github.sha }}
+          key: ccache-${{ matrix.arch }}-${{ github.ref_name }}-${{ github.sha }}
 
       # Images, logs and SHA256SUMS every run (a few MB); the unstripped ELFs
       # (about 140 MB) only when the run failed and someone will debug it.
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: ours-${{ github.sha }}
+          name: ours-${{ matrix.arch }}-${{ github.sha }}
           path: |
             out/ci-artifacts
             !out/ci-artifacts/debug
@@ -130,7 +145,7 @@ jobs:
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: ours-${{ github.sha }}-debug
+          name: ours-${{ matrix.arch }}-${{ github.sha }}-debug
           path: out/ci-artifacts/debug
           retention-days: 14
           if-no-files-found: ignore

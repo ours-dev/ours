@@ -20,12 +20,18 @@ permissions:
 
 jobs:
   extended-boot:
-    runs-on: macos-15
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           submodules: recursive
+
+      # QEMU, the UEFI firmware and GRUB (tools/ours/emu/qemu.py host_tools).
+      - name: packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-system-x86 ovmf grub-common grub-efi-amd64-bin mtools
 
       - name: python
         run: |

@@ -25,21 +25,10 @@ declare_args() {
 }
 
 # The prebuilt location is fixed so its version stamp can always be read,
-# even when clang_tool_dir is overridden to a custom installation.
-#
-# llvm-22's bin/ is a set of symlinks into the dev container's own
-# /usr/lib/llvm-22 install (see docker/dev.dockerfile) and only resolves
-# there; llvm-23 is a real, vendored macOS-arm64 build (LLVM 23.1.0-rc3)
-# used when generating directly on a macOS host, where llvm-22 is broken
-# symlinks. Same clang_tool_dir mechanism handles the container's actual
-# Linux build the same as any other override.
-if (host_os == "mac") {
-  _prebuilt_clang_root = "//prebuilt/clang/llvm-23"
-  _prebuilt_clang_major = "23"
-} else {
-  _prebuilt_clang_root = "//prebuilt/clang/llvm-22"
-  _prebuilt_clang_major = "22"
-}
+# even when clang_tool_dir is overridden to a custom installation. Every host
+# builds with the same LLVM release, fetched by `./ours setup prebuilt`.
+_prebuilt_clang_root = "//prebuilt/clang/llvm-23"
+_prebuilt_clang_major = "23"
 
 # Where the compiler runtime archives live, one directory per target triple.
 #
@@ -61,12 +50,10 @@ if (clang_tool_dir == "") {
 }
 
 # The macOS SDK path for host-toolchain compiles (see the host branch in
-# ours_toolchain.gni). llvm-22's Linux symlinks never need this: apt's
-# clang has the container's system root baked in. The vendored llvm-23
-# release doesn't know where any SDK is, so host compiles need an explicit
-# -isysroot or libc++ headers like <cstdio> can't find the platform's
-# <wchar.h> (mbstate_t and friends resolve through clang's
-# using_if_exists, which silently drops symbols it can't find).
+# ours_toolchain.gni). The vendored release doesn't know where any SDK is, so
+# host compiles need an explicit -isysroot or libc++ headers like <cstdio>
+# can't find the platform's <wchar.h> (mbstate_t and friends resolve through
+# clang's using_if_exists, which silently drops symbols it can't find).
 if (host_os == "mac") {
   mac_sdk_path =
       exec_script("//build/toolchain/get_macos_sdk_path.py", [], "trim string")
@@ -74,20 +61,25 @@ if (host_os == "mac") {
   mac_sdk_path = ""
 }
 
-# The C++ runtime archives a macOS host tool links in place of the system's
-# libc++ (see //build/config:mac_host_libcxx). The clang driver compiles host
-# C++ against the libc++ headers beside it (<bin>/../include/c++/v1), which
-# come from a newer libc++ than the one in the SDK, and those headers call
-# functions that only a libc++ of the same release is sure to define. The
-# archives beside the same clang (<bin>/../lib) are that release, so linking
-# them keeps headers and library in step on any macOS, whatever its own
-# libc++ exports.
+# The C++ runtime archives a host tool links in place of the system's (see
+# //build/config/host:libcxx). The clang driver compiles host C++ against the
+# libc++ headers beside it (<bin>/../include/c++/v1), which may be newer than
+# the platform's libc++ or, on Linux, stand in for no libc++ at all, and those
+# headers call functions that only a libc++ of the same release is sure to
+# define. The archives beside the same clang are that release, so linking them
+# keeps headers and library in step on any machine. Linux releases keep them in
+# a directory per target.
+_clang_root = get_path_info(clang_tool_dir, "dir")
 if (host_os == "mac") {
-  _clang_root = get_path_info(clang_tool_dir, "dir")
-  mac_host_libcxx_archives = [
+  host_libcxx_archives = [
     "$_clang_root/lib/libc++.a",
     "$_clang_root/lib/libc++abi.a",
   ]
 } else {
-  mac_host_libcxx_archives = []
+  _host_lib_dir = "$_clang_root/lib/x86_64-unknown-linux-gnu"
+  host_libcxx_archives = [
+    "$_host_lib_dir/libc++.a",
+    "$_host_lib_dir/libc++abi.a",
+    "$_host_lib_dir/libunwind.a",
+  ]
 }

@@ -1,0 +1,45 @@
+# Copyright 2026 The Ours Authors. All rights reserved.
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+# What host programs need beyond the compiler: the platform's C headers, and
+# the C++ runtime of the compiler's own release.
+
+# The vendored clang on macOS carries no default sysroot, so host compilations
+# need an explicit -isysroot to locate platform C headers. A no-op elsewhere.
+config("sysroot") {
+  if (mac_sdk_path != "") {
+    cflags = [
+      "-isysroot",
+      mac_sdk_path,
+    ]
+    ldflags = cflags
+  }
+}
+
+# Compile against the libc++ headers beside the compiler. It is already what
+# clang picks on macOS; on Linux it would take the distribution's libstdc++.
+config("libcxx_headers") {
+  if (host_os == "linux") {
+    cflags_cc = [ "-stdlib=libc++" ]
+  }
+}
+
+# Link a host executable against the static libc++/libc++abi from the same
+# Clang release as its headers. On macOS also keep weak C++ definitions
+# unexported, so dyld cannot merge them with /usr/lib/libc++.1.dylib.
+config("libcxx") {
+  ldflags = [ "-nostdlib++" ]
+  if (host_os == "mac") {
+    ldflags += [ "-Wl,-no_exported_symbols" ]
+  } else {
+    ldflags += [ "-fuse-ld=lld" ]
+  }
+  libs = host_libcxx_archives
+  if (host_os == "linux") {
+    libs += [
+      "pthread",
+      "dl",
+    ]
+  }
+}

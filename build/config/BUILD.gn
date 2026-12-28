@@ -6,7 +6,7 @@
 # architecture baseline configs.  Domain-specific configs live in sibling
 # packages:
 #   //build/config/link  — linker GC, PIE/static, build-id, ICF, hermetic link
-#   //build/config/mac   — macOS host SDK & static libc++
+#   //build/config/host  — host platform headers & static libc++
 #   //build/config/pools — Ninja concurrency pools
 #
 # Organization rule: each config expresses one concern and holds zero
