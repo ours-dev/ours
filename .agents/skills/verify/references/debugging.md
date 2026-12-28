@@ -3,10 +3,11 @@
 Use the `lldb` MCP server (`.mcp.json`, served by
 `tools/ours/emu/lldb_mcp.py`): its `command` tool runs one lldb command in a
 live debugger and returns the output. The debugger already has
-`tools/ours/emu/lldb_ours.py` loaded, so `cl`, `cpus`, `nodes` and `kthread`
-work from the first command. `./ours test` runs each of them against the booted
-dbg image (`tools/ours/test/debugger.py`), so a renamed kernel field fails
-there; a `?` in their output means a field they could not read. `./ours debug`
+`tools/ours/emu/lldb_ours.py` loaded, so `cl`, `cpus`, `cpu`, `nodes`,
+`kthread` and the names below work from the first command. `./ours test` runs
+each of them against the booted dbg image (`tools/ours/test/debugger.py`), so a
+renamed kernel field fails there; a `?` in their output means a field they could
+not read. `./ours debug`
 and `tools/ours/emu/lldb_ours.py` document themselves; read their docstrings
 for detail.
 
@@ -39,6 +40,21 @@ panic then ends the machine, and the report it printed is all there is. A long
 
 `./ours test` prints the line to run under a kernel test that failed and a
 boot that panicked, as `look:`, with the build directory and machine filled in.
+
+## The current CPU's thread and scheduler
+
+In any expression, `$current` is the `Thread *`, `$sched` the `Scheduler *` and
+`$cpu` the number of the selected thread's CPU, in the kernel or in ring 3,
+worked out each time they are used:
+
+```bash
+./ours debug --break vpanic --run 'p $current->m_tid' --run 'p $sched->m_fair.m_load'
+```
+
+`cpu 2` selects CPU 2's thread, so that the names, `bt` and the registers are
+its; `cpu` alone says what the selected one runs. Fields only: a stopped kernel
+cannot run an accessor such as `is_active()`. Before the CPU has its per-CPU
+unit, `$cpu` is -1 and a field read through the other two is an error.
 
 ## Attach and stop where you want
 

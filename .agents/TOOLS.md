@@ -76,7 +76,8 @@ manual scans. Run any Python script with `--help` for exact flags.
   `--yes` deletes. Directories in use are kept, and nothing that is not a build
   directory is removed.
 - `./ours debug --break PLACE --run COMMAND --type LINE` — Boot under the
-  debugger with the kernel commands (`cpus`, `kthread`, `nodes`, `cl`) loaded,
+  debugger with the kernel commands (`cpus`, `cpu`, `kthread`, `nodes`, `cl`)
+  and `$current`, `$sched`, `$cpu` loaded,
   type LINE into the kernel shell if given, stop, print, shut down. Without any
   of the three it boots halted for a debugger to attach.
 - `./ours run vmware` — Boot an image under VMware.

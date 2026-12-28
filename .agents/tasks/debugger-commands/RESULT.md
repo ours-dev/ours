@@ -35,3 +35,17 @@ None
 ## Not done
 - `./ours ktest` run by hand prints no `look:` line.
 - `lockup` reports are still not symbolised by any tool.
+
+## Added 2026-12-25: the current CPU's objects by name
+
+- `$current`, `$sched` and `$cpu` in expressions, and `cpu [n]`.
+- They are macros over the GS base registers, read before every expression
+  (`tools/ours/emu/lldb_prefix.h`, `target.expr-prefix`). lldb variables
+  updated by a stop hook were tried first: with a QEMU gdbstub a declared
+  variable reports each assignment as made and keeps its first value.
+- The `debugger` check reads them at a breakpoint and after `cpu` has visited
+  every CPU. By hand: before the per-CPU areas (an error, where a null pointer
+  read plausible numbers) and with the CPU in ring 3.
+- Fixed with it: the `lldb` MCP server had not started since the move to
+  `tools/ours` (`e64cadeb` dropped the line adding lldb's module path). Now a
+  test covers the line, and a live session over the protocol read the names.
