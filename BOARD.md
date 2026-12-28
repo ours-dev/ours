@@ -22,3 +22,4 @@ Written by `./ours ticket`; do not edit.
 | T-0016 | Low | open | 2027-02-25 | - | kernel/task | Balancer.AWokenThreadTakesAnIdleCpuOfItsNodeBeforeAnother fails on --numa 2: expects one CPU of a node with seven |
 | T-0017 | High | done | 2026-12-30 | agents/claude-code/895e2c75 | build | Build, tests and CI require a macOS arm64 host |
 | T-0018 | Medium | open | 2027-01-10 | - | kernel | TimerShare.NotStarvedByASlowerTimer is flaky on the Linux CI runner |
+| T-0019 | Medium | open | 2027-01-11 | - | tools/ours | A worktree keeps stale submodule copies after taking a newer baseline |
