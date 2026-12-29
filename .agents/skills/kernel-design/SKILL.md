@@ -21,6 +21,17 @@ a requirement.
 
 Fails when an operation has no caller you can name, now or planned.
 
+## The user's design
+
+For a design that [docs/goals.md](../../../docs/goals.md) gives to the user
+first, stop here. Hand over the requirements and the current state: the
+callers, the code and the settled decisions that bind it. Leave out how
+Zircon or Linux does it and every design or leaning of your own, and wait.
+
+When theirs is in, run steps 2 to 6 yourself. Put each step's "fails when"
+to their design as well as to yours, say where the two differ in owner,
+states or lock, and add the row to the record in `docs/goals.md`.
+
 ## 2. Objects
 
 Produce: for each object the design touches, what it owns, which invariants
