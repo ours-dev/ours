@@ -24,3 +24,4 @@ Written by `./ours ticket`; do not edit.
 | T-0018 | Medium | open | 2027-01-10 | - | kernel | TimerShare.NotStarvedByASlowerTimer is flaky on the Linux CI runner |
 | T-0019 | Medium | open | 2027-01-11 | - | tools/ours | A worktree keeps stale submodule copies after taking a newer baseline |
 | T-0020 | Low | open | 2027-02-26 | - | tools/ours | ./ours worktree --help raises a traceback |
+| T-0021 | Medium | open | 2027-01-12 | - | tools/ours | Monitor page draws counters and does not analyse them for optimization |
