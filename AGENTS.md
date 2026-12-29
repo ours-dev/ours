@@ -18,6 +18,14 @@ Agent-facing resources live under `.agents/`:
   (`./ours`, `tools/`, `prebuilt/`, LSP/MCP). Check it before writing
   ad-hoc scripts.
 
+## Goals
+
+`docs/goals.md` says what this project is for and how success is
+measured. For a design in `kernel/` that changes an interface, state,
+lock or lifetime, the user designs first: give them the requirement and
+the current state, and no design or leaning of your own until theirs is
+in.
+
 ## Tickets
 
 Problems are tracked as tickets that every worktree sees
