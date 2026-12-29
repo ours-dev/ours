@@ -6,7 +6,9 @@
 NAME is an emulator of `./ours emu list`, started by `./ours emu start`; without
 a name, the only one of this tree. The guest runs no code for this: its memory
 is read through QMP. The page draws what each CPU's counters do in a second of
-the host's time. Ctrl-C ends it; the emulator keeps running.
+the host's time, and how busy each CPU was: it looks many times a second whether
+the CPU is halted, so that share is an estimate. Ctrl-C ends it; the emulator
+keeps running.
 """
 from __future__ import annotations
 
@@ -18,6 +20,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+from typing import Callable
 
 from ours import ROOT
 from ours.emu import manage
@@ -25,6 +28,10 @@ from ours.emu.qmp import Qmp
 from ours.monitor import model, serve
 
 NM = ROOT / "prebuilt/clang/llvm-23/bin/llvm-nm"
+
+# Seconds between two looks at which CPUs are halted. The busy share is the
+# share of looks, so fewer looks a second make it coarser.
+POLL = 0.02
 
 
 @contextlib.contextmanager
@@ -60,11 +67,19 @@ def layout_of(image: Path) -> model.Layout:
     return model.parse_symbols(listed.stdout)
 
 
-def sample_every(monitor: serve.Monitor, seconds: float) -> None:
+def sample_every(monitor: serve.Monitor, seconds: float,
+                 clock: Callable[[], float] = time.monotonic,
+                 sleep: Callable[[float], None] = time.sleep) -> None:
+    due = clock()
     while True:
-        began = time.monotonic()
-        monitor.sample()
-        time.sleep(max(0.0, seconds - (time.monotonic() - began)))
+        began = clock()
+        # Half a look early, so that rounding does not put a sample off by one.
+        if began >= due - POLL / 2:
+            monitor.sample()
+            due = began + seconds
+        else:
+            monitor.poll()
+        sleep(max(0.0, POLL - (clock() - began)))
 
 
 def main(argv: list[str]) -> int:

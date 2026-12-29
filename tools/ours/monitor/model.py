@@ -27,10 +27,13 @@ SUM = FOLDS.index("sum")
 
 # gktl::Counter::Descriptor: name, type, unit, flags.
 DESCRIPTOR = struct.Struct("<61sBBB")
+# IdlePowerThread's HaltClock: sequence, halted_ns, since_ns.
+HALT_CLOCK = struct.Struct("<I4xqq")
 NAME = re.compile(rb"[a-z0-9_]+(\.[a-z0-9_]+)+")
 
 SYMBOLS = ("__gktl_counter_desc_start", "__gktl_counter_desc_end", "__gktl_counter_start",
-           "ours::mm::CpuLocal::CPU_OFFSETS")
+           "ours::mm::CpuLocal::CPU_OFFSETS",
+           "ours::task::(anonymous namespace)::HALT_CLOCK")
 
 # (address, size) to that much of the guest's memory.
 Read = Callable[[int, int], bytes]
@@ -52,6 +55,7 @@ class Layout:
     counts: int
     offsets: int
     offsets_size: int
+    halt_clock: int
 
 
 @dataclass(frozen=True)
@@ -78,8 +82,11 @@ def parse_symbols(listing: str) -> Layout:
             found[name] = (int(fields[0], 16), int(fields[1], 16) if sized else 0)
     if missing := [name for name in SYMBOLS if name not in found]:
         raise Mismatch(f"the kernel ELF has no {', '.join(missing)}")
-    descriptors, end, counts, offsets = (found[name] for name in SYMBOLS)
-    return Layout(descriptors[0], end[0], counts[0], offsets[0], offsets[1])
+    descriptors, end, counts, offsets, halt_clock = (found[name] for name in SYMBOLS)
+    if halt_clock[1] != HALT_CLOCK.size:
+        raise Mismatch(f"the kernel's HALT_CLOCK is {halt_clock[1]} bytes, not "
+                       f"{HALT_CLOCK.size}: HaltClock changed, and this reader has not")
+    return Layout(descriptors[0], end[0], counts[0], offsets[0], offsets[1], halt_clock[0])
 
 
 def decode_descriptors(raw: bytes) -> list[Counter]:
@@ -106,15 +113,24 @@ class Reader:
         if cpus * 8 > len(offsets):
             raise Mismatch(f"the kernel has room for fewer than {cpus} CPUs")
         self._units = []
+        self._halt_clocks = []
         for cpu, (offset,) in enumerate(struct.iter_unpack("<q", offsets[:cpus * 8])):
             if offset == 0:
                 raise NotReady(f"cpu {cpu} has no per-CPU unit yet")
             self._units.append((SLIDE + layout.counts + offset) & MASK)
+            self._halt_clocks.append((SLIDE + layout.halt_clock + offset) & MASK)
 
     def sample(self, read: Read) -> list[list[int]]:
         """[cpu][counter]."""
         row = struct.Struct(f"<{len(self.counters)}q")
         return [list(row.unpack(read(unit, row.size))) for unit in self._units]
+
+    def halted(self, read: Read) -> list[bool]:
+        """Whether each CPU is halted in its idle loop now."""
+        # since_ns is one aligned word and 0 outside a halt, so it is read
+        # without the sequence that guards it together with halted_ns.
+        return [HALT_CLOCK.unpack(read(clock, HALT_CLOCK.size))[2] != 0
+                for clock in self._halt_clocks]
 
 
 def points(counters: list[Counter], before: list[list[int]], after: list[list[int]],
