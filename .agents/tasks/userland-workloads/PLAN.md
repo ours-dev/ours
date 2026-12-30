@@ -47,11 +47,13 @@ no pipes/redirection; `kernel.dev.dbg_1` remains minimal.
 
 3. **Add background job control (`&`, `jobs`, `wait`) to `system/app/shell`**
    - Why now: Enables running compute and I/O utilities simultaneously from `ours> ` once tools land.
-   - Failing test first: write `shell_jobs_test` covering trailing `&` parsing, slot allocation and
-     capacity rejection, reap transitions, and `wait` argument parsing.
+   - Failing test first: write `shell_jobs_test` covering trailing `&` parsing, places and a full
+     table, the order of reports, and waiting, over a fake kernel that has processes.
    - Verification: `shell_jobs_test` passes on host; both `kernel.dev` and `kernel.dev.dbg_1` boot
-     and pass shell checks; `./ours check` clean.
+     and pass shell checks, `check_jobs` with real processes among them; each row of the jobs table
+     typed at an emulator; `./ours check` clean.
    - Commit: `feat(shell): add background jobs with &, jobs, and wait`.
+   - Done 2026-12-30; what was verified is in `STATUS.md`.
 
 4. **Implement `dd` (`//system/app/dd`) and package into `kernel.dev`**
    - Why now: First I/O-intensive utility and the data generator (`zero`, `pattern`, `lines`) that

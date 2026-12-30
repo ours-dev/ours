@@ -147,21 +147,38 @@ Why it is shaped so:
   `main`.
 - A thread's stack is 64 KiB with an unmapped page below it.
 
-### 3. Shell background job control (`system/app/shell`)
+### 3. Background jobs in the shell (`system/app/shell`)
 
-Add minimal job control to `system/app/shell`:
+A line that ends in `&` starts its program and gives the prompt back. `jobs` lists what runs, `wait`
+waits. A job is one such program, numbered from 1; it has nothing to do with the kernel's Job
+object.
 
-- **Job table** (`shell::JobTable`, host-testable pure state machine in `shell_jobs.{hpp,cpp}`):
-  - Fixed table of `MAX_JOBS = 16` slots (`id`, `process` handle, `name[32]`, active flag).
-  - Trailing standalone `&` token (e.g. `sha256sum -j 2 -r /boot &`) strips `&` from child `argv`
-    and records the spawned process handle instead of blocking.
-  - Non-blocking reap helper polls active jobs (`object_wait_one(..., 0, &observed)`) before
-    printing each prompt, before `jobs`, and before launching when full; completed jobs report
-    `[<id>] done <name> (exit=<code>)` and close their handles.
-  - New builtins:
-    - `jobs`: reap completed jobs and list active ones (`[<id>] running <name>`).
-    - `wait [id]`: block on a specific job id (or all active jobs if omitted), printing exit codes.
-  - On `exit`, reap completed jobs and close remaining process handles cleanly.
+| The user types | No such job | It runs | It has ended and was not reported |
+|---|---|---|---|
+| `prog args &` | Starts it, prints `[1]` | Starts another, `[2]`; with 16 running, says so and starts nothing | The same; a full table reports the ended ones first, and their places are free |
+| Enter, or any command, once it is done | Nothing | Nothing | `[1] done prog args (exit=0)`, and the number is free |
+| `jobs` | Prints nothing | `[1] running prog args` | `[1] done ...` |
+| `wait 1` | `shell: no job 1` | Waits; whatever else ends meanwhile is reported too | `[1] done ...` |
+| `wait` | Returns at once | Waits for every job, reported in the order they end | `[1] done ...` |
+| `exit` | Leaves | Lists it and leaves; the program runs on | `[1] done ...`, leaves |
+
+An `&` belongs at the end of the line, as a word or as the end of the last one (`prog&`). An `&`
+that ends any other word, or has no command before it, is refused rather than handed to the program
+as an argument. Only programs run in the background: `echo x &` looks for a program named `echo`.
+
+Mechanism (`shell_jobs.{hpp,cpp}`, host-tested over the fake kernel):
+
+- `JobTable` has 16 places. A place holds the process handle and the command as typed, so two `dd`
+  can be told apart; its index is the job's number, which is not stored.
+- Every job arms one wait for `Terminated` on one port, under its number. A prompt then costs one
+  poll of the port however many jobs run, and `wait` sees them in the order they end, which waiting
+  on one handle after another would not. A place is freed only by its own packet, so no packet can
+  outlive its job and name the next one with that number.
+- `Command::parse` splits off the `&`.
+
+Limits, as for a program in the foreground: nothing stops a program or a `wait` once it has begun,
+since the shell does not read keys meanwhile and has no `kill`. A job's end is said at the next
+prompt, not while a line is being typed.
 
 ### 4. Practical I/O-intensive utilities (`system/app/`)
 
@@ -270,8 +287,8 @@ worker threads via `parallel_for` (no `fsio` calls from workers):
     the same cases `syscall_contract` runs in the guest.
   - `app_common_test`: byte-size parsing (`K`/`M`/`G`, overflow/invalid rejection), `u64` / hex /
     rate formatting, path join & self-containment checks.
-  - `shell_jobs_test`: trailing `&` extraction, job-slot allocation/full handling, reap transitions,
-    `wait` id parsing.
+  - `shell_jobs_test`: what an `&` means at each place of a line, and every cell of the jobs table
+    above that is not the shell's own `if`.
   - `dd_test`: argument parsing, deterministic `zero`/`pattern`/`lines` generation, throughput math.
   - `cp_test`: argument parsing, destination path resolution, cycle rejection.
   - `grep_test`: chunk-boundary-spanning lines, `-i`, `-n`, `-c`, `-q`, missing trailing newline.

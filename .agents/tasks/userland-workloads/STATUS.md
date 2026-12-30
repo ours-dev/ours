@@ -58,3 +58,26 @@ its data itself, and the stand-in now refuses the same.
 
 Not covered: a walk over `/vfs/disk`, since no machine was booted with a disk, and a directory whose
 connection breaks while a real server is listing it.
+
+## Step 3: background jobs in the shell (done)
+
+`prog &`, `jobs` and `wait [job]`, as section 3 of `DESIGN.md` has them. In code: `shell_jobs.{hpp,cpp}`
+(the table and what an `&` means), and in `shell.cpp` the start of a program and the wait for it are
+two functions now, so that the background uses the first alone. The shared fake kernel learned
+processes: one the test makes and ends, `Terminated`, and `object_get_info`. No kernel code changed.
+
+Verified:
+
+- Host: 15 cases in `//system/app/shell/test`, plain and under ASan with UBSan, among all 246 host
+  test programs. Twelve deliberate breaks each failed a case; the one about the last place did so
+  only after a case for it was added.
+- Guest: `check_jobs` in `shell_tests.cpp`, with two real processes, on the default, `up` and
+  `low-mem` machines. Only rel runs it: dbg has no namespace to start them from.
+- Typed at an emulator: each row of the table. Twenty `profile --worker &` in a row started 16 and
+  refused 4; two programs left running by `exit` ended 130 ms after the shell.
+
+Not covered: starting in the background on dbg, whose shell takes no input, so that nothing types at
+it; and the typed path (`&`, `jobs`, `wait` in `shell.cpp`) at every boot, which was tried by hand
+only.
+
+Found and not fixed: T-0028 (`profile` typed by its bare name cannot start its worker).

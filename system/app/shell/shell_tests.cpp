@@ -24,6 +24,7 @@
 
 #include "../common/test/guest_checks.hpp"
 #include "programs.hpp"
+#include "shell_jobs.hpp"
 #include <bootfs/format.hpp>
 #include <bootfs/view.hpp>
 #include <elfload/diagnostics.hpp>
@@ -1969,6 +1970,47 @@ auto check_spawn(bool const component, ours::Uandle const job) -> void {
         auto _ = ort::debug_line("shell: spawn checks passed");
     } else {
         auto _ = ort::debug_line("shell: spawn checks FAILED");
+    }
+}
+
+/// The background jobs' table over real processes: two runs of routing_checks' `child`, which end by
+/// themselves with 0, are both told of, by the port the table waits on. Only on dev.
+auto check_jobs(bool const component, ours::Uandle const job) -> void {
+    using ours::Status;
+
+    if (!component || job == ours::Uandle::Invalid) {
+        auto _ = ort::debug_line("shell: job checks skipped (no namespace)");
+        return;
+    }
+
+    auto ok = true;
+    auto const argv = std::array{routing_checks_path(), std::string_view{"child"}};
+    auto jobs = shell::JobTable{};
+    for (auto const number: {usize{1}, usize{2}}) {
+        auto const spawned = fsio::spawn(job, argv[0], argv);
+        ok &= expect("shell: spawn(a job) = ", status_of(spawned), Status::Ok);
+        if (spawned.is_ok()) {
+            auto const added = jobs.add(*spawned, argv);
+            ok &= added.is_ok() && *added == number;
+        }
+    }
+    auto numbers = usize{0};
+    for (auto count = 0; count < 2; ++count) {
+        auto const ended = jobs.next_ended(ours::INSTANT_INFINITE);
+        if (!expect("shell: a job ends = ", status_of(ended), Status::Ok)) {
+            ok = false;
+            break;
+        }
+        numbers += ended->number;
+        ok &= ended->exit_code.is_ok() && *ended->exit_code == 0;
+    }
+    ok &= numbers == 1 + 2;
+    ok &= expect("shell: no job is left = ", status_of(jobs.next_ended(0)), Status::NotFound);
+
+    if (ok) {
+        auto _ = ort::debug_line("shell: job checks passed");
+    } else {
+        auto _ = ort::debug_line("shell: job checks FAILED");
     }
 }
 
@@ -10327,6 +10369,7 @@ auto run(Inputs const &inputs) -> void {
     check_launcher_service(inputs.component, inputs.job, inputs.vmex);
     check_profile(inputs.component, inputs.job);
     check_spawn(inputs.component, inputs.job);
+    check_jobs(inputs.component, inputs.job);
     check_vfs(inputs.component);
     check_vfs_tmp(inputs.component);
     app::tests::check_library(inputs.vma, inputs.component);

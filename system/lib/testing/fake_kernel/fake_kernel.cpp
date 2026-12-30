@@ -71,7 +71,22 @@ auto Kernel::make(Kind const kind) -> ours::Uandle {
     return handle;
 }
 
+auto Kernel::make_process() -> ours::Uandle {
+    return make(Kind::Process);
+}
+
+auto Kernel::end_process(ours::Uandle const handle, i64 const return_code) -> void {
+    m_objects.at(handle).return_code = return_code;
+    fire(handle);
+}
+
 auto Kernel::signals_of(Object const &object) const -> ours::Signals {
+    if (object.kind == Kind::Process) {
+        if (object.return_code.has_value()) {
+            return ours::Signals::Terminated;
+        }
+        return ours::Signals::None;
+    }
     auto signals = ours::Signals::None;
     if (!object.messages.empty()) {
         signals |= ours::Signals::Readable;
@@ -229,7 +244,8 @@ auto Kernel::object_wait_async(ours::Uandle const handle, ours::Uandle const por
         return ours::Status::BadHandle;
     }
     auto const found = m_objects.find(handle);
-    if (found == m_objects.end() || found->second.kind != Kind::Channel) {
+    if (found == m_objects.end() ||
+        (found->second.kind != Kind::Channel && found->second.kind != Kind::Process)) {
         return ours::Status::BadHandle;
     }
     if (options != ours::WaitAsyncOptions::None) {
@@ -302,6 +318,33 @@ auto Kernel::vmo_write(ours::Uandle const vmo, void const *const buffer, u64 con
     return ours::Status::Ok;
 }
 
+auto Kernel::object_get_info(ours::Uandle const handle, ours::InfoTopic const topic,
+                             void *const buffer, usize const size) -> ours::Status {
+    if (topic != ours::InfoTopic::Process) {
+        return ours::Status::NotSupported;
+    }
+    auto const found = m_objects.find(handle);
+    if (found == m_objects.end()) {
+        return ours::Status::BadHandle;
+    }
+    if (found->second.kind != Kind::Process) {
+        return ours::Status::BadType;
+    }
+    auto info = ours::InfoProcess{.return_code = 0,
+                                  .start_time = 0,
+                                  .flags = ours::InfoProcessFlags::Started,
+                                  .padding1 = {}};
+    if (auto const code = found->second.return_code; code.has_value()) {
+        info.return_code = *code;
+        info.flags |= ours::InfoProcessFlags::Exited;
+    }
+    if (size < sizeof(info)) {
+        return ours::Status::BufferTooSmall;
+    }
+    std::memcpy(buffer, &info, sizeof(info));
+    return ours::Status::Ok;
+}
+
 auto Kernel::debug_write(char const *const buffer, usize const length) -> ours::Status {
     if (length > ours::MAX_DEBUG_WRITE) {
         return ours::Status::OutOfRange;
@@ -368,6 +411,12 @@ auto ours::vmo_read(Uandle const vmo, void *const buffer, u64 const offset, usiz
 auto ours::vmo_write(Uandle const vmo, void const *const buffer, u64 const offset,
                      usize const length) -> Status {
     return fake::kernel().vmo_write(vmo, buffer, offset, length);
+}
+
+// What a caller asks about the record's size is not modelled: nothing that is tested here does.
+auto ours::object_get_info(Uandle const handle, InfoTopic const topic, void *const buffer,
+                           usize const size, usize *, usize *) -> Status {
+    return fake::kernel().object_get_info(handle, topic, buffer, size);
 }
 
 auto ours::debug_write(char const *const buffer, usize const length) -> Status {

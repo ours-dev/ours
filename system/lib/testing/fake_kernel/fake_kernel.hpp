@@ -5,6 +5,7 @@
 
 #include <ours/debug.hpp>
 #include <ours/object.hpp>
+#include <ours/object_info.hpp>
 #include <ours/port.hpp>
 #include <ours/signals.hpp>
 #include <ours/status.hpp>
@@ -13,18 +14,19 @@
 
 #include <deque>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
 /// The system calls a Loop and the servers on it make (ioservice::LoopServer,
 /// ioservice::Outgoing, server::ProtocolServer), answered on the host by a model of
-/// ports, channels and VMOs small enough to read in one sitting.
+/// ports, channels, VMOs and processes small enough to read in one sitting.
 /// fake_kernel.cpp defines them under the vDSO's own symbol names
 /// (<ours/vdso.hpp>), so the library's source is compiled unchanged and links
 /// against these instead: channel_create, channel_read, channel_write,
 /// uandle_close, uandle_duplicate, object_wait_async, port_create,
-/// port_wait, vmo_create, vmo_read, vmo_write and debug_write. A call the library is not meant to make has no definition
-/// here, and the test fails to link.
+/// port_wait, vmo_create, vmo_read, vmo_write, object_get_info and debug_write. A call the library is
+/// not meant to make has no definition here, and the test fails to link.
 ///
 /// The model keeps the kernel's rules the library depends on:
 ///   - a channel end is Readable while messages are queued on it, and
@@ -41,6 +43,8 @@
 ///     status it was given and arms nothing;
 ///   - a VMO reads as zero where nobody has written, and refuses a range that
 ///     is not wholly inside it with OutOfRange, writing nothing;
+///   - a process is Terminated once the test has ended it, and stays so, and object_get_info says
+///     what it ended with;
 ///   - a debug_write longer than MAX_DEBUG_WRITE answers OutOfRange and
 ///     writes nothing, as the kernel does, so that a library that does not
 ///     split or cut its line shows as a line that is missing.
@@ -68,6 +72,12 @@ class Kernel final {
     /// of its memory still holds.
     [[nodiscard]]
     auto open_vmos() const -> usize;
+
+    /// Makes a process, which runs until end_process().
+    auto make_process() -> ours::Uandle;
+
+    /// Ends the running process |handle| with |return_code|.
+    auto end_process(ours::Uandle handle, i64 return_code) -> void;
 
     /// Whether |handle| names an open object.
     [[nodiscard]]
@@ -105,6 +115,8 @@ class Kernel final {
     auto vmo_create(u64 size, ours::VmoOptions options, ours::Uandle *out) -> ours::Status;
     auto vmo_read(ours::Uandle vmo, void *buffer, u64 offset, usize length) -> ours::Status;
     auto vmo_write(ours::Uandle vmo, void const *buffer, u64 offset, usize length) -> ours::Status;
+    auto object_get_info(ours::Uandle handle, ours::InfoTopic topic, void *buffer, usize size)
+        -> ours::Status;
     auto debug_write(char const *buffer, usize length) -> ours::Status;
 
   private:
@@ -117,6 +129,7 @@ class Kernel final {
         Port,
         Channel,
         Vmo,
+        Process,
     };
 
     struct Object {
@@ -129,6 +142,8 @@ class Kernel final {
         /// reads as zero.
         u64 size = 0;
         std::vector<u8> memory = {};
+        /// What a process ended with, once it has.
+        std::optional<i64> return_code = {};
     };
 
     struct Armed {

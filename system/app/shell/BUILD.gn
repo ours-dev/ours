@@ -48,6 +48,7 @@ user_executable("shell") {
   sources = [
     "shell.cpp",
     "shell_input.cpp",
+    "shell_jobs.cpp",
     "shell_stats.cpp",
     "shell_tests.cpp",
   ]
@@ -61,6 +62,7 @@ user_executable("shell") {
   # check_loop() checks.
   deps = [
     ":programs",
+    "//system/app/common:pure",
     "//system/app/common/test:guest_checks",
     "//system/lib/bootfs:headers",
     "//system/lib/counters:client",
