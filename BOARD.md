@@ -25,4 +25,4 @@ Written by `./ours ticket`; do not edit.
 | T-0019 | Medium | open | 2027-01-11 | - | tools/ours | A worktree keeps stale submodule copies after taking a newer baseline |
 | T-0020 | Low | open | 2027-02-26 | - | tools/ours | ./ours worktree --help raises a traceback |
 | T-0021 | Medium | claimed | 2027-01-12 | agents/cursor/a98c110b | tools/ours | Monitor page draws counters and does not analyse them for optimization |
-| T-0022 | Medium | claimed | 2027-01-13 | agents/claude/sched-balance | kernel/task | A busy CPU never takes a heavy thread: two priority-31 threads share one CPU while a default thread has another to itself |
+| T-0022 | Medium | done | 2027-01-13 | agents/claude/sched-balance | kernel/task | A busy CPU never takes a heavy thread: two priority-31 threads share one CPU while a default thread has another to itself |
