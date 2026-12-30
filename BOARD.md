@@ -30,3 +30,4 @@ Written by `./ours ticket`; do not edit.
 | T-0024 | Medium | open | 2027-01-13 | - | system/service/btreefs | btreefs ReadDirents ignores max_bytes, so a small buffer gets InvArgs and loses entries |
 | T-0025 | Low | open | 2027-02-28 | - | system/service | The checks of an Open are written out in ioservice, memfs and btreefs |
 | T-0026 | Medium | open | 2027-01-13 | - | kernel/task | FairRequest.AThreadAsksForAPeriodUnlessToldOtherwise is flaky: the measured request falls short of a whole one |
+| T-0027 | Low | open | 2027-02-28 | - | system/lib/fsio | fsio::write refuses more than one message carries instead of writing part of it |
