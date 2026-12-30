@@ -87,6 +87,62 @@ namespace {
     }
 } // namespace
 
+struct Scheduler::Local {
+    TA_REQUIRES(self.m_rqlock)
+    [[nodiscard]]
+    FORCE_INLINE
+    static auto is_current_charged(Scheduler const &self) -> bool {
+        return self.m_curr_started_time == self.m_clock;
+    }
+
+    TA_REQUIRES(self.get_lock())
+    FORCE_INLINE
+    static auto log_count(Scheduler &self) -> void {
+        if (self.m_count_log != nullptr) [[unlikely]] {
+            self.m_count_log->record(to_time_point(self.m_clock), self.num_runnable());
+        }
+    }
+
+    FORCE_INLINE
+    static auto schedule_unlocked(Scheduler &self, Discipline const discipline) -> ISchedule & {
+        auto *const schedule = self.m_schedules[std::to_underlying(discipline)];
+        DEBUG_ASSERT(schedule != nullptr, "No scheduler for discipline[{}]",
+                     std::to_underlying(discipline));
+        return *schedule;
+    }
+
+    template <typename Visit>
+    TA_REQUIRES(self.get_lock())
+    static auto for_each_waiting(Scheduler &self, Visit &&visit) -> void {
+        bool more = true;
+        for (auto const discipline: DISCIPLINES_BY_RANK) {
+            if (auto *const schedule = self.m_schedules[std::to_underlying(discipline)];
+                schedule != nullptr && more) {
+                schedule->for_each_waiting([&visit, &more](Thread &thread) -> bool {
+                    more = visit(thread);
+                    return more;
+                });
+            }
+        }
+    }
+
+    template <typename Option = IrqSave, typename F>
+    static auto with_target_rq(Thread *thread, CpuNum const first, F f) -> CpuNum {
+        for (auto cpu = first;; cpu = select_cpu_for(*thread, UnparkOptions::None)) {
+            auto &self = of(cpu);
+            self.m_canary.verify<Scheduler>();
+
+            RunQueueGuard<Option> guard{self};
+            // Refused only while some active CPU can run the thread, which the retry then names.
+            if (self.is_state_active() ||
+                !thread->scheduler_state().cpu_affinity().hard_intersects(peek_active_mask())) {
+                f(guard);
+                return cpu;
+            }
+        }
+    }
+};
+
 auto ISchedule::Puller::note_look() -> void {
     if (!m_looked) {
         m_looked = true;
@@ -197,8 +253,7 @@ auto Scheduler::trampoline_handoff() -> void {
 auto Scheduler::select_cpu_for(Thread &thread, UnparkOptions const options) -> CpuNum {
     auto const prev_cpu = thread.is_state_initial() ? mm::CpuLocal::current_cpu()
                                                     : thread.scheduler_state().curr_cpu();
-    return of(prev_cpu)
-        .schedule_unlocked(thread.scheduler_state().discipline())
+    return Local::schedule_unlocked(of(prev_cpu), thread.scheduler_state().discipline())
         .select_thread_cpu(thread, prev_cpu, options);
 }
 
@@ -258,27 +313,11 @@ auto Scheduler::on_thread_dead(Thread *thread) -> void {
     Impl::schedule_of(self, context.discipline()).on_thread_dead(*thread);
 }
 
-template <typename Option, typename F>
-auto Scheduler::with_target_rq(Thread *thread, CpuNum const first, F f) -> CpuNum {
-    for (auto cpu = first;; cpu = select_cpu_for(*thread, UnparkOptions::None)) {
-        auto &self = of(cpu);
-        self.m_canary.verify<Self>();
-
-        RunQueueGuard<Option> guard{self};
-        // Refused only while some active CPU can run the thread, which the retry then names.
-        if (self.is_state_active() ||
-            !thread->scheduler_state().cpu_affinity().hard_intersects(peek_active_mask())) {
-            f(guard);
-            return cpu;
-        }
-    }
-}
-
 auto Scheduler::place_woken_thread(Thread *thread, UnparkOptions const options, CpuMask &pending)
     -> CpuNum {
     wait_until_off_cpu(*thread);
     auto const first = select_cpu_for(*thread, options);
-    return with_target_rq<sync::NoIrqSave>(thread, first, [thread, &pending](auto &guard) {
+    return Local::with_target_rq<sync::NoIrqSave>(thread, first, [thread, &pending](auto &guard) {
         auto &target = guard.scheduler();
         target.get_lock().assert_held();
         thread->get_pi_lock().assert_held();
@@ -531,7 +570,7 @@ auto Scheduler::drain_migrations() -> void {
 
 auto Scheduler::finish_migration(Thread *thread, CpuMask &pending) -> void {
     auto const first = select_cpu_for(*thread, UnparkOptions::None);
-    with_target_rq(thread, first, [thread, &pending](auto &guard) {
+    Local::with_target_rq(thread, first, [thread, &pending](auto &guard) {
         auto &target = guard.scheduler();
         target.get_lock().assert_held();
         DEBUG_ASSERT(thread->scheduler_state().placement().state == Placement::State::Migrating);
@@ -608,7 +647,7 @@ auto Scheduler::account_enqueue(EnqueueOptions const options) -> void {
     // Save and Restore take a thread off and put it back under one hold of the lock, so the CPU
     // never held one fewer: a watch is told of neither half.
     if (!(options & EnqueueOptions::Restore)) {
-        log_count();
+        Local::log_count(*this);
     }
 }
 
@@ -618,14 +657,7 @@ auto Scheduler::account_dequeue(DequeueOptions const options) -> void {
     DEBUG_ASSERT(count > 0, "Dequeueing from empty runqueue on CPU[{}]", m_which_cpu);
     m_num_runnable.store(count - 1, std::memory_order_relaxed);
     if (!(options & DequeueOptions::Save)) {
-        log_count();
-    }
-}
-
-FORCE_INLINE
-auto Scheduler::log_count() -> void {
-    if (m_count_log != nullptr) [[unlikely]] {
-        m_count_log->record(to_time_point(m_clock), num_runnable());
+        Local::log_count(*this);
     }
 }
 
@@ -811,7 +843,7 @@ auto Scheduler::reschedule_common(Thread *curr, Mode mode) -> void {
 
 auto Scheduler::enqueue_thread(Thread *thread, EnqueueOptions const options) -> void {
     m_canary.verify<Self>();
-    DEBUG_ASSERT(is_current_charged());
+    DEBUG_ASSERT(Local::is_current_charged(*this));
 
     auto &so = thread->scheduler_state();
     DEBUG_ASSERT(!so.runqueue_state().is_active(), "Enqueueing thread {} again on CPU[{}]",
@@ -822,7 +854,7 @@ auto Scheduler::enqueue_thread(Thread *thread, EnqueueOptions const options) -> 
 
 auto Scheduler::dequeue_thread(Thread *thread, DequeueOptions const options) -> bool {
     m_canary.verify<Self>();
-    DEBUG_ASSERT(is_current_charged());
+    DEBUG_ASSERT(Local::is_current_charged(*this));
 
     auto &so = thread->scheduler_state();
     DEBUG_ASSERT(so.runqueue_state().is_active(),
@@ -935,7 +967,7 @@ auto Scheduler::deactivate() -> void {
         Thread *thread = nullptr;
         {
             RunQueueGuard<sync::NoIrqSave> guard{self};
-            self.for_each_waiting([&thread](Thread &queued) {
+            Local::for_each_waiting(self, [&thread](Thread &queued) {
                 if (!queued.scheduler_state().cpu_affinity().hard_intersects(peek_active_mask())) {
                     return true;
                 }
@@ -1009,7 +1041,7 @@ auto Scheduler::yield_to_thread(Thread *curr, Thread *next) -> Status {
     Status yielded = Status::BadState;
     {
         RunQueueGuard<sync::NoIrqSave> guard{self};
-        DEBUG_ASSERT(self.is_current_charged());
+        DEBUG_ASSERT(Local::is_current_charged(self));
 
         auto const at = next_so.placement();
         auto const queued_here = at.state == Placement::State::Queued &&

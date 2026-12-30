@@ -242,7 +242,7 @@ class Scheduler {
     /// Stops this CPU taking threads and moves those that can run elsewhere.
     ///
     /// Behavior: the idle thread, running here with interrupts off, clears Active and notifies
-    /// disciplines under the run queue lock, then walks waiting queues (`for_each_waiting()`) and
+    /// disciplines under the run queue lock, then walks the waiting queues and
     /// migrates each thread that can run on another active CPU.
     static auto deactivate() -> void;
 
@@ -346,6 +346,9 @@ class Scheduler {
     /// kernel/kernel/task/scheduler_impl.hpp.
     struct Impl;
 
+    /// The adapters only scheduler.cpp calls, defined there.
+    struct Local;
+
     static auto preempt(Thread *curr) -> void;
     static auto reschedule(Thread *curr) -> void;
     static auto yield_thread(Thread *curr) -> void;
@@ -362,9 +365,6 @@ class Scheduler {
 
     TA_REQUIRES(thread->get_pi_lock())
     static auto enforce_affinity(Thread *thread) -> void;
-
-    template <typename Option = IrqSave, typename F>
-    static auto with_target_rq(Thread *thread, CpuNum first, F f) -> CpuNum;
 
     TA_EXCLUDES(get_lock())
     auto reschedule_common(Thread *curr, Mode mode) -> void;
@@ -389,13 +389,6 @@ class Scheduler {
         return elapsed;
     }
 
-    TA_REQUIRES(m_rqlock)
-    [[nodiscard]]
-    FORCE_INLINE
-    auto is_current_charged() const -> bool {
-        return m_curr_started_time == m_clock;
-    }
-
     TA_REQUIRES(get_lock())
     auto update_runtime() -> void;
 
@@ -404,12 +397,6 @@ class Scheduler {
 
     TA_NO_THREAD_SAFETY_ANALYSIS
     static auto complete_context_switch() -> void;
-
-    auto schedule_unlocked(Discipline discipline) -> ISchedule &;
-
-    template <typename Visit>
-    TA_REQUIRES(get_lock())
-    auto for_each_waiting(Visit &&visit) -> void;
 
     TA_REQUIRES(get_lock())
     auto enqueue_thread(Thread *thread, EnqueueOptions options) -> void;
@@ -450,9 +437,6 @@ class Scheduler {
 
     TA_REQUIRES(get_lock())
     auto account_dequeue(DequeueOptions options) -> void;
-
-    TA_REQUIRES(get_lock())
-    auto log_count() -> void;
 
     TA_EXCLUDES(m_migrating_threads_lock)
     auto drain_migrations() -> void;
@@ -557,28 +541,6 @@ class TA_SCOPED_CAPABILITY RunQueueGuard {
 };
 
 RunQueueGuard(Scheduler &) -> RunQueueGuard<IrqSave>;
-
-FORCE_INLINE
-inline auto Scheduler::schedule_unlocked(Discipline const discipline) -> ISchedule & {
-    auto *const schedule = m_schedules[std::to_underlying(discipline)];
-    DEBUG_ASSERT(schedule != nullptr, "No scheduler for discipline[{}]",
-                 std::to_underlying(discipline));
-    return *schedule;
-}
-
-template <typename Visit>
-auto Scheduler::for_each_waiting(Visit &&visit) -> void {
-    bool more = true;
-    for (auto const discipline: DISCIPLINES_BY_RANK) {
-        if (auto *const schedule = m_schedules[std::to_underlying(discipline)];
-            schedule != nullptr && more) {
-            schedule->for_each_waiting([&visit, &more](Thread &thread) -> bool {
-                more = visit(thread);
-                return more;
-            });
-        }
-    }
-}
 
 } // namespace ours::task
 

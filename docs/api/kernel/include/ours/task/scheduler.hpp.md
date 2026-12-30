@@ -319,9 +319,8 @@ Stops this CPU taking threads and moves those that can run elsewhere.
 **Behavior**
 
 the idle thread, running here with interrupts off, clears Active and notifies
-disciplines under the run queue lock, then walks waiting queues
-(`for_each_waiting()`) and migrates each thread that can run on another active
-CPU.
+disciplines under the run queue lock, then walks the waiting queues and migrates
+each thread that can run on another active CPU.
 
 ## ours::task::Scheduler::reactivate
 
