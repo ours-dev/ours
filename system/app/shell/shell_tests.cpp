@@ -22,6 +22,7 @@
 
 #include <cstring>
 
+#include "../common/test/guest_checks.hpp"
 #include "programs.hpp"
 #include <bootfs/format.hpp>
 #include <bootfs/view.hpp>
@@ -10328,6 +10329,7 @@ auto run(Inputs const &inputs) -> void {
     check_spawn(inputs.component, inputs.job);
     check_vfs(inputs.component);
     check_vfs_tmp(inputs.component);
+    app::tests::check_library(inputs.vma, inputs.component);
     check_kv_vault_multiprocess(inputs);
     check_handle_close(inputs.job);
     check_channel_loopback();

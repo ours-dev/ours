@@ -61,6 +61,7 @@ user_executable("shell") {
   # check_loop() checks.
   deps = [
     ":programs",
+    "//system/app/common/test:guest_checks",
     "//system/lib/bootfs:headers",
     "//system/lib/counters:client",
     "//system/lib/event_ring:headers",

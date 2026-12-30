@@ -36,3 +36,25 @@ Not covered: `/vfs/disk` was not booted with a disk, and nothing in `btreefs` ch
 Found and not fixed: T-0023 (`fsio::list` stops after one page), T-0024 (`btreefs` ignores
 `max_bytes`), T-0025 (the checks of an Open are written three times). T-0023 is in the way of
 `cp -r` and `grep -r` (steps 5 and 6) if they list through `fsio::list`.
+
+## Step 2: what the utilities share (done)
+
+`//system/app/common`, as section 2 of `DESIGN.md` has it. No program uses it yet; `dd` (step 4) is
+the first. No kernel code and no other library changed.
+
+Verified:
+
+- Host: 31 cases in `//system/app/common/test`, plain and under ASan with UBSan, among all 245 host
+  test programs. The file calls are answered by stand-ins there.
+- Guest: `test/guest_checks.cpp`, run by the shell at each boot, on the default, `up` and `low-mem`
+  machines, dbg and rel: four threads that each wait for the others, 200 rounds of 100 tasks, a
+  stack's guard page, memory given back, a 300,000-byte file written and read whole, a walk of 80
+  files over two replies and of `/boot`.
+- Eighteen deliberate breaks of the code: fourteen failed a host case, and four failed the boot.
+
+The guest checks found what the host cases had missed: `fsio::write` refuses more bytes than one
+message carries, though its declaration says it writes part of them (T-0027). `app::write_all` cuts
+its data itself, and the stand-in now refuses the same.
+
+Not covered: a walk over `/vfs/disk`, since no machine was booted with a disk, and a directory whose
+connection breaks while a real server is listing it.

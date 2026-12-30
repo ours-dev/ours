@@ -1,0 +1,44 @@
+# Copyright 2026 The Ours Authors. All rights reserved.
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+# The sources that call fsio are compiled here directly, against the calls
+# fake_fsio.cpp defines: //system/lib/fsio itself exists only in the user
+# toolchains.
+if (is_host_toolchain) {
+  host_test("common") {
+    sources = [
+      "../src/file.cpp",
+      "../src/tree_walk.cpp",
+      "fake_fsio.cpp",
+      "fake_fsio.hpp",
+      "file_test.cpp",
+      "path_test.cpp",
+      "text_test.cpp",
+      "tree_walk_test.cpp",
+    ]
+    deps = [
+      "//system/app/common:pure",
+      "//system/lib/protocols",
+      "//vendor/googletest:gtest_main",
+    ]
+    visibility = [ "*" ]
+  }
+}
+
+# What only a real kernel can answer. The shell runs it with its own checks at
+# every boot, so there is no program or component to package for it.
+if (is_user_toolchain) {
+  source_set("guest_checks") {
+    sources = [
+      "guest_checks.cpp",
+      "guest_checks.hpp",
+    ]
+    deps = [
+      "//system/app/common:runtime",
+      "//system/lib/fsio",
+      "//system/lib/ort",
+    ]
+    visibility = [ "//system/app/shell:*" ]
+  }
+}

@@ -37,11 +37,13 @@ no pipes/redirection; `kernel.dev.dbg_1` remains minimal.
 2. **Add shared userland app utilities (`//system/app/common`)**
    - Why now: All six utilities share `u64`/size parsing, formatting, path checks, RAII VMO mapped
      buffers, RAII worker thread groups, and iterative directory walking.
-   - Failing test first: write `app_common_test` covering `parse_u64`, `parse_byte_size`,
-     `format_u64`, `format_hex`, `format_rate_kbps`, `join_path`, and `is_same_or_descendant`.
-   - Verification: `app_common_test` passes on host; `common:runtime` compiles in `user_toolchain`;
-     `./ours check` clean.
+   - Failing test first: host cases for text, paths, whole files and the tree walk, the last two over
+     stand-ins for the `fsio` calls; in the guest, `test/guest_checks.cpp` for memory and threads and
+     for the file calls against real servers.
+   - Verification: the host cases pass, plain and under ASan; the shell runs the guest checks at boot
+     on the default, `up` and `low-mem` machines; `./ours check` clean.
    - Commit: `feat(app): add shared userland app helpers`.
+   - Done 2026-12-30; what was verified is in `STATUS.md`.
 
 3. **Add background job control (`&`, `jobs`, `wait`) to `system/app/shell`**
    - Why now: Enables running compute and I/O utilities simultaneously from `ours> ` once tools land.
@@ -116,7 +118,7 @@ no pipes/redirection; `kernel.dev.dbg_1` remains minimal.
 
 - `system/service/memfs/{BUILD.gn,filesystem.hpp,filesystem.cpp,server.hpp,server.cpp,memfs.cpp,test/BUILD.gn,test/filesystem_test.cpp,test/server_test.cpp}` (modified/created)
 - `system/service/fshost/fshost.cpp` (modified)
-- `system/app/common/{BUILD.gn,pure.hpp,pure.cpp,runtime.hpp,runtime.cpp,test/BUILD.gn,test/common_test.cpp}` (created)
+- `system/app/common/{BUILD.gn,include/app/*.hpp,src/*.cpp,test/*}` (created)
 - `system/app/shell/{BUILD.gn,shell.cpp,shell_jobs.hpp,shell_jobs.cpp,test/BUILD.gn,test/shell_jobs_test.cpp}` (modified/created)
 - `system/app/dd/{BUILD.gn,dd_core.hpp,dd_core.cpp,main.cpp,test/BUILD.gn,test/dd_test.cpp}` (created)
 - `system/app/cp/{BUILD.gn,cp_core.hpp,cp_core.cpp,main.cpp,test/BUILD.gn,test/cp_test.cpp}` (created)

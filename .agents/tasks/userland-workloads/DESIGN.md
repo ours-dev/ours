@@ -117,31 +117,35 @@ changes.
 
 ### 2. Shared userland app support (`system/app/common`)
 
-Userspace programs have no heap (`malloc`/`new`), no `printf`, and no `std::thread`, and `fsio`'s
-global `TXID_COUNTER` is single-threaded. Six utilities share four low-level mechanisms, isolated in
-a private `//system/app/common` directory (`visibility = [ "//system/app/*" ]`):
+A program has no heap, no `printf` and no `std::thread`, and `fsio` is for one thread. What the six
+utilities need because of that is in a private library, namespace `app`, headers `<app/*.hpp>`. A
+program depends on one of two targets: `common:pure` (host and user), or `common:runtime` (user
+only), which has all of it.
 
-- **`common:pure`** (host + user toolchains):
-  - `parse_u64`, `parse_byte_size` (supports `K`/`M`/`G` binary suffixes), `format_u64`,
-    `format_hex`, `format_rate_kbps`.
-  - Path helpers: `join_path`, `base_name`, `is_same_or_descendant` (guards `cp -r` against copying
-    a directory into itself).
-- **`common:runtime`** (`is_user_toolchain` only):
-  - `MappedBuffer`: RAII wrapper over `vmo_create` + `vma_map` (`PermRead | PermWrite`), unmapping
-    and closing handles on destruction. Supports fixed allocations and `read_file_to_buffer()` (tries
-    read-only `fsio::get_backing_memory` when caller wants read-only access, falling back to
-    chunked `fsio::read` into a resizable VMO for filesystems that return `NotSupported` such as
-    `memfs` and `btreefs`).
-  - `ThreadGroup`: RAII worker pool spawning up to `MAX_WORKERS = 16` threads on
-    `ort::process_self()` via `ours::thread_create` + per-worker 64 KiB `MappedBuffer` stack
-    (16-byte SysV aligned minus 8) + `ours::thread_start`, joining all handles via
-    `ours::object_wait_one(..., Signals::Terminated, INSTANT_INFINITE)`. Workers execute pure
-    in-memory compute and never call `fsio`.
-  - `walk_tree`: bounded iterative directory traversal (explicit fixed-depth path stack, no deep
-    recursion) over `fsio::open` + `fsio::read_dirents` + `prot::io::DirentReader`, skipping `.`
-    and `..`.
-  - `write_all`: loops `fsio::write` in `prot::io::MAX_TRANSFER_SIZE` chunks until all bytes land
-    or an error occurs.
+| Header | Target | What it gives | What can go wrong |
+|---|---|---|---|
+| `text.hpp` | pure | `parse_u64`, `parse_byte_size` (`4096`, `4K`, `1M`, `2G`), `format_u64`, `format_hex`, `format_rate` (`29257 KiB/s`); a result is a `Text<N>`, held in place | NONE for anything that is no number or does not fit a u64 |
+| `path.hpp` | pure | `Path`, always absolute and clean: `parse`, `name`, `push`, `pop`, `is_at_or_below` (for `cp -r` into itself) | NotFound for a relative path, BadPath past 1024 characters or for a name that is none |
+| `file.hpp` | runtime | `read_all` into a buffer, `write_all` | BufferTooSmall when the file goes on, NoSpace when the server takes no more, else what the server answers |
+| `tree_walk.hpp` | runtime | `TreeWalk`: one entry a call, a directory before what is in it | A directory that cannot be read, is 16 deep or has too long a path is one failure with its path, and the walk goes on past it |
+| `mapped_buffer.hpp` | runtime | `MappedBuffer`: zeroed memory that takes frames as it is touched | InvArgs for 0 bytes, else what the kernel answers |
+| `parallel.hpp` | runtime | `parallel_for(vma, tasks, workers, work)`: `work(task, worker)` once a task on up to 16 threads, the caller among them | A thread that cannot be started leaves its tasks to the others; the return value says how many there were |
+
+Why it is shaped so:
+
+- `Path` rather than free `join_path` and `is_same_or_descendant`: those are right only on clean
+  text, which a type can promise and a `string_view` cannot.
+- `parallel_for` rather than a `ThreadGroup`: every use here is "these N chunks, on `-j` threads",
+  and a function that returns after the last call leaves no order of start, submit and join to get
+  wrong. The calling thread works too, so `-j 1` starts no thread.
+- `TreeWalk` is asked for the next entry rather than given a callback, so `cp` keeps its own state
+  in plain locals and can make a directory before the walk opens the source's.
+- No shortcut through `fsio::get_backing_memory`: a VMO's size is whole pages and no call of the
+  protocol says how long a file is, so a program that mapped one could not tell the file from the
+  padding after it. Files are read by `fsio::read` until it returns 0.
+- `vma` is passed in: the program's root region is a startup handle that can be taken once, by
+  `main`.
+- A thread's stack is 64 KiB with an unmapped page below it.
 
 ### 3. Shell background job control (`system/app/shell`)
 
@@ -177,7 +181,7 @@ All three binaries run on `kernel.dev` via `fsio` and report concise summaries v
 
 2. **`cp`** (`//system/app/cp`):
    - Usage: `cp [-r] <src> <dst>`.
-   - Single-file streaming copy or `-r` recursive directory tree copy via `walk_tree`. Refuses
+   - Single-file streaming copy or `-r` recursive directory tree copy via `TreeWalk`. Refuses
      copying a directory without `-r` and refuses copying a directory into itself.
    - Monitor profile: multi-file metadata + data I/O storm (`Open`, `ReadDirents`, `Read`, `Write`,
      `Close`, `dispatcher.channel.create`, `syscall.calls`, `schedule.context_switches`).
@@ -194,7 +198,7 @@ All three binaries run on `kernel.dev` via `fsio` and report concise summaries v
 ### 5. Practical compute-intensive utilities (`system/app/`)
 
 All three perform file I/O on the main thread and dispatch pure integer/memory compute across `-j N`
-worker threads via `ThreadGroup` using atomic work indices (no `fsio` calls from workers):
+worker threads via `parallel_for` (no `fsio` calls from workers):
 
 4. **`sha256sum`** (`//system/app/sha256sum`):
    - Usage: `sha256sum [-r] [-j N] [-n rounds] <path...>`.
