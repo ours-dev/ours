@@ -15,7 +15,6 @@
 #include <ours/task/thread.hpp>
 
 #include <arch/auto_interrupt_disabler.hpp>
-#include <kernel/kernel/task/scheduler_impl.hpp>
 
 namespace ours::task {
 /// Test-only inspection and probe helpers over a CPU's Scheduler and FairScheduler under m_rqlock.
@@ -280,17 +279,17 @@ struct SchedulerTestAccess {
     }
 
     static auto reschedule(CpuNum const cpu) -> void {
-        Scheduler::Impl::reschedule_mask(CpuMask::of(cpu));
+        Scheduler::reschedule_mask(CpuMask::of(cpu));
     }
 
     [[nodiscard]]
     static auto num_kept(CpuNum const cpu) -> u64 {
-        return Scheduler::Impl::num_kept(cpu);
+        return Scheduler::num_kept(cpu);
     }
 
     [[nodiscard]]
     static auto num_profile_reschedules(CpuNum const cpu) -> u64 {
-        return Scheduler::Impl::num_profile_reschedules(cpu);
+        return Scheduler::num_profile_reschedules(cpu);
     }
 
     static auto place_waiting_again(CpuNum const cpu) -> Placements {
@@ -344,10 +343,9 @@ struct SchedulerTestAccess {
     static auto round_trip(Scheduler &scheduler, SchedulerState &ctx) -> void {
         auto *const thread = Thread::of(&ctx);
         [[maybe_unused]]
-        auto const dequeued =
-            Scheduler::Impl::dequeue_thread(scheduler, thread, DequeueOptions::None);
+        auto const dequeued = scheduler.dequeue_thread(thread, DequeueOptions::None);
         DEBUG_ASSERT(dequeued);
-        Scheduler::Impl::enqueue_thread(scheduler, thread, EnqueueOptions::None);
+        scheduler.enqueue_thread(thread, EnqueueOptions::None);
     }
 };
 } // namespace ours::task

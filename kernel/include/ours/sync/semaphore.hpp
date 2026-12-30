@@ -36,10 +36,9 @@ class Semaphore {
     Semaphore(Self const &) = delete;
     auto operator=(Self const &) -> Self & = delete;
 
-    /// Releases the first waiter, or banks one unit for the next wait().
-    ///
-    /// Behavior: may be called in IRQ context: it takes only spin locks, each with interrupts off,
-    /// and asks for a reschedule rather than performing one.
+    /// Releases the first waiter, or banks one unit for the next wait(). May be called in IRQ
+    /// context: it takes only spin locks, each with interrupts off, and asks for a reschedule
+    /// rather than performing one (Scheduler::reschedule_mask()).
     auto post() -> void;
 
     /// Takes one unit, blocking for as long as there is none. Not
