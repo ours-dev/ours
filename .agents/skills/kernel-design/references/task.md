@@ -54,6 +54,11 @@
   (2026-12-23).
 - A CPU that stays busy balances from a preemption, rate-limited: there is no
   tick to do it from, and a pull at the pick was decided against on 2026-11-05.
+- Busy CPUs are evened out to a quarter over one thread, whatever the threads
+  weigh (the user's call of 2026-12-30): a move needs a gap of at least 1.25
+  times the thread's weight (`PullBudget::fits_the_gap()`). A gap of just over
+  the weight let light background threads move equal ones to and fro. Two
+  threads one priority above a third may still share a CPU beside it.
 - A pick of the running thread leaves it where it is: neither
   `put_prev_thread()` nor `set_next_thread()` runs, except after a yield, and a
   discipline renews a spent slice in `update_thread()` (2026-12-23; not a change
