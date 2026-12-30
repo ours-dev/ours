@@ -376,8 +376,6 @@ class Scheduler {
     TA_REQUIRES(thread->get_pi_lock())
     static auto enforce_affinity(Thread *thread) -> void;
 
-    static auto is_misplaced(Thread &thread, CpuNum cpu) -> bool;
-
     template <typename Option = IrqSave, typename F>
     static auto with_target_rq(Thread *thread, CpuNum first, F f) -> CpuNum;
 
@@ -419,8 +417,6 @@ class Scheduler {
 
     TA_NO_THREAD_SAFETY_ANALYSIS
     auto switch_context(Thread *curr, Thread *next) -> void;
-
-    static auto wait_until_off_cpu(Thread &thread) -> void;
 
     TA_NO_THREAD_SAFETY_ANALYSIS
     static auto complete_context_switch() -> void;
@@ -477,11 +473,6 @@ class Scheduler {
     TA_REQUIRES(get_lock())
     auto log_count() -> void;
 
-    /// Whether |queued| may be moved to |thief|, one of the CPUs of |active|.
-    ///
-    /// Pre:
-    ///   - The caller holds the lock of the run queue |queued| is on.
-    static auto is_movable(Thread const &queued, CpuNum thief, CpuMask const &active) -> bool;
 
     TA_EXCLUDES(m_migrating_threads_lock)
     auto drain_migrations() -> void;

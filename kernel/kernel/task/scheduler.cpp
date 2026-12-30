@@ -59,6 +59,31 @@ namespace {
     GKTL_COUNTER_DEFINE(SCHEDULE_STEAL_MAX_NS, "schedule.steal_max_ns", Max);
     using Transaction = kconcurrent::ChainLockTransaction;
 
+    /// Whether |queued| may be moved to |thief|, one of the CPUs of |active|.
+    ///
+    /// Pre:
+    ///   - The caller holds the lock of the run queue |queued| is on.
+    auto is_movable(Thread const &queued, CpuNum const thief, CpuMask const &active) -> bool {
+        if (!queued.is_state_ready() || queued.scheduler_state().on_cpu()) {
+            return false;
+        }
+        return queued.scheduler_state().cpu_affinity().get_available_mask(active).test(thief);
+    }
+
+    auto wait_until_off_cpu(Thread const &thread) -> void {
+        while (thread.scheduler_state().on_cpu()) {
+            arch::spin_hint();
+        }
+    }
+
+    FORCE_INLINE
+    auto is_misplaced(Thread const &thread, CpuNum const cpu) -> bool {
+        auto const hard = thread.scheduler_state().cpu_affinity().hard_mask();
+        if (hard.test(cpu)) [[likely]] {
+            return false;
+        }
+        return (hard & Scheduler::peek_active_mask()).any();
+    }
 } // namespace
 
 auto ISchedule::Puller::note_look() -> void {
@@ -86,11 +111,11 @@ auto ISchedule::Puller::pull_from(CpuNum const victim_cpu, SelectFn const &selec
 
         auto const active_mask = Scheduler::peek_active_mask();
         auto const thief_cpu = m_thief;
-        IsMovableFn const is_movable = [thief_cpu, active_mask](Thread const &queued) -> bool {
-            return Scheduler::is_movable(queued, thief_cpu, active_mask);
+        IsMovableFn const movable = [thief_cpu, active_mask](Thread const &queued) -> bool {
+            return is_movable(queued, thief_cpu, active_mask);
         };
 
-        count = select(victim.schedule_of(m_discipline), is_movable, batch);
+        count = select(victim.schedule_of(m_discipline), movable, batch);
         DEBUG_ASSERT(count <= batch.size());
         for (usize i = 0; i < count; ++i) {
             victim.detach_thread(batch[i]);
@@ -128,14 +153,6 @@ auto ISchedule::Puller::pull_from(CpuNum const victim_cpu, SelectFn const &selec
     return ustl::Option<usize>(count);
 }
 
-auto Scheduler::is_movable(Thread const &queued, CpuNum const thief, CpuMask const &active)
-    -> bool {
-    if (!queued.is_state_ready() || queued.scheduler_state().on_cpu()) {
-        return false;
-    }
-    return queued.scheduler_state().cpu_affinity().get_available_mask(active).test(thief);
-}
-
 auto Scheduler::waiter_for(CpuNum const thief) -> ustl::Option<Waiter> {
     m_canary.verify<Self>();
 
@@ -162,12 +179,6 @@ auto Scheduler::waiter_for(CpuNum const thief) -> ustl::Option<Waiter> {
         return ustl::NONE;
     }
     return Waiter{walk.found->m_name, num_runnable()};
-}
-
-auto Scheduler::wait_until_off_cpu(Thread &thread) -> void {
-    while (thread.scheduler_state().on_cpu()) {
-        arch::spin_hint();
-    }
 }
 
 auto Scheduler::trampoline_handoff() -> void {
@@ -449,15 +460,6 @@ auto Scheduler::set_cpu_affinity(Thread *thread, CpuMask const &affinity, CpuAff
     if (thread == Thread::Current::get() && is_misplaced(*thread, mm::CpuLocal::current_cpu())) {
         Thread::Current::reschedule();
     }
-}
-
-FORCE_INLINE
-auto Scheduler::is_misplaced(Thread &thread, CpuNum const cpu) -> bool {
-    auto const hard = thread.scheduler_state().cpu_affinity().hard_mask();
-    if (hard.test(cpu)) [[likely]] {
-        return false;
-    }
-    return (hard & peek_active_mask()).any();
 }
 
 auto Scheduler::enforce_affinity(Thread *thread) -> void {

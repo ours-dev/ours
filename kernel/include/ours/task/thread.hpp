@@ -470,11 +470,16 @@ namespace task {
             return m_scheduler_state;
         }
 
+      public:
+        /// The thread's scheduling state, for anyone to read.
+        ///
+        /// Behavior: takes no lock, so what another CPU writes may be stale by the time it is read.
         FORCE_INLINE
         auto scheduler_state() const -> SchedulerState const & {
             return m_scheduler_state;
         }
 
+      private:
         FORCE_INLINE
         auto set_state_ready() -> void {
             ktl::write_once(m_state, State::Ready);
