@@ -1,7 +1,7 @@
 # scheduler-header: move the adapters out of the public header in six steps
 
 **Date**: 2026-12-30
-**Status**: Accepted
+**Status**: Implemented
 
 ## Request
 The public scheduler header grows with accessors, queries, assertions and wrappers no outside code needs, because only the class has the access they use. `DESIGN.md` (Accepted) says which they are and where they go. The scope ends there: the scheduler's own operations stay declared in the class, there is no change to behaviour, state or locks, the data members stay, and `fair.hpp` and `fair.cpp` are not edited.
@@ -21,9 +21,9 @@ Steps 2 to 5 change no behaviour, so the compiler and the existing tests specify
 1. **Branch and documents.** Done, `370335557`.
 2. **Read-only helpers become plain functions.** Done, `d7d8c1696`: `is_misplaced`, `wait_until_off_cpu` and `is_movable`. 43 left.
 3. **The tests reach thread state themselves.** Done, `1dc2d00bf`: `thread_of` and `state_of` deleted. 41 left.
-4. **The shared adapters.** New `scheduler_impl.hpp` with `Scheduler::Impl`: `schedule_of`, `assert_thread_in_scheduler`, `with_thread_rq`, `reschedule_mask`, `num_kept`, `num_profile_reschedules`. `scheduler_pi.cpp` and the test access include it. A comment in `semaphore.hpp` names `reschedule_mask()`. 35 left. Commit: `refactor(sched): declare the shared scheduler helpers in a private header`.
-5. **The adapters of one file.** `struct Scheduler::Local` near the top of `scheduler.cpp`, with `schedule_unlocked`, `with_target_rq`, `for_each_waiting`, `is_current_charged`, `log_count`. A comment on a public function names `for_each_waiting()`. 30 left. Commit: `refactor(sched): keep the file's own scheduler helpers in scheduler.cpp`.
-6. **Record and result.** An entry in `kernel-design/references/task.md` (an accessor, query, assertion or wrapper of the scheduler goes in `Impl`, `Local` or a namespace of its `.cpp`; its own operations are declared in the class), `RESULT.md` with the counts and measurements, and this directory to the archive. Commit: `docs(tasks): result of scheduler-header`.
+4. **The shared adapters.** Done, `126b96374`. New `scheduler_impl.hpp` with `Scheduler::Impl`: `schedule_of`, `assert_thread_in_scheduler`, `with_thread_rq`, `reschedule_mask`, `num_kept`, `num_profile_reschedules`. `scheduler_pi.cpp` and the test access include it. A comment in `semaphore.hpp` names `reschedule_mask()`. 35 left. Commit: `refactor(sched): declare the shared scheduler helpers in a private header`.
+5. **The adapters of one file.** Done, `059464019`. `struct Scheduler::Local` near the top of `scheduler.cpp`, with `schedule_unlocked`, `with_target_rq`, `for_each_waiting`, `is_current_charged`, `log_count`. A comment on a public function names `for_each_waiting()`. 30 left. Commit: `refactor(sched): keep the file's own scheduler helpers in scheduler.cpp`.
+6. **Record and result.** Done. An entry in `kernel-design/references/task.md` (an accessor, query, assertion or wrapper of the scheduler goes in `Impl`, `Local` or a namespace of its `.cpp`; its own operations are declared in the class), `RESULT.md` with the counts and measurements, and this directory to the archive. Commit: `docs(tasks): result of scheduler-header`.
 
 A first version of steps 4 and 5 moved the operations too; it landed as `661b2ac35` and `9fa8be916` and was reverted by `43af97eb4`.
 

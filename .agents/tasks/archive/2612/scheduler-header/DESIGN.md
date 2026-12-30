@@ -1,7 +1,7 @@
 # scheduler-header: no adapter is declared in the public scheduler header
 
 **Date**: 2026-12-30
-**Status**: Accepted
+**Status**: Implemented
 
 ## Problem
 `ours/task/scheduler.hpp` grows with accessors, queries, assertions and wrappers that no outside code needs. C++ gives private access to a class's members and friends, never to a namespace:
@@ -117,5 +117,5 @@ The cost of the choice: a method becomes a static function with a `Scheduler &se
 - `./ours perf code-size` and `step-count` on the switch and wakeup paths before and after. A static function with a reference has a member function's calling convention, so no difference is expected. A body written in the class is implicitly inline and may be inlined where it was not; any difference is explained before the step lands.
 
 ## Open questions
-- The uncommitted change in the baseline checkout edits `scheduler.hpp` and `scheduler.cpp`: it is merged here when it is committed.
+- The uncommitted change in the baseline checkout edits `scheduler.hpp` and `scheduler.cpp`: whichever lands second resolves the conflict.
 - `sched-ops-table` (Proposed) edits the same files: one after the other, not beside each other.

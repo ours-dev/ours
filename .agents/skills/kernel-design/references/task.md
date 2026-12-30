@@ -14,6 +14,17 @@
   fix beyond a plain seeding or ordering defect.
 - The framework around the algorithm may be restructured boldly; what the user
   protects is the scheduling algorithm, not the size of a change.
+- `ours/task/scheduler.hpp` declares the scheduler's interface and its own
+  operations, private ones included, and no adapter (the user's line,
+  2026-12-30). An adapter only hands out a field, answers a bookkeeping
+  question, asserts, or wraps a lock or a walk. It goes in `Scheduler::Impl`
+  (`kernel/kernel/task/scheduler_impl.hpp`) when more than one source calls it,
+  in `Scheduler::Local` (`scheduler.cpp`) otherwise, or, when it only reads a
+  thread, in a namespace of its `.cpp`, taking `Thread const &`. Friendship
+  never reaches a namespace, which is why the nested classes exist. Moving
+  every private function no outside code calls was tried and reverted: it took
+  `enqueue_thread()`, `put_prev_thread()` and the other operations out of the
+  class.
 - The scheduler is a fixed two-level tree (the user's design, 2026-12-25):
   `Scheduler` is the root of a CPU, owning its run queue lock (`m_rqlock`),
   monotonic queue clock (`m_clock`), running/idle thread slots, topology roots
