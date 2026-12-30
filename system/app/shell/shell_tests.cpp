@@ -2038,8 +2038,8 @@ auto check_vfs(bool const component) -> void {
         ok = false;
     }
 
-    // The writable mount: create a file in memfs's pool, write it, read it
-    // back through a second connection -- three servers away for the bytes,
+    // The writable mount: create a file in memfs, write it, read it back
+    // through a second connection -- three servers away for the bytes,
     // fshost forwarding every step.
     constexpr std::string_view TEXT{"written through /vfs/tmp"};
     auto const made =
@@ -2079,6 +2079,139 @@ auto check_vfs(bool const component) -> void {
         auto _ = ort::debug_line("shell: vfs checks passed");
     } else {
         auto _ = ort::debug_line("shell: vfs checks FAILED");
+    }
+}
+
+/// /vfs/tmp as the filesystem a program works in: a directory, a file far larger than one message or
+/// one page, a listing, and what happens to a file that is emptied or removed while it is open. The
+/// host tests (//system/service/memfs/test) cover each answer; this is the real kernel's memory
+/// behind them, and fshost in front. Leaves nothing behind.
+auto check_vfs_tmp(bool const component) -> void {
+    using ours::Status;
+    using ours::Uandle;
+    using prot::io::Flags;
+
+    if (!component) {
+        auto _ = ort::debug_line("shell: vfs tmp checks skipped (no namespace)");
+        return;
+    }
+    constexpr auto DIRECTORY = std::string_view{"/vfs/tmp/check"};
+    constexpr auto FILE = std::string_view{"/vfs/tmp/check/big"};
+    constexpr auto READ_WRITE = Flags::PermReadBytes | Flags::PermWriteBytes;
+    constexpr auto SIZE = usize{1} << 20;
+
+    // Each byte says where in the file it is, so that a page served in another's place shows.
+    auto const byte_at = [](usize const offset) {
+        return static_cast<u8>((offset >> 12) * 31 + offset);
+    };
+    auto ok = true;
+    auto const say = [&](std::string_view const what, Status const got, Status const want) {
+        ok &= expect(what, got, want);
+    };
+
+    // An Open has no reply: what it was answered is what the first call on it says, close() here.
+    auto const made = fsio::open(DIRECTORY, Flags::ProtocolDirectory | Flags::FlagMustCreate);
+    say("shell: open(/vfs/tmp/check, must_create) = ", status_of(made), Status::Ok);
+    if (made.is_ok()) {
+        say("shell: close(/vfs/tmp/check) = ", fsio::close(made.unwrap()), Status::Ok);
+    }
+
+    auto const file = fsio::open(FILE, READ_WRITE | Flags::FlagMustCreate);
+    say("shell: open(/vfs/tmp/check/big, must_create) = ", status_of(file), Status::Ok);
+    if (file.is_err()) {
+        return;
+    }
+    std::array<u8, prot::io::MAX_BUF> buffer{};
+    auto written = usize{0};
+    while (written < SIZE) {
+        auto const chunk = std::span{buffer}.first(std::min(buffer.size(), SIZE - written));
+        for (auto i = usize{0}; i < chunk.size(); ++i) {
+            chunk[i] = byte_at(written + i);
+        }
+        auto const wrote = fsio::write(file.unwrap(), chunk);
+        if (wrote.is_err() || wrote.unwrap() == 0) {
+            say("shell: write(/vfs/tmp/check/big) = ", status_of(wrote), Status::Ok);
+            ok = false;
+            break;
+        }
+        written += wrote.unwrap();
+    }
+
+    auto const reader = fsio::open(FILE, Flags::PermReadBytes);
+    say("shell: open(/vfs/tmp/check/big, read) = ", status_of(reader), Status::Ok);
+    auto same = reader.is_ok();
+    auto read_back = usize{0};
+    while (same) {
+        auto const read = fsio::read(reader.unwrap(), buffer);
+        if (read.is_err() || read.unwrap() == 0) {
+            say("shell: read(/vfs/tmp/check/big) = ", status_of(read), Status::Ok);
+            break;
+        }
+        for (auto i = usize{0}; i < read.unwrap(); ++i) {
+            same = same && buffer[i] == byte_at(read_back + i);
+        }
+        read_back += read.unwrap();
+    }
+    if (!same || read_back != SIZE) {
+        ok = false;
+        auto _ = ort::debug_line("shell: /vfs/tmp/check/big does not read back FAILED");
+    }
+
+    // A directory with an entry stays, and one without the right to change it is not changed.
+    say("shell: unlink(/vfs/tmp/check) = ", fsio::unlink(DIRECTORY), Status::NotEmpty);
+    auto const read_only = fsio::open(DIRECTORY, prot::io::PERM_READABLE);
+    if (read_only.is_ok()) {
+        say("shell: unlink_at(read-only /vfs/tmp/check, big) = ",
+            fsio::unlink_at(read_only.unwrap(), "big"), Status::AccessDenied);
+        say("shell: close(read-only /vfs/tmp/check) = ", fsio::close(read_only.unwrap()),
+            Status::Ok);
+    }
+
+    // A removed file is still the open one's, and gone from the directory, which then goes too.
+    say("shell: unlink(/vfs/tmp/check/big) = ", fsio::unlink(FILE), Status::Ok);
+    auto const rewound = fsio::write(file.unwrap(), std::span{buffer}.first(1));
+    say("shell: write(removed /vfs/tmp/check/big) = ", status_of(rewound), Status::Ok);
+    say("shell: unlink(/vfs/tmp/check, empty) = ", fsio::unlink(DIRECTORY), Status::Ok);
+    say("shell: close(/vfs/tmp/check/big) = ", fsio::close(file.unwrap()), Status::Ok);
+    if (reader.is_ok()) {
+        say("shell: close(/vfs/tmp/check/big, read) = ", fsio::close(reader.unwrap()), Status::Ok);
+    }
+
+    // Truncating: what was there is gone.
+    constexpr auto CUT = std::string_view{"/vfs/tmp/hello"};
+    auto const cut = fsio::open(CUT, READ_WRITE | Flags::FileTruncate);
+    if (cut.is_ok()) {
+        auto const read = fsio::read(cut.unwrap(), buffer);
+        say("shell: read(truncated /vfs/tmp/hello) = ", status_of(read), Status::Ok);
+        ok &= read.is_ok() && read.unwrap() == 0;
+        say("shell: close(truncated /vfs/tmp/hello) = ", fsio::close(cut.unwrap()), Status::Ok);
+    }
+    say("shell: unlink(/vfs/tmp/hello) = ", fsio::unlink(CUT), Status::Ok);
+
+    // Several programs' worth of connections at once, to the composed tree and to what it mounts.
+    for (auto const path: {std::string_view{"/vfs"}, std::string_view{"/vfs/tmp"}}) {
+        auto held = std::array<Uandle, 32>{};
+        for (auto &connection: held) {
+            if (auto const opened = fsio::open(path, prot::io::PERM_READABLE); opened.is_ok()) {
+                connection = opened.unwrap();
+            }
+        }
+        auto served = usize{0};
+        for (auto const connection: held) {
+            if (connection != Uandle::Invalid && fsio::close(connection) == Status::Ok) {
+                served += 1;
+            }
+        }
+        if (served != held.size()) {
+            ok = false;
+            auto _ = ort::debug_line({"shell: 32 connections to ", path, " at once FAILED"});
+        }
+    }
+
+    if (ok) {
+        auto _ = ort::debug_line("shell: vfs tmp checks passed");
+    } else {
+        auto _ = ort::debug_line("shell: vfs tmp checks FAILED");
     }
 }
 
@@ -10194,6 +10327,7 @@ auto run(Inputs const &inputs) -> void {
     check_profile(inputs.component, inputs.job);
     check_spawn(inputs.component, inputs.job);
     check_vfs(inputs.component);
+    check_vfs_tmp(inputs.component);
     check_kv_vault_multiprocess(inputs);
     check_handle_close(inputs.job);
     check_channel_loopback();

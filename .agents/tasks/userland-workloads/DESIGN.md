@@ -1,0 +1,293 @@
+# userland-workloads: practical userland CLI utilities for monitor analysis and ecosystem growth
+
+**Date**: 2026-12-29
+**Status**: Proposed
+
+## Problem
+
+`./ours monitor` visualizes per-CPU busy share and 54 kernel counters across scheduling, memory,
+dispatcher objects, timers/interrupts, and syscalls, yet `kernel.dev` currently ships only two CLI
+programs under `system/app/` (`shell` and `pci-rescan`). There are no realistic, sustained
+userspace I/O-intensive or compute-intensive workloads to drive the system while observing the
+monitor, nor basic userland utilities for copying, searching, hashing, compressing, or sorting
+files.
+
+Inspecting the existing userspace stack also surfaced three concrete limits that block practical
+workloads:
+
+1. `system/service/memfs` (`/vfs/tmp`) is a flat pool of 16 static 2 KiB byte arrays with no
+   subdirectories, no `FileTruncate`, and `MAX_CONNECTIONS = 8`. Without an attached disk
+   (`/vfs/disk`), no utility can store even a single BootFS binary or multi-MiB dataset in `/vfs/tmp`.
+2. `system/service/fshost` caps concurrent client connections at `CONNECTIONS = 8`. Running several
+   concurrent background programs (each cloning `/vfs` through `fsio::spawn`) exhausts that table.
+3. `system/app/shell` launches every program synchronously in the foreground, so an I/O utility and
+   a compute utility cannot be run side by side from the prompt to observe scheduling interference.
+
+## Goals and non-goals
+
+Goals:
+
+- Add six practical, permanent CLI utilities under `system/app/`, packaged into `kernel.dev`'s
+  `/boot/bin/`:
+  - I/O-intensive: `dd`, `cp`, `grep`.
+  - Compute-intensive: `sha256sum`, `lz4`, `sort`.
+- Add trailing `&` background execution and `jobs` / `wait` builtins to `system/app/shell` so
+  workloads can run concurrently.
+- Upgrade `memfs` to a VMO-backed hierarchical tmpfs with `FileTruncate` and widen `fshost`'s
+  connection table so all six utilities work at multi-MiB scale both with a disk (`/vfs/disk`) and
+  without one (`/vfs/tmp`).
+- Keep all pure parsing, directory-tree, hashing, framing, and sorting logic testable on the host
+  via `host_test()` in `//:host_tests`.
+
+Non-goals:
+
+- No kernel or syscall ABI changes.
+- No shell pipes (`|`), redirection (`>`), globbing, or full POSIX compatibility.
+- No changes to `kernel.dev.dbg_1`'s minimal BootFS package list.
+- No floating-point or SIMD instructions in userspace (`//system:user.standalone` builds with
+  `-msoft-float -mno-sse`).
+
+## Design
+
+### 1. System prerequisites: `memfs` and `fshost`
+
+#### `memfs` (`system/service/memfs`)
+
+Three parts, each owning one invariant:
+
+- **`memfs::Filesystem`** (`filesystem.hpp`): the directories and files and the files' bytes. It
+  keeps a fixed pool of 128 nodes, each with a name of up to `prot::io::MAX_NAME_LENGTH` bytes, a
+  parent, and a count of the connections open on it. A node, and a file's bytes with it, lasts
+  until its name is gone *and* nobody has it open.
+- **`memfs::OpenNode`**: one connection's hold on a node, move-only. Its destructor lets go, so a
+  connection that ends in any way gives its node back.
+- **`memfs::Server`** (`server.hpp`): the connections, and ours.io over them.
+
+A file's bytes are in one VMO, made at the first write and as large as the whole filesystem may
+hold (`CAPACITY`, 64 MiB). A VMO gives a page memory only when it is written, so the size costs
+nothing and no write has to grow it. Truncating closes the VMO. This replaces the first draft's
+`Resizable` VMO grown in powers of two: it needs no growth step, so a write has one fewer way to
+fail and one fewer system call.
+
+All files together hold at most `CAPACITY`, counted in whole pages of each file's size. Without a
+limit, one program that writes without end takes the machine's memory.
+
+What each request does, by the state of the node it names. `R` is a node whose name is gone while
+a connection still has it open.
+
+| Request | Nothing there | Directory | File | `R` directory | `R` file |
+|---|---|---|---|---|---|
+| Open | NotFound | bound | bound | reached by no name | reached by no name |
+| Open, MaybeCreate | made, bound | bound | bound | in it: NotFound | cannot happen: a file has no entries |
+| Open, MustCreate | made, bound | AlreadyExists | AlreadyExists | in it: NotFound | as above |
+| Open, FileTruncate | NotFound | InvArgs | bound, then emptied | as Open | as Open |
+| Open through it (`x/y`) | NotFound | goes on | NotDir | NotFound | the connection closes |
+| Unlink | NotFound | freed, or `R` when open; NotEmpty with entries | freed, or `R` when open | in it: NotFound | as above |
+| Read, Write | cannot happen: a connection has a node | the connection closes | served | as Directory | served, same bytes |
+| ReadDirents | as above | its entries | the connection closes | `.` alone | the connection closes |
+| Last connection ends | as above | stays | stays | freed | freed, bytes given back |
+
+An `R` directory has no entries: Unlink refuses one that has, and nothing can be made in it after.
+
+What can fail, and what is left:
+
+| Step | Answer | Left behind |
+|---|---|---|
+| No node free for a creation | NoResource | nothing made |
+| No connection row free | NoResource | nothing made: the row is looked for first |
+| The Loop will not watch the channel | NoResource | a file just made stays, empty; no file is emptied, since that comes after |
+| The write fits in part | Ok, `actual` short | the bytes that fit |
+| The write does not fit at all | NoSpace | nothing changed |
+| The VMO cannot be made or written | the kernel's status | the size is unchanged |
+
+The rights are checked in ioservice's order, with one difference: FileTruncate without WriteBytes
+is AccessDenied, as btreefs answers it. FileAppend is NotSupported: ignoring it would overwrite the
+file from its start.
+
+There is one thread, on one Loop, so no two requests interleave.
+
+Two defects of the flat pool go with it: Unlink did not ask for ModifyDirectory, so a read-only
+connection could remove files; and a connection open on a removed file read and wrote whichever
+file took its slot next.
+
+#### `fshost` (`system/service/fshost`)
+
+Raise `CONNECTIONS` from `8` to `64` (`SLOTS = 66 <= PORT_MAX_OBSERVERS`). No protocol or routing
+changes.
+
+### 2. Shared userland app support (`system/app/common`)
+
+Userspace programs have no heap (`malloc`/`new`), no `printf`, and no `std::thread`, and `fsio`'s
+global `TXID_COUNTER` is single-threaded. Six utilities share four low-level mechanisms, isolated in
+a private `//system/app/common` directory (`visibility = [ "//system/app/*" ]`):
+
+- **`common:pure`** (host + user toolchains):
+  - `parse_u64`, `parse_byte_size` (supports `K`/`M`/`G` binary suffixes), `format_u64`,
+    `format_hex`, `format_rate_kbps`.
+  - Path helpers: `join_path`, `base_name`, `is_same_or_descendant` (guards `cp -r` against copying
+    a directory into itself).
+- **`common:runtime`** (`is_user_toolchain` only):
+  - `MappedBuffer`: RAII wrapper over `vmo_create` + `vma_map` (`PermRead | PermWrite`), unmapping
+    and closing handles on destruction. Supports fixed allocations and `read_file_to_buffer()` (tries
+    read-only `fsio::get_backing_memory` when caller wants read-only access, falling back to
+    chunked `fsio::read` into a resizable VMO for filesystems that return `NotSupported` such as
+    `memfs` and `btreefs`).
+  - `ThreadGroup`: RAII worker pool spawning up to `MAX_WORKERS = 16` threads on
+    `ort::process_self()` via `ours::thread_create` + per-worker 64 KiB `MappedBuffer` stack
+    (16-byte SysV aligned minus 8) + `ours::thread_start`, joining all handles via
+    `ours::object_wait_one(..., Signals::Terminated, INSTANT_INFINITE)`. Workers execute pure
+    in-memory compute and never call `fsio`.
+  - `walk_tree`: bounded iterative directory traversal (explicit fixed-depth path stack, no deep
+    recursion) over `fsio::open` + `fsio::read_dirents` + `prot::io::DirentReader`, skipping `.`
+    and `..`.
+  - `write_all`: loops `fsio::write` in `prot::io::MAX_TRANSFER_SIZE` chunks until all bytes land
+    or an error occurs.
+
+### 3. Shell background job control (`system/app/shell`)
+
+Add minimal job control to `system/app/shell`:
+
+- **Job table** (`shell::JobTable`, host-testable pure state machine in `shell_jobs.{hpp,cpp}`):
+  - Fixed table of `MAX_JOBS = 16` slots (`id`, `process` handle, `name[32]`, active flag).
+  - Trailing standalone `&` token (e.g. `sha256sum -j 2 -r /boot &`) strips `&` from child `argv`
+    and records the spawned process handle instead of blocking.
+  - Non-blocking reap helper polls active jobs (`object_wait_one(..., 0, &observed)`) before
+    printing each prompt, before `jobs`, and before launching when full; completed jobs report
+    `[<id>] done <name> (exit=<code>)` and close their handles.
+  - New builtins:
+    - `jobs`: reap completed jobs and list active ones (`[<id>] running <name>`).
+    - `wait [id]`: block on a specific job id (or all active jobs if omitted), printing exit codes.
+  - On `exit`, reap completed jobs and close remaining process handles cleanly.
+
+### 4. Practical I/O-intensive utilities (`system/app/`)
+
+All three binaries run on `kernel.dev` via `fsio` and report concise summaries via `ort::debug_line`:
+
+1. **`dd`** (`//system/app/dd`):
+   - Usage: `dd in=<path|zero|pattern|lines> out=<path|null> [bs=<size>] [count=<n>] [seed=<n>]`.
+   - Default `bs=4096` (up to `1M` via `MappedBuffer`, transferred in `MAX_TRANSFER_SIZE` chunks).
+   - Virtual sources/sinks fill the gap until `/dev/zero` and `/dev/null` exist: `zero` emits zero
+     bytes; `pattern` emits deterministic pseudo-random bytes; `lines` emits deterministic sortable
+     ASCII text lines (`<8-hex-key> <payload>\n`) so `dd` can generate realistic multi-MiB datasets
+     for `sort`, `grep`, `lz4`, and `sha256sum`; `null` discards reads for pure read-throughput
+     measurement.
+   - Output files open with `PERM_WRITABLE | FlagMaybeCreate | FileTruncate`.
+   - Monitor profile: sustained sequential VFS/disk I/O (`irq.interrupts` on `/vfs/disk`,
+     `syscall.calls`, `schedule.context_switches`, lower CPU busy during block waits).
+
+2. **`cp`** (`//system/app/cp`):
+   - Usage: `cp [-r] <src> <dst>`.
+   - Single-file streaming copy or `-r` recursive directory tree copy via `walk_tree`. Refuses
+     copying a directory without `-r` and refuses copying a directory into itself.
+   - Monitor profile: multi-file metadata + data I/O storm (`Open`, `ReadDirents`, `Read`, `Write`,
+     `Close`, `dispatcher.channel.create`, `syscall.calls`, `schedule.context_switches`).
+
+3. **`grep`** (`//system/app/grep`):
+   - Usage: `grep [-r] [-c] [-n] [-i] [-q] <pattern> <path...>`.
+   - Streaming chunked line scanner (`GrepScanner`, host-testable) handling lines spanning chunk
+     boundaries, ASCII case-folding (`-i`), line numbers (`-n`), per-file match counts (`-c`), and
+     quiet summary/status mode (`-q`, avoids serial console throttling during sustained monitor
+     runs).
+   - Monitor profile: read-heavy metadata walk + small-block VFS reads (`syscall.calls`,
+     `schedule.context_switches`, low CPU busy).
+
+### 5. Practical compute-intensive utilities (`system/app/`)
+
+All three perform file I/O on the main thread and dispatch pure integer/memory compute across `-j N`
+worker threads via `ThreadGroup` using atomic work indices (no `fsio` calls from workers):
+
+4. **`sha256sum`** (`//system/app/sha256sum`):
+   - Usage: `sha256sum [-r] [-j N] [-n rounds] <path...>`.
+   - Standard FIPS 180-4 SHA-256 (32-bit integer bitwise ops, zero float/SSE). Outputs standard
+     `<64-hex>  <path>` lines.
+   - `-r` collects files recursively; `-j N` hashes files (or repeated verification rounds `-n`) in
+     parallel across `N` worker threads over bounded batches of mapped buffers.
+   - Monitor profile: pure CPU-bound integer compute pushing CPU busy dials to 100%, with minimal
+     syscalls during hashing; oversubscribing `-j` > SMP drives `schedule.preempt_past`,
+     `schedule.context_switches`, and `schedule.steals`.
+
+5. **`lz4`** (`//system/app/lz4` + `//build/secondary/vendor/lz4:lz4_freestanding`):
+   - Usage: `lz4 [-d] [-1..-12] [-j N] [-b 64K|256K|1M|4M] <in> <out>`.
+   - Reuses `//vendor/lz4` (`lz4.c`, `lz4hc.c`, `xxhash.c`, BSD-2-Clause) via a new freestanding
+     GN target (`LZ4_FREESTANDING=1`, `LZ4_HEAPMODE=0`, zero `malloc`). Each worker thread owns an
+     external state buffer (`LZ4_sizeofState()` / `LZ4_sizeofStateHC()`) inside a `MappedBuffer`.
+   - Uses the **standard LZ4 Frame Format** (magic `0x184D2204`, `B.Indep = 1` independent blocks,
+     standard XXH32 header checksum, 4-byte block size with bit 31 for incompressible stored blocks,
+     4-byte zero EndMark), making archives interoperable with host `lz4` while allowing lock-free
+     parallel block compression and decompression across `-j N` threads.
+   - Monitor profile: heavy compute (especially HC levels `-9`/`-12`) combined with large VMO
+     working sets, spiking CPU busy, `mem.page_faults`, `pm.node.local.*`, and `dispatcher.vmo/vma`.
+
+6. **`sort`** (`//system/app/sort`):
+   - Usage: `sort [-r] [-u] [-n] [-j N] <in> [out]`.
+   - Loads `<in>` into a `MappedBuffer`, builds a `LineRef { u32 offset; u32 length; }` index array
+     in a second `MappedBuffer`, partitions the index range across `-j N` worker threads for
+     non-recursive iterative merge sort / heapsort, then merges sorted runs into a scratch index
+     buffer (alternating passes, zero heap allocation). Supports reverse (`-r`), numeric prefix
+     order (`-n`), and unique deduplication (`-u`).
+   - Monitor profile: large VMO allocation and page faulting, high memory bandwidth, and
+     multi-thread work fan-out (`mem.page_faults`, `pm.node.local.*`, `dispatcher.vmo/vma/thread`,
+     `schedule.steals`, CPU busy).
+
+## Alternatives considered
+
+1. **Single synthetic `workload` binary (`cpu-spin`, `io-dummy`)**:
+   - Rejected by the user in favor of practical standalone utilities that both exercise `./ours
+     monitor` realistically and build out `ours`'s long-term userland software ecosystem.
+2. **Leave `memfs` at 16 x 2 KiB static arrays and require a QEMU disk for all large file tests**:
+   - Rejected because `./ours emu start` boots without a disk by default; leaving `/vfs/tmp` unable
+     to hold even one copied binary or compressed file makes `dd`, `cp`, `lz4`, and `sort` unusable
+     in the default boot flow.
+3. **Custom compression format or hand-rolled compressor instead of `vendor/lz4`**:
+   - Rejected: `vendor/lz4` is already vendored under BSD-2-Clause with native `LZ4_FREESTANDING=1`
+     support, and standard LZ4 independent-block frames interoperate with host tools while
+     parallelizing cleanly.
+4. **Make `fsio` internally mutex-locked for multi-threaded I/O**:
+   - Rejected for this change: `fsio` is intentionally single-threaded today, and keeping I/O on
+     the main thread with pure-compute workers cleanly separates I/O and compute phases for monitor
+     analysis without modifying `//system/lib/fsio`'s contract.
+
+## Decisions
+
+| Decision | Options | Recommendation | User's prediction | Decided |
+|---|---|---|---|---|
+| Execution ring | Userspace CLI programs vs kernel `GKTL_COMMAND`s | Userspace programs on `kernel.dev` | | Userspace (2026-12-29) |
+| Utility shape | Single synthetic `workload` tool vs 6 practical standalone utilities + shell `&` | 6 practical utilities (`dd`, `cp`, `grep`, `sha256sum`, `lz4`, `sort`) + shell `&`/`jobs`/`wait` | | Practical utilities + shell `&` (2026-12-29) |
+| Upgrade `memfs` & `fshost` limits first | Upgrade `memfs` to VMO-backed hierarchical tmpfs + `fshost` `CONNECTIONS=64` vs require disk & limit concurrency | Upgrade `memfs` and `fshost` in Step 1 so every utility works out of the box with or without a disk | | As recommended (2026-12-30) |
+| A limit on what `/vfs/tmp` holds | None vs 64 MiB for all files together | 64 MiB: a runaway writer gets NoSpace instead of the machine's memory | | Told to the user 2026-12-30, no objection |
+| `lz4` archive format | Standard LZ4 Frame Format (independent blocks) vs custom simple header | Standard LZ4 Frame Format (`0x184D2204`, `B.Indep=1`) using vendored `lz4` + `xxhash` | | Standard format (2026-12-30) |
+
+## Testing and verification
+
+- **Host unit tests** (wired into `//:host_tests` and run via `./ours test`):
+  - `memfs_filesystem_test` and `memfs_server_test`: every cell of the two tables above, the second
+    through ours.io on a real Loop over the shared fake kernel, the test being every client.
+  - `host_contract_test`: the fake kernel's new VMO calls, held to the real kernel's behaviour by
+    the same cases `syscall_contract` runs in the guest.
+  - `app_common_test`: byte-size parsing (`K`/`M`/`G`, overflow/invalid rejection), `u64` / hex /
+    rate formatting, path join & self-containment checks.
+  - `shell_jobs_test`: trailing `&` extraction, job-slot allocation/full handling, reap transitions,
+    `wait` id parsing.
+  - `dd_test`: argument parsing, deterministic `zero`/`pattern`/`lines` generation, throughput math.
+  - `cp_test`: argument parsing, destination path resolution, cycle rejection.
+  - `grep_test`: chunk-boundary-spanning lines, `-i`, `-n`, `-c`, `-q`, missing trailing newline.
+  - `sha256sum_test`: official FIPS 180-4 test vectors (empty, `"abc"`, multi-block, 1M `'a'`),
+    incremental chunked update equivalence.
+  - `lz4_test`: round-trip compress/decompress across levels 1/6/9/12, incompressible data (stored
+    block bit 31), multi-block parallel equivalence, corrupt magic/checksum rejection, standard
+    LZ4 frame header byte verification.
+  - `sort_test`: lexicographic, `-r`, `-n`, `-u`, empty/single-line/no-trailing-newline inputs,
+    multi-chunk parallel merge equivalence against `std::sort`.
+- **Target verification in QEMU**:
+  - `./ours check` (clang-format, clang-tidy, docs, comment hygiene) and `./ours test` (both dev
+    images boot and pass existing tests).
+  - Interactive QEMU verification on `kernel.dev` (both diskless `/vfs/tmp` and disk-attached
+    `/vfs/disk`): generate data with `dd`, sort with `sort -j 2`, compress/decompress with
+    `lz4 -9 -j 2` / `lz4 -d`, verify byte-for-byte identity with `sha256sum`, copy `/boot` with
+    `cp -r`, search with `grep -r -c`, run concurrent compute + I/O via `&` / `jobs` / `wait`,
+    and confirm distinct counter signatures and zero live VMO/thread/process leaks via `./ours
+    monitor`.
+
+## Open questions
+
+None

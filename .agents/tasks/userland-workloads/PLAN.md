@@ -1,0 +1,154 @@
+# userland-workloads: step-by-step implementation plan for practical CLI utilities
+
+**Date**: 2026-12-29
+**Status**: Proposed
+
+## Request
+
+Add practical userspace I/O-intensive (`dd`, `cp`, `grep`) and compute-intensive (`sha256sum`,
+`lz4`, `sort`) CLI programs to `ours` (`kernel.dev` `/boot/bin/`) to drive realistic workloads for
+`./ours monitor` while growing the userland software ecosystem, along with shell background job
+control (`&`, `jobs`, `wait`) for concurrent mixed-workload runs. No kernel or syscall ABI changes;
+no pipes/redirection; `kernel.dev.dbg_1` remains minimal.
+
+## Decisions
+
+| Decision | Options | Recommendation | User's prediction | Decided |
+|---|---|---|---|---|
+| Execution ring | Userspace vs kernel commands | Userspace CLI programs on `kernel.dev` | | Userspace (2026-12-29) |
+| Utility set | Synthetic `workload` vs 6 practical CLI programs + shell `&` | `dd`, `cp`, `grep`, `sha256sum`, `lz4`, `sort` + shell `&`/`jobs`/`wait` | | Practical utilities + shell `&` (2026-12-29) |
+| `memfs` & `fshost` limits | Upgrade `memfs` (VMO-backed hierarchical + truncate) & `fshost` (`CONNECTIONS=64`) vs leave small | Upgrade first in Step 1 | | As recommended (2026-12-30) |
+| `lz4` frame format | Standard LZ4 Frame Format (`0x184D2204`, `B.Indep=1`) vs custom | Standard LZ4 Frame Format | | Standard format (2026-12-30) |
+
+## Steps
+
+1. **Upgrade `memfs` to VMO-backed hierarchical tmpfs and widen `fshost` connections**
+   - Why now: `/vfs/tmp` currently holds at most 16 flat 2 KiB files without `FileTruncate`, and
+     `fshost` caps clients at 8 connections; every subsequent utility and concurrent shell test
+     depends on removing those ceilings.
+   - Failing test first: write `memfs_filesystem_test` and `memfs_server_test` covering nested
+     directory creation, path lookup, `FileTruncate`, non-empty directory unlink refusal,
+     refcounted unlink-while-open recycling, the capacity, and the rights each request needs.
+   - Verification: both pass on host; `kernel.dev` boots and passes `shell_tests`
+     `/vfs/tmp` checks; `./ours check` clean.
+   - Commit: `feat(system): upgrade memfs to VMO-backed tree and raise fshost connections`.
+   - Done 2026-12-30; what was verified is in `STATUS.md`.
+
+2. **Add shared userland app utilities (`//system/app/common`)**
+   - Why now: All six utilities share `u64`/size parsing, formatting, path checks, RAII VMO mapped
+     buffers, RAII worker thread groups, and iterative directory walking.
+   - Failing test first: write `app_common_test` covering `parse_u64`, `parse_byte_size`,
+     `format_u64`, `format_hex`, `format_rate_kbps`, `join_path`, and `is_same_or_descendant`.
+   - Verification: `app_common_test` passes on host; `common:runtime` compiles in `user_toolchain`;
+     `./ours check` clean.
+   - Commit: `feat(app): add shared userland app helpers`.
+
+3. **Add background job control (`&`, `jobs`, `wait`) to `system/app/shell`**
+   - Why now: Enables running compute and I/O utilities simultaneously from `ours> ` once tools land.
+   - Failing test first: write `shell_jobs_test` covering trailing `&` parsing, slot allocation and
+     capacity rejection, reap transitions, and `wait` argument parsing.
+   - Verification: `shell_jobs_test` passes on host; both `kernel.dev` and `kernel.dev.dbg_1` boot
+     and pass shell checks; `./ours check` clean.
+   - Commit: `feat(shell): add background jobs with &, jobs, and wait`.
+
+4. **Implement `dd` (`//system/app/dd`) and package into `kernel.dev`**
+   - Why now: First I/O-intensive utility and the data generator (`zero`, `pattern`, `lines`) that
+     produces multi-MiB test inputs for all remaining tools.
+   - Failing test first: write `dd_test` covering CLI key=value parsing, invalid/missing option
+     errors, deterministic `pattern` and `lines` output, and throughput formatting.
+   - Verification: `dd_test` passes on host; `kernel.dev` boots with `/boot/bin/dd`; `./ours check`
+     clean.
+   - Commit: `feat(app): add dd block copy and data generator`.
+
+5. **Implement `cp` (`//system/app/cp`) and package into `kernel.dev`**
+   - Why now: Second I/O-intensive utility (metadata + multi-file copy).
+   - Failing test first: write `cp_test` covering option parsing, destination path resolution, and
+     directory self-copy cycle rejection.
+   - Verification: `cp_test` passes on host; `kernel.dev` boots with `/boot/bin/cp`; `./ours check`
+     clean.
+   - Commit: `feat(app): add cp file and recursive directory copy`.
+
+6. **Implement `grep` (`//system/app/grep`) and package into `kernel.dev`**
+   - Why now: Completes the three I/O-intensive utilities with read-heavy tree scanning.
+   - Failing test first: write `grep_test` covering streaming chunk-boundary line matching, `-i`,
+     `-n`, `-c`, `-q`, and files without trailing newlines.
+   - Verification: `grep_test` passes on host; `kernel.dev` boots with `/boot/bin/grep`; `./ours
+     check` clean.
+   - Commit: `feat(app): add grep pattern search utility`.
+
+7. **Implement `sha256sum` (`//system/app/sha256sum`) and package into `kernel.dev`**
+   - Why now: First compute-intensive utility (pure integer CPU compute + `-j` parallelism).
+   - Failing test first: write `sha256sum_test` with official FIPS 180-4 test vectors and
+     incremental multi-chunk equivalence checks.
+   - Verification: `sha256sum_test` passes on host; `kernel.dev` boots with `/boot/bin/sha256sum`;
+     `./ours check` clean.
+   - Commit: `feat(app): add multi-threaded sha256sum utility`.
+
+8. **Add freestanding `vendor/lz4` target and implement `lz4` (`//system/app/lz4`)**
+   - Why now: Second compute-intensive utility (HC compression + large working-set memory access)
+     using standard interoperable independent-block LZ4 frames.
+   - Failing test first: write `lz4_test` covering standard frame header encoding/validation,
+     round-trip compression/decompression across levels 1/6/9/12, incompressible stored blocks,
+     multi-block parallelism, and corrupt frame rejection.
+   - Verification: `lz4_test` passes on host; `kernel.dev` boots with `/boot/bin/lz4`; `./ours
+     check` clean.
+   - Commit: `feat(app): add multi-threaded lz4 compression utility`.
+
+9. **Implement `sort` (`//system/app/sort`) and package into `kernel.dev`**
+   - Why now: Completes the three compute-intensive utilities (VMO page-fault + memory-bandwidth +
+     multi-thread merge sort).
+   - Failing test first: write `sort_test` covering lexicographic, `-r`, `-n`, `-u`, edge cases,
+     and multi-chunk merge equivalence against `std::sort`.
+   - Verification: `sort_test` passes on host; `kernel.dev` boots with `/boot/bin/sort`; `./ours
+     check` clean.
+   - Commit: `feat(app): add multi-threaded sort utility`.
+
+10. **End-to-end QEMU & monitor verification and record `RESULT.md`**
+    - Why now: Prove all six utilities, `memfs`, `btreefs` (`/vfs/disk`), and shell `&` work
+      together end-to-end on `kernel.dev` with clean monitor metrics and zero object leaks.
+    - Verification: boot `kernel.dev` (diskless and with a formatted disk image), exercise the full
+      pipeline (`dd` -> `sort` -> `lz4` -> `lz4 -d` -> `sha256sum`, `cp -r`, `grep -r`, concurrent
+      background compute + I/O), inspect live counter rates and live VMO/thread/process counts, and
+      write `.agents/tasks/userland-workloads/RESULT.md`.
+    - Commit: `docs(tasks): record userland-workloads results`.
+
+## Files
+
+- `system/service/memfs/{BUILD.gn,filesystem.hpp,filesystem.cpp,server.hpp,server.cpp,memfs.cpp,test/BUILD.gn,test/filesystem_test.cpp,test/server_test.cpp}` (modified/created)
+- `system/service/fshost/fshost.cpp` (modified)
+- `system/app/common/{BUILD.gn,pure.hpp,pure.cpp,runtime.hpp,runtime.cpp,test/BUILD.gn,test/common_test.cpp}` (created)
+- `system/app/shell/{BUILD.gn,shell.cpp,shell_jobs.hpp,shell_jobs.cpp,test/BUILD.gn,test/shell_jobs_test.cpp}` (modified/created)
+- `system/app/dd/{BUILD.gn,dd_core.hpp,dd_core.cpp,main.cpp,test/BUILD.gn,test/dd_test.cpp}` (created)
+- `system/app/cp/{BUILD.gn,cp_core.hpp,cp_core.cpp,main.cpp,test/BUILD.gn,test/cp_test.cpp}` (created)
+- `system/app/grep/{BUILD.gn,grep_core.hpp,grep_core.cpp,main.cpp,test/BUILD.gn,test/grep_test.cpp}` (created)
+- `system/app/sha256sum/{BUILD.gn,sha256.hpp,sha256.cpp,main.cpp,test/BUILD.gn,test/sha256_test.cpp}` (created)
+- `build/secondary/vendor/lz4/BUILD.gn` (modified)
+- `system/app/lz4/{BUILD.gn,lz4_frame.hpp,lz4_frame.cpp,main.cpp,test/BUILD.gn,test/lz4_test.cpp}` (created)
+- `system/app/sort/{BUILD.gn,sort_core.hpp,sort_core.cpp,main.cpp,test/BUILD.gn,test/sort_test.cpp}` (created)
+- `kernel/products/image/dev/BUILD.gn` (modified)
+- `BUILD.gn` (modified to register new host tests in `//:host_tests`)
+- `.agents/tasks/userland-workloads/{DESIGN.md,PLAN.md,RESULT.md}` (created)
+
+## Test plan
+
+1. Host tests (`./ours test` / `tools/ours/test/host.py`): all nine new host test suites
+   (`memfs_filesystem`, `memfs_server`, `app_common`, `shell_jobs`, `dd`, `cp`, `grep`, `sha256sum`, `lz4`, `sort`) plus
+   all existing host tests pass under plain and sanitizer builds.
+2. Static hygiene (`./ours check`): `clang-format`, `clang-tidy`, `./ours docs`, and comment/doc
+   checks pass cleanly on all modified and new files.
+3. Boot checks (`./ours test`): `kernel.dev` and `kernel.dev.dbg_1` boot cleanly and pass all
+   startup checks.
+4. Target end-to-end verification in QEMU (`kernel.dev` with 4 SMP CPUs, both diskless and with a
+   formatted volume-group disk):
+   - `dd in=lines out=/vfs/tmp/data.txt bs=4096 count=256` creates a 1 MiB file in `/vfs/tmp` and
+     prints throughput.
+   - `sort -j 4 /vfs/tmp/data.txt /vfs/tmp/sorted.txt` produces sorted output without error.
+   - `lz4 -9 -j 4 /vfs/tmp/sorted.txt /vfs/tmp/sorted.lz4` then `lz4 -d -j 4 /vfs/tmp/sorted.lz4
+     /vfs/tmp/restored.txt` round-trips with identical `sha256sum` digests.
+   - `cp -r /boot /vfs/tmp/boot` copies the BootFS tree; `grep -r -c ELF /vfs/tmp/boot` finds
+     matching binaries.
+   - `dd in=pattern out=/vfs/disk/big.bin bs=4096 count=1024` exercises `btreefs` + `virtio-blk`
+     and elevates `irq.interrupts`.
+   - Concurrent `sha256sum -j 2 -n 4 -r /boot &` alongside `dd in=pattern out=/vfs/disk/mix.bin ...`
+     with `jobs` and `wait` completes cleanly with exit 0 and returns live VMO/thread/process counts
+     to baseline.

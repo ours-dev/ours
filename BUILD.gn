@@ -138,6 +138,7 @@ group("host_tests") {
       "//system/service/counters:tests",
       "//system/service/device-registry:tests($host_toolchain)",
       "//system/service/init/test:tests",
+      "//system/service/memfs/test:tests",
       "//system/service/metricsd:tests",
 
       # Coverage-guided host fuzz targets (run as fast seed-corpus smoke tests
