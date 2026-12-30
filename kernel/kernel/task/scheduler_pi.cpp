@@ -10,6 +10,7 @@
 
 #include <ffl/wider.hpp>
 #include <gktl/counter.hpp>
+#include <kernel/kernel/task/scheduler_impl.hpp>
 
 namespace ours::task {
 namespace {
@@ -163,7 +164,7 @@ auto Scheduler::Pi::common(Upstream &upstream, Thread &thread,
     auto &context = thread.scheduler_state();
 
     auto resched_cpu = INVALID_CPU_NUM;
-    with_thread_rq(thread, [&](auto &guard) {
+    Impl::with_thread_rq(thread, [&](auto &guard) {
         auto &scheduler = guard.scheduler();
         scheduler.get_lock().assert_held();
 
@@ -181,23 +182,23 @@ auto Scheduler::Pi::common(Upstream &upstream, Thread &thread,
             return;
         }
 
-        scheduler.assert_thread_in_scheduler(&thread);
+        Impl::assert_thread_in_scheduler(scheduler, &thread);
 
         // RunQueueGuard already charged the running thread at old_ep before any profile mutation.
         [[maybe_unused]]
-        auto const dequeued = scheduler.dequeue_thread(&thread, DequeueOptions::Save);
+        auto const dequeued = Impl::dequeue_thread(scheduler, &thread, DequeueOptions::Save);
         DEBUG_ASSERT(dequeued);
 
         recompute();
 
         if (old_ep.discipline != context.m_profile.effective.discipline) {
-            scheduler.schedule_of(old_ep.discipline).switched_from(thread);
+            Impl::schedule_of(scheduler, old_ep.discipline).switched_from(thread);
         }
 
-        scheduler.enqueue_thread(&thread, EnqueueOptions::Restore);
+        Impl::enqueue_thread(scheduler, &thread, EnqueueOptions::Restore);
 
         // A blocking thread relinquishes the CPU on its own without requesting preemption.
-        if (thread.is_state_runnable() && scheduler.check_profile_preempt(thread, old_ep)) {
+        if (thread.is_state_runnable() && Impl::check_profile_preempt(scheduler, thread, old_ep)) {
             resched_cpu = scheduler.m_which_cpu;
         }
     });
@@ -209,7 +210,7 @@ auto Scheduler::Pi::common(Upstream &upstream, Thread &thread,
 
     if (resched_cpu != INVALID_CPU_NUM) {
         SCHEDULE_PROFILE_RESCHEDULES.add(resched_cpu, 1);
-        reschedule_mask(CpuMask::of(resched_cpu));
+        Impl::reschedule_mask(CpuMask::of(resched_cpu));
     }
 }
 
@@ -482,7 +483,7 @@ template auto Scheduler::split_node_from_pi_graph(OwnedWaitQueue &, Thread &) ->
 template auto Scheduler::split_node_from_pi_graph(Thread &, OwnedWaitQueue &) -> void;
 template auto Scheduler::split_node_from_pi_graph(OwnedWaitQueue &, OwnedWaitQueue &) -> void;
 
-auto Scheduler::num_profile_reschedules(CpuNum const cpu) -> u64 {
+auto Scheduler::Impl::num_profile_reschedules(CpuNum const cpu) -> u64 {
     return static_cast<u64>(SCHEDULE_PROFILE_RESCHEDULES.get(cpu));
 }
 } // namespace ours::task
