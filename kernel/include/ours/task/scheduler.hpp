@@ -345,6 +345,9 @@ class Scheduler {
     /// kernel/kernel/task/scheduler_impl.hpp.
     struct Impl;
 
+    /// The helpers only scheduler.cpp calls, defined there.
+    struct Local;
+
     static auto preempt(Thread *curr) -> void;
     static auto reschedule(Thread *curr) -> void;
     static auto yield_thread(Thread *curr) -> void;
@@ -410,12 +413,6 @@ class Scheduler {
     TA_REQUIRES(get_lock())
     auto for_each_waiting(Visit &&visit) -> void;
 
-    TA_REQUIRES(get_lock())
-    auto attach_thread(Thread *thread, EnqueueOptions options) -> void;
-
-    TA_REQUIRES(get_lock())
-    auto detach_thread(Thread *thread) -> void;
-
     TA_REQUIRES(thread->get_pi_lock())
     static auto place_woken_thread(Thread *thread, UnparkOptions options, CpuMask &pending)
         -> CpuNum;
@@ -433,28 +430,8 @@ class Scheduler {
     TA_REQUIRES(get_lock())
     auto arm_preemption_deadline(Thread const *next) -> void;
 
-    TA_REQUIRES(get_lock())
-    auto account_enqueue(EnqueueOptions options) -> void;
-
-    TA_REQUIRES(get_lock())
-    auto account_dequeue(DequeueOptions options) -> void;
-
-    TA_REQUIRES(get_lock())
-    auto log_count() -> void;
-
-
-    TA_EXCLUDES(m_migrating_threads_lock)
-    auto drain_migrations() -> void;
-
-    static auto finish_migration(Thread *thread, CpuMask &pending) -> void;
 
     auto set_state(State state, bool on) -> void;
-
-    TA_REQUIRES(get_lock())
-    auto put_prev_thread(Thread *thread, bool is_blocking) -> void;
-
-    TA_REQUIRES(get_lock())
-    auto set_next_thread(Thread *thread) -> void;
 
     static_assert(std::to_underlying(Discipline::Normal) == 0 &&
                       std::to_underlying(Discipline::Deadline) == 1,
