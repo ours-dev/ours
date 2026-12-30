@@ -359,13 +359,6 @@ class Scheduler {
     [[nodiscard]]
     static auto num_profile_reschedules(CpuNum cpu) -> u64;
 
-    static auto thread_of(SchedulerState &ctx) -> Thread * {
-        return Thread::of(&ctx);
-    }
-    static auto state_of(Thread &thread) -> SchedulerState & {
-        return thread.scheduler_state();
-    }
-
     [[nodiscard]]
     static auto select_cpu_for(Thread &thread, UnparkOptions options) -> CpuNum;
 

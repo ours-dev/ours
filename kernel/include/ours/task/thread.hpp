@@ -535,6 +535,8 @@ namespace task {
         friend WaitQueueBase;
         friend WaitQueue;
         friend OwnedWaitQueue;
+        // The scheduler's kernel tests read and write a thread's scheduling state.
+        friend struct SchedulerTestAccess;
 
         [[noreturn]]
         static auto trampoline() -> void;
