@@ -28,3 +28,4 @@ Written by `./ours ticket`; do not edit.
 | T-0022 | Medium | done | 2027-01-13 | agents/claude/sched-balance | kernel/task | A busy CPU never takes a heavy thread: two priority-31 threads share one CPU while a default thread has another to itself |
 | T-0023 | Medium | open | 2027-01-13 | - | system/lib/fsio | fsio::list returns only the first 512-byte page of a directory |
 | T-0024 | Medium | open | 2027-01-13 | - | system/service/btreefs | btreefs ReadDirents ignores max_bytes, so a small buffer gets InvArgs and loses entries |
+| T-0025 | Low | open | 2027-02-28 | - | system/service | The checks of an Open are written out in ioservice, memfs and btreefs |
