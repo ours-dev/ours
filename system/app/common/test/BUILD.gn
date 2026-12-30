@@ -2,22 +2,34 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-# The sources that call fsio are compiled here directly, against the calls
-# fake_fsio.cpp defines: //system/lib/fsio itself exists only in the user
-# toolchains.
 if (is_host_toolchain) {
-  host_test("common") {
+  # //system/app/common over stand-ins for the calls it makes to fsio, which
+  # itself exists only in the user toolchains: what a program's host tests link
+  # in place of common:runtime.
+  source_set("over_fake_fsio") {
+    testonly = true
     sources = [
       "../src/file.cpp",
       "../src/tree_walk.cpp",
       "fake_fsio.cpp",
       "fake_fsio.hpp",
+    ]
+    public_deps = [
+      "//system/app/common:pure",
+      "//system/lib/protocols",
+    ]
+    visibility = [ "//system/app/*" ]
+  }
+
+  host_test("common") {
+    sources = [
       "file_test.cpp",
       "path_test.cpp",
       "text_test.cpp",
       "tree_walk_test.cpp",
     ]
     deps = [
+      ":over_fake_fsio",
       "//system/app/common:pure",
       "//system/lib/protocols",
       "//vendor/googletest:gtest_main",

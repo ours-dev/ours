@@ -12,11 +12,12 @@
 
 #include <prot/io.hpp>
 
-/// The file calls //system/app/common makes, answered from a table of nodes, under the names fsio
-/// and the vDSO give them: a library source is compiled unchanged and links against these.
+/// The file calls the programs of //system/app make, answered from a table of nodes, under the names
+/// fsio and the vDSO give them: a source is compiled unchanged and links against these.
 ///
 /// As with the real calls, an open says only that it was sent: what is wrong with it is what the
-/// first call on its handle answers.
+/// first call on its handle answers. One that may create makes the node that is missing, and one
+/// that truncates empties a file, both at once.
 namespace fake {
 struct Node {
     /// What the first call on an open of this node answers.
@@ -37,6 +38,12 @@ struct Node {
 
     /// The most a file holds.
     usize room = ~usize{0};
+
+    /// From this position on, a read answers PeerClosed: the server is gone.
+    usize breaks_at = ~usize{0};
+
+    /// What a close answers when the open went well.
+    ours::Status closes = ours::Status::Ok;
 };
 
 struct Files {

@@ -18,6 +18,24 @@ that was.
 - BufferTooSmall: the file goes on past |out|, which holds what came before.
 - What fsio::read() answers when it fails.
 
+## app::read_block
+
+```cpp
+[[nodiscard]]
+auto read_block(ours::Uandle file, std::span<u8> out) -> ustl::Result<usize, ours::Status>;
+```
+
+Reads |file| from where it is until |out| is full or the file ends, and returns
+how many bytes that was: fewer than |out| has only at the end.
+
+**Behavior**
+
+an empty |out| asks for nothing, and so finds out whether |file| can be read.
+
+**Returns**
+
+- What fsio::read() answers when it fails.
+
 ## app::write_all
 
 ```cpp

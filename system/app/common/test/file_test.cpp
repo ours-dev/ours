@@ -46,11 +46,24 @@ TEST_F(FileTest, TellsAFileThatFillsTheBufferFromOneThatDoesNotFit) {
     EXPECT_EQ(*app::read_all(open(""), std::span{out}.first(0)), 0U);
 }
 
+TEST_F(FileTest, FillsABlockUnlessTheFileEndsInIt) {
+    auto const file = open("contents");
+    auto out = std::array<u8, 5>{};
+    EXPECT_EQ(*app::read_block(file, out), 5U);
+    EXPECT_TRUE(std::ranges::equal(out, bytes_of("conte")));
+    EXPECT_EQ(*app::read_block(file, out), 3U);
+    EXPECT_TRUE(std::ranges::equal(std::span{out}.first(3), bytes_of("nts")));
+    EXPECT_EQ(*app::read_block(file, out), 0U);
+}
+
 TEST_F(FileTest, SaysWhyItCannotRead) {
     fake::files().nodes["/f"] = {.opens = Status::AccessDenied};
     auto out = std::array<u8, 8>{};
-    EXPECT_EQ(app::read_all(fsio::open("/f", prot::io::PERM_READABLE).unwrap(), out).unwrap_err(),
-              Status::AccessDenied);
+    auto const file = fsio::open("/f", prot::io::PERM_READABLE).unwrap();
+    EXPECT_EQ(app::read_all(file, out).unwrap_err(), Status::AccessDenied);
+    EXPECT_EQ(app::read_block(file, out).unwrap_err(), Status::AccessDenied);
+    // A block of nothing still asks: it is how a caller hears that there is no such file.
+    EXPECT_EQ(app::read_block(file, {}).unwrap_err(), Status::AccessDenied);
 }
 
 TEST_F(FileTest, WritesEveryByteWhateverEachWriteTakes) {

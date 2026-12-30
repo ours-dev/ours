@@ -81,3 +81,28 @@ it; and the typed path (`&`, `jobs`, `wait` in `shell.cpp`) at every boot, which
 only.
 
 Found and not fixed: T-0028 (`profile` typed by its bare name cannot start its worker).
+
+## Step 4: dd (done)
+
+`//system/app/dd`, in `kernel.dev` as `/boot/bin/dd`, as section 4 of `DESIGN.md` has it: `request`
+(the operands), `generator` (the made-up data), `copy`, and a `main()` that prints. `common` gained
+`read_block`, and its stand-in for the file calls is a target of its own that the programs' tests
+share. No kernel code and no server changed.
+
+Verified:
+
+- Host: 24 cases in `//system/app/dd/test` and one more in `//system/app/common/test`, plain and under
+  ASan with UBSan, among all 247 host test programs. Twenty deliberate breaks each failed a case; the
+  one that read past the last block did so only after a case for it was added.
+- Guest: `check_dd` in `shell_tests.cpp` at each boot of rel, on the default, `up` and `low-mem`
+  machines: 300,000 bytes made, copied, and compared, and the exit codes 0, 1 and 2.
+- Typed at an emulator: each row of the table, between `/vfs/tmp`, `/vfs/disk` and `/boot`, and in the
+  background. After six runs as many processes, threads, VMOs and VMAs were alive as before.
+
+Rates on rel under QEMU, for later comparison: `/vfs/tmp` 17 to 38 MiB/s, `/vfs/disk` 0.1 to 0.3 MiB/s
+written and 0.7 to 1.0 read.
+
+Found and not fixed: T-0029 (a full btreefs volume cannot be emptied, since truncating needs free
+blocks) and T-0030 (btreefs writes get slower as the volume fills).
+
+Not covered: a disk at any automatic check of `dd`; no boot check attaches one.

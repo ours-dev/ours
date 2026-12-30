@@ -11,22 +11,33 @@ namespace app {
 using ours::Status;
 
 auto read_all(ours::Uandle const file, std::span<u8> const out) -> ustl::Result<usize, Status> {
-    auto rest = out;
+    auto const read = read_block(file, out);
+    if (read.is_err() || *read < out.size()) {
+        return read;
+    }
     // A full |out| does not say whether the file ended with it: one more byte does.
     auto beyond = std::array<u8, 1>{};
+    auto const more = read_block(file, beyond);
+    if (more.is_ok() && *more != 0) {
+        return ustl::err(Status::BufferTooSmall);
+    }
+    if (more.is_err()) {
+        return more;
+    }
+    return read;
+}
+
+auto read_block(ours::Uandle const file, std::span<u8> const out) -> ustl::Result<usize, Status> {
+    auto rest = out;
     for (;;) {
-        auto const into = rest.empty() ? std::span<u8>{beyond} : rest;
-        auto const read = fsio::read(file, into);
+        auto const read = fsio::read(file, rest);
         if (read.is_err()) {
             return read;
         }
-        if (*read == 0) {
+        rest = rest.subspan(*read);
+        if (*read == 0 || rest.empty()) {
             return ustl::ok(out.size() - rest.size());
         }
-        if (rest.empty()) {
-            return ustl::err(Status::BufferTooSmall);
-        }
-        rest = rest.subspan(*read);
     }
 }
 

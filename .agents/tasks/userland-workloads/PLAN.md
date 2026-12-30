@@ -60,9 +60,11 @@ no pipes/redirection; `kernel.dev.dbg_1` remains minimal.
      produces multi-MiB test inputs for all remaining tools.
    - Failing test first: write `dd_test` covering CLI key=value parsing, invalid/missing option
      errors, deterministic `pattern` and `lines` output, and throughput formatting.
-   - Verification: `dd_test` passes on host; `kernel.dev` boots with `/boot/bin/dd`; `./ours check`
+   - Verification: `dd_test` passes on host; `kernel.dev` boots with `/boot/bin/dd`, which the shell's
+     `check_dd` runs at each boot; each row of the `dd` table typed at an emulator; `./ours check`
      clean.
    - Commit: `feat(app): add dd block copy and data generator`.
+   - Done 2026-12-30; what was verified is in `STATUS.md`.
 
 5. **Implement `cp` (`//system/app/cp`) and package into `kernel.dev`**
    - Why now: Second I/O-intensive utility (metadata + multi-file copy).
@@ -152,7 +154,8 @@ no pipes/redirection; `kernel.dev.dbg_1` remains minimal.
    - `cp -r /boot /vfs/tmp/boot` copies the BootFS tree; `grep -r -c ELF /vfs/tmp/boot` finds
      matching binaries.
    - `dd in=pattern out=/vfs/disk/big.bin bs=4096 count=1024` exercises `btreefs` + `virtio-blk`
-     and elevates `irq.interrupts`.
+     and elevates `irq.interrupts`. It needs a larger volume than `./ours disk volume-group` makes,
+     which is 2 MiB, or a smaller `count`.
    - Concurrent `sha256sum -j 2 -n 4 -r /boot &` alongside `dd in=pattern out=/vfs/disk/mix.bin ...`
      with `jobs` and `wait` completes cleanly with exit 0 and returns live VMO/thread/process counts
      to baseline.

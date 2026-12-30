@@ -25,6 +25,7 @@
 #include "../common/test/guest_checks.hpp"
 #include "programs.hpp"
 #include "shell_jobs.hpp"
+#include <app/file.hpp>
 #include <bootfs/format.hpp>
 #include <bootfs/view.hpp>
 #include <elfload/diagnostics.hpp>
@@ -1549,29 +1550,21 @@ auto check_port_observer_limit() -> void {
 constexpr std::string_view LAUNCHER_PATH{"/svc/ours.process.Launcher"};
 static_assert(LAUNCHER_PATH.ends_with(prot::process::LAUNCHER_NAME));
 
-/// routing_checks in this shell's namespace on dev: /boot/ and its install
-/// name (programs.hpp), so that no program name is spelled here. The program
-/// check_spawn() starts, and the file whose VMO the Launcher checks hand in.
-constexpr std::string_view BOOT_PREFIX{"/boot/"};
-constexpr auto ROUTING_CHECKS_PATH = [] {
-    std::array<char, BOOT_PREFIX.size() + user_programs::ROUTING_CHECKS.size()> path{};
-    std::ranges::copy(BOOT_PREFIX, path.begin());
-    std::ranges::copy(user_programs::ROUTING_CHECKS, path.begin() + BOOT_PREFIX.size());
+/// The file of the program |Name|, a name of programs.hpp, in this shell's namespace on dev: /boot/
+/// and its install name, so that no program name is spelled here.
+template <std::string_view const &Name>
+constexpr auto BOOT_FILE = [] {
+    constexpr auto PREFIX = std::string_view{"/boot/"};
+    auto path = std::array<char, PREFIX.size() + Name.size()>{};
+    std::ranges::copy(PREFIX, path.begin());
+    std::ranges::copy(Name, path.begin() + PREFIX.size());
     return path;
 }();
 
-auto routing_checks_path() -> std::string_view {
-    return {ROUTING_CHECKS_PATH.data(), ROUTING_CHECKS_PATH.size()};
+template <std::string_view const &Name>
+auto boot_path() -> std::string_view {
+    return {BOOT_FILE<Name>.data(), BOOT_FILE<Name>.size()};
 }
-
-/// bin/profile in this shell's namespace on dev, the program check_profile()
-/// starts.
-constexpr auto PROFILE_PATH = [] {
-    std::array<char, BOOT_PREFIX.size() + user_programs::PROFILE.size()> path{};
-    std::ranges::copy(BOOT_PREFIX, path.begin());
-    std::ranges::copy(user_programs::PROFILE, path.begin() + BOOT_PREFIX.size());
-    return path;
-}();
 
 /// The sampling profiler driven from user space: bin/profile, started through
 /// the root's Launcher with this shell's namespace, takes the Sampling
@@ -1587,7 +1580,7 @@ auto check_profile(bool const component, ours::Uandle const job) -> void {
         auto _ = ort::debug_line("shell: profile checks skipped (no namespace)");
         return;
     }
-    auto const path = std::string_view{PROFILE_PATH.data(), PROFILE_PATH.size()};
+    auto const path = boot_path<user_programs::PROFILE>();
     std::string_view const argv[] = {path};
     auto const spawned = fsio::spawn(job, path, argv);
     if (spawned.is_err()) {
@@ -1722,7 +1715,8 @@ auto connect_launcher() -> ustl::Result<ours::Uandle, ours::Status> {
 /// A VMO of routing_checks' file without Execute: File.GetBackingMemory with
 /// READ alone, on a connection opened without EXECUTE.
 auto readable_vmo() -> ustl::Result<ours::Uandle, ours::Status> {
-    auto const file = fsio::open(routing_checks_path(), prot::io::Flags::PermReadBytes);
+    auto const file =
+        fsio::open(boot_path<user_programs::ROUTING_CHECKS>(), prot::io::Flags::PermReadBytes);
     if (file.is_err()) {
         return ustl::err(file.unwrap_err());
     }
@@ -1940,7 +1934,7 @@ auto check_spawn(bool const component, ours::Uandle const job) -> void {
     }
 
     auto ok = true;
-    std::string_view const argv[] = {routing_checks_path(), "child"};
+    std::string_view const argv[] = {boot_path<user_programs::ROUTING_CHECKS>(), "child"};
     auto const spawned = fsio::spawn(job, argv[0], argv);
     ok &= expect("shell: spawn(routing_checks child) = ", status_of(spawned), Status::Ok);
     if (spawned.is_ok()) {
@@ -1984,7 +1978,8 @@ auto check_jobs(bool const component, ours::Uandle const job) -> void {
     }
 
     auto ok = true;
-    auto const argv = std::array{routing_checks_path(), std::string_view{"child"}};
+    auto const argv =
+        std::array{boot_path<user_programs::ROUTING_CHECKS>(), std::string_view{"child"}};
     auto jobs = shell::JobTable{};
     for (auto const number: {usize{1}, usize{2}}) {
         auto const spawned = fsio::spawn(job, argv[0], argv);
@@ -2011,6 +2006,86 @@ auto check_jobs(bool const component, ours::Uandle const job) -> void {
         auto _ = ort::debug_line("shell: job checks passed");
     } else {
         auto _ = ort::debug_line("shell: job checks FAILED");
+    }
+}
+
+/// The dd program over the real servers: it makes a file, copies it whole, and says with its exit
+/// code when it could not, which leaves the copy as it was. Only on dev.
+auto check_dd(bool const component, ours::Uandle const job) -> void {
+    using ours::Status;
+    using prot::io::Flags;
+
+    if (!component || job == ours::Uandle::Invalid) {
+        auto _ = ort::debug_line("shell: dd checks skipped (no namespace)");
+        return;
+    }
+    constexpr auto MADE = std::string_view{"/vfs/tmp/dd-made"};
+    constexpr auto COPY = std::string_view{"/vfs/tmp/dd-copy"};
+    // More than one message carries, and no whole number of lines, pages or blocks of the copy.
+    constexpr auto SIZE = usize{300'000};
+
+    auto ok = true;
+    auto const run = [&](std::string_view const what, std::array<std::string_view, 5> const &argv,
+                         i64 const want) {
+        auto const spawned = fsio::spawn(job, argv[0], argv);
+        if (!expect(what, status_of(spawned), Status::Ok)) {
+            ok = false;
+            return;
+        }
+        auto const ended = ours::object_wait_one(*spawned, ours::Signals::Terminated,
+                                                 ours::INSTANT_INFINITE, nullptr);
+        auto const exit_code = shell::exit_code_of(*spawned);
+        if (ended != Status::Ok || exit_code.is_err() || *exit_code != want) {
+            ok = false;
+            auto _ = ort::debug_line({what, "another exit code FAILED"});
+        }
+        auto _ = ours::uandle_close(*spawned);
+    };
+    auto const dd = boot_path<user_programs::DD>();
+    run("shell: spawn(dd in=lines) = ",
+        {dd, "in=lines", "out=/vfs/tmp/dd-made", "bs=1000", "count=300"}, 0);
+    run("shell: spawn(dd in=dd-made) = ",
+        {dd, "in=/vfs/tmp/dd-made", "out=/vfs/tmp/dd-copy", "bs=64K", "count=9"}, 0);
+    run("shell: spawn(dd in=dd-none) = ",
+        {dd, "in=/vfs/tmp/dd-none", "out=/vfs/tmp/dd-copy", "bs=64K", "count=9"}, 1);
+    run("shell: spawn(dd without operands it can use) = ", {dd, "", "", "", ""}, 2);
+
+    auto const made = fsio::open(MADE, Flags::PermReadBytes);
+    auto const copy = fsio::open(COPY, Flags::PermReadBytes);
+    if (made.is_ok() && copy.is_ok()) {
+        auto same = true;
+        auto size = usize{0};
+        for (;;) {
+            auto of_made = std::array<u8, 4096>{};
+            auto of_copy = std::array<u8, 4096>{};
+            auto const read = app::read_block(*made, of_made);
+            auto const read_copy = app::read_block(*copy, of_copy);
+            same = same && read.is_ok() && read_copy.is_ok() && *read == *read_copy &&
+                   of_made == of_copy;
+            if (!same || *read == 0) {
+                break;
+            }
+            size += *read;
+        }
+        if (!same || size != SIZE) {
+            ok = false;
+            auto _ = ort::debug_line("shell: dd's copy is not what it made FAILED");
+        }
+    }
+    for (auto const &file: {made, copy}) {
+        if (expect("shell: open(what dd wrote) = ", status_of(file), Status::Ok)) {
+            auto _ = ours::uandle_close(*file);
+        } else {
+            ok = false;
+        }
+    }
+    ok &= expect("shell: unlink(dd-made) = ", fsio::unlink(MADE), Status::Ok);
+    ok &= expect("shell: unlink(dd-copy) = ", fsio::unlink(COPY), Status::Ok);
+
+    if (ok) {
+        auto _ = ort::debug_line("shell: dd checks passed");
+    } else {
+        auto _ = ort::debug_line("shell: dd checks FAILED");
     }
 }
 
@@ -8548,17 +8623,6 @@ auto check_event_ring_service(ours::Uandle const vma) -> void {
     }
 }
 
-constexpr auto KV_VAULT_PATH = [] {
-    std::array<char, BOOT_PREFIX.size() + user_programs::KV_VAULT.size()> path{};
-    std::ranges::copy(BOOT_PREFIX, path.begin());
-    std::ranges::copy(user_programs::KV_VAULT, path.begin() + BOOT_PREFIX.size());
-    return path;
-}();
-
-auto kv_vault_path() -> std::string_view {
-    return {KV_VAULT_PATH.data(), KV_VAULT_PATH.size()};
-}
-
 /// Starts a fresh Ring-3 `kv_vault` service process under `inputs.job`, handing it duplicates of
 /// |ring_vmo| as `User0`, |vault_vmo| as `User1`, and |server_ring| (without `Destroy`) as `User2`
 /// on both `dev` (via `/svc/ours.process.Launcher`) and `dev.dbg_1` (via userboot's BootFS
@@ -8607,7 +8671,7 @@ auto spawn_kv_vault_process(shell::tests::Inputs const &inputs, ours::Uandle con
     }
 
     if (inputs.component) {
-        auto const file = fsio::open(kv_vault_path(),
+        auto const file = fsio::open(boot_path<user_programs::KV_VAULT>(),
                                      prot::io::Flags::PermReadBytes | prot::io::Flags::PermExecute);
         if (file.is_err()) {
             close_dups();
@@ -8631,7 +8695,7 @@ auto spawn_kv_vault_process(shell::tests::Inputs const &inputs, ours::Uandle con
 
         std::array<u8, wire::MAX_MESSAGE_BYTES> bytes{};
         std::array<Uandle, 4> handles{};
-        std::string_view const argv[] = {kv_vault_path()};
+        std::string_view const argv[] = {boot_path<user_programs::KV_VAULT>()};
         auto const add_args_msg = prot::process::encode_add_args(bytes, argv);
         if (add_args_msg.is_err() ||
             write_message(launcher.unwrap(), add_args_msg.unwrap()) != Status::Ok) {
@@ -10372,6 +10436,7 @@ auto run(Inputs const &inputs) -> void {
     check_jobs(inputs.component, inputs.job);
     check_vfs(inputs.component);
     check_vfs_tmp(inputs.component);
+    check_dd(inputs.component, inputs.job);
     app::tests::check_library(inputs.vma, inputs.component);
     check_kv_vault_multiprocess(inputs);
     check_handle_close(inputs.job);

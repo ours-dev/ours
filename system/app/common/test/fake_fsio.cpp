@@ -38,8 +38,19 @@ namespace fsio {
 using ours::Status;
 using ours::Uandle;
 
-auto open(std::string_view const path, prot::io::Flags) -> ustl::Result<Uandle, Status> {
+auto open(std::string_view const path, prot::io::Flags const flags)
+    -> ustl::Result<Uandle, Status> {
+    using prot::io::Flags;
+
     auto &files = fake::files();
+    if ((flags & Flags::FlagMaybeCreate) != Flags::None) {
+        files.nodes.try_emplace(std::string{path});
+    }
+    if (auto const node = files.nodes.find(path); (flags & Flags::FileTruncate) != Flags::None &&
+                                                  node != files.nodes.end() &&
+                                                  node->second.opens == Status::Ok) {
+        node->second.bytes.clear();
+    }
     files.opened += 1;
     auto const handle = static_cast<Uandle>(files.opened);
     files.open.emplace(handle, fake::Files::Open{.path = std::string{path}});
@@ -81,8 +92,12 @@ auto read(Uandle const file, std::span<u8> const buffer) -> ustl::Result<usize, 
         return ustl::err(node.unwrap_err());
     }
     auto &position = fake::files().open.at(file).position;
+    if (position >= (*node)->breaks_at) {
+        return ustl::err(Status::PeerClosed);
+    }
     auto const rest = std::string_view{(*node)->bytes}.substr(position);
-    auto const size = std::min({rest.size(), buffer.size(), (*node)->step});
+    auto const size =
+        std::min({rest.size(), buffer.size(), (*node)->step, (*node)->breaks_at - position});
     std::ranges::copy(rest.substr(0, size), buffer.begin());
     position += size;
     return ustl::ok(size);
@@ -103,6 +118,15 @@ auto write(Uandle const file, std::span<u8 const> const data) -> ustl::Result<us
     }
     bytes.append(data.begin(), data.begin() + static_cast<std::ptrdiff_t>(size));
     return ustl::ok(size);
+}
+
+auto close(Uandle const handle) -> Status {
+    auto const node = fake::node_of(handle);
+    auto _ = ours::uandle_close(handle);
+    if (node.is_err()) {
+        return node.unwrap_err();
+    }
+    return (*node)->closes;
 }
 } // namespace fsio
 

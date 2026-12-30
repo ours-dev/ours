@@ -126,7 +126,7 @@ only), which has all of it.
 |---|---|---|---|
 | `text.hpp` | pure | `parse_u64`, `parse_byte_size` (`4096`, `4K`, `1M`, `2G`), `format_u64`, `format_hex`, `format_rate` (`29257 KiB/s`); a result is a `Text<N>`, held in place | NONE for anything that is no number or does not fit a u64 |
 | `path.hpp` | pure | `Path`, always absolute and clean: `parse`, `name`, `push`, `pop`, `is_at_or_below` (for `cp -r` into itself) | NotFound for a relative path, BadPath past 1024 characters or for a name that is none |
-| `file.hpp` | runtime | `read_all` into a buffer, `write_all` | BufferTooSmall when the file goes on, NoSpace when the server takes no more, else what the server answers |
+| `file.hpp` | runtime | `read_all` into a buffer, `read_block` until a block is full, `write_all` | BufferTooSmall when the file goes on, NoSpace when the server takes no more, else what the server answers |
 | `tree_walk.hpp` | runtime | `TreeWalk`: one entry a call, a directory before what is in it | A directory that cannot be read, is 16 deep or has too long a path is one failure with its path, and the walk goes on past it |
 | `mapped_buffer.hpp` | runtime | `MappedBuffer`: zeroed memory that takes frames as it is touched | InvArgs for 0 bytes, else what the kernel answers |
 | `parallel.hpp` | runtime | `parallel_for(vma, tasks, workers, work)`: `work(task, worker)` once a task on up to 16 threads, the caller among them | A thread that cannot be started leaves its tasks to the others; the return value says how many there were |
@@ -186,13 +186,25 @@ All three binaries run on `kernel.dev` via `fsio` and report concise summaries v
 
 1. **`dd`** (`//system/app/dd`):
    - Usage: `dd in=<path|zero|pattern|lines> out=<path|null> [bs=<size>] [count=<n>] [seed=<n>]`.
-   - Default `bs=4096` (up to `1M` via `MappedBuffer`, transferred in `MAX_TRANSFER_SIZE` chunks).
-   - Virtual sources/sinks fill the gap until `/dev/zero` and `/dev/null` exist: `zero` emits zero
-     bytes; `pattern` emits deterministic pseudo-random bytes; `lines` emits deterministic sortable
-     ASCII text lines (`<8-hex-key> <payload>\n`) so `dd` can generate realistic multi-MiB datasets
-     for `sort`, `grep`, `lz4`, and `sha256sum`; `null` discards reads for pure read-throughput
-     measurement.
-   - Output files open with `PERM_WRITABLE | FlagMaybeCreate | FileTruncate`.
+     A path starts with `/`, so no file can be taken for one of the words.
+   - `bs` is 4096 unless given and at most `1M`; `count` is in blocks. A block is always whole,
+     unless the input ends in it.
+   - `zero`, `pattern` and `lines` are data made up on the spot, in place of a `/dev/zero`; `null`
+     drops what it is given. `pattern` is SplitMix64, which nothing compresses. `lines` is lines of
+     64 bytes: a key of 8 hexadecimal digits to sort by, then five words out of sixteen, which
+     compress and can be searched for. Both are a function of the seed and the position alone, so
+     the same bytes come out whatever `bs` is.
+
+   | Case | Output file | Printed | Exit |
+   |---|---|---|---|
+   | All of it is copied, or the input ends before `count` | Holds just what was copied | `dd: 1048576 bytes in 36 ms, 29257 KiB/s` | 0 |
+   | The first block cannot be read | As it was: it is opened, and emptied, only then | `dd: reading in= failed: NotFound`, then the line above for 0 bytes | 1 |
+   | It cannot be opened, or a later block fails | Holds what came before | `dd: writing out= failed: NoSpace`, then the line above for the whole blocks copied | 1 |
+   | An operand is wrong or missing | As it was | What is wrong, and the usage | 2 |
+
+   - Refused as wrong, too: made-up data without `count`, since it has no end and nothing stops a
+     program; `in` and `out` naming one file, which would be emptied before it is read; `seed` where
+     nothing uses it; more than 1 PiB.
    - Monitor profile: sustained sequential VFS/disk I/O (`irq.interrupts` on `/vfs/disk`,
      `syscall.calls`, `schedule.context_switches`, lower CPU busy during block waits).
 
@@ -289,7 +301,8 @@ worker threads via `parallel_for` (no `fsio` calls from workers):
     rate formatting, path join & self-containment checks.
   - `shell_jobs_test`: what an `&` means at each place of a line, and every cell of the jobs table
     above that is not the shell's own `if`.
-  - `dd_test`: argument parsing, deterministic `zero`/`pattern`/`lines` generation, throughput math.
+  - `dd_test`: operands, right and wrong; made-up data against the published SplitMix64 numbers, and
+    the same whatever the block; every row of the `dd` table over a stand-in for the `fsio` calls.
   - `cp_test`: argument parsing, destination path resolution, cycle rejection.
   - `grep_test`: chunk-boundary-spanning lines, `-i`, `-n`, `-c`, `-q`, missing trailing newline.
   - `sha256sum_test`: official FIPS 180-4 test vectors (empty, `"abc"`, multi-block, 1M `'a'`),
