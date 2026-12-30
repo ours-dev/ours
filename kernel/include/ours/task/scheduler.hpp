@@ -342,6 +342,10 @@ class Scheduler {
     friend class RunQueueGuard;
     friend struct SchedulerTestAccess;
 
+    /// The adapters more than one of the scheduler's sources calls, in its private
+    /// kernel/kernel/task/scheduler_impl.hpp.
+    struct Impl;
+
     static auto preempt(Thread *curr) -> void;
     static auto reschedule(Thread *curr) -> void;
     static auto yield_thread(Thread *curr) -> void;
@@ -354,26 +358,13 @@ class Scheduler {
     }
 
     [[nodiscard]]
-    static auto num_kept(CpuNum cpu) -> u64;
-
-    [[nodiscard]]
-    static auto num_profile_reschedules(CpuNum cpu) -> u64;
-
-    [[nodiscard]]
     static auto select_cpu_for(Thread &thread, UnparkOptions options) -> CpuNum;
-
-    auto assert_thread_in_scheduler(Thread *thread) -> void;
-
-    static auto reschedule_mask(CpuMask const &mask) -> void;
 
     TA_REQUIRES(thread->get_pi_lock())
     static auto enforce_affinity(Thread *thread) -> void;
 
     template <typename Option = IrqSave, typename F>
     static auto with_target_rq(Thread *thread, CpuNum first, F f) -> CpuNum;
-
-    template <typename Option = sync::NoIrqSave, typename F>
-    static auto with_thread_rq(Thread &thread, F f) -> void;
 
     TA_EXCLUDES(get_lock())
     auto reschedule_common(Thread *curr, Mode mode) -> void;
@@ -413,9 +404,6 @@ class Scheduler {
 
     TA_NO_THREAD_SAFETY_ANALYSIS
     static auto complete_context_switch() -> void;
-
-    TA_REQUIRES(get_lock())
-    auto schedule_of(Discipline discipline) -> ISchedule &;
 
     auto schedule_unlocked(Discipline discipline) -> ISchedule &;
 
@@ -571,14 +559,6 @@ class TA_SCOPED_CAPABILITY RunQueueGuard {
 RunQueueGuard(Scheduler &) -> RunQueueGuard<IrqSave>;
 
 FORCE_INLINE
-inline auto Scheduler::schedule_of(Discipline const discipline) -> ISchedule & {
-    auto *const schedule = m_schedules[std::to_underlying(discipline)];
-    DEBUG_ASSERT(schedule != nullptr, "No scheduler for discipline[{}]",
-                 std::to_underlying(discipline));
-    return *schedule;
-}
-
-FORCE_INLINE
 inline auto Scheduler::schedule_unlocked(Discipline const discipline) -> ISchedule & {
     auto *const schedule = m_schedules[std::to_underlying(discipline)];
     DEBUG_ASSERT(schedule != nullptr, "No scheduler for discipline[{}]",
@@ -597,26 +577,6 @@ auto Scheduler::for_each_waiting(Visit &&visit) -> void {
                 return more;
             });
         }
-    }
-}
-
-template <typename Option, typename F>
-auto Scheduler::with_thread_rq(Thread &thread, F f) -> void {
-    auto &state = thread.scheduler_state();
-    for (;;) {
-        auto const cpu = state.curr_cpu();
-        auto &self = of(cpu);
-        {
-            RunQueueGuard<Option> guard{self};
-            // A Migrating thread sits between two run queue locks and still names the source CPU;
-            // spin with the lock dropped until attach_thread() lands it.
-            auto const at = state.placement();
-            if (at.cpu == cpu && at.state != Placement::State::Migrating) {
-                f(guard);
-                return;
-            }
-        }
-        arch::spin_hint();
     }
 }
 
