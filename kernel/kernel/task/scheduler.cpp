@@ -87,13 +87,7 @@ auto ISchedule::Puller::pull_from(CpuNum const victim_cpu, SelectFn const &selec
         auto const active_mask = Scheduler::peek_active_mask();
         auto const thief_cpu = m_thief;
         IsMovableFn const is_movable = [thief_cpu, active_mask](Thread const &queued) -> bool {
-            if (!queued.is_state_ready() || queued.scheduler_state().on_cpu()) {
-                return false;
-            }
-            return queued.scheduler_state()
-                .cpu_affinity()
-                .get_available_mask(active_mask)
-                .test(thief_cpu);
+            return Scheduler::is_movable(queued, thief_cpu, active_mask);
         };
 
         count = select(victim.schedule_of(m_discipline), is_movable, batch);
@@ -132,6 +126,42 @@ auto ISchedule::Puller::pull_from(CpuNum const victim_cpu, SelectFn const &selec
         Scheduler::reschedule_mask(CpuMask::of(m_thief));
     }
     return ustl::Option<usize>(count);
+}
+
+auto Scheduler::is_movable(Thread const &queued, CpuNum const thief, CpuMask const &active)
+    -> bool {
+    if (!queued.is_state_ready() || queued.scheduler_state().on_cpu()) {
+        return false;
+    }
+    return queued.scheduler_state().cpu_affinity().get_available_mask(active).test(thief);
+}
+
+auto Scheduler::waiter_for(CpuNum const thief) -> ustl::Option<Waiter> {
+    m_canary.verify<Self>();
+
+    Guard<sync::SpinLock, IrqSave> guard{get_lock()};
+    if (!is_state_active()) {
+        return ustl::NONE;
+    }
+    // One object to capture: the walk's callback holds no more than three pointers' worth.
+    struct {
+        CpuNum thief;
+        CpuMask active;
+        usize num_left;
+        ustl::Option<Thread &> found;
+    } walk{thief, peek_active_mask(), MAX_SCAN, ustl::NONE};
+    m_fair.for_each_waiting([&walk](Thread &queued) -> bool {
+        if (is_movable(queued, walk.thief, walk.active)) {
+            walk.found = ustl::Option<Thread &>{queued};
+            return false;
+        }
+        walk.num_left -= 1;
+        return walk.num_left > 0;
+    });
+    if (walk.found.is_none()) {
+        return ustl::NONE;
+    }
+    return Waiter{walk.found->m_name, num_runnable()};
 }
 
 auto Scheduler::wait_until_off_cpu(Thread &thread) -> void {
@@ -569,15 +599,52 @@ auto Scheduler::arm_preemption_deadline(Thread const *const next) -> void {
 }
 
 FORCE_INLINE
-auto Scheduler::account_enqueue() -> void {
+auto Scheduler::account_enqueue(EnqueueOptions const options) -> void {
     m_num_runnable.store(num_runnable() + 1, std::memory_order_relaxed);
+    // Save and Restore take a thread off and put it back under one hold of the lock, so the CPU
+    // never held one fewer: a watch is told of neither half.
+    if (!(options & EnqueueOptions::Restore)) {
+        log_count();
+    }
 }
 
 FORCE_INLINE
-auto Scheduler::account_dequeue() -> void {
+auto Scheduler::account_dequeue(DequeueOptions const options) -> void {
     auto const count = num_runnable();
     DEBUG_ASSERT(count > 0, "Dequeueing from empty runqueue on CPU[{}]", m_which_cpu);
     m_num_runnable.store(count - 1, std::memory_order_relaxed);
+    if (!(options & DequeueOptions::Save)) {
+        log_count();
+    }
+}
+
+FORCE_INLINE
+auto Scheduler::log_count() -> void {
+    if (m_count_log != nullptr) [[unlikely]] {
+        m_count_log->record(to_time_point(m_clock), num_runnable());
+    }
+}
+
+auto Scheduler::watch_count(CountLog &log) -> ustl::Option<CountWatch> {
+    m_canary.verify<Self>();
+
+    Guard<sync::SpinLock, IrqSave> guard{get_lock()};
+    if (m_count_log != nullptr) {
+        return ustl::NONE;
+    }
+    // Under the lock, so no change falls between the count the log begins with and its first entry.
+    log = CountLog{num_runnable()};
+    m_count_log = &log;
+    return CountWatch{*this};
+}
+
+Scheduler::CountWatch::~CountWatch() {
+    if (m_scheduler == nullptr) {
+        return;
+    }
+    // Under the lock, so that once this returns no CPU is still writing the log.
+    Guard<sync::SpinLock, IrqSave> guard{m_scheduler->get_lock()};
+    m_scheduler->m_count_log = nullptr;
 }
 
 auto Scheduler::set_next_thread(Thread *next) -> void {
@@ -746,7 +813,7 @@ auto Scheduler::enqueue_thread(Thread *thread, EnqueueOptions const options) -> 
     DEBUG_ASSERT(!so.runqueue_state().is_active(), "Enqueueing thread {} again on CPU[{}]",
                  thread->name(), m_which_cpu);
     schedule_of(so.discipline()).enqueue_thread(*thread, options);
-    account_enqueue();
+    account_enqueue(options);
 }
 
 auto Scheduler::dequeue_thread(Thread *thread, DequeueOptions const options) -> bool {
@@ -760,7 +827,7 @@ auto Scheduler::dequeue_thread(Thread *thread, DequeueOptions const options) -> 
         return false;
     }
 
-    account_dequeue();
+    account_dequeue(options);
     return true;
 }
 

@@ -7,6 +7,7 @@
 #include <ours/mm/cpu_local.hpp>
 #include <ours/platform/timer.hpp>
 #include <ours/sync/spin_lock.hpp>
+#include <ours/task/count_log.hpp>
 #include <ours/task/deadline.hpp>
 #include <ours/task/fair.hpp>
 #include <ours/task/schedule.hpp>
@@ -63,6 +64,59 @@ class Scheduler {
     };
 
     class Pi;
+
+    /// A watch on one CPU's thread count. While it lives, every change of num_runnable() goes into
+    /// the CountLog it was made with, except a thread being taken off and put back to apply a new
+    /// profile.
+    class CountWatch {
+      public:
+        CountWatch(CountWatch &&other) noexcept
+            : m_scheduler(std::exchange(other.m_scheduler, nullptr)) {}
+        CountWatch(CountWatch const &) = delete;
+        auto operator=(CountWatch const &) -> CountWatch & = delete;
+        auto operator=(CountWatch &&) -> CountWatch & = delete;
+        ~CountWatch();
+
+      private:
+        friend class Scheduler;
+
+        explicit CountWatch(Scheduler &scheduler) : m_scheduler(&scheduler) {}
+
+        /// Null once the watch has been moved from.
+        Scheduler *m_scheduler;
+    };
+
+    /// Watches this CPU's thread count, beginning |log| anew with the count it holds.
+    ///
+    /// Returns:
+    ///   - The watch: |log| is being written.
+    ///   - NONE: the CPU is already watched, and |log| is as it was.
+    ///
+    /// Pre:
+    ///   - |log| outlives the watch.
+    ///   - Nothing reads |log| until the watch has ended.
+    [[nodiscard]]
+    TA_EXCLUDES(get_lock()) auto watch_count(CountLog &log) -> ustl::Option<CountWatch>;
+
+    /// A thread that waits on a CPU's queue, copied out: the thread is the queue's to read only
+    /// while its lock is held.
+    struct Waiter {
+        Thread::Name name;
+        /// The CPU's thread count, the running one included.
+        usize num_runnable;
+    };
+
+    /// A thread that waits on this CPU and that |thief| may run: what a pull asks of a victim,
+    /// without the pull.
+    ///
+    /// Behavior: Fair threads only, and no more than MAX_SCAN of them are looked at, so one further
+    /// back is not seen.
+    ///
+    /// Returns:
+    ///   - The thread and this CPU's count, as they were at one moment.
+    ///   - NONE: none of those looked at may move to |thief|, or this CPU is not active.
+    [[nodiscard]]
+    TA_EXCLUDES(get_lock()) auto waiter_for(CpuNum thief) -> ustl::Option<Waiter>;
 
     /// The scheduler of the calling CPU.
     ///
@@ -415,10 +469,19 @@ class Scheduler {
     auto arm_preemption_deadline(Thread const *next) -> void;
 
     TA_REQUIRES(get_lock())
-    auto account_enqueue() -> void;
+    auto account_enqueue(EnqueueOptions options) -> void;
 
     TA_REQUIRES(get_lock())
-    auto account_dequeue() -> void;
+    auto account_dequeue(DequeueOptions options) -> void;
+
+    TA_REQUIRES(get_lock())
+    auto log_count() -> void;
+
+    /// Whether |queued| may be moved to |thief|, one of the CPUs of |active|.
+    ///
+    /// Pre:
+    ///   - The caller holds the lock of the run queue |queued| is on.
+    static auto is_movable(Thread const &queued, CpuNum thief, CpuMask const &active) -> bool;
 
     TA_EXCLUDES(m_migrating_threads_lock)
     auto drain_migrations() -> void;
@@ -459,6 +522,9 @@ class Scheduler {
 
     std::atomic<usize> m_num_runnable{};
     static_assert(decltype(m_num_runnable)::is_always_lock_free);
+
+    /// The log of the watch on this CPU, or null when nothing watches it.
+    CountLog *m_count_log TA_GUARDED(m_rqlock) = nullptr;
 
     Thread *m_prev_thread;
     usize m_num_switches;
