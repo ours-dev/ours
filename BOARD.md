@@ -34,3 +34,4 @@ Written by `./ours ticket`; do not edit.
 | T-0028 | Low | open | 2027-02-28 | - | examples/profile | profile typed at the shell by its bare name cannot start its worker |
 | T-0029 | Medium | open | 2027-01-13 | - | system/service/btreefs | A full btreefs volume cannot be emptied: truncating a file answers NoSpace |
 | T-0030 | Low | open | 2027-02-28 | - | system/service/btreefs | btreefs writes get slower as the volume fills, 17 to 28 ms for 4 KiB on a 2 MiB volume |
+| T-0031 | Medium | open | 2027-01-13 | - | system/service/btreefs | btreefs opens a file as a directory and a directory as a file |
