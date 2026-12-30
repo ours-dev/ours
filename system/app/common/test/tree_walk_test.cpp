@@ -9,11 +9,10 @@
 #include <gtest/gtest.h>
 
 namespace {
+using fake::Pages;
 using ours::Status;
 using prot::io::Dirent;
 using prot::io::DirentType;
-
-using Pages = std::vector<std::vector<Dirent>>;
 
 auto directory(std::string_view const name) -> Dirent {
     return {.ino = prot::io::INO_UNKNOWN, .type = DirentType::Directory, .name = name};
@@ -100,7 +99,7 @@ TEST_F(TreeWalkTest, ARootThatCannotBeReadIsTheOneFailure) {
 TEST_F(TreeWalkTest, GoesOnPastADirectoryItCannotRead) {
     put("/r", {{directory("a"), directory("b"), file("x")}});
     fake::files().nodes["/r/a"] = {.opens = Status::AccessDenied};
-    fake::files().nodes["/r/b"] = {.pages = {{file("p")}}, .ends = Status::PeerClosed};
+    fake::files().nodes["/r/b"] = {.pages = Pages{{file("p")}}, .ends = Status::PeerClosed};
     EXPECT_EQ(walk("/r"), (Lines{"d /r/a", "! /r/a AccessDenied", "d /r/b", "f /r/b/p",
                                  "! /r/b PeerClosed", "f /r/x"}));
     EXPECT_TRUE(fake::files().open.empty());
@@ -108,7 +107,7 @@ TEST_F(TreeWalkTest, GoesOnPastADirectoryItCannotRead) {
 
 TEST_F(TreeWalkTest, GoesOnPastAListingThatIsCutShort) {
     put("/r", {{directory("a"), file("x")}});
-    fake::files().nodes["/r/a"] = {.pages = {{file("p")}}, .torn = "torn"};
+    fake::files().nodes["/r/a"] = {.pages = Pages{{file("p")}}, .torn = "torn"};
     EXPECT_EQ(walk("/r"), (Lines{"d /r/a", "f /r/a/p", "! /r/a InvArgs", "f /r/x"}));
 }
 

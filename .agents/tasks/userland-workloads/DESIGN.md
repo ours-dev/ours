@@ -126,7 +126,7 @@ only), which has all of it.
 |---|---|---|---|
 | `text.hpp` | pure | `parse_u64`, `parse_byte_size` (`4096`, `4K`, `1M`, `2G`), `format_u64`, `format_hex`, `format_rate` (`29257 KiB/s`); a result is a `Text<N>`, held in place | NONE for anything that is no number or does not fit a u64 |
 | `path.hpp` | pure | `Path`, always absolute and clean: `parse`, `name`, `push`, `pop`, `is_at_or_below` (for `cp -r` into itself) | NotFound for a relative path, BadPath past 1024 characters or for a name that is none |
-| `file.hpp` | runtime | `read_all` into a buffer, `read_block` until a block is full, `write_all` | BufferTooSmall when the file goes on, NoSpace when the server takes no more, else what the server answers |
+| `file.hpp` | runtime | `File`, a connection that closes itself; `read_all` into a buffer, `read_block` until a block is full, `write_all` | BufferTooSmall when the file goes on, NoSpace when the server takes no more, else what the server answers |
 | `tree_walk.hpp` | runtime | `TreeWalk`: one entry a call, a directory before what is in it | A directory that cannot be read, is 16 deep or has too long a path is one failure with its path, and the walk goes on past it |
 | `mapped_buffer.hpp` | runtime | `MappedBuffer`: zeroed memory that takes frames as it is touched | InvArgs for 0 bytes, else what the kernel answers |
 | `parallel.hpp` | runtime | `parallel_for(vma, tasks, workers, work)`: `work(task, worker)` once a task on up to 16 threads, the caller among them | A thread that cannot be started leaves its tasks to the others; the return value says how many there were |
@@ -209,9 +209,23 @@ All three binaries run on `kernel.dev` via `fsio` and report concise summaries v
      `syscall.calls`, `schedule.context_switches`, lower CPU busy during block waits).
 
 2. **`cp`** (`//system/app/cp`):
-   - Usage: `cp [-r] <src> <dst>`.
-   - Single-file streaming copy or `-r` recursive directory tree copy via `TreeWalk`. Refuses
-     copying a directory without `-r` and refuses copying a directory into itself.
+   - Usage: `cp [-r] <source> <target>`. A target that is a directory takes the copy in, under the
+     source's name.
+   - A path is a directory when it can be listed. Anything else is tried as a file, so what is wrong
+     with it is what the server says to the copy, and there is one place that reports it.
+   - Files go through a block of 64 KiB; `-r` walks the source with `TreeWalk`, which keeps it to 16
+     directories deep.
+
+   | Case | Target | Printed | Exit |
+   |---|---|---|---|
+   | All of it is copied | A file there is replaced; a directory there keeps what else it has | `cp: 2320117 bytes in 157 ms, 14355 KiB/s, files: 41, directories: 3` | 0 |
+   | Something cannot be read | It is left out and the rest is copied; a file that breaks off keeps the blocks before | `cp: reading /svc/x failed: NotFile` for each, then the line above | 1 |
+   | Something cannot be written | The copy ends there; what was copied stays | `cp: writing /vfs/tmp/x failed: NoSpace`, then the line above | 1 |
+   | A directory without `-r`, onto itself, or into itself; a target path that is too long | As it was | Which of them | 1 |
+   | An argument is wrong or missing | As it was | What is wrong, and the usage | 2 |
+
+   - A failure to write ends the copy and one to read does not: a full or read-only target answers
+     the same to every file after it, while an unreadable file says nothing about the next.
    - Monitor profile: multi-file metadata + data I/O storm (`Open`, `ReadDirents`, `Read`, `Write`,
      `Close`, `dispatcher.channel.create`, `syscall.calls`, `schedule.context_switches`).
 
@@ -303,7 +317,8 @@ worker threads via `parallel_for` (no `fsio` calls from workers):
     above that is not the shell's own `if`.
   - `dd_test`: operands, right and wrong; made-up data against the published SplitMix64 numbers, and
     the same whatever the block; every row of the `dd` table over a stand-in for the `fsio` calls.
-  - `cp_test`: argument parsing, destination path resolution, cycle rejection.
+  - `cp_test`: arguments, right and wrong; where a copy goes, and what is refused; every row of the
+    `cp` table over the same stand-in, which tells files from directories.
   - `grep_test`: chunk-boundary-spanning lines, `-i`, `-n`, `-c`, `-q`, missing trailing newline.
   - `sha256sum_test`: official FIPS 180-4 test vectors (empty, `"abc"`, multi-block, 1M `'a'`),
     incremental chunked update equivalence.

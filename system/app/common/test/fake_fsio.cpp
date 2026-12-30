@@ -16,6 +16,10 @@ auto files() -> Files & {
 }
 
 namespace {
+    auto asks_for(prot::io::Flags const flags, prot::io::Flags const wanted) -> bool {
+        return (flags & wanted) != prot::io::Flags::None;
+    }
+
     /// The node |handle| is open on, or what the first call on it answers.
     auto node_of(ours::Uandle const handle) -> ustl::Result<Node *, ours::Status> {
         auto const open = files().open.find(handle);
@@ -28,6 +32,15 @@ namespace {
         }
         if (node->second.opens != ours::Status::Ok) {
             return ustl::err(node->second.opens);
+        }
+        using prot::io::Flags;
+        auto const flags = open->second.flags;
+        if (node->second.pages.has_value()) {
+            if (asks_for(flags, Flags::ProtocolFile)) {
+                return ustl::err(ours::Status::NotFile);
+            }
+        } else if (asks_for(flags, Flags::ProtocolDirectory)) {
+            return ustl::err(ours::Status::NotDir);
         }
         return ustl::ok(&node->second);
     }
@@ -43,17 +56,20 @@ auto open(std::string_view const path, prot::io::Flags const flags)
     using prot::io::Flags;
 
     auto &files = fake::files();
-    if ((flags & Flags::FlagMaybeCreate) != Flags::None) {
-        files.nodes.try_emplace(std::string{path});
+    if (fake::asks_for(flags, Flags::FlagMaybeCreate)) {
+        auto const [node, is_new] = files.nodes.try_emplace(std::string{path});
+        if (is_new && fake::asks_for(flags, Flags::ProtocolDirectory)) {
+            node->second.pages.emplace();
+        }
     }
-    if (auto const node = files.nodes.find(path); (flags & Flags::FileTruncate) != Flags::None &&
+    if (auto const node = files.nodes.find(path); fake::asks_for(flags, Flags::FileTruncate) &&
                                                   node != files.nodes.end() &&
                                                   node->second.opens == Status::Ok) {
         node->second.bytes.clear();
     }
     files.opened += 1;
     auto const handle = static_cast<Uandle>(files.opened);
-    files.open.emplace(handle, fake::Files::Open{.path = std::string{path}});
+    files.open.emplace(handle, fake::Files::Open{.path = std::string{path}, .flags = flags});
     return ustl::ok(handle);
 }
 
@@ -63,7 +79,11 @@ auto read_dirents(Uandle const directory, std::span<u8> const buffer)
     if (node.is_err()) {
         return ustl::err(node.unwrap_err());
     }
-    auto const &pages = (*node)->pages;
+    // An open that names no kind reaches a file too, which has no listing.
+    if (!(*node)->pages.has_value()) {
+        return ustl::err(Status::PeerClosed);
+    }
+    auto const &pages = *(*node)->pages;
     auto &position = fake::files().open.at(directory).position;
     if (position == pages.size()) {
         if ((*node)->ends != Status::Ok) {

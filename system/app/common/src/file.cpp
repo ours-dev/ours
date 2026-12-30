@@ -1,5 +1,7 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
+#include <ours/vdso.hpp>
+
 #include <algorithm>
 #include <array>
 
@@ -9,8 +11,28 @@
 
 namespace app {
 using ours::Status;
+using ours::Uandle;
 
-auto read_all(ours::Uandle const file, std::span<u8> const out) -> ustl::Result<usize, Status> {
+auto File::open(std::string_view const path, prot::io::Flags const flags)
+    -> ustl::Result<File, Status> {
+    auto const opened = fsio::open(path, flags | prot::io::Flags::ProtocolFile);
+    if (opened.is_err()) {
+        return ustl::err(opened.unwrap_err());
+    }
+    return ustl::ok(File{*opened});
+}
+
+File::~File() {
+    if (m_handle != Uandle::Invalid) {
+        auto _ = ours::uandle_close(m_handle);
+    }
+}
+
+auto File::close() -> Status {
+    return fsio::close(std::exchange(m_handle, Uandle::Invalid));
+}
+
+auto read_all(Uandle const file, std::span<u8> const out) -> ustl::Result<usize, Status> {
     auto const read = read_block(file, out);
     if (read.is_err() || *read < out.size()) {
         return read;
@@ -27,7 +49,7 @@ auto read_all(ours::Uandle const file, std::span<u8> const out) -> ustl::Result<
     return read;
 }
 
-auto read_block(ours::Uandle const file, std::span<u8> const out) -> ustl::Result<usize, Status> {
+auto read_block(Uandle const file, std::span<u8> const out) -> ustl::Result<usize, Status> {
     auto rest = out;
     for (;;) {
         auto const read = fsio::read(file, rest);
@@ -41,7 +63,7 @@ auto read_block(ours::Uandle const file, std::span<u8> const out) -> ustl::Resul
     }
 }
 
-auto write_all(ours::Uandle const file, std::span<u8 const> const bytes) -> Status {
+auto write_all(Uandle const file, std::span<u8 const> const bytes) -> Status {
     auto rest = bytes;
     while (!rest.empty()) {
         // fsio::write() refuses what one message cannot carry.

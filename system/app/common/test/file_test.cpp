@@ -89,5 +89,29 @@ TEST_F(FileTest, SaysWhenTheRestDoesNotFit) {
 TEST_F(FileTest, DoesNotAskForeverOfAServerThatTakesNothing) {
     EXPECT_EQ(app::write_all(open("", 0), bytes_of("contents")), Status::NoSpace);
 }
+
+TEST_F(FileTest, ClosesWhatItOpenedOnce) {
+    auto const &open = fake::files().open;
+    fake::files().nodes["/f"] = {.bytes = "contents"};
+    {
+        auto file = app::File::open("/f", prot::io::Flags::PermReadBytes).unwrap();
+        auto moved = std::move(file);
+        EXPECT_EQ(open.size(), 1U);
+        auto out = std::array<u8, 8>{};
+        EXPECT_EQ(*app::read_block(moved.handle(), out), 8U);
+
+        auto other = app::File::open("/f", prot::io::Flags::PermReadBytes).unwrap();
+        other = std::move(moved);
+        EXPECT_EQ(other.close(), Status::Ok);
+        EXPECT_EQ(open.size(), 1U);
+    }
+    EXPECT_TRUE(open.empty());
+}
+
+TEST_F(FileTest, IsNoDirectory) {
+    fake::files().nodes["/d"] = {.pages = fake::Pages{}};
+    auto file = app::File::open("/d", prot::io::Flags::PermReadBytes).unwrap();
+    EXPECT_EQ(file.close(), Status::NotFile);
+}
 // NOLINTEND(modernize-use-trailing-return-type)
 } // namespace

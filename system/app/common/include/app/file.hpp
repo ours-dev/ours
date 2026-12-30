@@ -7,10 +7,61 @@
 #include <ours/types.hpp>
 
 #include <span>
+#include <string_view>
+#include <utility>
 
+#include <prot/io.hpp>
 #include <ustl/result.hpp>
 
 namespace app {
+/// A connection to a file, closed when it goes. Move-only.
+class File final {
+  public:
+    /// Opens |path| with |flags|, as a file.
+    ///
+    /// Behavior: it does not wait for the server, so what is wrong with the open is what the first
+    /// call on the file answers.
+    ///
+    /// Returns:
+    ///   - What fsio::open() answers on this side.
+    [[nodiscard]]
+    static auto open(std::string_view path, prot::io::Flags flags)
+        -> ustl::Result<File, ours::Status>;
+
+    File(File &&other) noexcept : m_handle(std::exchange(other.m_handle, ours::Uandle::Invalid)) {}
+
+    /// |other| closes what this one had.
+    auto operator=(File &&other) noexcept -> File & {
+        std::swap(m_handle, other.m_handle);
+        return *this;
+    }
+
+    File(File const &) = delete;
+    auto operator=(File const &) -> File & = delete;
+    ~File();
+
+    [[nodiscard]]
+    auto handle() const -> ours::Uandle {
+        return m_handle;
+    }
+
+    /// Closes the file and waits for the server to say how that went.
+    ///
+    /// Returns:
+    ///   - What fsio::close() answers: for a file nothing else was asked of, also what is wrong
+    ///     with the open.
+    ///
+    /// Pre:
+    ///   - The file is open: neither closed nor moved from.
+    [[nodiscard]]
+    auto close() -> ours::Status;
+
+  private:
+    explicit File(ours::Uandle const handle) : m_handle(handle) {}
+
+    ours::Uandle m_handle;
+};
+
 /// Reads |file| from where it is to its end into |out|, and returns how many bytes that was.
 ///
 /// Returns:

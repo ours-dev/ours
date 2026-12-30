@@ -68,11 +68,12 @@ no pipes/redirection; `kernel.dev.dbg_1` remains minimal.
 
 5. **Implement `cp` (`//system/app/cp`) and package into `kernel.dev`**
    - Why now: Second I/O-intensive utility (metadata + multi-file copy).
-   - Failing test first: write `cp_test` covering option parsing, destination path resolution, and
-     directory self-copy cycle rejection.
-   - Verification: `cp_test` passes on host; `kernel.dev` boots with `/boot/bin/cp`; `./ours check`
-     clean.
+   - Failing test first: write `cp_test` covering option parsing, destination path resolution,
+     directory self-copy cycle rejection, and each row of the `cp` table in `DESIGN.md`.
+   - Verification: `cp_test` passes on host; `kernel.dev` boots with `/boot/bin/cp`, which the shell's
+     `check_cp` runs at each boot; each row of the table typed at an emulator; `./ours check` clean.
    - Commit: `feat(app): add cp file and recursive directory copy`.
+   - Done 2026-12-30; what was verified is in `STATUS.md`.
 
 6. **Implement `grep` (`//system/app/grep`) and package into `kernel.dev`**
    - Why now: Completes the three I/O-intensive utilities with read-heavy tree scanning.
@@ -124,8 +125,8 @@ no pipes/redirection; `kernel.dev.dbg_1` remains minimal.
 - `system/service/fshost/fshost.cpp` (modified)
 - `system/app/common/{BUILD.gn,include/app/*.hpp,src/*.cpp,test/*}` (created)
 - `system/app/shell/{BUILD.gn,shell.cpp,shell_jobs.hpp,shell_jobs.cpp,test/BUILD.gn,test/shell_jobs_test.cpp}` (modified/created)
-- `system/app/dd/{BUILD.gn,dd_core.hpp,dd_core.cpp,main.cpp,test/BUILD.gn,test/dd_test.cpp}` (created)
-- `system/app/cp/{BUILD.gn,cp_core.hpp,cp_core.cpp,main.cpp,test/BUILD.gn,test/cp_test.cpp}` (created)
+- `system/app/dd/{BUILD.gn,copy.hpp,copy.cpp,dd.cpp,generator.hpp,generator.cpp,request.hpp,request.cpp,test/{BUILD.gn,copy_test.cpp,generator_test.cpp,request_test.cpp}}` (created)
+- `system/app/cp/{BUILD.gn,copy.hpp,copy.cpp,cp.cpp,request.hpp,request.cpp,test/{BUILD.gn,copy_test.cpp,request_test.cpp}}` (created)
 - `system/app/grep/{BUILD.gn,grep_core.hpp,grep_core.cpp,main.cpp,test/BUILD.gn,test/grep_test.cpp}` (created)
 - `system/app/sha256sum/{BUILD.gn,sha256.hpp,sha256.cpp,main.cpp,test/BUILD.gn,test/sha256_test.cpp}` (created)
 - `build/secondary/vendor/lz4/BUILD.gn` (modified)

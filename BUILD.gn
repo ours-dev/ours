@@ -103,6 +103,7 @@ group("host_tests") {
       # Userspace libraries, drivers, services, and examples host-side tests.
       "//examples/echo/protocol:tests",
       "//system/app/common:tests",
+      "//system/app/cp/test:tests",
       "//system/app/dd/test:tests",
       "//system/app/shell/test:tests",
       "//system/driver/pc-ps2/test:tests",

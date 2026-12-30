@@ -7,6 +7,7 @@
 #include <ours/types.hpp>
 
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -16,15 +17,18 @@
 /// fsio and the vDSO give them: a source is compiled unchanged and links against these.
 ///
 /// As with the real calls, an open says only that it was sent: what is wrong with it is what the
-/// first call on its handle answers. One that may create makes the node that is missing, and one
-/// that truncates empties a file, both at once.
+/// first call on its handle answers. One that may create makes the node that is missing, whether or
+/// not there is a directory for it, and one that truncates empties a file, both at once.
 namespace fake {
+/// The entries of a directory, a page for each call that reads them.
+using Pages = std::vector<std::vector<prot::io::Dirent>>;
+
 struct Node {
     /// What the first call on an open of this node answers.
     ours::Status opens = ours::Status::Ok;
 
-    /// A directory's entries, as pages: what each read_dirents gives.
-    std::vector<std::vector<prot::io::Dirent>> pages = {};
+    /// What makes it a directory. An open that asks for the other kind answers NotDir or NotFile.
+    std::optional<Pages> pages = std::nullopt;
 
     /// What a read_dirents past the pages answers.
     ours::Status ends = ours::Status::Ok;
@@ -51,6 +55,7 @@ struct Files {
 
     struct Open {
         std::string path;
+        prot::io::Flags flags;
         usize position = 0;
     };
 

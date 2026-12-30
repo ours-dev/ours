@@ -2009,11 +2009,57 @@ auto check_jobs(bool const component, ours::Uandle const job) -> void {
     }
 }
 
+/// Runs the program argv[0] to its end, and returns whether it exited with |want|. |what| is the
+/// start of the line that says how that went.
+auto exits_with(i64 const want, ours::Uandle const job, std::string_view const what,
+                std::span<std::string_view const> const argv) -> bool {
+    using ours::Status;
+
+    auto const spawned = fsio::spawn(job, argv.front(), argv);
+    if (!expect(what, status_of(spawned), Status::Ok)) {
+        return false;
+    }
+    auto const ended =
+        ours::object_wait_one(*spawned, ours::Signals::Terminated, ours::INSTANT_INFINITE, nullptr);
+    auto const exit_code = shell::exit_code_of(*spawned);
+    auto _ = ours::uandle_close(*spawned);
+    if (ended != Status::Ok || exit_code.is_err() || *exit_code != want) {
+        auto _ = ort::debug_line({what, "another exit code FAILED"});
+        return false;
+    }
+    return true;
+}
+
+/// How many bytes the files at |left| and |right| hold, or NONE when they cannot be read or do not
+/// hold the same.
+auto size_when_same(std::string_view const left, std::string_view const right)
+    -> ustl::Option<usize> {
+    auto const left_file = app::File::open(left, prot::io::Flags::PermReadBytes);
+    auto const right_file = app::File::open(right, prot::io::Flags::PermReadBytes);
+    if (left_file.is_err() || right_file.is_err()) {
+        return ustl::NONE;
+    }
+    auto size = usize{0};
+    for (;;) {
+        auto of_left = std::array<u8, 4096>{};
+        auto of_right = std::array<u8, 4096>{};
+        auto const read = app::read_block(left_file->handle(), of_left);
+        auto const read_right = app::read_block(right_file->handle(), of_right);
+        if (read.is_err() || read_right.is_err() || *read != *read_right || of_left != of_right) {
+            return ustl::NONE;
+        }
+        if (*read == 0) {
+            return ustl::some(size);
+        }
+        size += *read;
+    }
+}
+
 /// The dd program over the real servers: it makes a file, copies it whole, and says with its exit
 /// code when it could not, which leaves the copy as it was. Only on dev.
 auto check_dd(bool const component, ours::Uandle const job) -> void {
     using ours::Status;
-    using prot::io::Flags;
+    using Argv = std::initializer_list<std::string_view>;
 
     if (!component || job == ours::Uandle::Invalid) {
         auto _ = ort::debug_line("shell: dd checks skipped (no namespace)");
@@ -2025,59 +2071,19 @@ auto check_dd(bool const component, ours::Uandle const job) -> void {
     constexpr auto SIZE = usize{300'000};
 
     auto ok = true;
-    auto const run = [&](std::string_view const what, std::array<std::string_view, 5> const &argv,
-                         i64 const want) {
-        auto const spawned = fsio::spawn(job, argv[0], argv);
-        if (!expect(what, status_of(spawned), Status::Ok)) {
-            ok = false;
-            return;
-        }
-        auto const ended = ours::object_wait_one(*spawned, ours::Signals::Terminated,
-                                                 ours::INSTANT_INFINITE, nullptr);
-        auto const exit_code = shell::exit_code_of(*spawned);
-        if (ended != Status::Ok || exit_code.is_err() || *exit_code != want) {
-            ok = false;
-            auto _ = ort::debug_line({what, "another exit code FAILED"});
-        }
-        auto _ = ours::uandle_close(*spawned);
+    auto const run = [&](std::string_view const what, Argv const argv, i64 const want) {
+        ok &= exits_with(want, job, what, argv);
     };
     auto const dd = boot_path<user_programs::DD>();
     run("shell: spawn(dd in=lines) = ",
         {dd, "in=lines", "out=/vfs/tmp/dd-made", "bs=1000", "count=300"}, 0);
     run("shell: spawn(dd in=dd-made) = ",
-        {dd, "in=/vfs/tmp/dd-made", "out=/vfs/tmp/dd-copy", "bs=64K", "count=9"}, 0);
-    run("shell: spawn(dd in=dd-none) = ",
-        {dd, "in=/vfs/tmp/dd-none", "out=/vfs/tmp/dd-copy", "bs=64K", "count=9"}, 1);
-    run("shell: spawn(dd without operands it can use) = ", {dd, "", "", "", ""}, 2);
-
-    auto const made = fsio::open(MADE, Flags::PermReadBytes);
-    auto const copy = fsio::open(COPY, Flags::PermReadBytes);
-    if (made.is_ok() && copy.is_ok()) {
-        auto same = true;
-        auto size = usize{0};
-        for (;;) {
-            auto of_made = std::array<u8, 4096>{};
-            auto of_copy = std::array<u8, 4096>{};
-            auto const read = app::read_block(*made, of_made);
-            auto const read_copy = app::read_block(*copy, of_copy);
-            same = same && read.is_ok() && read_copy.is_ok() && *read == *read_copy &&
-                   of_made == of_copy;
-            if (!same || *read == 0) {
-                break;
-            }
-            size += *read;
-        }
-        if (!same || size != SIZE) {
-            ok = false;
-            auto _ = ort::debug_line("shell: dd's copy is not what it made FAILED");
-        }
-    }
-    for (auto const &file: {made, copy}) {
-        if (expect("shell: open(what dd wrote) = ", status_of(file), Status::Ok)) {
-            auto _ = ours::uandle_close(*file);
-        } else {
-            ok = false;
-        }
+        {dd, "in=/vfs/tmp/dd-made", "out=/vfs/tmp/dd-copy", "bs=64K"}, 0);
+    run("shell: spawn(dd in=dd-none) = ", {dd, "in=/vfs/tmp/dd-none", "out=/vfs/tmp/dd-copy"}, 1);
+    run("shell: spawn(dd without operands) = ", {dd}, 2);
+    if (auto const size = size_when_same(MADE, COPY); size.is_none() || *size != SIZE) {
+        ok = false;
+        auto _ = ort::debug_line("shell: dd's copy is not what it made FAILED");
     }
     ok &= expect("shell: unlink(dd-made) = ", fsio::unlink(MADE), Status::Ok);
     ok &= expect("shell: unlink(dd-copy) = ", fsio::unlink(COPY), Status::Ok);
@@ -2086,6 +2092,58 @@ auto check_dd(bool const component, ours::Uandle const job) -> void {
         auto _ = ort::debug_line("shell: dd checks passed");
     } else {
         auto _ = ort::debug_line("shell: dd checks FAILED");
+    }
+}
+
+/// The cp program over the real servers: a file into a directory, and a directory with one in it to
+/// a new name, then what it refuses. Only on dev.
+auto check_cp(bool const component, ours::Uandle const job) -> void {
+    using ours::Status;
+    using prot::io::Flags;
+    using Argv = std::initializer_list<std::string_view>;
+
+    if (!component || job == ours::Uandle::Invalid) {
+        auto _ = ort::debug_line("shell: cp checks skipped (no namespace)");
+        return;
+    }
+    constexpr auto DIRECTORY = std::string_view{"/vfs/tmp/cp"};
+    constexpr auto INNER = std::string_view{"/vfs/tmp/cp/inner"};
+    constexpr auto COPY = std::string_view{"/vfs/tmp/cp-copy"};
+
+    auto ok = true;
+    auto const run = [&](std::string_view const what, Argv const argv, i64 const want) {
+        ok &= exits_with(want, job, what, argv);
+    };
+    for (auto const path: {DIRECTORY, INNER}) {
+        auto const made = fsio::open(path, Flags::ProtocolDirectory | Flags::FlagMustCreate);
+        ok &= made.is_ok() &&
+              expect("shell: open(a directory for cp) = ", fsio::close(*made), Status::Ok);
+    }
+    auto const cp = boot_path<user_programs::CP>();
+    run("shell: spawn(cp file directory) = ", {cp, cp, INNER}, 0);
+    run("shell: spawn(cp -r directory new) = ", {cp, "-r", DIRECTORY, COPY}, 0);
+    run("shell: spawn(cp directory new) = ", {cp, DIRECTORY, "/vfs/tmp/cp-none"}, 1);
+    run("shell: spawn(cp -r directory itself) = ", {cp, "-r", DIRECTORY, INNER}, 1);
+    run("shell: spawn(cp none new) = ", {cp, "/vfs/tmp/cp-none", "/vfs/tmp/cp-new"}, 1);
+    run("shell: spawn(cp without arguments) = ", {cp}, 2);
+    if (size_when_same(cp, "/vfs/tmp/cp-copy/inner/cp").is_none()) {
+        ok = false;
+        auto _ = ort::debug_line("shell: cp's copy is not the file FAILED");
+    }
+    // Nothing else is in the directories, or they would not go.
+    for (auto const path:
+         {std::string_view{"/vfs/tmp/cp-copy/inner/cp"}, std::string_view{"/vfs/tmp/cp-copy/inner"},
+          COPY, std::string_view{"/vfs/tmp/cp/inner/cp"}, INNER, DIRECTORY}) {
+        ok &= expect("shell: unlink(what cp made) = ", fsio::unlink(path), Status::Ok);
+    }
+    for (auto const path: {"/vfs/tmp/cp-none", "/vfs/tmp/cp-new"}) {
+        ok &= expect("shell: unlink(what cp refused) = ", fsio::unlink(path), Status::NotFound);
+    }
+
+    if (ok) {
+        auto _ = ort::debug_line("shell: cp checks passed");
+    } else {
+        auto _ = ort::debug_line("shell: cp checks FAILED");
     }
 }
 
@@ -10437,6 +10495,7 @@ auto run(Inputs const &inputs) -> void {
     check_vfs(inputs.component);
     check_vfs_tmp(inputs.component);
     check_dd(inputs.component, inputs.job);
+    check_cp(inputs.component, inputs.job);
     app::tests::check_library(inputs.vma, inputs.component);
     check_kv_vault_multiprocess(inputs);
     check_handle_close(inputs.job);

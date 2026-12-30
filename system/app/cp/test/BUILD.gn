@@ -1,0 +1,29 @@
+# Copyright 2026 The Ours Authors. All rights reserved.
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+# cp without its main(): what its arguments mean, where the copy goes, and the
+# copy, over stand-ins for the file calls.
+if (is_host_toolchain) {
+  host_test("cp") {
+    sources = [
+      "../copy.cpp",
+      "../copy.hpp",
+      "../request.cpp",
+      "../request.hpp",
+      "copy_test.cpp",
+      "request_test.cpp",
+    ]
+    deps = [
+      "//system/app/common:pure",
+      "//system/app/common/test:over_fake_fsio",
+      "//vendor/googletest:gtest_main",
+    ]
+    visibility = [ "*" ]
+  }
+}
+
+group("tests") {
+  testonly = true
+  deps = [ ":cp($host_toolchain)" ]
+}

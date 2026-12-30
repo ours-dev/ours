@@ -2,8 +2,6 @@
 /// Copyright (c) 2026 ours Developers
 #include "copy.hpp"
 
-#include <ours/vdso.hpp>
-
 #include <algorithm>
 #include <utility>
 
@@ -12,54 +10,10 @@
 
 namespace dd {
 using ours::Status;
-using ours::Uandle;
 using prot::io::Flags;
 
 namespace {
     using Side = Outcome::Side;
-
-    /// A connection to a file, closed when it goes. Move-only.
-    class File final {
-      public:
-        static auto open(app::Path const &path, Flags const flags) -> ustl::Result<File, Status> {
-            auto const opened = fsio::open(path.view(), flags | Flags::ProtocolFile);
-            if (opened.is_err()) {
-                return ustl::err(opened.unwrap_err());
-            }
-            return ustl::ok(File{*opened});
-        }
-
-        File(File &&other) noexcept : m_handle(std::exchange(other.m_handle, Uandle::Invalid)) {}
-        File(File const &) = delete;
-        auto operator=(File const &) -> File & = delete;
-
-        /// |other| closes what this one had.
-        auto operator=(File &&other) noexcept -> File & {
-            std::swap(m_handle, other.m_handle);
-            return *this;
-        }
-
-        ~File() {
-            if (m_handle != Uandle::Invalid) {
-                auto _ = ours::uandle_close(m_handle);
-            }
-        }
-
-        [[nodiscard]]
-        auto handle() const -> Uandle {
-            return m_handle;
-        }
-
-        /// Closes it now, and returns what the server says to that.
-        auto close() -> Status {
-            return fsio::close(std::exchange(m_handle, Uandle::Invalid));
-        }
-
-      private:
-        explicit File(Uandle const handle) : m_handle(handle) {}
-
-        Uandle m_handle;
-    };
 } // namespace
 
 auto copy(Request const &request, std::span<u8> const block) -> Outcome {
@@ -69,9 +23,9 @@ auto copy(Request const &request, std::span<u8> const block) -> Outcome {
         return outcome;
     };
 
-    auto input = ustl::Option<File>{};
+    auto input = ustl::Option<app::File>{};
     if (auto const *const path = std::get_if<app::Path>(&request.input); path != nullptr) {
-        auto opened = File::open(*path, Flags::PermReadBytes);
+        auto opened = app::File::open(path->view(), Flags::PermReadBytes);
         if (opened.is_err()) {
             return fail(Side::Input, opened.unwrap_err());
         }
@@ -91,10 +45,11 @@ auto copy(Request const &request, std::span<u8> const block) -> Outcome {
         return fail(Side::Input, size.unwrap_err());
     }
 
-    auto output = ustl::Option<File>{};
+    auto output = ustl::Option<app::File>{};
     if (request.output.is_some()) {
-        auto opened = File::open(*request.output, Flags::PermWriteBytes | Flags::FlagMaybeCreate |
-                                                      Flags::FileTruncate);
+        auto opened =
+            app::File::open(request.output->view(),
+                            Flags::PermWriteBytes | Flags::FlagMaybeCreate | Flags::FileTruncate);
         if (opened.is_err()) {
             return fail(Side::Output, opened.unwrap_err());
         }

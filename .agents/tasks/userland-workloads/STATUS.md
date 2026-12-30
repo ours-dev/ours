@@ -106,3 +106,35 @@ Found and not fixed: T-0029 (a full btreefs volume cannot be emptied, since trun
 blocks) and T-0030 (btreefs writes get slower as the volume fills).
 
 Not covered: a disk at any automatic check of `dd`; no boot check attaches one.
+
+## Step 5: cp (done)
+
+`//system/app/cp`, in `kernel.dev` as `/boot/bin/cp`, as section 4 of `DESIGN.md` has it: `request`
+(the arguments), `copy` (`Plan`, which looks at the files and refuses, and `Copy`, which goes from
+one failure to the next), and a `main()` that prints. `dd`'s class for an open file moved to
+`common` as `app::File`, since `cp` needs the same. The tests' stand-in for the file calls learned to
+tell files from directories, and the shell's `check_dd` and `check_cp` share two helpers. No kernel
+code and no server changed.
+
+Verified:
+
+- Host: 23 cases in `//system/app/cp/test` and two more in `//system/app/common/test`, plain and under
+  ASan with UBSan, among all 248 host test programs. Each of 22 deliberate breaks failed a case.
+- Guest: `check_cp` in `shell_tests.cpp` at each boot of rel, on the default, `up` and `low-mem`
+  machines: a file into a directory, that directory to a new name, the copy compared byte for byte,
+  the exit codes 0, 1 and 2, and nothing left by what was refused.
+- Typed at an emulator: each row of the table, `cp -r /boot /vfs/tmp` (41 files, 2.3 MB in some 155
+  ms), to, from and within `/vfs/disk`, and three at once in the background. After six runs as many
+  processes, threads, VMOs and VMAs were alive as before.
+
+Found and not fixed:
+
+- T-0031: btreefs does not look at the kind of node an Open asks for. `cp -r <directory>
+  /vfs/disk/<file>` therefore ends with 0 and leaves files below a file, where no listing shows them;
+  `/vfs/tmp` answers NotDir. `cp` does not work around it.
+- T-0032: no command removes a file, so what `dd` and `cp` leave in `/vfs/tmp` stays until a restart.
+
+`/vfs/tmp` holds 128 files and directories, itself among them. `/boot` takes 44, and `cp -r /counters` beside it
+does not fit; step 10's sequence has to leave room for that.
+
+Not covered: a disk at any automatic check of `cp`; no boot check attaches one.
