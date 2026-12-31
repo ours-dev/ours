@@ -43,3 +43,4 @@ Written by `./ours ticket`; do not edit.
 | T-0037 | Low | done | 2027-02-28 | agents/claude/ticket-close | tools/ours | A landed fix leaves its ticket claimed |
 | T-0038 | Low | done | 2027-02-28 | agents/claude/task-archive | tools/ours | Finished tasks stay among the active ones |
 | T-0039 | Low | done | 2027-02-28 | agents/claude/merge-check | tools/ours | The checks before a merge are done by hand |
+| T-0040 | Low | open | 2027-02-28 | - | kernel/mm | A program that runs out of memory is ended by a page fault and cannot be told: VmoOp::Commit is not built |
