@@ -1,7 +1,7 @@
 # userland-workloads: practical userland CLI utilities for monitor analysis and ecosystem growth
 
 **Date**: 2026-12-29
-**Status**: Proposed
+**Status**: Implemented
 
 ## Problem
 

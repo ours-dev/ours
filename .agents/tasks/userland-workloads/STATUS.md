@@ -159,7 +159,7 @@ Verified:
 - Typed at an emulator: each row of the table but a file that breaks off, which only the host tests
   have; `/vfs/disk`, `/svc` and `/counters`; and three at once in the background. Over six runs each
   on `/boot`, `/svc` and a path that is not there, as many processes, threads, VMOs and VMAs were
-  destroyed as created, and no object of the kernel's caches was left.
+  destroyed as created.
 
 Rate at an emulator, on 8 MiB of `dd in=lines` in `/vfs/tmp`: 26 MiB/s, with or without `-i`, where
 `dd out=null` reads the same file with 37 MiB/s. Reading is most of it, so the byte loop stays plain.
@@ -191,7 +191,7 @@ Verified:
   build made, on one thread and on four; so is that of 8 MiB of zeros. The same file has the same sum
   in `/vfs/tmp` and `/vfs/disk`. Two at four threads and a `dd` at once in the background all ended
   with 0. Over six runs with eight threads, as many processes, threads, VMOs and VMAs were destroyed
-  as created, and no object of the kernel's caches was left.
+  as created.
 
 Rates at an emulator with 4 CPUs, 200 rounds of `/boot/bin/shell`:
 
@@ -236,8 +236,7 @@ Verified:
 - Typed at an emulator: each row of the table but NoSpace and NoMemory, which only the host tests
   have or, for NoMemory, nothing has. Through `/vfs/disk` and back. Two runs and a `sha256sum`, four
   threads each, at once in the background. Over six runs each of `-9 -j8`, `-dj8` and one that fails,
-  as many processes, threads and VMAs were destroyed as created, and no object of the kernel's caches
-  was left.
+  as many processes, threads and VMAs were destroyed as created.
 
 Rates at an emulator with 4 CPUs, KiB/s, for 8 MiB of `dd in=lines` in `/vfs/tmp`:
 
@@ -278,7 +277,7 @@ Verified:
 - Typed at an emulator: each row of the table but the memory refused, which nothing has. On
   `/vfs/disk`, in place. A `sort` of 16 MiB, an `lz4` and a `sha256sum`, four threads each, at once in
   the background. Over six runs each of `-nj8` and one that fails, as many processes, threads, VMOs
-  and VMAs were destroyed as created, and no object of the kernel's caches was left.
+  and VMAs were destroyed as created.
 
 Rates at an emulator with 4 CPUs, for 8 MiB of `dd in=lines` (131072 lines) in `/vfs/tmp`:
 
@@ -298,3 +297,12 @@ Limits:
   memory before it touches it (T-0040). The files were as before.
 - In place, an output that cannot be written whole has lost the rest, as with other systems' `sort`.
 - No boot check attaches a disk.
+
+## Step 10: all six together (done)
+
+What was run and what came of it is in `RESULT.md`. No code changed.
+
+Corrected here: the records of steps 6 to 9 said that no object of the kernel's caches was left after
+the runs. That was read from the four `mem.object_cache` counters, which this branch's kernel never
+updates (T-0011), so it said nothing. Step 10 measured it on a kernel that does update them, for all
+six programs, and none was left.

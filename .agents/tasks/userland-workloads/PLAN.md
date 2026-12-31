@@ -1,7 +1,7 @@
 # userland-workloads: step-by-step implementation plan for practical CLI utilities
 
 **Date**: 2026-12-29
-**Status**: Proposed
+**Status**: Implemented
 
 ## Request
 
@@ -126,6 +126,7 @@ no pipes/redirection; `kernel.dev.dbg_1` remains minimal.
       background compute + I/O), inspect live counter rates and live VMO/thread/process counts, and
       write `.agents/tasks/userland-workloads/RESULT.md`.
     - Commit: `docs(tasks): record userland-workloads results`.
+    - Done 2026-12-30; what was run and measured is in `RESULT.md`.
 
 ## Files
 
