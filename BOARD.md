@@ -50,3 +50,4 @@ Written by `./ours ticket`; do not edit.
 | T-0044 | Medium | open | 2027-01-13 | - | kernel/tests | DeadlinePi tests read an owner's inherited profile before the parked waiter has lent it, and fail now and then |
 | T-0045 | Low | open | 2027-02-28 | - | system/lib/volume | A striped volume larger than its legs maps past them, into other volumes |
 | T-0046 | Low | open | 2027-02-28 | - | tools/ours/tests | The tool tests fail when DISK is set, so a disked ./ours commit does too |
+| T-0047 | Low | open | 2027-03-02 | - | examples/profile | profile with no arguments ends at once: starting the worker = BadPath, so the monitor's demo capture fails |
