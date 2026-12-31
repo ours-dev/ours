@@ -114,6 +114,7 @@ FORWARDS = {
     ("fmt", "gn"): ("check.format", ("gn",)),
     ("ci",): ("ci", ()),
     ("commit",): ("commit", ()),
+    ("merge-check",): ("merge_check", ()),
     ("docs",): ("check.api_docs", ()),
     ("tasks",): ("tasks", ()),
     ("worktree",): ("setup.worktree", ()),
