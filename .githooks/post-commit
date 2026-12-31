@@ -1,1 +1,22 @@
-#!/usr/bin/env python3
+#!/bin/sh
+# Close the tickets whose fix this commit or merge brought to a baseline branch
+# (./ours ticket landed). post-merge runs this file too: git runs post-merge for
+# a merge it finishes itself, fast-forward or not, and post-commit for one that
+# `git commit` or `git merge --continue` finishes after a conflict.
+#
+# In sh, because this runs after every commit on every branch and has to cost
+# nothing where there is no baseline. It always succeeds: the commit is made.
+
+case "$(git symbolic-ref --quiet --short HEAD)" in
+baseline/*) ;;
+*) exit 0 ;;
+esac
+
+# A checkout without the command has no tickets to close.
+[ -x ours ] && [ -f tools/ours/ticket/landed.py ] || exit 0
+
+# git exports the author and the date of the commit just made, which would
+# become those of the commit on the tickets branch.
+unset GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_AUTHOR_DATE
+./ours ticket landed --hook
+exit 0
