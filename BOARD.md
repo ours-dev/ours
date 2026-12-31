@@ -29,7 +29,7 @@ Written by `./ours ticket`; do not edit.
 | T-0023 | Medium | open | 2027-01-13 | - | system/lib/fsio | fsio::list returns only the first 512-byte page of a directory |
 | T-0024 | Medium | open | 2027-01-13 | - | system/service/btreefs | btreefs ReadDirents ignores max_bytes, so a small buffer gets InvArgs and loses entries |
 | T-0025 | Low | open | 2027-02-28 | - | system/service | The checks of an Open are written out in ioservice, memfs and btreefs |
-| T-0026 | Medium | claimed | 2027-01-13 | agents/claude/kernel-monitor | kernel/task | FairRequest.AThreadAsksForAPeriodUnlessToldOtherwise is flaky: the measured request falls short of a whole one |
+| T-0026 | Medium | open | 2027-01-13 | - | kernel/task | FairRequest.AThreadAsksForAPeriodUnlessToldOtherwise is flaky: the measured request falls short of a whole one |
 | T-0027 | Low | open | 2027-02-28 | - | system/lib/fsio | fsio::write refuses more than one message carries instead of writing part of it |
 | T-0028 | Low | open | 2027-02-28 | - | examples/profile | profile typed at the shell by its bare name cannot start its worker |
 | T-0029 | Medium | open | 2027-01-13 | - | system/service/btreefs | A full btreefs volume cannot be emptied: truncating a file answers NoSpace |
