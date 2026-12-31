@@ -14,10 +14,13 @@ directory overview live in `../AGENTS.md`.
   rejects missing or broken symlinks.
 - Whenever you add a skill or change its `description`, add positive and
   boundary cases to `evals/skill_triggers.json` and verify triggering
-  per `evals/README.md`.
+  per `evals/README.md`. `./ours check agents` rejects a skill without a
+  case, unless it sets `disable-model-invocation`.
 
 ## Tasks
 
+- `./ours tasks` lists them, from the documents themselves. Do not write
+  an index file: it would go stale and conflict between worktrees.
 - Keep active tasks under `tasks/<topic>/` using the skeletons and
   headings in `tasks/TEMPLATE.md`.
 - Once a task finishes and `RESULT.md` is written, move its directory to
