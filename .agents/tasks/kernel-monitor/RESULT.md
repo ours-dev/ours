@@ -3,7 +3,7 @@
 **Date**: 2026-12-26
 
 ## Delivered
-One commit on `baseline/20260824`, `feat(tools): add ./ours monitor`.
+First commit on `baseline/20260824`, `feat(tools): add ./ours monitor`:
 
 - `tools/ours/monitor/`: reading (`model.py`), sampling and HTTP (`serve.py`), the command
   (`run.py`), the page (`page.html`). Registered as `./ours monitor`.
@@ -11,15 +11,18 @@ One commit on `baseline/20260824`, `feat(tools): add ./ours monitor`.
 - The QMP client moved from `emu/device.py` to `emu/qmp.py` and raises `QmpError`.
 - No kernel change in that commit.
 
-Not committed, in the working tree:
+Kernel counters, 7b15a6c66 and 44d7e074e:
 
 - Four kernel counters (DESIGN.md, Kernel counters): 54 in the release image.
   `Scheduler::num_switches()` reads the new one; `m_num_switches` is gone.
+- `kernel/tests/activity_counter_test.cpp` (suite `ActivityCounter`, in the `sched` scope) and a
+  system-call check in `counters_checks`.
+
+The page by module, `feat(tools): group the monitor page by module and show CPU busy share`:
+
 - CPU busy share sampled from the halt clocks, a dial a CPU, four totals and a filled area
   under each line (DESIGN.md, CPU busy share and The page).
 - `monitor/catalogue.py`: modules and eight metrics; the page draws a section a module.
-- `kernel/tests/activity_counter_test.cpp` (suite `ActivityCounter`, in the `sched` scope) and a
-  system-call check in `counters_checks`.
 
 ## Verification
 - All tool tests: 572 ran, 2 skipped (T-0009). New: `test_monitor.py` (14) and three tests in
