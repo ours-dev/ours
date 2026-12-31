@@ -437,6 +437,9 @@ namespace {
     }
 
     KTEST(DeadlinePi, MultiWaiterMinDeadlineTightensOnJoinAndLoosensOnTimeout) {
+        if (Cpu::num_online_cpus() < 2) {
+            KTEST_SKIP("needs two online CPUs to run beside an owner spinning as Deadline");
+        }
         auto *const queue = new (mm::ALLOC_KERNEL) OwnedWaitQueue{};
         ASSERT_NONNULL(queue, "allocated owned wait queue");
 
@@ -569,6 +572,9 @@ namespace {
     }
 
     KTEST(DeadlinePi, UnownedQueueConservesWaiterLagUntilOwnerAssigned) {
+        if (Cpu::num_online_cpus() < 2) {
+            KTEST_SKIP("needs two online CPUs to run beside an owner spinning as Deadline");
+        }
         auto *const c = new (mm::ALLOC_KERNEL) UnownedQueueCase{};
         ASSERT_NONNULL(c, "allocated unowned queue case");
 
