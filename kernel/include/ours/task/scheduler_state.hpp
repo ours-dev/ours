@@ -121,7 +121,7 @@ class CpuAffinity {
     /// the sharing setters leave these stale on purpose. Atomic because the pointers need one type,
     /// whether they aim here or at a kernel-lifetime mask other CPUs write, and because an affinity
     /// is set under the thread's PI lock and read under a run queue lock alone
-    /// (Scheduler::is_misplaced(), Scheduler::pull_queued()).
+    /// (is_misplaced() and is_movable() in scheduler.cpp).
     std::atomic<CpuMask> m_owned_soft;
     std::atomic<CpuMask> m_owned_hard;
 
