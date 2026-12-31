@@ -42,4 +42,4 @@ Written by `./ours ticket`; do not edit.
 | T-0036 | Low | done | 2027-02-28 | agents/claude/api-docs | tools/ours | A header can change without its docs/api document |
 | T-0037 | Low | done | 2027-02-28 | agents/claude/ticket-close | tools/ours | A landed fix leaves its ticket claimed |
 | T-0038 | Low | done | 2027-02-28 | agents/claude/task-archive | tools/ours | Finished tasks stay among the active ones |
-| T-0039 | Low | claimed | 2027-02-28 | agents/claude/merge-check | tools/ours | The checks before a merge are done by hand |
+| T-0039 | Low | done | 2027-02-28 | agents/claude/merge-check | tools/ours | The checks before a merge are done by hand |
