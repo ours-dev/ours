@@ -104,6 +104,9 @@ namespace {
     }
 
     KTEST(DeadlinePiStress, ConcurrentCrossDisciplineChainsAndProfileOverrides) {
+        if (Cpu::num_online_cpus() < 2) {
+            KTEST_SKIP("needs two online CPUs to run the Normal driver beside Deadline workers");
+        }
         auto *const arena = new (mm::ALLOC_KERNEL) StressArena{};
         ASSERT_NONNULL(arena, "allocated stress arena");
 

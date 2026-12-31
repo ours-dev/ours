@@ -148,7 +148,6 @@ namespace {
 
     KTEST(DeadlineSched, OutranksHeaviestNormalThreadOnSameCpu) {
         auto const here = Cpu::id();
-        auto const target = pick_test_cpu(here);
         auto *const self = Thread::Current::get();
         self->set_cpu_affinity_hard(CpuMask::of(here));
 
@@ -165,35 +164,19 @@ namespace {
             Thread::spawn("dl/worker", record_turn, &deadline_slot, BaseProfile{dl_params});
         ASSERT_TRUE(heavy_normal != nullptr && deadline_worker != nullptr, "spawned workers");
 
-        heavy_normal->set_cpu_affinity_hard(CpuMask::of(target));
-        deadline_worker->set_cpu_affinity_hard(CpuMask::of(target));
+        heavy_normal->set_cpu_affinity_hard(CpuMask::of(here));
+        deadline_worker->set_cpu_affinity_hard(CpuMask::of(here));
 
-        // Hold target's run queue indirectly by disabling preemption when target == here, or by
-        // parking target behind an even tighter deadline gate thread on remote CPUs.
-        SpinState gate_spin{};
-        DeadlineParams const gate_params{to_sched_duration(Milliseconds(4)),
-                                         to_sched_duration(Milliseconds(5))};
-        auto *const gate =
-            Thread::spawn("dl/gate", spin_until_stopped, &gate_spin, BaseProfile{gate_params});
-        ASSERT_NONNULL(gate, "spawned gate");
-        gate->set_cpu_affinity_hard(CpuMask::of(target));
-        auto _ = gate->resume();
-
-        auto const wait_limit = time::SteadyClock::now() + TIMEOUT;
-        while (!gate_spin.started.load(std::memory_order_acquire) &&
-               time::SteadyClock::now() < wait_limit) {
-            arch::spin_hint();
+        {
+            // Holding preemption off queues both here before the CPU chooses between them.
+            task::AutoPreemptDisabler const no_preemption;
+            auto _ = heavy_normal->resume();
+            _ = deadline_worker->resume();
+            EXPECT_TRUE(SchedulerTestAccess::accounting_matches(here),
+                        "mixed Normal + Deadline accounting matches while both are queued");
         }
-        ASSERT_TRUE(gate_spin.started.load(std::memory_order_acquire), "gate running on target");
 
-        _ = heavy_normal->resume();
-        _ = deadline_worker->resume();
-        EXPECT_TRUE(SchedulerTestAccess::accounting_matches(target),
-                    "mixed Normal + Deadline accounting matches on target CPU");
-
-        gate_spin.stop.store(true, std::memory_order_release);
         auto const join_dl = time::Deadline::at(time::SteadyClock::now() + TIMEOUT);
-        EXPECT_EQ(gate->join(nullptr, join_dl), Status::Ok, "gate joined");
         EXPECT_EQ(deadline_worker->join(nullptr, join_dl), Status::Ok, "deadline worker joined");
         EXPECT_EQ(heavy_normal->join(nullptr, join_dl), Status::Ok, "normal worker joined");
 
@@ -206,25 +189,8 @@ namespace {
 
     KTEST(DeadlineSched, ExecutesQueuedThreadsInEarliestDeadlineOrder) {
         auto const here = Cpu::id();
-        auto const target = pick_test_cpu(here);
         auto *const self = Thread::Current::get();
         self->set_cpu_affinity_hard(CpuMask::of(here));
-
-        SpinState gate_spin{};
-        DeadlineParams const gate_params{to_sched_duration(Milliseconds(3)),
-                                         to_sched_duration(Milliseconds(4))};
-        auto *const gate =
-            Thread::spawn("dl/edf-gate", spin_until_stopped, &gate_spin, BaseProfile{gate_params});
-        ASSERT_NONNULL(gate, "spawned gate");
-        gate->set_cpu_affinity_hard(CpuMask::of(target));
-        auto _ = gate->resume();
-
-        auto const wait_limit = time::SteadyClock::now() + TIMEOUT;
-        while (!gate_spin.started.load(std::memory_order_acquire) &&
-               time::SteadyClock::now() < wait_limit) {
-            arch::spin_hint();
-        }
-        ASSERT_TRUE(gate_spin.started.load(std::memory_order_acquire), "gate running");
 
         std::atomic<u32> seq{0};
         OrderSlot slow_slot{.counter = &seq};
@@ -245,18 +211,19 @@ namespace {
                                                      to_sched_duration(Milliseconds(10))}});
         ASSERT_TRUE(slow != nullptr && mid != nullptr && fast != nullptr, "spawned EDF trio");
 
-        slow->set_cpu_affinity_hard(CpuMask::of(target));
-        mid->set_cpu_affinity_hard(CpuMask::of(target));
-        fast->set_cpu_affinity_hard(CpuMask::of(target));
+        slow->set_cpu_affinity_hard(CpuMask::of(here));
+        mid->set_cpu_affinity_hard(CpuMask::of(here));
+        fast->set_cpu_affinity_hard(CpuMask::of(here));
 
-        // Enqueue in slowest-to-fastest order while the 4 ms gate occupies |target|.
-        _ = slow->resume();
-        _ = mid->resume();
-        _ = fast->resume();
+        {
+            // Holding preemption off queues all three here, slowest first, before the CPU chooses.
+            task::AutoPreemptDisabler const no_preemption;
+            auto _ = slow->resume();
+            _ = mid->resume();
+            _ = fast->resume();
+        }
 
-        gate_spin.stop.store(true, std::memory_order_release);
         auto const join_dl = time::Deadline::at(time::SteadyClock::now() + TIMEOUT);
-        EXPECT_EQ(gate->join(nullptr, join_dl), Status::Ok, "gate joined");
         EXPECT_EQ(fast->join(nullptr, join_dl), Status::Ok, "fast joined");
         EXPECT_EQ(mid->join(nullptr, join_dl), Status::Ok, "mid joined");
         EXPECT_EQ(slow->join(nullptr, join_dl), Status::Ok, "slow joined");
@@ -424,28 +391,11 @@ namespace {
 
     KTEST(DeadlineSched, YieldForfeitsCurrentPeriodOnceAndBoundsFutureDrift) {
         auto const here = Cpu::id();
-        auto const target = pick_test_cpu(here);
         auto *const self = Thread::Current::get();
         self->set_cpu_affinity_hard(CpuMask::of(here));
 
         auto *const state = new (mm::ALLOC_KERNEL) YieldCase{};
         ASSERT_NONNULL(state, "allocated yield state");
-
-        SpinState gate_spin{};
-        auto *const gate =
-            Thread::spawn("dl/yield-gate", spin_until_stopped, &gate_spin,
-                          BaseProfile{DeadlineParams{to_sched_duration(Milliseconds(2)),
-                                                     to_sched_duration(Milliseconds(4))}});
-        ASSERT_NONNULL(gate, "spawned gate");
-        gate->set_cpu_affinity_hard(CpuMask::of(target));
-        auto _ = gate->resume();
-
-        auto const wait_limit = time::SteadyClock::now() + TIMEOUT;
-        while (!gate_spin.started.load(std::memory_order_acquire) &&
-               time::SteadyClock::now() < wait_limit) {
-            arch::spin_hint();
-        }
-        ASSERT_TRUE(gate_spin.started.load(std::memory_order_acquire), "gate running");
 
         auto const rel_dl = to_sched_duration(Milliseconds(40));
         DeadlineParams const pair_params{to_sched_duration(Milliseconds(10)), rel_dl};
@@ -455,14 +405,16 @@ namespace {
             Thread::spawn("dl/yield-peer", yield_peer_routine, state, BaseProfile{pair_params});
         ASSERT_TRUE(leader != nullptr && peer != nullptr, "spawned yield pair");
 
-        leader->set_cpu_affinity_hard(CpuMask::of(target));
-        peer->set_cpu_affinity_hard(CpuMask::of(target));
-        _ = leader->resume();
-        _ = peer->resume();
+        leader->set_cpu_affinity_hard(CpuMask::of(here));
+        peer->set_cpu_affinity_hard(CpuMask::of(here));
+        {
+            // Holding preemption off queues the peer here before the leader runs and yields to it.
+            task::AutoPreemptDisabler const no_preemption;
+            auto _ = leader->resume();
+            _ = peer->resume();
+        }
 
-        gate_spin.stop.store(true, std::memory_order_release);
         auto const join_dl = time::Deadline::at(time::SteadyClock::now() + TIMEOUT);
-        EXPECT_EQ(gate->join(nullptr, join_dl), Status::Ok, "gate joined");
         EXPECT_EQ(peer->join(nullptr, join_dl), Status::Ok, "peer joined");
         EXPECT_EQ(leader->join(nullptr, join_dl), Status::Ok, "leader joined");
 
