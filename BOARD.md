@@ -39,7 +39,7 @@ Written by `./ours ticket`; do not edit.
 | T-0033 | Medium | done | 2027-01-13 | agents/claude/24f18bba | tools/ours | The .agents catalogues drift from what they describe |
 | T-0034 | Medium | done | 2027-01-13 | agents/claude/24f18bba | tools/ours | A failed nightly run opens no ticket |
 | T-0035 | Medium | open | 2027-01-13 | - | kernel | Sleep.SuspendBeforeDeadline fails in the nightly run |
-| T-0036 | Low | open | 2027-02-28 | - | tools/ours | A header can change without its docs/api document |
+| T-0036 | Low | claimed | 2027-02-28 | agents/claude/api-docs | tools/ours | A header can change without its docs/api document |
 | T-0037 | Low | open | 2027-02-28 | - | tools/ours | A landed fix leaves its ticket claimed |
 | T-0038 | Low | claimed | 2027-02-28 | agents/claude/task-archive | tools/ours | Finished tasks stay among the active ones |
 | T-0039 | Low | open | 2027-02-28 | - | tools/ours | The checks before a merge are done by hand |
