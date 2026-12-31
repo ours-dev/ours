@@ -401,10 +401,6 @@ auto Scheduler::init(CpuNum cpunum) -> void {
     m_deadline.init(cpunum);
 }
 
-auto Scheduler::balance(BalanceMode const mode) -> usize {
-    return balance(mode, Cpu::online_mask());
-}
-
 auto Scheduler::balance(BalanceMode const mode, CpuMask const &victims) -> usize {
     m_canary.verify<Self>();
     if (!is_state_active()) {

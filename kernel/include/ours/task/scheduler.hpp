@@ -3,6 +3,7 @@
 #ifndef OURS_TASK_SCHEDULER_HPP
 #define OURS_TASK_SCHEDULER_HPP 1
 
+#include <ours/cpu.hpp>
 #include <ours/lockdep.hpp>
 #include <ours/mm/cpu_local.hpp>
 #include <ours/platform/timer.hpp>
@@ -273,21 +274,14 @@ class Scheduler {
     INIT_CODE
     auto init(CpuNum cpunum) -> void;
 
-    /// Runs a cross-CPU balance pass across online peer CPUs in rank order under |mode|.
+    /// Runs a cross-CPU balance pass in rank order under |mode|, pulling only from |victims|: every
+    /// online CPU unless the caller narrows it.
     ///
     /// Returns:
     ///   - The number of waiting threads pulled onto this CPU.
     TA_EXCLUDES(get_lock())
     [[nodiscard]]
-    auto balance(BalanceMode mode) -> usize;
-
-    /// Runs a cross-CPU balance pass restricted to |victims| in rank order under |mode|.
-    ///
-    /// Returns:
-    ///   - The number of waiting threads pulled onto this CPU.
-    TA_EXCLUDES(get_lock())
-    [[nodiscard]]
-    auto balance(BalanceMode mode, CpuMask const &victims) -> usize;
+    auto balance(BalanceMode mode, CpuMask const &victims = Cpu::online_mask()) -> usize;
 
     /// The number of runnable threads on this CPU across all disciplines, excluding the idler.
     ///

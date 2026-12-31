@@ -308,20 +308,16 @@ class KernelHandle {
         return m_dispatcher;
     }
 
-    /// Replaces the object held, telling the old one it lost a holder.
-    template <std::derived_from<Dispatcher> U>
+    /// Replaces the object held, by none unless |dispatcher| is given, telling the old one it lost a
+    /// holder.
+    template <std::derived_from<Dispatcher> U = T>
     FORCE_INLINE
-    auto reset(ustl::Arc<U> dispatcher) -> void {
+    auto reset(ustl::Arc<U> dispatcher = {}) -> void {
         if (m_dispatcher) {
             m_dispatcher->on_zero_handles();
         }
 
         m_dispatcher = ustl::move(dispatcher);
-    }
-
-    FORCE_INLINE
-    auto reset() -> void {
-        reset(ustl::Arc<T>());
     }
 
     USTL_NOCOPYABLE(KernelHandle);

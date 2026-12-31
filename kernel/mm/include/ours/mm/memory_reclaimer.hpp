@@ -98,8 +98,6 @@ class MemoryReclaimer final {
     /// The thread: sleeps until a request, then reclaims what was asked.
     auto run() -> i32;
 
-    auto reclaim(usize frames, NodeMask const &nodes) -> usize;
-
     auto reclaim_node_requests() -> void;
 
     [[nodiscard]]
