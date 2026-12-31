@@ -33,7 +33,7 @@ Written by `./ours ticket`; do not edit.
 | T-0027 | Low | open | 2027-02-28 | - | system/lib/fsio | fsio::write refuses more than one message carries instead of writing part of it |
 | T-0028 | Low | open | 2027-02-28 | - | examples/profile | profile typed at the shell by its bare name cannot start its worker |
 | T-0029 | Medium | open | 2027-01-13 | - | system/service/btreefs | A full btreefs volume cannot be emptied: truncating a file answers NoSpace |
-| T-0030 | Low | open | 2027-02-28 | - | system/service/btreefs | btreefs writes get slower as the volume fills, 17 to 28 ms for 4 KiB on a 2 MiB volume |
+| T-0030 | Low | claimed | 2027-02-28 | agents/claude/kernel-monitor | system/service/btreefs | btreefs writes get slower as the volume fills, 17 to 28 ms for 4 KiB on a 2 MiB volume |
 | T-0031 | Medium | open | 2027-01-13 | - | system/service/btreefs | btreefs opens a file as a directory and a directory as a file |
 | T-0032 | Low | open | 2027-02-28 | - | system/app | There is no command that removes a file |
 | T-0033 | Medium | done | 2027-01-13 | agents/claude/24f18bba | tools/ours | The .agents catalogues drift from what they describe |
