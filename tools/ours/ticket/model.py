@@ -271,6 +271,13 @@ def done(ticket: Ticket, agent: str, now: datetime, commit: str) -> Ticket:
     return _logged(ticket, agent, now, "done", commit, state="done", closed=now, commit=commit)
 
 
+def landed(ticket: Ticket, agent: str, now: datetime, commit: str, base: str) -> Ticket:
+    """What a machine does when |commit| reaches |base|: `done`, whoever holds the ticket."""
+    _require(ticket, "claimed")
+    return _logged(ticket, agent, now, "done", f"{commit} landed on {base}", state="done",
+                   closed=now, commit=commit)
+
+
 def wontfix(ticket: Ticket, agent: str, now: datetime, reason: str) -> Ticket:
     _require(ticket, "open", "claimed", "blocked")
     return _logged(ticket, agent, now, "wontfix", _reason(reason), state="wontfix", closed=now)

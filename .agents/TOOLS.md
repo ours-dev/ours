@@ -37,6 +37,9 @@ without changing this file.
   `claim`, `done`; `--help` for the rest.
 - `./ours ticket nightly` — Open or update a ticket for each failure of the
   nightly CI runs; a hook runs it when a Claude Code session starts.
+- `./ours ticket landed` — Close the claimed tickets whose fix is on the
+  newest baseline branch; git hooks run it after a commit or merge there.
+  `--dry-run` only says what it would close.
 - `./ours ci` — Reproduce the full CI check locally (formatting,
   lints, script unit tests, build, dual-image boot, and tests).
 - `./ours setup artifacts` — Download the prebuilt artifacts a YAML

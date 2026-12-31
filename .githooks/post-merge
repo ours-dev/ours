@@ -1,0 +1,3 @@
+#!/bin/sh
+# See post-commit, which says which of the two git runs when.
+exec "$(dirname "$0")/post-commit"

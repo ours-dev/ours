@@ -114,6 +114,8 @@ def commit(root: Path, messages: list[str], message_file: str | None, paths: lis
     if done.returncode != 0:
         say(f"FAIL  git commit:\n{(done.stdout + done.stderr).strip()}")
         return False
+    if done.stderr.strip():  # what the git hooks said: a skipped check, a closed ticket
+        say(done.stderr.strip())
     say(git(root, "log", "-1", "--format=%h %s").stdout.strip())
     return True
 
