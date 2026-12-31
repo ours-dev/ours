@@ -246,6 +246,21 @@ auto check_live() -> void {
     }
 }
 
+/// Reading a counter's file takes system calls, so the count of them read a second time is above the
+/// one read first.
+auto check_syscalls_counted() -> void {
+    constexpr auto CALLS = std::string_view{"/counters/syscall/calls"};
+    auto const before = value_of(CALLS);
+    auto const after = value_of(CALLS);
+    if (before.is_none() || after.is_none()) {
+        fail("syscall.calls does not read");
+        return;
+    }
+    if (*after <= *before) {
+        fail("syscall.calls did not move while this program read it");
+    }
+}
+
 /// Nothing is writable or reachable but by its name: no write right, no name that is not the tree's,
 /// nothing below a counter or a group file.
 auto check_refusals() -> void {
@@ -389,6 +404,7 @@ auto main(int, char **) -> int {
         std::array<std::string_view, 2>{"dispatcher.vmo.create", "schedule.steals"};
     auto const counters = check_group("/counters/.group", ALL_LINES, FEWEST_COUNTERS);
     check_live();
+    check_syscalls_counted();
     check_refusals();
     check_client();
 

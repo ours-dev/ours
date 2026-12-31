@@ -93,6 +93,7 @@
         "kernel/lib/sched_domain/"
       ],
       "suites": [
+        "ActivityCounter",
         "Affinity",
         "Balancer",
         "BlockWeight",

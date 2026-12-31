@@ -12,12 +12,15 @@
 #include <arch/halt.hpp>
 #include <arch/interrupt.hpp>
 #include <arch/x86/system.hpp>
+#include <gktl/counter.hpp>
 #include <lockup_detector/lockup_detector.hpp>
 #include <logz4/log.hpp>
 #include <ustl/option.hpp>
 
 namespace ours {
 namespace {
+    GKTL_COUNTER(IRQ_INTERRUPTS, "irq.interrupts");
+
     /// The interrupted registers, at error level, five lines: rip as an
     /// image offset and cs and rsp beside it, then the fifteen general
     /// registers. A fault's report prints them, and so does each CPU's block
@@ -158,6 +161,10 @@ namespace {
     auto x86_dispatch_exception(arch::IrqVec vector, arch::IrqFrame *frame,
                                 task::ExceptionContext *user_exception) -> bool {
         using namespace arch;
+        // A device's, the local APIC timer's or another CPU's, not an exception.
+        if (vector >= IrqVec::PlatformIrqMin) {
+            IRQ_INTERRUPTS.add(1);
+        }
         if (vector == IrqVec::PageFault) {
             // CR2 first, before anything that could itself fault and replace it: interrupts are
             // still off here, and the handler below may take a fault of its own while it looks for
