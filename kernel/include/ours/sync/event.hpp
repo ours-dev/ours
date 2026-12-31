@@ -50,11 +50,8 @@ class Event {
                         task::ThreadSignals::None);
     }
 
-    auto wait(time::Deadline const &deadline) -> Status {
-        return wait_etc(deadline, task::Interruptible::Yes, task::ThreadSignals::None);
-    }
-
-    auto wait(time::Deadline const &deadline, task::ThreadSignals sigmask) -> Status {
+    auto wait(time::Deadline const &deadline,
+              task::ThreadSignals sigmask = task::ThreadSignals::None) -> Status {
         return wait_etc(deadline, task::Interruptible::Yes, sigmask);
     }
 

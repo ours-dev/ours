@@ -78,16 +78,12 @@ auto MemoryReclaimer::take() -> usize {
     return m_wanted.exchange(0, std::memory_order_acq_rel);
 }
 
-auto MemoryReclaimer::reclaim(usize const frames) -> usize {
-    return reclaim(frames, node_online_mask());
-}
-
 auto MemoryReclaimer::reclaim_superseding(usize const frames) -> usize {
     auto _ = take();
     return reclaim(frames);
 }
 
-auto MemoryReclaimer::reclaim(usize const frames, NodeMask const &nodes) -> usize {
+auto MemoryReclaimer::reclaim(usize const frames) -> usize {
     // A pause, or nothing asked, does not wait out a walk already running.
     // The tests that pause the reclaimer must not block behind one.
     if (paused() || frames == 0) {
@@ -101,7 +97,7 @@ auto MemoryReclaimer::reclaim(usize const frames, NodeMask const &nodes) -> usiz
     if (paused()) {
         return 0;
     }
-    return walk(frames, nodes);
+    return walk(frames, node_online_mask());
 }
 
 auto MemoryReclaimer::walk(usize const frames, NodeMask const &nodes) -> usize {

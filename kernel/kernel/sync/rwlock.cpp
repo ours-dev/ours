@@ -154,8 +154,8 @@ auto RwLock::acquire_slowpath(WaitMode const mode) -> void {
         if (exclusive) {
             ++m_queued_writers;
         }
-        return m_waiters.enqueue_and_assign_owner_locked(curr, time::Deadline::infinite(), *locked,
-                                                         Interruptible::No, nullptr, mode);
+        return m_waiters.park_and_assign_owner_locked(curr, time::Deadline::infinite(), *locked,
+                                                      Interruptible::No, nullptr, mode);
     };
     // Only serve_waiters() ends a wait here, and it has made this thread a holder.
     auto const status = OwnedWaitQueue::park(curr, time::Deadline::infinite(), attempt);

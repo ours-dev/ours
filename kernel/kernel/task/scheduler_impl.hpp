@@ -29,10 +29,6 @@ struct Scheduler::Impl {
     /// Behavior: this CPU does so at its next preemption point, not inside the call.
     static auto reschedule_mask(CpuMask const &mask) -> void;
 
-    /// How many times |cpu| has switched from one thread to another.
-    [[nodiscard]]
-    static auto num_switches(CpuNum cpu) -> u64;
-
     [[nodiscard]]
     static auto num_kept(CpuNum cpu) -> u64;
 

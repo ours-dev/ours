@@ -107,14 +107,13 @@ lock already, in the same transaction.
 
 - none leaves this queue's lock and |curr|'s held: the caller lets go of both.
 
-## ours::task::OwnedWaitQueue::enqueue_and_assign_owner_locked
+## ours::task::OwnedWaitQueue::park_and_assign_owner_locked
 
 ```cpp
-auto enqueue_and_assign_owner_locked(Thread *const curr, time::Deadline const &,
-                                     ParkAndAssignOwner const &, Interruptible,
-                                     WaiterState::Place const *place = nullptr,
-                                     WaitMode mode = WaitMode::Exclusive)
-    -> ustl::Option<Status>;
+auto park_and_assign_owner_locked(Thread *const curr, time::Deadline const &,
+                                  ParkAndAssignOwner const &, Interruptible,
+                                  WaiterState::Place const *place = nullptr,
+                                  WaitMode mode = WaitMode::Exclusive) -> ustl::Option<Status>;
 ```
 
 Enqueues |curr| and makes the owner the locking half chose: the half of a park()

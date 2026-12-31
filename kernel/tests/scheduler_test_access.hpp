@@ -249,7 +249,7 @@ struct SchedulerTestAccess {
         auto &scheduler = Scheduler::of(cpu);
         Snapshot shot;
         Guard<sync::SpinLock, IrqSave> guard{scheduler.get_lock()};
-        shot.switches = Scheduler::Impl::num_switches(cpu);
+        shot.switches = Scheduler::num_switches(cpu);
         shot.current = scheduler.m_curr_thread;
         scheduler.m_fair.m_queue.for_each([&shot](SchedulerState &ctx) -> bool {
             if (shot.num_queued == Snapshot::CAPACITY) {
@@ -274,7 +274,7 @@ struct SchedulerTestAccess {
     }
 
     static auto num_switches(CpuNum const cpu) -> usize {
-        return Scheduler::Impl::num_switches(cpu);
+        return Scheduler::num_switches(cpu);
     }
 
     static auto reschedule(CpuNum const cpu) -> void {
@@ -310,7 +310,7 @@ struct SchedulerTestAccess {
                        .deadline = ctx.virtual_deadline(),
                        .weight = ctx.weight(),
                        .total_weight = queue.total_weight(),
-                       .switches = Scheduler::Impl::num_switches(scheduler.m_which_cpu)};
+                       .switches = Scheduler::num_switches(scheduler.m_which_cpu)};
         }
         return running;
     }

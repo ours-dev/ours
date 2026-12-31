@@ -70,15 +70,6 @@ auto kmalloc(usize size, Gaf alloc_flags, NodeId nid) -> void * {
     return KMALLOC_CACHE[index]->allocate(alloc_flags, nid);
 }
 
-auto kmalloc(usize size, Gaf alloc_flags) -> void * {
-    if (size > MAX_MALLOC_SIZE) {
-        return nullptr;
-    }
-
-    auto const index = get_allocation_index(size);
-    return KMALLOC_CACHE[index]->allocate(alloc_flags, current_node());
-}
-
 auto kfree(void *object) -> void {
     if (!object) {
         return;

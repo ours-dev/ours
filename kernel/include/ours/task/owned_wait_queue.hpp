@@ -136,7 +136,7 @@ class OwnedWaitQueue final: public WaitQueueBase {
     ///         locked = lock_for_park_and_assign_owner_or_backoff(curr, owner)
     ///         none: Backoff
     ///         finalize()
-    ///         enqueue_and_assign_owner_locked(curr, ..., *locked, ...)
+    ///         park_and_assign_owner_locked(curr, ..., *locked, ...)
     ///           or cancel_park_and_assign_owner_locked(curr, *locked)
     ///
     /// The lock order is |curr|'s PI lock, then this queue's, then the owners' chains: the
@@ -170,11 +170,10 @@ class OwnedWaitQueue final: public WaitQueueBase {
     ///     it is woken.
     ///   - an error: it could not be queued (its deadline had passed, or a signal was pending on
     ///     an interruptible wait), and the owner is assigned all the same.
-    auto enqueue_and_assign_owner_locked(Thread *const curr, time::Deadline const &,
-                                         ParkAndAssignOwner const &, Interruptible,
-                                         WaiterState::Place const *place = nullptr,
-                                         WaitMode mode = WaitMode::Exclusive)
-        -> ustl::Option<Status>;
+    auto park_and_assign_owner_locked(Thread *const curr, time::Deadline const &,
+                                      ParkAndAssignOwner const &, Interruptible,
+                                      WaiterState::Place const *place = nullptr,
+                                      WaitMode mode = WaitMode::Exclusive) -> ustl::Option<Status>;
 
     /// Lets go of the chains the locking half took, and writes nothing: for a
     /// caller that found, under the queue's lock, that it need not park.

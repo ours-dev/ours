@@ -687,12 +687,12 @@ auto OwnedWaitQueue::lock_for_park_and_assign_owner_locked(Thread *const curr,
 /// round. Then the thread's edge, and then the new owner, which carries the
 /// queue's weight, the thread's with the rest, down the new chain.
 TA_NO_THREAD_SAFETY_ANALYSIS
-auto OwnedWaitQueue::enqueue_and_assign_owner_locked(Thread *const curr,
-                                                     time::Deadline const &deadline,
-                                                     ParkAndAssignOwner const &locked,
-                                                     Interruptible const interruptible,
-                                                     WaiterState::Place const *const place,
-                                                     WaitMode const mode) -> ustl::Option<Status> {
+auto OwnedWaitQueue::park_and_assign_owner_locked(Thread *const curr,
+                                                  time::Deadline const &deadline,
+                                                  ParkAndAssignOwner const &locked,
+                                                  Interruptible const interruptible,
+                                                  WaiterState::Place const *const place,
+                                                  WaitMode const mode) -> ustl::Option<Status> {
     verify_owned();
     auto &queue_lock = node_lock(*this);
     DEBUG_ASSERT(queue_lock.is_held() && node_lock(*curr).is_held());
@@ -755,7 +755,7 @@ auto OwnedWaitQueue::park_and_assign_owner(Thread *const curr, Thread *const new
         }
         Transaction::finalize();
 
-        return enqueue_and_assign_owner_locked(curr, deadline, *locked, interruptible);
+        return park_and_assign_owner_locked(curr, deadline, *locked, interruptible);
     };
     return park(curr, deadline, attempt);
 }

@@ -336,8 +336,8 @@ auto Mutex::take_or_park(task::Thread *current_thread, WokenFrom &woken_from, bo
             kept = &place;
         }
 
-        return m_waiters.enqueue_and_assign_owner_locked(current_thread, time::Deadline::infinite(),
-                                                         *locked, task::Interruptible::No, kept);
+        return m_waiters.park_and_assign_owner_locked(current_thread, time::Deadline::infinite(),
+                                                      *locked, task::Interruptible::No, kept);
     };
 
     auto const status =

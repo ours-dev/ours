@@ -404,9 +404,9 @@ class Slist final {
                      count);
     }
 
-    template <typename Compare>
+    template <typename Compare = std::less<>>
         requires(std::is_nothrow_invocable_r_v<bool, Compare &, T const &, T const &>)
-    constexpr auto merge(Slist &source, Compare compare) noexcept -> void {
+    constexpr auto merge(Slist &source, Compare compare = {}) noexcept -> void {
         detail::require(this != &source);
         auto position = begin();
         while (!source.empty()) {
@@ -419,15 +419,9 @@ class Slist final {
         }
     }
 
-    constexpr auto merge(Slist &source) noexcept -> void
-        requires(std::is_nothrow_invocable_r_v<bool, std::less<>, T const &, T const &>)
-    {
-        merge(source, std::less<>{});
-    }
-
-    template <typename Compare>
+    template <typename Compare = std::less<>>
         requires(std::is_nothrow_invocable_r_v<bool, Compare &, T const &, T const &>)
-    constexpr auto sort(Compare compare) noexcept -> void {
+    constexpr auto sort(Compare compare = {}) noexcept -> void {
         if (size() < 2U) {
             return;
         }
@@ -452,12 +446,6 @@ class Slist final {
             bins[index].merge(bins[index - 1U], compare);
         }
         swap(bins[filled - 1U]);
-    }
-
-    constexpr auto sort() noexcept -> void
-        requires(std::is_nothrow_invocable_r_v<bool, std::less<>, T const &, T const &>)
-    {
-        sort(std::less<>{});
     }
 
     constexpr auto reverse() noexcept -> void {
@@ -520,18 +508,11 @@ class Slist final {
             disposer);
     }
 
-    template <typename Predicate>
+    template <typename Predicate = std::equal_to<>>
         requires(std::is_nothrow_invocable_r_v<bool, Predicate &, T const &, T const &>)
     [[nodiscard]]
-    constexpr auto unique(Predicate predicate) noexcept -> Size {
+    constexpr auto unique(Predicate predicate = {}) noexcept -> Size {
         return unique_and_dispose(predicate, [](T *) noexcept {});
-    }
-
-    [[nodiscard]]
-    constexpr auto unique() noexcept -> Size
-        requires(std::is_nothrow_invocable_r_v<bool, std::equal_to<>, T const &, T const &>)
-    {
-        return unique(std::equal_to<>{});
     }
 
     template <typename Predicate, typename Disposer>

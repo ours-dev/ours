@@ -312,11 +312,9 @@ auto open_block(Uandle const directory, loop::Loop &loop) -> Uandle {
 /// server over the group served as ours.block.Block, and a client on it.
 class LvServerTest: public testing::Test {
   protected:
-    LvServerTest() : LvServerTest(false) {}
-
     /// |without_pv1| hands the server no connection for PV 1: the entry is
     /// null, as the entry of a PV that is not attached is.
-    explicit LvServerTest(bool const without_pv1) {
+    explicit LvServerTest(bool const without_pv1 = false) {
         fake::kernel().reset();
         auto port = Uandle::Invalid;
         EXPECT_EQ(ours::port_create(ours::PortCreateOptions::None, &port), Status::Ok);

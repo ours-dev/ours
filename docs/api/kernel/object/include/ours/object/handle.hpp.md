@@ -269,9 +269,10 @@ reach them.
 ## ours::object::KernelHandle::reset
 
 ```cpp
-template <std::derived_from<Dispatcher> U>
+template <std::derived_from<Dispatcher> U = T>
 FORCE_INLINE
-auto reset(ustl::Arc<U> dispatcher) -> void;
+auto reset(ustl::Arc<U> dispatcher = {}) -> void;
 ```
 
-Replaces the object held, telling the old one it lost a holder.
+Replaces the object held, by none unless |dispatcher| is given, telling the old
+one it lost a holder.

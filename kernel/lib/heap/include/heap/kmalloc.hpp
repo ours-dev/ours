@@ -4,6 +4,7 @@
 #define HEAP_KMALLOC_HPP 1
 
 #include <ours/mm/alloc_flags.hpp>
+#include <ours/node_mask.hpp>
 #include <ours/types.hpp>
 
 namespace heap {
@@ -25,9 +26,9 @@ inline constexpr auto KMALLOC_MAX_SIZE = usize{1} << (KMALLOC_NUM_CACHES - 1 + K
 
 auto init_kmalloc() -> void;
 
-auto kmalloc(usize size, Gaf alloc_flags) -> void *;
-
-auto kmalloc(usize size, Gaf alloc_flags, NodeId nid) -> void *;
+/// |size| bytes from the smallest cache that holds them, or null when none does. |nid| is the node
+/// to take them from; MAX_NODES means the node of the CPU running this.
+auto kmalloc(usize size, Gaf alloc_flags, NodeId nid = ours::MAX_NODES) -> void *;
 
 auto kfree(void *object) -> void;
 

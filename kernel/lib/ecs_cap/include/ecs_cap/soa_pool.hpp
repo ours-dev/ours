@@ -122,9 +122,10 @@ class SoaObjectPool final {
     }
 
     /// Reclaims every live slot backed by a revoked quota node by scanning only set bits in
-    /// `m_live_mask`, invoking |on_reclaimed| with each reclaimed slot index.
-    template <usize LedgerCap, typename Fn>
-    auto sweep_revoked(QuotaLedger<LedgerCap> &ledger, Fn &&on_reclaimed) noexcept -> usize {
+    /// `m_live_mask`, without recursive destructor chains, invoking |on_reclaimed| with each
+    /// reclaimed slot index.
+    template <usize LedgerCap, typename Fn = decltype([](u32) {})>
+    auto sweep_revoked(QuotaLedger<LedgerCap> &ledger, Fn &&on_reclaimed = {}) noexcept -> usize {
         if (m_live_count.load(std::memory_order_relaxed) == 0u) {
             return 0u;
         }
@@ -148,12 +149,6 @@ class SoaObjectPool final {
             }
         }
         return reclaimed;
-    }
-
-    /// Reclaims every live slot backed by a revoked quota node without recursive destructor chains.
-    template <usize LedgerCap>
-    auto sweep_revoked(QuotaLedger<LedgerCap> &ledger) noexcept -> usize {
-        return sweep_revoked(ledger, [](u32) {});
     }
 
     /// Visits every currently live entity ID by scanning only set bits in `m_live_mask`.

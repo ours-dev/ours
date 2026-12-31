@@ -402,10 +402,6 @@ auto Scheduler::init(CpuNum cpunum) -> void {
     m_deadline.init(cpunum);
 }
 
-auto Scheduler::balance(BalanceMode const mode) -> usize {
-    return balance(mode, Cpu::online_mask());
-}
-
 auto Scheduler::balance(BalanceMode const mode, CpuMask const &victims) -> usize {
     m_canary.verify<Self>();
     if (!is_state_active()) {
@@ -986,7 +982,7 @@ auto Scheduler::deactivate() -> void {
     Impl::reschedule_mask(moved_to);
 }
 
-auto Scheduler::Impl::num_switches(CpuNum const cpu) -> u64 {
+auto Scheduler::num_switches(CpuNum const cpu) -> u64 {
     return static_cast<u64>(SCHEDULE_CONTEXT_SWITCHES.get(cpu));
 }
 
