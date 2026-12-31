@@ -225,8 +225,9 @@ def collisions(tree: Path, status: Status, written: dict[str, Entry], now: datet
             found[path] = "untracked" if xy == "??" else "deleted" if xy[1] == "D" else "modified"
     # Ignored files are not in the status, and `git merge` overwrites them
     # without a word. A path new since the merge base may be one the baseline
-    # has added too, so being tracked is asked of the checkout. Where case does not count, a file the branch only renames
-    # to another case is found under its new name and is no collision.
+    # has added too, so being tracked is asked of the checkout. Where case does
+    # not count, a file the branch only renames to another case is found under
+    # its new name and is no collision.
     removed = {path.casefold() for path, entry in written.items() if entry.mode == ABSENT}
     tracked = set(git("ls-files", "-z", cwd=tree).split("\0"))
     for path, entry in written.items():
