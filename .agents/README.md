@@ -33,8 +33,8 @@ directory overview live in `../AGENTS.md`.
 ## Client Integration & Verification
 
 - `../.claude/settings.json` — shared Claude Code / Desktop hooks
-  (incremental `clang-format`, `gn format`, `lint_docs`, git hooks) and
-  the `clangd-lsp` plugin.
+  (incremental `clang-format`, `gn format`, `lint_docs`, git hooks,
+  tickets for nightly CI failures) and the `clangd-lsp` plugin.
 - `../.claude/settings.local.json` — machine-local `ENABLE_LSP_TOOL` and
   `PATH` putting `prebuilt/clang/llvm-23/bin` first (not committed).
 - `../.mcp.json` — live `lldb` MCP server (`tools/ours/emu/lldb_mcp.py`).

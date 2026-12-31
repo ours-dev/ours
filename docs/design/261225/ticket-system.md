@@ -108,6 +108,9 @@ user name.
 | `wontfix` | with a reason | with a reason | with a reason | refused |
 | `reopen` | refused | refused | refused | new deadline, same number |
 
+`failed-again` is a log line `./ours ticket nightly` writes on a ticket in any
+state but `done` and `wontfix`; it needs no claim and renews none.
+
 `new`, `list`, `show` and `due` (move a deadline, with a reason) complete the
 command set. A refusal exits non-zero and says who holds the ticket and why.
 
@@ -161,6 +164,15 @@ a cherry-pick. A reopened ticket counts only commits authored after its last
 `reopen`, and `done` refuses an earlier one, so the first fix does not count
 again.
 
+### Failures of the nightly CI run
+
+`./ours ticket nightly` reads the failed scheduled runs with `gh` and records
+each failing kernel test under its name: on the ticket that names it, or on a
+new one. A `done` ticket is reopened only if the run's commit had its fix, and
+a `wontfix` one is left alone. It runs on a developer's machine, from a
+SessionStart hook, because the `tickets` branch is not on `origin`; so a
+failure is recorded when somebody next starts a session, not when it happens.
+
 ### Relation to `docs/repairs/`
 
 New problems are opened as tickets, and `docs/repairs/` only drains. An old item
@@ -181,6 +193,7 @@ supplies it.
 | `tools/ours/ticket/model.py` | the record, the transitions, the marks |
 | `tools/ours/ticket/run.py` | arguments and printing |
 | `tools/ours/ticket/repairs.py` | reading an item of `docs/repairs/` |
+| `tools/ours/ticket/nightly.py` | the nightly runs' failures, as tickets |
 | `tools/ours/cli.py` | forwards `./ours ticket` |
 | `AGENTS.md` | run `./ours ticket list` before starting; open and close |
 

@@ -33,6 +33,8 @@ without changing this file.
 - `./ours ticket` — Numbered problem tickets every worktree shares: who
   is on what, in which worktree and branch, and by when. `list`, `new`,
   `claim`, `done`; `--help` for the rest.
+- `./ours ticket nightly` — Open or update a ticket for each failure of the
+  nightly CI runs; a hook runs it when a Claude Code session starts.
 - `./ours ci` — Reproduce the full CI check locally (formatting,
   lints, script unit tests, build, dual-image boot, and tests).
 - `./ours setup artifacts` — Download the prebuilt artifacts a YAML

@@ -102,6 +102,7 @@ def fixtures():
 COMMANDS = {
     "claim": lambda t, now: model.claim(t, ME, now, worktree="~/w2", branch="fix/y"),
     "note": lambda t, now: model.note(t, ME, now, "looked"),
+    "failed-again": lambda t, now: model.failed_again(t, ME, now, "seen in CI"),
     "release": lambda t, now: model.release(t, ME, now),
     "block": lambda t, now: model.block(t, ME, now, "which way?"),
     "unblock": lambda t, now: model.unblock(t, ME, now, "this way"),
@@ -116,6 +117,7 @@ TABLE = {
     #          open       mine       theirs     lapsed     blocked    done    wontfix
     "claim":   ("claimed", None,      None,      "claimed", None,      None,   None),
     "note":    (None,      "claimed", None,      None,      "blocked", None,   None),
+    "failed-again": ("open", "claimed", "claimed", "claimed", "blocked", None, None),
     "release": (None,      "open",    None,      "open",    None,      None,   None),
     "block":   (None,      "blocked", None,      None,      None,      None,   None),
     "unblock": (None,      None,      None,      None,      "open",    None,   None),

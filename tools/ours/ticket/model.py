@@ -239,6 +239,12 @@ def note(ticket: Ticket, agent: str, now: datetime, text: str) -> Ticket:
     return _logged(ticket, agent, now, "noted", _reason(text))
 
 
+def failed_again(ticket: Ticket, agent: str, now: datetime, text: str) -> Ticket:
+    """What a machine saw of a ticket's problem: no claim needed, and none renewed."""
+    _require(ticket, "open", "claimed", "blocked")
+    return _logged(ticket, agent, now, "failed-again", _reason(text))
+
+
 # What a ticket nobody holds says about its holder.
 _UNHELD = {"owner": None, "worktree": None, "branch": None, "claimed": None}
 

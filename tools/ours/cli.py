@@ -117,6 +117,8 @@ FORWARDS = {
     ("docs",): ("check.api_docs", ()),
     ("tasks",): ("tasks", ()),
     ("worktree",): ("setup.worktree", ()),
+    ("ticket", "nightly"): ("ticket.nightly", ()),
+    # After the longer name, as `check` is.
     ("ticket",): ("ticket.run", ()),
 }
 # The module `./ours test` runs.
