@@ -36,4 +36,4 @@ Written by `./ours ticket`; do not edit.
 | T-0030 | Low | open | 2027-02-28 | - | system/service/btreefs | btreefs writes get slower as the volume fills, 17 to 28 ms for 4 KiB on a 2 MiB volume |
 | T-0031 | Medium | open | 2027-01-13 | - | system/service/btreefs | btreefs opens a file as a directory and a directory as a file |
 | T-0032 | Low | open | 2027-02-28 | - | system/app | There is no command that removes a file |
-| T-0033 | Medium | open | 2027-01-13 | - | tools/ours | The .agents catalogues drift from what they describe |
+| T-0033 | Medium | claimed | 2027-01-13 | agents/claude/24f18bba | tools/ours | The .agents catalogues drift from what they describe |
