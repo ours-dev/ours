@@ -2,8 +2,6 @@
 /// Copyright (c) 2026 ours Developers
 #include "copy.hpp"
 
-#include <ours/vdso.hpp>
-
 #include <app/file.hpp>
 #include <fsio/fsio.hpp>
 #include <prot/io.hpp>
@@ -15,17 +13,6 @@ using prot::io::Flags;
 using Side = Copy::Failure::Side;
 
 namespace {
-    auto is_directory(app::Path const &path, std::span<u8> const page) -> bool {
-        auto const opened =
-            fsio::open(path.view(), Flags::ProtocolDirectory | Flags::PermEnumerate);
-        if (opened.is_err()) {
-            return false;
-        }
-        auto const listed = fsio::read_dirents(*opened, page).is_ok();
-        auto _ = ours::uandle_close(*opened);
-        return listed;
-    }
-
     auto source_failed(std::string_view const path, Status const status)
         -> ustl::Option<Copy::Failure> {
         return ustl::some(Copy::Failure{.side = Side::Source, .path = path, .status = status});
@@ -36,12 +23,12 @@ auto Plan::make(Request const &request, std::span<u8> const page)
     -> ustl::Result<Plan, std::string_view> {
     using Why = std::string_view;
 
-    auto const is_tree = is_directory(request.source, page);
+    auto const is_tree = app::is_directory(request.source.view(), page);
     if (is_tree && !request.recursive) {
         return ustl::err(Why{"the source is a directory, which takes -r"});
     }
     auto target = request.target;
-    if (is_directory(target, page)) {
+    if (app::is_directory(target.view(), page)) {
         auto const name = request.source.name();
         if (name.empty()) {
             return ustl::err(Why{"the source has no name to go into a directory under"});

@@ -31,9 +31,11 @@ _user_programs = [
   # Bus rescan CLI (`pci-rescan nvme|virtio`), launched by shell.
   "//system/app/pci-rescan",
 
-  # Copy files and directories, and make up test data, launched by shell.
+  # Copy and search files and directories, and make up test data, launched by
+  # shell.
   "//system/app/cp",
   "//system/app/dd",
+  "//system/app/grep",
 
   # Standalone EventRing + svc_coro capability-actor service.
   "//system/service/kv_vault",

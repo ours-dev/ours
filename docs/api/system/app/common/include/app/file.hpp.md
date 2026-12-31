@@ -56,6 +56,24 @@ Closes the file and waits for the server to say how that went.
 
 - The file is open: neither closed nor moved from.
 
+## app::is_directory
+
+```cpp
+[[nodiscard]]
+auto is_directory(std::string_view path, std::span<u8> page) -> bool;
+```
+
+Whether |path| is a directory, read through |page|: whether it can be listed.
+
+**Behavior**
+
+a path that cannot is taken for a file, for the caller to try, so whatever is
+wrong with it is said by the calls that need it.
+
+**Preconditions**
+
+- |page| has room for a whole reply, prot::io::MAX_BUF bytes.
+
 ## app::read_all
 
 ```cpp

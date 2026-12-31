@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <string>
+#include <vector>
 
 #include "fake_fsio.hpp"
 #include <app/file.hpp>
@@ -112,6 +113,19 @@ TEST_F(FileTest, IsNoDirectory) {
     fake::files().nodes["/d"] = {.pages = fake::Pages{}};
     auto file = app::File::open("/d", prot::io::Flags::PermReadBytes).unwrap();
     EXPECT_EQ(file.close(), Status::NotFile);
+}
+
+TEST_F(FileTest, TellsWhatCanBeListed) {
+    auto &nodes = fake::files().nodes;
+    auto page = std::vector<u8>(prot::io::MAX_BUF);
+    nodes["/d"] = {.pages = fake::Pages{}};
+    nodes["/closed"] = {.opens = Status::AccessDenied, .pages = fake::Pages{}};
+    nodes["/f"] = {.bytes = "contents"};
+    EXPECT_TRUE(app::is_directory("/d", page));
+    for (auto const *const path: {"/closed", "/f", "/none"}) {
+        EXPECT_FALSE(app::is_directory(path, page)) << path;
+    }
+    EXPECT_TRUE(fake::files().open.empty());
 }
 // NOLINTEND(modernize-use-trailing-return-type)
 } // namespace

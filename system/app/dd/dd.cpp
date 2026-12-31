@@ -53,9 +53,7 @@ auto report(dd::Outcome const &outcome, ours::Instant const elapsed) -> void {
         auto _ =
             ort::debug_line({"dd: ", doing, " failed: ", ours::to_string(outcome.failure->status)});
     }
-    auto _ = ort::debug_line({"dd: ", app::format_u64(outcome.copied).view(), " bytes in ",
-                              app::format_u64(static_cast<u64>(elapsed) / 1'000'000).view(),
-                              " ms, ", app::format_rate(outcome.copied, elapsed).view()});
+    auto _ = ort::debug_line({"dd: ", app::format_transfer(outcome.copied, elapsed).view()});
 }
 } // namespace
 

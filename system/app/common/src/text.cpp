@@ -58,4 +58,14 @@ auto format_rate(u64 const bytes, ours::Instant const elapsed) -> Text<26> {
     text.append(" KiB/s");
     return text;
 }
+
+auto format_transfer(u64 const bytes, ours::Instant const elapsed) -> Text<80> {
+    auto text = Text<80>{};
+    text.append(format_u64(bytes).view());
+    text.append(" bytes in ");
+    text.append(format_u64(static_cast<u64>(elapsed) / 1'000'000).view());
+    text.append(" ms, ");
+    text.append(format_rate(bytes, elapsed).view());
+    return text;
+}
 } // namespace app

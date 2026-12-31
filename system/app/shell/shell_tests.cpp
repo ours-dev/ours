@@ -2147,6 +2147,36 @@ auto check_cp(bool const component, ours::Uandle const job) -> void {
     }
 }
 
+/// The grep program over the real servers: a text only the shell's file holds is found by searching
+/// all of /boot and not in grep's own file, and its exit code tells both from what cannot be read.
+/// Only on dev.
+auto check_grep(bool const component, ours::Uandle const job) -> void {
+    using Argv = std::initializer_list<std::string_view>;
+
+    if (!component || job == ours::Uandle::Invalid) {
+        auto _ = ort::debug_line("shell: grep checks skipped (no namespace)");
+        return;
+    }
+    constexpr auto TEXT = std::string_view{"A text that only the file of the shell holds"};
+
+    auto ok = true;
+    auto const run = [&](std::string_view const what, Argv const argv, i64 const want) {
+        ok &= exits_with(want, job, what, argv);
+    };
+    auto const grep = boot_path<user_programs::GREP>();
+    run("shell: spawn(grep -rq text /boot) = ", {grep, "-rq", TEXT, "/boot"}, 0);
+    run("shell: spawn(grep -q text file) = ", {grep, "-q", TEXT, grep}, 1);
+    run("shell: spawn(grep -q text directory) = ", {grep, "-q", TEXT, "/boot"}, 2);
+    run("shell: spawn(grep -q text none) = ", {grep, "-q", TEXT, "/boot/none"}, 2);
+    run("shell: spawn(grep without arguments) = ", {grep}, 2);
+
+    if (ok) {
+        auto _ = ort::debug_line("shell: grep checks passed");
+    } else {
+        auto _ = ort::debug_line("shell: grep checks FAILED");
+    }
+}
+
 /// The composed tree at /vfs (macro-fs design): fshost's directory, in which
 /// `boot` is the root's built-in BootFS directory mounted as a remote entry.
 /// Listing /vfs names the mount point; opening /vfs/boot binds to the
@@ -10496,6 +10526,7 @@ auto run(Inputs const &inputs) -> void {
     check_vfs_tmp(inputs.component);
     check_dd(inputs.component, inputs.job);
     check_cp(inputs.component, inputs.job);
+    check_grep(inputs.component, inputs.job);
     app::tests::check_library(inputs.vma, inputs.component);
     check_kv_vault_multiprocess(inputs);
     check_handle_close(inputs.job);

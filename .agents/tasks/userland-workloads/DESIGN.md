@@ -230,11 +230,29 @@ All three binaries run on `kernel.dev` via `fsio` and report concise summaries v
      `Close`, `dispatcher.channel.create`, `syscall.calls`, `schedule.context_switches`).
 
 3. **`grep`** (`//system/app/grep`):
-   - Usage: `grep [-r] [-c] [-n] [-i] [-q] <pattern> <path...>`.
-   - Streaming chunked line scanner (`GrepScanner`, host-testable) handling lines spanning chunk
-     boundaries, ASCII case-folding (`-i`), line numbers (`-n`), per-file match counts (`-c`), and
-     quiet summary/status mode (`-q`, avoids serial console throttling during sustained monitor
-     runs).
+   - Usage: `grep [-r] [-c] [-n] [-i] [-q] <text> <path>...`. Options can be written together and
+     anywhere; `--` ends them. The text is 1 to 255 characters taken as they are, not a regular
+     expression; `-i` folds the case of ASCII letters only.
+   - `Scanner` finds the lines in chunks of any size, so a line may be longer than the block. The
+     search (Knuth, Morris and Pratt) looks at each byte once and needs nothing of the chunks gone
+     by but a number. The first 1024 bytes of a line are kept to show; one that goes on ends in
+     `...`.
+
+   | Case | Printed | Exit |
+   |---|---|---|
+   | A line has the text | The line; `/path:` before it with `-r` or two paths; `12:` with `-n` | 0 |
+   | The line has control characters | Not the line, but `grep: /path: binary lines, not shown: 2` once for the file | 0 |
+   | No line has it | Nothing | 1 |
+   | Something cannot be read | `grep: reading /x failed: NotFound` for each, and the rest is searched; a file that breaks off has its lines before that printed, but no count | 2 |
+   | A directory without `-r` | `grep: /boot is a directory, which takes -r`, and the rest is searched | 2 |
+   | An argument is wrong or missing | What is wrong, and the usage | 2 |
+
+   - `-c` prints `/path:3` for each file in place of the lines, 0 included, and `-q` neither. Of the
+     two, `-q` wins.
+   - Unless the arguments were wrong, the last line is `grep: 2388217 bytes in 98 ms, 23753 KiB/s,
+     lines: 34, files: 24 of 42`: files with such a line, of the files read to their end.
+   - `-q` reads everything, where other systems' `grep -q` ends at the first line found: here it is
+     for a load that lasts without a serial console that slows it down.
    - Monitor profile: read-heavy metadata walk + small-block VFS reads (`syscall.calls`,
      `schedule.context_switches`, low CPU busy).
 
@@ -319,7 +337,9 @@ worker threads via `parallel_for` (no `fsio` calls from workers):
     the same whatever the block; every row of the `dd` table over a stand-in for the `fsio` calls.
   - `cp_test`: arguments, right and wrong; where a copy goes, and what is refused; every row of the
     `cp` table over the same stand-in, which tells files from directories.
-  - `grep_test`: chunk-boundary-spanning lines, `-i`, `-n`, `-c`, `-q`, missing trailing newline.
+  - `grep_test`: arguments, right and wrong; the lines found, the same for chunks of every size and
+    as searching each line by itself finds; every row of the `grep` table over the same stand-in,
+    against what is written to the console.
   - `sha256sum_test`: official FIPS 180-4 test vectors (empty, `"abc"`, multi-block, 1M `'a'`),
     incremental chunked update equivalence.
   - `lz4_test`: round-trip compress/decompress across levels 1/6/9/12, incompressible data (stored

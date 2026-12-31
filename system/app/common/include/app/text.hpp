@@ -86,6 +86,14 @@ inline constexpr auto MAX_RATED_BYTES = u64{1} << 50;
 ///   - |bytes| is at most MAX_RATED_BYTES.
 [[nodiscard]]
 auto format_rate(u64 bytes, ours::Instant elapsed) -> Text<26>;
+
+/// What a program says at its end of |bytes| it moved in |elapsed| nanoseconds, such as "1048576
+/// bytes in 36 ms, 28444 KiB/s".
+///
+/// Pre:
+///   - |bytes| is at most MAX_RATED_BYTES.
+[[nodiscard]]
+auto format_transfer(u64 bytes, ours::Instant elapsed) -> Text<80>;
 } // namespace app
 
 #endif // #ifndef APP_TEXT_HPP

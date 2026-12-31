@@ -59,5 +59,12 @@ TEST(FormatRate, HoldsAtItsLimits) {
     EXPECT_EQ(app::format_rate(1024, 0).view(), "1000000 KiB/s");
     EXPECT_EQ(app::format_rate(app::MAX_RATED_BYTES, SECOND).view(), "1099511627776 KiB/s");
 }
+
+TEST(FormatTransfer, SaysHowMuchHowLongAndHowFast) {
+    EXPECT_EQ(app::format_transfer(u64{1} << 20, SECOND / 1000 * 36).view(),
+              "1048576 bytes in 36 ms, 28444 KiB/s");
+    EXPECT_EQ(app::format_transfer(app::MAX_RATED_BYTES, 1).view(),
+              "1125899906842624 bytes in 0 ms, 1099511627776000000 KiB/s");
+}
 // NOLINTEND(modernize-use-trailing-return-type)
 } // namespace

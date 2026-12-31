@@ -78,10 +78,13 @@ no pipes/redirection; `kernel.dev.dbg_1` remains minimal.
 6. **Implement `grep` (`//system/app/grep`) and package into `kernel.dev`**
    - Why now: Completes the three I/O-intensive utilities with read-heavy tree scanning.
    - Failing test first: write `grep_test` covering streaming chunk-boundary line matching, `-i`,
-     `-n`, `-c`, `-q`, and files without trailing newlines.
-   - Verification: `grep_test` passes on host; `kernel.dev` boots with `/boot/bin/grep`; `./ours
+     `-n`, `-c`, `-q`, files without trailing newlines, and each row of the `grep` table in
+     `DESIGN.md`.
+   - Verification: `grep_test` passes on host; `kernel.dev` boots with `/boot/bin/grep`, which the
+     shell's `check_grep` runs at each boot; each row of the table typed at an emulator; `./ours
      check` clean.
-   - Commit: `feat(app): add grep pattern search utility`.
+   - Commit: `feat(app): add grep text search utility`.
+   - Done 2026-12-30; what was verified is in `STATUS.md`.
 
 7. **Implement `sha256sum` (`//system/app/sha256sum`) and package into `kernel.dev`**
    - Why now: First compute-intensive utility (pure integer CPU compute + `-j` parallelism).
@@ -127,7 +130,7 @@ no pipes/redirection; `kernel.dev.dbg_1` remains minimal.
 - `system/app/shell/{BUILD.gn,shell.cpp,shell_jobs.hpp,shell_jobs.cpp,test/BUILD.gn,test/shell_jobs_test.cpp}` (modified/created)
 - `system/app/dd/{BUILD.gn,copy.hpp,copy.cpp,dd.cpp,generator.hpp,generator.cpp,request.hpp,request.cpp,test/{BUILD.gn,copy_test.cpp,generator_test.cpp,request_test.cpp}}` (created)
 - `system/app/cp/{BUILD.gn,copy.hpp,copy.cpp,cp.cpp,request.hpp,request.cpp,test/{BUILD.gn,copy_test.cpp,request_test.cpp}}` (created)
-- `system/app/grep/{BUILD.gn,grep_core.hpp,grep_core.cpp,main.cpp,test/BUILD.gn,test/grep_test.cpp}` (created)
+- `system/app/grep/{BUILD.gn,grep.cpp,pattern.hpp,pattern.cpp,request.hpp,request.cpp,scanner.hpp,scanner.cpp,search.hpp,search.cpp,test/{BUILD.gn,request_test.cpp,scanner_test.cpp,search_test.cpp}}` (created)
 - `system/app/sha256sum/{BUILD.gn,sha256.hpp,sha256.cpp,main.cpp,test/BUILD.gn,test/sha256_test.cpp}` (created)
 - `build/secondary/vendor/lz4/BUILD.gn` (modified)
 - `system/app/lz4/{BUILD.gn,lz4_frame.hpp,lz4_frame.cpp,main.cpp,test/BUILD.gn,test/lz4_test.cpp}` (created)

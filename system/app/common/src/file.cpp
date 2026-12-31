@@ -32,6 +32,18 @@ auto File::close() -> Status {
     return fsio::close(std::exchange(m_handle, Uandle::Invalid));
 }
 
+auto is_directory(std::string_view const path, std::span<u8> const page) -> bool {
+    using prot::io::Flags;
+
+    auto const directory = fsio::open(path, Flags::ProtocolDirectory | Flags::PermEnumerate);
+    if (directory.is_err()) {
+        return false;
+    }
+    auto const is_listed = fsio::read_dirents(*directory, page).is_ok();
+    auto _ = ours::uandle_close(*directory);
+    return is_listed;
+}
+
 auto read_all(Uandle const file, std::span<u8> const out) -> ustl::Result<usize, Status> {
     auto const read = read_block(file, out);
     if (read.is_err() || *read < out.size()) {

@@ -19,8 +19,8 @@ assert(
 # fault_probe, which dbg_1's probes start from its BootFS, profile, which
 # dbg_1's sampler check starts with the SAMPLING resource
 # (check_profile()), and, from /boot on dev, routing_checks (check_spawn()),
-# dd (check_dd()) and cp (check_cp()). None is packaged through this list; each
-# image carries the ones it starts.
+# dd (check_dd()), cp (check_cp()) and grep (check_grep()). None is packaged
+# through this list; each image carries the ones it starts.
 user_program_names("programs") {
   visibility = [ ":*" ]
   programs = [
@@ -28,6 +28,7 @@ user_program_names("programs") {
     "//examples/profile",
     "//system/app/cp",
     "//system/app/dd",
+    "//system/app/grep",
     "//system/service/init/test/routing_checks",
     "//system/service/kv_vault",
   ]

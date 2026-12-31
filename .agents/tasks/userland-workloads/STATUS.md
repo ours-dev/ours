@@ -138,3 +138,33 @@ Found and not fixed:
 does not fit; step 10's sequence has to leave room for that.
 
 Not covered: a disk at any automatic check of `cp`; no boot check attaches one.
+
+## Step 6: grep (done)
+
+`//system/app/grep`, in `kernel.dev` as `/boot/bin/grep`, as section 4 of `DESIGN.md` has it:
+`request` (the arguments), `pattern` (the text looked for), `scanner` (the lines of one file),
+`search` (the files, and what is printed), and a `main()`. Two things moved to `common`:
+`app::is_directory` from `cp`, and `app::format_transfer`, how the last lines of `dd`, `cp` and
+`grep` begin. No kernel code and no server changed.
+
+Verified:
+
+- Host: 25 cases in `//system/app/grep/test` and two more in `//system/app/common/test`, plain and
+  under ASan with UBSan, among all 249 host test programs. Of 48 deliberate breaks 47 failed a case.
+  The other changes nothing: it makes an empty line of the end of the file, and an empty line never
+  has the text.
+- Guest: `check_grep` in `shell_tests.cpp` at each boot of rel, on the default, `up` and `low-mem`
+  machines, by exit code: a text only the shell's file has is found in all of `/boot` (0) and not in
+  grep's own file (1); a directory without `-r`, a file that is not there, and no arguments (2).
+- Typed at an emulator: each row of the table but a file that breaks off, which only the host tests
+  have; `/vfs/disk`, `/svc` and `/counters`; and three at once in the background. Over six runs each
+  on `/boot`, `/svc` and a path that is not there, as many processes, threads, VMOs and VMAs were
+  destroyed as created, and no object of the kernel's caches was left.
+
+Rate at an emulator, on 8 MiB of `dd in=lines` in `/vfs/tmp`: 26 MiB/s, with or without `-i`, where
+`dd out=null` reads the same file with 37 MiB/s. Reading is most of it, so the byte loop stays plain.
+
+Limits: a line typed at the shell has no quotes, so the text cannot hold a space there.
+`grep -r <text> /counters` ends with 2, since `.names` and `.counts` in it cannot be read as files.
+
+Not covered: a disk at any automatic check of `grep`; no boot check attaches one.

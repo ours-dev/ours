@@ -53,9 +53,7 @@ auto report(cp::Copy::Failure const &failure) -> void {
 }
 
 auto report(cp::Copy::Tally const &tally, ours::Instant const elapsed) -> void {
-    auto _ = ort::debug_line({"cp: ", app::format_u64(tally.bytes).view(), " bytes in ",
-                              app::format_u64(static_cast<u64>(elapsed) / 1'000'000).view(),
-                              " ms, ", app::format_rate(tally.bytes, elapsed).view(),
+    auto _ = ort::debug_line({"cp: ", app::format_transfer(tally.bytes, elapsed).view(),
                               ", files: ", app::format_u64(tally.files).view(),
                               ", directories: ", app::format_u64(tally.directories).view()});
 }

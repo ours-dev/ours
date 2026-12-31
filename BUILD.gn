@@ -105,6 +105,7 @@ group("host_tests") {
       "//system/app/common:tests",
       "//system/app/cp/test:tests",
       "//system/app/dd/test:tests",
+      "//system/app/grep/test:tests",
       "//system/app/shell/test:tests",
       "//system/driver/pc-ps2/test:tests",
       "//system/lib/block-server:tests",

@@ -90,3 +90,17 @@ an |elapsed| under a microsecond counts as one.
 **Preconditions**
 
 - |bytes| is at most MAX_RATED_BYTES.
+
+## app::format_transfer
+
+```cpp
+[[nodiscard]]
+auto format_transfer(u64 bytes, ours::Instant elapsed) -> Text<80>;
+```
+
+What a program says at its end of |bytes| it moved in |elapsed| nanoseconds,
+such as "1048576 bytes in 36 ms, 28444 KiB/s".
+
+**Preconditions**
+
+- |bytes| is at most MAX_RATED_BYTES.
