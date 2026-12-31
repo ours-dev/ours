@@ -49,3 +49,4 @@ Written by `./ours ticket`; do not edit.
 | T-0043 | Medium | done | 2027-01-13 | agents/claude/t-0043 | kernel/tests | Two DeadlinePi tests cannot run on one CPU: one fails, one hangs, so the verify profile fails |
 | T-0044 | Medium | open | 2027-01-13 | - | kernel/tests | DeadlinePi tests read an owner's inherited profile before the parked waiter has lent it, and fail now and then |
 | T-0045 | Low | open | 2027-02-28 | - | system/lib/volume | A striped volume larger than its legs maps past them, into other volumes |
+| T-0046 | Low | open | 2027-02-28 | - | tools/ours/tests | The tool tests fail when DISK is set, so a disked ./ours commit does too |
