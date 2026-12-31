@@ -25,7 +25,9 @@ without changing this file.
   if it is new.
 - `./ours package` — Make the Docker image that boots the system.
 - `./ours tasks [WORD]` — The index of `.agents/tasks/`: date, status, topic
-  and title of each task, read from its documents. `--all` adds the archive.
+  and title of each task, read from its documents. `--all` adds the archive;
+  `--finished` says which tasks could be archived and what holds the
+  others back, and moves nothing.
 - `./ours configure` — Configure a GN build directory (`out/<dir>`) for a
   product and target CPU (also wires `ccache`).
 - `./ours worktree` — Create an isolated git worktree under
