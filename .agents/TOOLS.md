@@ -25,7 +25,9 @@ without changing this file.
   if it is new.
 - `./ours package` — Make the Docker image that boots the system.
 - `./ours tasks [WORD]` — The index of `.agents/tasks/`: date, status, topic
-  and title of each task, read from its documents. `--all` adds the archive.
+  and title of each task, read from its documents. `--all` adds the archive;
+  `--finished` says which tasks could be archived and what holds the
+  others back, and moves nothing.
 - `./ours configure` — Configure a GN build directory (`out/<dir>`) for a
   product and target CPU (also wires `ccache`).
 - `./ours worktree` — Create an isolated git worktree under
@@ -35,6 +37,9 @@ without changing this file.
   `claim`, `done`; `--help` for the rest.
 - `./ours ticket nightly` — Open or update a ticket for each failure of the
   nightly CI runs; a hook runs it when a Claude Code session starts.
+- `./ours ticket landed` — Close the claimed tickets whose fix is on the
+  newest baseline branch; git hooks run it after a commit or merge there.
+  `--dry-run` only says what it would close.
 - `./ours ci` — Reproduce the full CI check locally (formatting,
   lints, script unit tests, build, dual-image boot, and tests).
 - `./ours setup artifacts` — Download the prebuilt artifacts a YAML
@@ -54,6 +59,10 @@ without changing this file.
   the module-scoped tests the changed files call for (`build/test_scopes.json`),
   then the commit. `--base baseline/20260824` before merging; `--full` for
   every kernel test locally.
+- `./ours merge-check BRANCH` — Read-only: whether BRANCH can be merged into the
+  newest baseline now, which dirty files of that checkout are in the way, or why
+  to stop. `--after BRANCH [--dirty N]` checks the merge that was made. The
+  skill `merge` says what to do with the answers.
 - `./ours test` — Scoped verification: build, host tests, changed boots
   (`dbg` + `rel`), and the `ktest` suites covering your changes (or `smoke`
   when clean), skipping unchanged images and already-passed suites by artifact
@@ -126,6 +135,8 @@ without changing this file.
   and design documents.
 - `./ours docs` — Generate `docs/api/` from the `///` comments of
   C++ headers, and check changed function comments against their slots.
+  `--check` writes nothing and reports the documents your changes left out of
+  date; the pre-commit hook, `./ours check` and CI run it.
 - `./ours check eyesight` — Flag or remove short comments
   that restate code and go stale easily.
 - `./ours check comments` — Verify comment rules across

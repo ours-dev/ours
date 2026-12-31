@@ -12,6 +12,10 @@ current pre-commit. Set for all, each of those would start running the old one,
 which fails every commit where clang-format is not on PATH. Per worktree it goes
 through extensions.worktreeConfig, which gives each worktree its own config file.
 
+post-commit and post-merge come with it: they close the tickets whose fix landed
+(./ours ticket landed). They cannot fail a commit or a merge and do nothing where
+that command is missing, so they are not part of what a worktree has to have.
+
 A worktree is only enabled if it has the scripts the hook calls, so adopting the
 commits that bring them is what opts a worktree in, and an old branch is left
 alone. The Claude Code SessionStart hook in .claude/settings.json runs this, so
@@ -104,7 +108,8 @@ def claude_hook() -> int:
     status, detail = enable(top)
     if status == "enabled":
         print(json.dumps({"systemMessage": "Enabled this worktree's git hooks: pre-commit checks formatting and document "
-                                           "layout on what you commit (.githooks, ./ours setup hooks)."}))
+                                           "layout on what you commit, and a fix that lands on the baseline closes its ticket "
+                                           "(.githooks, ./ours setup hooks)."}))
     elif status == "conflict":
         print(json.dumps({"systemMessage": f"Git hooks not enabled: {detail}."}))
     return 0

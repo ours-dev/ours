@@ -27,6 +27,12 @@ directory overview live in `../AGENTS.md`.
   `tasks/archive/<YYMM>/<topic>/` so `tasks/` stays focused on active
   work. Accepted long-lived designs graduate to
   `../docs/design/<YYMMDD>/<topic>.md`.
+- `./ours tasks --finished` names the tasks ready for that, with the
+  `git mv` command and the number of files outside the task that cite
+  its path, which have to follow it. It moves nothing. It lists apart
+  the tasks whose documents do not say they are finished: correct the
+  `**Status**` line first, to `Implemented` or `Abandoned` with no text
+  after it, or to `Superseded by <path>`.
 - Both active and archived task documents are validated by
   `./ours check docs`.
 

@@ -347,6 +347,16 @@ class Commit(Repository):
         self.assertEqual(self.git("show", "--name-only", "--format=").split(), ["kernel/a.cpp"])
         self.assertIn("docs/x.md", output)  # said to be left out
 
+    def test_what_a_git_hook_says_is_passed_on(self):
+        hook = self.root / ".git/hooks/post-commit"
+        hook.parent.mkdir(exist_ok=True)
+        hook.write_text("#!/bin/sh\necho T-0001 done >&2\n")
+        hook.chmod(0o755)
+        self.write("kernel/a.cpp", "int a = 2;\n")
+        status, output = self.commit("-m", "feat: a", "kernel/a.cpp")
+        self.assertEqual(status, 0, output)
+        self.assertIn("T-0001 done", output)
+
     def test_a_failure_commits_nothing(self):
         self.write("kernel/a.cpp", "int a = 2;\n")
         for self.failing in ("check", "test"):
