@@ -183,7 +183,7 @@
   dequeue).
 - Parking with an owner (`park_and_assign_owner(curr, new_owner, ...)` and
   its two halves, `lock_for_park_and_assign_owner_or_backoff()`/`_locked()`
-  then `enqueue_and_assign_owner_locked()` or
+  then `park_and_assign_owner_locked()` or
   `cancel_park_and_assign_owner_locked()`) is one transaction, its token kept
   across retries: the parking thread's PI lock first
   (`ChainSpinLock::acquire_first_in_chain()`), then the queue's, then the new

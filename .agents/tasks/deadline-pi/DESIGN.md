@@ -396,7 +396,7 @@ ChainLockTransaction (IRQs + preemption off)
 ### 7. Failure and undo
 
 - **`park_thread_preamble_locked` early abort** (`Status::TimeOut` or pending
-  kill/suspend signal): `enqueue_and_assign_owner_locked` does not call
+  kill/suspend signal): `park_and_assign_owner_locked` does not call
   `begin_propagate(*curr, *this, ADD_SINGLE_EDGE_OP)`, leaving `curr` in state
   `T3`/`T6` with untouched `DeadlineState` and `m_pi_profile == {}`.
 - **`ChainSpinLock` backoff or cycle refusal**: All chain locks are acquired
