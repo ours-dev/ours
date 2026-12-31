@@ -37,3 +37,4 @@ Written by `./ours ticket`; do not edit.
 | T-0031 | Medium | open | 2027-01-13 | - | system/service/btreefs | btreefs opens a file as a directory and a directory as a file |
 | T-0032 | Low | open | 2027-02-28 | - | system/app | There is no command that removes a file |
 | T-0033 | Medium | done | 2027-01-13 | agents/claude/24f18bba | tools/ours | The .agents catalogues drift from what they describe |
+| T-0034 | Medium | open | 2027-01-13 | - | tools/ours | A failed nightly run opens no ticket |
