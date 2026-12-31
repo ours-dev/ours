@@ -544,6 +544,47 @@ TEST(WireSha256, RunsAtRunTimeToo) {
     EXPECT_EQ(wire::sha256(std::string{FIPS_TWO_BLOCK}), FIPS_TWO_BLOCK_DIGEST);
 }
 
+/// |message| hashed in pieces of |step| bytes, the last one of what is left.
+constexpr auto sha256_by(usize const step, std::string_view const message) -> wire::Sha256Digest {
+    auto hash = wire::Sha256{};
+    for (auto rest = message; !rest.empty(); rest.remove_prefix(std::min(step, rest.size()))) {
+        hash.update(rest.substr(0, step));
+    }
+    return hash.finish();
+}
+static_assert(sha256_by(7, patterned_view<255>()) == PADDING_CASES.back().digest);
+
+// NOLINTBEGIN(modernize-use-trailing-return-type): TEST expands to a definition without one.
+TEST(WireSha256, TakesAMessageInPiecesOfAnySize) {
+    auto const message = std::string{PATTERNED<255>.data(), 255};
+    for (auto const &[size, digest]: PADDING_CASES) {
+        for (auto step = usize{1}; step <= size; ++step) {
+            EXPECT_EQ(sha256_by(step, std::string_view{message}.substr(0, size)), digest)
+                << size << " bytes by " << step;
+        }
+    }
+}
+
+TEST(WireSha256, GoesOnAfterADigest) {
+    auto hash = wire::Sha256{};
+    EXPECT_EQ(hash.finish(), FIPS_EMPTY_DIGEST);
+    hash.update("");
+    hash.update("abc");
+    EXPECT_EQ(hash.finish(), FIPS_ABC_DIGEST);
+    hash.update(FIPS_TWO_BLOCK.substr(3));
+    auto whole = std::string{"abc"};
+    whole += FIPS_TWO_BLOCK.substr(3);
+    EXPECT_EQ(hash.finish(), wire::sha256(whole));
+}
+
+TEST(WireSha256, HashesALongMessage) {
+    // The standard's third example: a million times "a".
+    EXPECT_EQ(
+        wire::sha256(std::string(1'000'000, 'a')),
+        digest_from_hex("cdc76e5c 9914fb92 81a1c7e2 84d73e67 f1809a48 a497200e 046d39cc c7112cd0"));
+}
+// NOLINTEND(modernize-use-trailing-return-type)
+
 /// A selector and the ordinal that was typed beside it in a codec header, from
 /// the day those numbers were typed by hand and checked by a script. They are
 /// the wire format: a peer that does not know this library sends them, so a

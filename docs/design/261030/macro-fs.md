@@ -118,7 +118,7 @@ Edge cases:
 - The shape of a dynamic mount table beyond static routing — a config file, or an admin protocol
   with unmount (which needs tree removal, and ioservice's nodes are permanent). Deliberately
   undecided; nothing can mount dynamically until there is a block device to mount.
-- Which directory-mutating ops (unlink, rename) memfs needs beyond file create/write.
+- Whether memfs needs rename. It has directories, unlink and FileTruncate (2026-12-30).
 - A writable server core: memfs copied ioservice's Open checks (path, Traverse, rights subset,
   creation vs ModifyDirectory) because the read-only library cannot serve writes. The second
   writable filesystem is the signal to extract that sequence into a shared library, as Fuchsia's

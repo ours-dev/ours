@@ -1,0 +1,34 @@
+# Copyright 2026 The Ours Authors. All rights reserved.
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+import("//system/user_executable.gni")
+
+assert(
+    toolchain_environment == "user",
+    "system/app/grep must be built in a //build/toolchain/ours:user-* toolchain")
+
+# Prints the lines of files that hold a text: the header of grep.cpp has its
+# arguments. It reads through the namespace it inherits, the shell's.
+user_executable("grep") {
+  visibility = [
+    "//system/app/*",
+    "//kernel/products/image/*",
+  ]
+  sources = [
+    "grep.cpp",
+    "pattern.cpp",
+    "pattern.hpp",
+    "request.cpp",
+    "request.hpp",
+    "scanner.cpp",
+    "scanner.hpp",
+    "search.cpp",
+    "search.hpp",
+  ]
+  deps = [
+    "//system/app/common:runtime",
+    "//system/lib/fsio",
+    "//system/lib/ort",
+  ]
+}

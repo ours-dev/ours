@@ -1,0 +1,71 @@
+# Copyright 2026 The Ours Authors. All rights reserved.
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+if (is_host_toolchain) {
+  # //system/app/common over stand-ins for the calls it makes to fsio, which
+  # itself exists only in the user toolchains: what a program's host tests link
+  # in place of common:runtime.
+  source_set("over_fake_fsio") {
+    testonly = true
+    sources = [
+      "../src/file.cpp",
+      "../src/stream.cpp",
+      "../src/tree_walk.cpp",
+      "fake_fsio.cpp",
+      "fake_fsio.hpp",
+    ]
+    public_deps = [
+      "//system/app/common:pure",
+      "//system/lib/protocols",
+    ]
+    visibility = [ "//system/app/*" ]
+  }
+
+  # parallel_for() and the memory of a program over the host's own, for the
+  # tests of a program that computes on several threads.
+  source_set("over_host_threads") {
+    testonly = true
+    sources = [
+      "host_threads.cpp",
+      "host_threads.hpp",
+    ]
+    public_deps = [ "//system/app/common:pure" ]
+    visibility = [ "//system/app/*" ]
+  }
+
+  host_test("common") {
+    sources = [
+      "arguments_test.cpp",
+      "file_test.cpp",
+      "path_test.cpp",
+      "stream_test.cpp",
+      "text_test.cpp",
+      "tree_walk_test.cpp",
+    ]
+    deps = [
+      ":over_fake_fsio",
+      "//system/app/common:pure",
+      "//system/lib/protocols",
+      "//vendor/googletest:gtest_main",
+    ]
+    visibility = [ "*" ]
+  }
+}
+
+# What only a real kernel can answer. The shell runs it with its own checks at
+# every boot, so there is no program or component to package for it.
+if (is_user_toolchain) {
+  source_set("guest_checks") {
+    sources = [
+      "guest_checks.cpp",
+      "guest_checks.hpp",
+    ]
+    deps = [
+      "//system/app/common:runtime",
+      "//system/lib/fsio",
+      "//system/lib/ort",
+    ]
+    visibility = [ "//system/app/shell:*" ]
+  }
+}

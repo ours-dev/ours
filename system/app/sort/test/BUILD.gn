@@ -1,0 +1,40 @@
+# Copyright 2026 The Ours Authors. All rights reserved.
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+# sort without its main(): what its arguments mean, which line goes first, and
+# whole runs, over stand-ins for the file calls and the host's threads. ort's
+# line printer is built only for the user toolchains, so its source is compiled
+# here directly, and the test has the console it writes to.
+if (is_host_toolchain) {
+  host_test("sort") {
+    sources = [
+      "../order.cpp",
+      "../order.hpp",
+      "../request.cpp",
+      "../request.hpp",
+      "../run.cpp",
+      "../run.hpp",
+      "../sorted_lines.cpp",
+      "../sorted_lines.hpp",
+      "//system/lib/ort/src/debug.cpp",
+      "order_test.cpp",
+      "request_test.cpp",
+      "run_test.cpp",
+      "sorted_lines_test.cpp",
+    ]
+    deps = [
+      "//system/app/common:pure",
+      "//system/app/common/test:over_fake_fsio",
+      "//system/app/common/test:over_host_threads",
+      "//system/lib/ort:headers",
+      "//vendor/googletest:gtest_main",
+    ]
+    visibility = [ "*" ]
+  }
+}
+
+group("tests") {
+  testonly = true
+  deps = [ ":sort($host_toolchain)" ]
+}

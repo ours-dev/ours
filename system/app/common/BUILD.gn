@@ -1,0 +1,71 @@
+# Copyright 2026 The Ours Authors. All rights reserved.
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+# What the command-line programs of //system/app share (<app/text.hpp> says
+# why they need it). In two parts, by what each builds for.
+
+# Arguments, and numbers and paths as text. No system call, so the host tests
+# of a program's own logic can use it.
+source_set("pure") {
+  sources = [
+    "src/arguments.cpp",
+    "src/path.cpp",
+    "src/text.cpp",
+  ]
+  public_deps = [
+    ":headers",
+    "//system/lib/fsio:namespace",
+  ]
+  visibility = [ "//system/app/*" ]
+}
+
+# Whole files, trees of files, memory and threads, for the programs
+# themselves. What is about files is tested on the host over stand-ins for the
+# calls it makes (test/), the rest on the target (test/guest_checks.cpp).
+if (is_user_toolchain) {
+  source_set("runtime") {
+    sources = [
+      "src/file.cpp",
+      "src/mapped_buffer.cpp",
+      "src/parallel.cpp",
+      "src/stream.cpp",
+      "src/tree_walk.cpp",
+    ]
+    public_deps = [
+      ":pure",
+      "//system/lib/protocols",
+    ]
+    deps = [
+      "//system/lib/fsio",
+      "//system/lib/ort",
+    ]
+    visibility = [ "//system/app/*" ]
+  }
+}
+
+cpp_interface("headers") {
+  public = [
+    "include/app/arguments.hpp",
+    "include/app/file.hpp",
+    "include/app/mapped_buffer.hpp",
+    "include/app/parallel.hpp",
+    "include/app/path.hpp",
+    "include/app/stream.hpp",
+    "include/app/text.hpp",
+    "include/app/tree_walk.hpp",
+  ]
+  public_deps = [
+    "//system/lib/fsio:headers",
+    "//system/lib/protocols:headers",
+    "//system/lib/ustl:headers",
+    "//system/public",
+  ]
+  visibility = [ ":*" ]
+}
+
+# Host unit tests; wired into //:default.
+group("tests") {
+  testonly = true
+  public_deps = [ "test:common($host_toolchain)" ]
+}

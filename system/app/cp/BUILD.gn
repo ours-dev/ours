@@ -1,0 +1,30 @@
+# Copyright 2026 The Ours Authors. All rights reserved.
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+import("//system/user_executable.gni")
+
+assert(
+    toolchain_environment == "user",
+    "system/app/cp must be built in a //build/toolchain/ours:user-* toolchain")
+
+# Copies a file or a directory: the header of cp.cpp has its arguments. It
+# reads and writes through the namespace it inherits, the shell's.
+user_executable("cp") {
+  visibility = [
+    "//system/app/*",
+    "//kernel/products/image/*",
+  ]
+  sources = [
+    "copy.cpp",
+    "copy.hpp",
+    "cp.cpp",
+    "request.cpp",
+    "request.hpp",
+  ]
+  deps = [
+    "//system/app/common:runtime",
+    "//system/lib/fsio",
+    "//system/lib/ort",
+  ]
+}

@@ -102,6 +102,14 @@ group("host_tests") {
 
       # Userspace libraries, drivers, services, and examples host-side tests.
       "//examples/echo/protocol:tests",
+      "//system/app/common:tests",
+      "//system/app/cp/test:tests",
+      "//system/app/dd/test:tests",
+      "//system/app/grep/test:tests",
+      "//system/app/lz4/test:tests",
+      "//system/app/sha256sum/test:tests",
+      "//system/app/shell/test:tests",
+      "//system/app/sort/test:tests",
       "//system/driver/pc-ps2/test:tests",
       "//system/lib/block-server:tests",
       "//system/lib/bootfs:tests",
@@ -138,6 +146,7 @@ group("host_tests") {
       "//system/service/counters:tests",
       "//system/service/device-registry:tests($host_toolchain)",
       "//system/service/init/test:tests",
+      "//system/service/memfs/test:tests",
       "//system/service/metricsd:tests",
 
       # Coverage-guided host fuzz targets (run as fast seed-corpus smoke tests

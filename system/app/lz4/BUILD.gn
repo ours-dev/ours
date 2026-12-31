@@ -1,0 +1,43 @@
+# Copyright 2026 The Ours Authors. All rights reserved.
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+import("//system/user_executable.gni")
+
+assert(
+    toolchain_environment == "user",
+    "system/app/lz4 must be built in a //build/toolchain/ours:user-* toolchain")
+
+# Compresses and decompresses a file, on several threads: the header of
+# lz4.cpp has its arguments. It reads and writes through the namespace it
+# inherits, the shell's.
+user_executable("lz4") {
+  visibility = [
+    "//system/app/*",
+    "//kernel/products/image/*",
+  ]
+  sources = [
+    "codec.cpp",
+    "codec.hpp",
+    "compress.cpp",
+    "decompress.cpp",
+    "frame.cpp",
+    "frame.hpp",
+    "lz4.cpp",
+    "request.cpp",
+    "request.hpp",
+    "run.hpp",
+  ]
+  deps = [
+    "//system/app/common:runtime",
+    "//system/lib/fsio",
+    "//system/lib/ort",
+    "//vendor/lz4:lz4_freestanding",
+  ]
+
+  # The first thread compresses too, so it has as much stack as the others,
+  # app::WORKER_STACK_SIZE (which lz4.cpp holds this to): 128 KiB.
+  _stack_size = 131072
+  defines = [ "LZ4_STACK_SIZE=$_stack_size" ]
+  ldflags = [ "-Wl,-z,stack-size=$_stack_size" ]
+}

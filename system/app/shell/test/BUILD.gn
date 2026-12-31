@@ -1,0 +1,31 @@
+# Copyright 2026 The Ours Authors. All rights reserved.
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+# Host tests of the shell's jobs over the shared fake kernel, which has
+# processes that end when the test says so. The shell itself is built only for
+# the user toolchains, and so is ort's line printer, so their sources are
+# compiled here directly.
+if (is_host_toolchain) {
+  host_test("shell_jobs") {
+    sources = [
+      "../shell_jobs.cpp",
+      "../shell_jobs.hpp",
+      "//system/lib/ort/src/debug.cpp",
+      "shell_jobs_test.cpp",
+    ]
+    deps = [
+      "//system/app/common:pure",
+      "//system/lib/ort:headers",
+      "//system/lib/testing/fake_kernel",
+      "//system/lib/ustl:headers",
+      "//vendor/googletest:gtest_main",
+    ]
+    visibility = [ "*" ]
+  }
+}
+
+group("tests") {
+  testonly = true
+  deps = [ ":shell_jobs($host_toolchain)" ]
+}

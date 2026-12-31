@@ -1,0 +1,37 @@
+# Copyright 2026 The Ours Authors. All rights reserved.
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+# lz4 without its main(): what its arguments mean, the frames, and both
+# directions whole, over stand-ins for the file calls and the host's threads.
+if (is_host_toolchain) {
+  host_test("lz4") {
+    sources = [
+      "../codec.cpp",
+      "../codec.hpp",
+      "../compress.cpp",
+      "../decompress.cpp",
+      "../frame.cpp",
+      "../frame.hpp",
+      "../request.cpp",
+      "../request.hpp",
+      "../run.hpp",
+      "frame_test.cpp",
+      "request_test.cpp",
+      "run_test.cpp",
+    ]
+    deps = [
+      "//system/app/common:pure",
+      "//system/app/common/test:over_fake_fsio",
+      "//system/app/common/test:over_host_threads",
+      "//vendor/googletest:gtest_main",
+      "//vendor/lz4:lz4_freestanding",
+    ]
+    visibility = [ "*" ]
+  }
+}
+
+group("tests") {
+  testonly = true
+  deps = [ ":lz4($host_toolchain)" ]
+}

@@ -22,7 +22,10 @@
 
 #include <cstring>
 
+#include "../common/test/guest_checks.hpp"
 #include "programs.hpp"
+#include "shell_jobs.hpp"
+#include <app/file.hpp>
 #include <bootfs/format.hpp>
 #include <bootfs/view.hpp>
 #include <elfload/diagnostics.hpp>
@@ -1547,29 +1550,21 @@ auto check_port_observer_limit() -> void {
 constexpr std::string_view LAUNCHER_PATH{"/svc/ours.process.Launcher"};
 static_assert(LAUNCHER_PATH.ends_with(prot::process::LAUNCHER_NAME));
 
-/// routing_checks in this shell's namespace on dev: /boot/ and its install
-/// name (programs.hpp), so that no program name is spelled here. The program
-/// check_spawn() starts, and the file whose VMO the Launcher checks hand in.
-constexpr std::string_view BOOT_PREFIX{"/boot/"};
-constexpr auto ROUTING_CHECKS_PATH = [] {
-    std::array<char, BOOT_PREFIX.size() + user_programs::ROUTING_CHECKS.size()> path{};
-    std::ranges::copy(BOOT_PREFIX, path.begin());
-    std::ranges::copy(user_programs::ROUTING_CHECKS, path.begin() + BOOT_PREFIX.size());
+/// The file of the program |Name|, a name of programs.hpp, in this shell's namespace on dev: /boot/
+/// and its install name, so that no program name is spelled here.
+template <std::string_view const &Name>
+constexpr auto BOOT_FILE = [] {
+    constexpr auto PREFIX = std::string_view{"/boot/"};
+    auto path = std::array<char, PREFIX.size() + Name.size()>{};
+    std::ranges::copy(PREFIX, path.begin());
+    std::ranges::copy(Name, path.begin() + PREFIX.size());
     return path;
 }();
 
-auto routing_checks_path() -> std::string_view {
-    return {ROUTING_CHECKS_PATH.data(), ROUTING_CHECKS_PATH.size()};
+template <std::string_view const &Name>
+auto boot_path() -> std::string_view {
+    return {BOOT_FILE<Name>.data(), BOOT_FILE<Name>.size()};
 }
-
-/// bin/profile in this shell's namespace on dev, the program check_profile()
-/// starts.
-constexpr auto PROFILE_PATH = [] {
-    std::array<char, BOOT_PREFIX.size() + user_programs::PROFILE.size()> path{};
-    std::ranges::copy(BOOT_PREFIX, path.begin());
-    std::ranges::copy(user_programs::PROFILE, path.begin() + BOOT_PREFIX.size());
-    return path;
-}();
 
 /// The sampling profiler driven from user space: bin/profile, started through
 /// the root's Launcher with this shell's namespace, takes the Sampling
@@ -1585,7 +1580,7 @@ auto check_profile(bool const component, ours::Uandle const job) -> void {
         auto _ = ort::debug_line("shell: profile checks skipped (no namespace)");
         return;
     }
-    auto const path = std::string_view{PROFILE_PATH.data(), PROFILE_PATH.size()};
+    auto const path = boot_path<user_programs::PROFILE>();
     std::string_view const argv[] = {path};
     auto const spawned = fsio::spawn(job, path, argv);
     if (spawned.is_err()) {
@@ -1720,7 +1715,8 @@ auto connect_launcher() -> ustl::Result<ours::Uandle, ours::Status> {
 /// A VMO of routing_checks' file without Execute: File.GetBackingMemory with
 /// READ alone, on a connection opened without EXECUTE.
 auto readable_vmo() -> ustl::Result<ours::Uandle, ours::Status> {
-    auto const file = fsio::open(routing_checks_path(), prot::io::Flags::PermReadBytes);
+    auto const file =
+        fsio::open(boot_path<user_programs::ROUTING_CHECKS>(), prot::io::Flags::PermReadBytes);
     if (file.is_err()) {
         return ustl::err(file.unwrap_err());
     }
@@ -1938,7 +1934,7 @@ auto check_spawn(bool const component, ours::Uandle const job) -> void {
     }
 
     auto ok = true;
-    std::string_view const argv[] = {routing_checks_path(), "child"};
+    std::string_view const argv[] = {boot_path<user_programs::ROUTING_CHECKS>(), "child"};
     auto const spawned = fsio::spawn(job, argv[0], argv);
     ok &= expect("shell: spawn(routing_checks child) = ", status_of(spawned), Status::Ok);
     if (spawned.is_ok()) {
@@ -1968,6 +1964,367 @@ auto check_spawn(bool const component, ours::Uandle const job) -> void {
         auto _ = ort::debug_line("shell: spawn checks passed");
     } else {
         auto _ = ort::debug_line("shell: spawn checks FAILED");
+    }
+}
+
+/// The background jobs' table over real processes: two runs of routing_checks' `child`, which end by
+/// themselves with 0, are both told of, by the port the table waits on. Only on dev.
+auto check_jobs(bool const component, ours::Uandle const job) -> void {
+    using ours::Status;
+
+    if (!component || job == ours::Uandle::Invalid) {
+        auto _ = ort::debug_line("shell: job checks skipped (no namespace)");
+        return;
+    }
+
+    auto ok = true;
+    auto const argv =
+        std::array{boot_path<user_programs::ROUTING_CHECKS>(), std::string_view{"child"}};
+    auto jobs = shell::JobTable{};
+    for (auto const number: {usize{1}, usize{2}}) {
+        auto const spawned = fsio::spawn(job, argv[0], argv);
+        ok &= expect("shell: spawn(a job) = ", status_of(spawned), Status::Ok);
+        if (spawned.is_ok()) {
+            auto const added = jobs.add(*spawned, argv);
+            ok &= added.is_ok() && *added == number;
+        }
+    }
+    auto numbers = usize{0};
+    for (auto count = 0; count < 2; ++count) {
+        auto const ended = jobs.next_ended(ours::INSTANT_INFINITE);
+        if (!expect("shell: a job ends = ", status_of(ended), Status::Ok)) {
+            ok = false;
+            break;
+        }
+        numbers += ended->number;
+        ok &= ended->exit_code.is_ok() && *ended->exit_code == 0;
+    }
+    ok &= numbers == 1 + 2;
+    ok &= expect("shell: no job is left = ", status_of(jobs.next_ended(0)), Status::NotFound);
+
+    if (ok) {
+        auto _ = ort::debug_line("shell: job checks passed");
+    } else {
+        auto _ = ort::debug_line("shell: job checks FAILED");
+    }
+}
+
+/// Runs the program argv[0] to its end, and returns whether it exited with |want|. |what| is the
+/// start of the line that says how that went.
+auto exits_with(i64 const want, ours::Uandle const job, std::string_view const what,
+                std::span<std::string_view const> const argv) -> bool {
+    using ours::Status;
+
+    auto const spawned = fsio::spawn(job, argv.front(), argv);
+    if (!expect(what, status_of(spawned), Status::Ok)) {
+        return false;
+    }
+    auto const ended =
+        ours::object_wait_one(*spawned, ours::Signals::Terminated, ours::INSTANT_INFINITE, nullptr);
+    auto const exit_code = shell::exit_code_of(*spawned);
+    auto _ = ours::uandle_close(*spawned);
+    if (ended != Status::Ok || exit_code.is_err() || *exit_code != want) {
+        auto _ = ort::debug_line({what, "another exit code FAILED"});
+        return false;
+    }
+    return true;
+}
+
+/// How many bytes the files at |left| and |right| hold, or NONE when they cannot be read or do not
+/// hold the same.
+auto size_when_same(std::string_view const left, std::string_view const right)
+    -> ustl::Option<usize> {
+    auto const left_file = app::File::open(left, prot::io::Flags::PermReadBytes);
+    auto const right_file = app::File::open(right, prot::io::Flags::PermReadBytes);
+    if (left_file.is_err() || right_file.is_err()) {
+        return ustl::NONE;
+    }
+    auto size = usize{0};
+    for (;;) {
+        auto of_left = std::array<u8, 4096>{};
+        auto of_right = std::array<u8, 4096>{};
+        auto const read = app::read_block(left_file->handle(), of_left);
+        auto const read_right = app::read_block(right_file->handle(), of_right);
+        if (read.is_err() || read_right.is_err() || *read != *read_right || of_left != of_right) {
+            return ustl::NONE;
+        }
+        if (*read == 0) {
+            return ustl::some(size);
+        }
+        size += *read;
+    }
+}
+
+/// The dd program over the real servers: it makes a file, copies it whole, and says with its exit
+/// code when it could not, which leaves the copy as it was. Only on dev.
+auto check_dd(bool const component, ours::Uandle const job) -> void {
+    using ours::Status;
+    using Argv = std::initializer_list<std::string_view>;
+
+    if (!component || job == ours::Uandle::Invalid) {
+        auto _ = ort::debug_line("shell: dd checks skipped (no namespace)");
+        return;
+    }
+    constexpr auto MADE = std::string_view{"/vfs/tmp/dd-made"};
+    constexpr auto COPY = std::string_view{"/vfs/tmp/dd-copy"};
+    // More than one message carries, and no whole number of lines, pages or blocks of the copy.
+    constexpr auto SIZE = usize{300'000};
+
+    auto ok = true;
+    auto const run = [&](std::string_view const what, Argv const argv, i64 const want) {
+        ok &= exits_with(want, job, what, argv);
+    };
+    auto const dd = boot_path<user_programs::DD>();
+    run("shell: spawn(dd in=lines) = ",
+        {dd, "in=lines", "out=/vfs/tmp/dd-made", "bs=1000", "count=300"}, 0);
+    run("shell: spawn(dd in=dd-made) = ",
+        {dd, "in=/vfs/tmp/dd-made", "out=/vfs/tmp/dd-copy", "bs=64K"}, 0);
+    run("shell: spawn(dd in=dd-none) = ", {dd, "in=/vfs/tmp/dd-none", "out=/vfs/tmp/dd-copy"}, 1);
+    run("shell: spawn(dd without operands) = ", {dd}, 2);
+    if (auto const size = size_when_same(MADE, COPY); size.is_none() || *size != SIZE) {
+        ok = false;
+        auto _ = ort::debug_line("shell: dd's copy is not what it made FAILED");
+    }
+    ok &= expect("shell: unlink(dd-made) = ", fsio::unlink(MADE), Status::Ok);
+    ok &= expect("shell: unlink(dd-copy) = ", fsio::unlink(COPY), Status::Ok);
+
+    if (ok) {
+        auto _ = ort::debug_line("shell: dd checks passed");
+    } else {
+        auto _ = ort::debug_line("shell: dd checks FAILED");
+    }
+}
+
+/// The cp program over the real servers: a file into a directory, and a directory with one in it to
+/// a new name, then what it refuses. Only on dev.
+auto check_cp(bool const component, ours::Uandle const job) -> void {
+    using ours::Status;
+    using prot::io::Flags;
+    using Argv = std::initializer_list<std::string_view>;
+
+    if (!component || job == ours::Uandle::Invalid) {
+        auto _ = ort::debug_line("shell: cp checks skipped (no namespace)");
+        return;
+    }
+    constexpr auto DIRECTORY = std::string_view{"/vfs/tmp/cp"};
+    constexpr auto INNER = std::string_view{"/vfs/tmp/cp/inner"};
+    constexpr auto COPY = std::string_view{"/vfs/tmp/cp-copy"};
+
+    auto ok = true;
+    auto const run = [&](std::string_view const what, Argv const argv, i64 const want) {
+        ok &= exits_with(want, job, what, argv);
+    };
+    for (auto const path: {DIRECTORY, INNER}) {
+        auto const made = fsio::open(path, Flags::ProtocolDirectory | Flags::FlagMustCreate);
+        ok &= made.is_ok() &&
+              expect("shell: open(a directory for cp) = ", fsio::close(*made), Status::Ok);
+    }
+    auto const cp = boot_path<user_programs::CP>();
+    run("shell: spawn(cp file directory) = ", {cp, cp, INNER}, 0);
+    run("shell: spawn(cp -r directory new) = ", {cp, "-r", DIRECTORY, COPY}, 0);
+    run("shell: spawn(cp directory new) = ", {cp, DIRECTORY, "/vfs/tmp/cp-none"}, 1);
+    run("shell: spawn(cp -r directory itself) = ", {cp, "-r", DIRECTORY, INNER}, 1);
+    run("shell: spawn(cp none new) = ", {cp, "/vfs/tmp/cp-none", "/vfs/tmp/cp-new"}, 1);
+    run("shell: spawn(cp without arguments) = ", {cp}, 2);
+    if (size_when_same(cp, "/vfs/tmp/cp-copy/inner/cp").is_none()) {
+        ok = false;
+        auto _ = ort::debug_line("shell: cp's copy is not the file FAILED");
+    }
+    // Nothing else is in the directories, or they would not go.
+    for (auto const path:
+         {std::string_view{"/vfs/tmp/cp-copy/inner/cp"}, std::string_view{"/vfs/tmp/cp-copy/inner"},
+          COPY, std::string_view{"/vfs/tmp/cp/inner/cp"}, INNER, DIRECTORY}) {
+        ok &= expect("shell: unlink(what cp made) = ", fsio::unlink(path), Status::Ok);
+    }
+    for (auto const path: {"/vfs/tmp/cp-none", "/vfs/tmp/cp-new"}) {
+        ok &= expect("shell: unlink(what cp refused) = ", fsio::unlink(path), Status::NotFound);
+    }
+
+    if (ok) {
+        auto _ = ort::debug_line("shell: cp checks passed");
+    } else {
+        auto _ = ort::debug_line("shell: cp checks FAILED");
+    }
+}
+
+/// The grep program over the real servers: a text only the shell's file holds is found by searching
+/// all of /boot and not in grep's own file, and its exit code tells both from what cannot be read.
+/// Only on dev.
+auto check_grep(bool const component, ours::Uandle const job) -> void {
+    using Argv = std::initializer_list<std::string_view>;
+
+    if (!component || job == ours::Uandle::Invalid) {
+        auto _ = ort::debug_line("shell: grep checks skipped (no namespace)");
+        return;
+    }
+    constexpr auto TEXT = std::string_view{"A text that only the file of the shell holds"};
+
+    auto ok = true;
+    auto const run = [&](std::string_view const what, Argv const argv, i64 const want) {
+        ok &= exits_with(want, job, what, argv);
+    };
+    auto const grep = boot_path<user_programs::GREP>();
+    run("shell: spawn(grep -rq text /boot) = ", {grep, "-rq", TEXT, "/boot"}, 0);
+    run("shell: spawn(grep -q text file) = ", {grep, "-q", TEXT, grep}, 1);
+    run("shell: spawn(grep -q text directory) = ", {grep, "-q", TEXT, "/boot"}, 2);
+    run("shell: spawn(grep -q text none) = ", {grep, "-q", TEXT, "/boot/none"}, 2);
+    run("shell: spawn(grep without arguments) = ", {grep}, 2);
+
+    if (ok) {
+        auto _ = ort::debug_line("shell: grep checks passed");
+    } else {
+        auto _ = ort::debug_line("shell: grep checks FAILED");
+    }
+}
+
+/// The sha256sum program over the real servers and on several threads at once: the rounds of one
+/// file have to agree, whichever thread and CPU each ran on, or it exits with 1, as it does for what
+/// it cannot read. Only on dev.
+auto check_sha256sum(bool const component, ours::Uandle const job) -> void {
+    using Argv = std::initializer_list<std::string_view>;
+
+    if (!component || job == ours::Uandle::Invalid) {
+        auto _ = ort::debug_line("shell: sha256sum checks skipped (no namespace)");
+        return;
+    }
+    auto ok = true;
+    auto const run = [&](std::string_view const what, Argv const argv, i64 const want) {
+        ok &= exits_with(want, job, what, argv);
+    };
+    auto const sha256sum = boot_path<user_programs::SHA256SUM>();
+    run("shell: spawn(sha256sum -j4 -n40 file) = ", {sha256sum, "-j4", "-n40", sha256sum}, 0);
+    run("shell: spawn(sha256sum -rj4 directory) = ", {sha256sum, "-rj4", "/boot/meta"}, 0);
+    run("shell: spawn(sha256sum directory) = ", {sha256sum, "/boot/meta"}, 1);
+    run("shell: spawn(sha256sum none) = ", {sha256sum, "/boot/none"}, 1);
+    run("shell: spawn(sha256sum without arguments) = ", {sha256sum}, 2);
+
+    if (ok) {
+        auto _ = ort::debug_line("shell: sha256sum checks passed");
+    } else {
+        auto _ = ort::debug_line("shell: sha256sum checks FAILED");
+    }
+}
+
+/// The lz4 program over the real servers: its own file comes back whole from a frame made at the
+/// highest level, which takes the most stack, on the first thread and on another; and it exits with
+/// 1 for a file that is no frame. Only on dev.
+auto check_lz4(bool const component, ours::Uandle const job) -> void {
+    using ours::Status;
+    using Argv = std::initializer_list<std::string_view>;
+
+    if (!component || job == ours::Uandle::Invalid) {
+        auto _ = ort::debug_line("shell: lz4 checks skipped (no namespace)");
+        return;
+    }
+    constexpr auto FRAME = std::string_view{"/vfs/tmp/lz4-frame"};
+    constexpr auto BACK = std::string_view{"/vfs/tmp/lz4-back"};
+    constexpr auto NEVER_MADE = std::string_view{"/vfs/tmp/lz4-none"};
+
+    auto ok = true;
+    auto const run = [&](std::string_view const what, Argv const argv, i64 const want) {
+        ok &= exits_with(want, job, what, argv);
+    };
+    auto const lz4 = boot_path<user_programs::LZ4>();
+    run("shell: spawn(lz4 -12 -j2 file) = ", {lz4, "-12", "-j2", "-b64K", lz4, FRAME}, 0);
+    run("shell: spawn(lz4 -d -j2 frame) = ", {lz4, "-d", "-j2", FRAME, BACK}, 0);
+    run("shell: spawn(lz4 -d no frame) = ", {lz4, "-d", lz4, NEVER_MADE}, 1);
+    run("shell: spawn(lz4 none) = ", {lz4, "/boot/none", NEVER_MADE}, 1);
+    run("shell: spawn(lz4 without arguments) = ", {lz4}, 2);
+    if (size_when_same(lz4, BACK).is_none()) {
+        ok = false;
+        auto _ = ort::debug_line("shell: lz4 did not give back what it compressed FAILED");
+    }
+    ok &= expect("shell: unlink(lz4-frame) = ", fsio::unlink(FRAME), Status::Ok);
+    ok &= expect("shell: unlink(lz4-back) = ", fsio::unlink(BACK), Status::Ok);
+    ok &= expect("shell: unlink(lz4-none) = ", fsio::unlink(NEVER_MADE), Status::NotFound);
+
+    if (ok) {
+        auto _ = ort::debug_line("shell: lz4 checks passed");
+    } else {
+        auto _ = ort::debug_line("shell: lz4 checks FAILED");
+    }
+}
+
+/// How many lines the file at |path| holds, all of |SIZE| bytes, or NONE when it cannot be read or
+/// one of them does not go after the one before it.
+template <usize SIZE>
+auto count_when_rising(std::string_view const path) -> ustl::Option<usize> {
+    auto const file = app::File::open(path, prot::io::Flags::PermReadBytes);
+    if (file.is_err()) {
+        return ustl::NONE;
+    }
+    auto count = usize{0};
+    auto before = std::array<u8, SIZE>{};
+    for (;;) {
+        auto line = std::array<u8, SIZE>{};
+        auto const read = app::read_block(file->handle(), line);
+        if (read.is_err()) {
+            return ustl::NONE;
+        }
+        if (*read == 0) {
+            return ustl::some(count);
+        }
+        if (*read != SIZE || line <= before) {
+            return ustl::NONE;
+        }
+        before = line;
+        count += 1;
+    }
+}
+
+/// The sort program over the real servers: on two threads it leaves some thousand lines each after
+/// the one before it, and in place it turns them round and back; and it exits with 1 for a file
+/// that is not there. Only on dev.
+auto check_sort(bool const component, ours::Uandle const job) -> void {
+    using ours::Status;
+    using Argv = std::initializer_list<std::string_view>;
+
+    if (!component || job == ours::Uandle::Invalid) {
+        auto _ = ort::debug_line("shell: sort checks skipped (no namespace)");
+        return;
+    }
+    constexpr auto LINES = std::string_view{"/vfs/tmp/sort-lines"};
+    constexpr auto SORTED = std::string_view{"/vfs/tmp/sort-sorted"};
+    constexpr auto NEVER_MADE = std::string_view{"/vfs/tmp/sort-none"};
+    // As dd makes them: none twice.
+    constexpr auto LINE_SIZE = usize{64};
+    constexpr auto NUM_LINES = usize{4096};
+
+    auto ok = true;
+    auto const run = [&](std::string_view const what, Argv const argv, i64 const want) {
+        ok &= exits_with(want, job, what, argv);
+    };
+    auto const sort = boot_path<user_programs::SORT>();
+    run("shell: spawn(dd in=lines) = ",
+        {boot_path<user_programs::DD>(), "in=lines", "out=/vfs/tmp/sort-lines", "bs=64K",
+         "count=4"},
+        0);
+    run("shell: spawn(sort -j2 lines) = ", {sort, "-j2", LINES, SORTED}, 0);
+    if (auto const count = count_when_rising<LINE_SIZE>(SORTED);
+        count.is_none() || *count != NUM_LINES) {
+        ok = false;
+        auto _ = ort::debug_line("shell: sort left lines out of order FAILED");
+    }
+    run("shell: spawn(sort -r lines in place) = ", {sort, "-r", LINES, LINES}, 0);
+    if (count_when_rising<LINE_SIZE>(LINES).is_some()) {
+        ok = false;
+        auto _ = ort::debug_line("shell: sort -r did not turn the lines round FAILED");
+    }
+    run("shell: spawn(sort -u lines in place) = ", {sort, "-u", LINES, LINES}, 0);
+    if (size_when_same(LINES, SORTED).is_none()) {
+        ok = false;
+        auto _ = ort::debug_line("shell: sort has two orders for the same lines FAILED");
+    }
+    run("shell: spawn(sort none) = ", {sort, "/boot/none", NEVER_MADE}, 1);
+    run("shell: spawn(sort without arguments) = ", {sort}, 2);
+    ok &= expect("shell: unlink(sort-lines) = ", fsio::unlink(LINES), Status::Ok);
+    ok &= expect("shell: unlink(sort-sorted) = ", fsio::unlink(SORTED), Status::Ok);
+    ok &= expect("shell: unlink(sort-none) = ", fsio::unlink(NEVER_MADE), Status::NotFound);
+
+    if (ok) {
+        auto _ = ort::debug_line("shell: sort checks passed");
+    } else {
+        auto _ = ort::debug_line("shell: sort checks FAILED");
     }
 }
 
@@ -2038,8 +2395,8 @@ auto check_vfs(bool const component) -> void {
         ok = false;
     }
 
-    // The writable mount: create a file in memfs's pool, write it, read it
-    // back through a second connection -- three servers away for the bytes,
+    // The writable mount: create a file in memfs, write it, read it back
+    // through a second connection -- three servers away for the bytes,
     // fshost forwarding every step.
     constexpr std::string_view TEXT{"written through /vfs/tmp"};
     auto const made =
@@ -2079,6 +2436,139 @@ auto check_vfs(bool const component) -> void {
         auto _ = ort::debug_line("shell: vfs checks passed");
     } else {
         auto _ = ort::debug_line("shell: vfs checks FAILED");
+    }
+}
+
+/// /vfs/tmp as the filesystem a program works in: a directory, a file far larger than one message or
+/// one page, a listing, and what happens to a file that is emptied or removed while it is open. The
+/// host tests (//system/service/memfs/test) cover each answer; this is the real kernel's memory
+/// behind them, and fshost in front. Leaves nothing behind.
+auto check_vfs_tmp(bool const component) -> void {
+    using ours::Status;
+    using ours::Uandle;
+    using prot::io::Flags;
+
+    if (!component) {
+        auto _ = ort::debug_line("shell: vfs tmp checks skipped (no namespace)");
+        return;
+    }
+    constexpr auto DIRECTORY = std::string_view{"/vfs/tmp/check"};
+    constexpr auto FILE = std::string_view{"/vfs/tmp/check/big"};
+    constexpr auto READ_WRITE = Flags::PermReadBytes | Flags::PermWriteBytes;
+    constexpr auto SIZE = usize{1} << 20;
+
+    // Each byte says where in the file it is, so that a page served in another's place shows.
+    auto const byte_at = [](usize const offset) {
+        return static_cast<u8>((offset >> 12) * 31 + offset);
+    };
+    auto ok = true;
+    auto const say = [&](std::string_view const what, Status const got, Status const want) {
+        ok &= expect(what, got, want);
+    };
+
+    // An Open has no reply: what it was answered is what the first call on it says, close() here.
+    auto const made = fsio::open(DIRECTORY, Flags::ProtocolDirectory | Flags::FlagMustCreate);
+    say("shell: open(/vfs/tmp/check, must_create) = ", status_of(made), Status::Ok);
+    if (made.is_ok()) {
+        say("shell: close(/vfs/tmp/check) = ", fsio::close(made.unwrap()), Status::Ok);
+    }
+
+    auto const file = fsio::open(FILE, READ_WRITE | Flags::FlagMustCreate);
+    say("shell: open(/vfs/tmp/check/big, must_create) = ", status_of(file), Status::Ok);
+    if (file.is_err()) {
+        return;
+    }
+    std::array<u8, prot::io::MAX_BUF> buffer{};
+    auto written = usize{0};
+    while (written < SIZE) {
+        auto const chunk = std::span{buffer}.first(std::min(buffer.size(), SIZE - written));
+        for (auto i = usize{0}; i < chunk.size(); ++i) {
+            chunk[i] = byte_at(written + i);
+        }
+        auto const wrote = fsio::write(file.unwrap(), chunk);
+        if (wrote.is_err() || wrote.unwrap() == 0) {
+            say("shell: write(/vfs/tmp/check/big) = ", status_of(wrote), Status::Ok);
+            ok = false;
+            break;
+        }
+        written += wrote.unwrap();
+    }
+
+    auto const reader = fsio::open(FILE, Flags::PermReadBytes);
+    say("shell: open(/vfs/tmp/check/big, read) = ", status_of(reader), Status::Ok);
+    auto same = reader.is_ok();
+    auto read_back = usize{0};
+    while (same) {
+        auto const read = fsio::read(reader.unwrap(), buffer);
+        if (read.is_err() || read.unwrap() == 0) {
+            say("shell: read(/vfs/tmp/check/big) = ", status_of(read), Status::Ok);
+            break;
+        }
+        for (auto i = usize{0}; i < read.unwrap(); ++i) {
+            same = same && buffer[i] == byte_at(read_back + i);
+        }
+        read_back += read.unwrap();
+    }
+    if (!same || read_back != SIZE) {
+        ok = false;
+        auto _ = ort::debug_line("shell: /vfs/tmp/check/big does not read back FAILED");
+    }
+
+    // A directory with an entry stays, and one without the right to change it is not changed.
+    say("shell: unlink(/vfs/tmp/check) = ", fsio::unlink(DIRECTORY), Status::NotEmpty);
+    auto const read_only = fsio::open(DIRECTORY, prot::io::PERM_READABLE);
+    if (read_only.is_ok()) {
+        say("shell: unlink_at(read-only /vfs/tmp/check, big) = ",
+            fsio::unlink_at(read_only.unwrap(), "big"), Status::AccessDenied);
+        say("shell: close(read-only /vfs/tmp/check) = ", fsio::close(read_only.unwrap()),
+            Status::Ok);
+    }
+
+    // A removed file is still the open one's, and gone from the directory, which then goes too.
+    say("shell: unlink(/vfs/tmp/check/big) = ", fsio::unlink(FILE), Status::Ok);
+    auto const rewound = fsio::write(file.unwrap(), std::span{buffer}.first(1));
+    say("shell: write(removed /vfs/tmp/check/big) = ", status_of(rewound), Status::Ok);
+    say("shell: unlink(/vfs/tmp/check, empty) = ", fsio::unlink(DIRECTORY), Status::Ok);
+    say("shell: close(/vfs/tmp/check/big) = ", fsio::close(file.unwrap()), Status::Ok);
+    if (reader.is_ok()) {
+        say("shell: close(/vfs/tmp/check/big, read) = ", fsio::close(reader.unwrap()), Status::Ok);
+    }
+
+    // Truncating: what was there is gone.
+    constexpr auto CUT = std::string_view{"/vfs/tmp/hello"};
+    auto const cut = fsio::open(CUT, READ_WRITE | Flags::FileTruncate);
+    if (cut.is_ok()) {
+        auto const read = fsio::read(cut.unwrap(), buffer);
+        say("shell: read(truncated /vfs/tmp/hello) = ", status_of(read), Status::Ok);
+        ok &= read.is_ok() && read.unwrap() == 0;
+        say("shell: close(truncated /vfs/tmp/hello) = ", fsio::close(cut.unwrap()), Status::Ok);
+    }
+    say("shell: unlink(/vfs/tmp/hello) = ", fsio::unlink(CUT), Status::Ok);
+
+    // Several programs' worth of connections at once, to the composed tree and to what it mounts.
+    for (auto const path: {std::string_view{"/vfs"}, std::string_view{"/vfs/tmp"}}) {
+        auto held = std::array<Uandle, 32>{};
+        for (auto &connection: held) {
+            if (auto const opened = fsio::open(path, prot::io::PERM_READABLE); opened.is_ok()) {
+                connection = opened.unwrap();
+            }
+        }
+        auto served = usize{0};
+        for (auto const connection: held) {
+            if (connection != Uandle::Invalid && fsio::close(connection) == Status::Ok) {
+                served += 1;
+            }
+        }
+        if (served != held.size()) {
+            ok = false;
+            auto _ = ort::debug_line({"shell: 32 connections to ", path, " at once FAILED"});
+        }
+    }
+
+    if (ok) {
+        auto _ = ort::debug_line("shell: vfs tmp checks passed");
+    } else {
+        auto _ = ort::debug_line("shell: vfs tmp checks FAILED");
     }
 }
 
@@ -8372,17 +8862,6 @@ auto check_event_ring_service(ours::Uandle const vma) -> void {
     }
 }
 
-constexpr auto KV_VAULT_PATH = [] {
-    std::array<char, BOOT_PREFIX.size() + user_programs::KV_VAULT.size()> path{};
-    std::ranges::copy(BOOT_PREFIX, path.begin());
-    std::ranges::copy(user_programs::KV_VAULT, path.begin() + BOOT_PREFIX.size());
-    return path;
-}();
-
-auto kv_vault_path() -> std::string_view {
-    return {KV_VAULT_PATH.data(), KV_VAULT_PATH.size()};
-}
-
 /// Starts a fresh Ring-3 `kv_vault` service process under `inputs.job`, handing it duplicates of
 /// |ring_vmo| as `User0`, |vault_vmo| as `User1`, and |server_ring| (without `Destroy`) as `User2`
 /// on both `dev` (via `/svc/ours.process.Launcher`) and `dev.dbg_1` (via userboot's BootFS
@@ -8431,7 +8910,7 @@ auto spawn_kv_vault_process(shell::tests::Inputs const &inputs, ours::Uandle con
     }
 
     if (inputs.component) {
-        auto const file = fsio::open(kv_vault_path(),
+        auto const file = fsio::open(boot_path<user_programs::KV_VAULT>(),
                                      prot::io::Flags::PermReadBytes | prot::io::Flags::PermExecute);
         if (file.is_err()) {
             close_dups();
@@ -8455,7 +8934,7 @@ auto spawn_kv_vault_process(shell::tests::Inputs const &inputs, ours::Uandle con
 
         std::array<u8, wire::MAX_MESSAGE_BYTES> bytes{};
         std::array<Uandle, 4> handles{};
-        std::string_view const argv[] = {kv_vault_path()};
+        std::string_view const argv[] = {boot_path<user_programs::KV_VAULT>()};
         auto const add_args_msg = prot::process::encode_add_args(bytes, argv);
         if (add_args_msg.is_err() ||
             write_message(launcher.unwrap(), add_args_msg.unwrap()) != Status::Ok) {
@@ -10193,7 +10672,16 @@ auto run(Inputs const &inputs) -> void {
     check_launcher_service(inputs.component, inputs.job, inputs.vmex);
     check_profile(inputs.component, inputs.job);
     check_spawn(inputs.component, inputs.job);
+    check_jobs(inputs.component, inputs.job);
     check_vfs(inputs.component);
+    check_vfs_tmp(inputs.component);
+    check_dd(inputs.component, inputs.job);
+    check_cp(inputs.component, inputs.job);
+    check_grep(inputs.component, inputs.job);
+    check_sha256sum(inputs.component, inputs.job);
+    check_lz4(inputs.component, inputs.job);
+    check_sort(inputs.component, inputs.job);
+    app::tests::check_library(inputs.vma, inputs.component);
     check_kv_vault_multiprocess(inputs);
     check_handle_close(inputs.job);
     check_channel_loopback();

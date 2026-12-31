@@ -1,0 +1,32 @@
+# Copyright 2026 The Ours Authors. All rights reserved.
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+import("//system/user_executable.gni")
+
+assert(
+    toolchain_environment == "user",
+    "system/app/sha256sum must be built in a //build/toolchain/ours:user-* toolchain")
+
+# Prints the SHA-256 sum of files, on several threads: the header of
+# sha256sum.cpp has its arguments. It reads through the namespace it inherits,
+# the shell's.
+user_executable("sha256sum") {
+  visibility = [
+    "//system/app/*",
+    "//kernel/products/image/*",
+  ]
+  sources = [
+    "request.cpp",
+    "request.hpp",
+    "sha256sum.cpp",
+    "sums.cpp",
+    "sums.hpp",
+  ]
+  deps = [
+    "//system/app/common:runtime",
+    "//system/lib/fsio",
+    "//system/lib/ort",
+    "//system/lib/wire:headers",
+  ]
+}

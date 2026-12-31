@@ -1,0 +1,53 @@
+# Copyright 2026 The Ours Authors. All rights reserved.
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+# Host tests of memfs over the shared fake kernel, which answers its VMO calls
+# and its Loop's. The program itself is built only for the user toolchains, so
+# its sources are compiled here directly.
+if (is_host_toolchain) {
+  host_test("filesystem") {
+    sources = [
+      "../filesystem.cpp",
+      "../filesystem.hpp",
+      "filesystem_test.cpp",
+    ]
+    deps = [
+      "//system/lib/protocols",
+      "//system/lib/testing/fake_kernel",
+      "//system/lib/ustl:headers",
+      "//vendor/googletest:gtest_main",
+    ]
+    visibility = [ "*" ]
+  }
+
+  # Each cell of the request table in
+  # .agents/tasks/userland-workloads/DESIGN.md, the test playing every client.
+  host_test("server") {
+    sources = [
+      "../filesystem.cpp",
+      "../filesystem.hpp",
+      "../server.cpp",
+      "../server.hpp",
+      "server_test.cpp",
+    ]
+    deps = [
+      "//system/lib/ioservice",
+      "//system/lib/loop",
+      "//system/lib/protocols",
+      "//system/lib/testing/fake_kernel",
+      "//system/lib/ustl:headers",
+      "//system/lib/wire",
+      "//vendor/googletest:gtest_main",
+    ]
+    visibility = [ "*" ]
+  }
+}
+
+group("tests") {
+  testonly = true
+  deps = [
+    ":filesystem($host_toolchain)",
+    ":server($host_toolchain)",
+  ]
+}

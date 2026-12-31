@@ -1,0 +1,32 @@
+# Copyright 2026 The Ours Authors. All rights reserved.
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+# dd without its main(): what its operands mean, the data it makes up, and the
+# copy, over stand-ins for the file calls.
+if (is_host_toolchain) {
+  host_test("dd") {
+    sources = [
+      "../copy.cpp",
+      "../copy.hpp",
+      "../generator.cpp",
+      "../generator.hpp",
+      "../request.cpp",
+      "../request.hpp",
+      "copy_test.cpp",
+      "generator_test.cpp",
+      "request_test.cpp",
+    ]
+    deps = [
+      "//system/app/common:pure",
+      "//system/app/common/test:over_fake_fsio",
+      "//vendor/googletest:gtest_main",
+    ]
+    visibility = [ "*" ]
+  }
+}
+
+group("tests") {
+  testonly = true
+  deps = [ ":dd($host_toolchain)" ]
+}
