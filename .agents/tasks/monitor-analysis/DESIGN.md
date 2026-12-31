@@ -45,13 +45,19 @@ finding of that kind.
 | `error.timer_program_refused` | error | `timer.queue.program_refused` grew in the window |
 | `error.tick_program_refused` | error | `tick.broadcast.program_refused` grew in the window |
 | `utilization.busy_imbalance` | utilization | mean busy share of the busiest CPU minus the idlest is at least 30 points |
-| `saturation.idle_steal` | saturation | a CPU whose mean busy share is under 5% still has a mean `schedule.steal_looks` rate above 0 |
-| `saturation.steal_cost_skew` | saturation | among CPUs with a steal-cost value, the highest is at least twice the lowest, or the lowest is 0 and the highest is not |
+| `saturation.idle_steal` | saturation | a CPU whose mean busy share is under 5% keeps looking for work while threads wait on another CPU |
+| `saturation.steal_cost_skew` | saturation | among CPUs with a steal-cost value, the highest is at least twice the lowest, or the lowest is 0 and the highest is not; and the CPU that pays most spends at least 10 ms a second on it |
 | `saturation.timer_hold_skew` | saturation | the same comparison on timer hold-off per pass |
+| `saturation.lock_wait` | saturation | all threads together wait for locks at least 50 ms a second |
+| `saturation.object_cache_slow` | saturation | under 50% of object allocations take the fast path, with at least 100 a second |
+| `saturation.tlb_shootdown` | saturation | waiting for shootdowns takes at least 1% of all CPUs' time |
 
 Steal cost is `schedule.steal_ns` change over `schedule.steal_looks` change on
 that CPU. Timer hold-off is `timer.queue.held_off_ns` over
 `timer.queue.held_passes`. Errors come first, then utilization, then saturation.
+
+The findings from a machine's live state, and what the page is made of since
+2026-12-30, are in `.agents/tasks/monitor-workbench/DESIGN.md`. At first:
 
 The page is Vue 3. `page.html` loads Vue and ECharts from files beside it under
 `tools/ours/monitor/`, and `serve.py` serves those files to this host only.

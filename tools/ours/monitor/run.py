@@ -25,7 +25,8 @@ from typing import Callable
 from ours import ROOT
 from ours.emu import manage
 from ours.emu.qmp import Qmp
-from ours.monitor import model, serve
+from ours.monitor import model, profiler, programs, runtime, serve
+from ours.monitor.console import Console
 
 NM = ROOT / "prebuilt/clang/llvm-23/bin/llvm-nm"
 
@@ -58,13 +59,18 @@ def guest_memory(socket_path: str):
         qmp.close()
 
 
-def layout_of(image: Path) -> model.Layout:
+def symbols_of(image: Path) -> tuple[Path, str]:
     elf = model.kernel_elf(image)
     listed = subprocess.run([str(NM), "-C", "--print-size", str(elf)], capture_output=True,
                             text=True)
     if listed.returncode:
         raise model.Mismatch(listed.stderr.strip() or f"llvm-nm failed on {elf}")
-    return model.parse_symbols(listed.stdout)
+    return elf, listed.stdout
+
+
+def layout_of(image: Path) -> model.Layout:
+    _, listing = symbols_of(image)
+    return model.parse_symbols(listing)
 
 
 def sample_every(monitor: serve.Monitor, seconds: float,
@@ -101,16 +107,29 @@ def main(argv: list[str]) -> int:
         print(f"monitor: {instance['name']} serves no QMP socket; start it with "
               "`./ours emu start`", file=sys.stderr)
         return 1
+    image = Path(instance["image"])
     try:
-        layout = layout_of(Path(instance["image"]))
+        elf, listing = symbols_of(image)
+        layout = model.parse_symbols(listing)
     except (OSError, model.Mismatch) as error:
         print(f"monitor: {error}", file=sys.stderr)
         return 1
+    rt_layout, rt_reason = runtime.load_layout(elf, listing)
+    if rt_reason:
+        print(f"monitor: runtime inspector unavailable ({rt_reason})", file=sys.stderr)
+
+    debug_json = image.with_suffix(".debug.json")
+    console = Console(*(Path(instance[end]) if instance.get(end) else None
+                        for end in ("console", "log")))
+    prof = profiler.Profiler(kernel_elf=elf, debug_json=debug_json,
+                             prof_fold=profiler.locate_prof_fold(image), console=console)
+    runner = programs.Runner(console, programs.carried_by(debug_json))
 
     monitor = serve.Monitor(layout, instance["smp"], lambda: guest_memory(instance["qmp"]),
-                            interval=args.interval)
+                            interval=args.interval, runtime_layout=rt_layout,
+                            runtime_reason=rt_reason, instance_name=instance["name"])
     try:
-        server = serve.server(monitor, args.port)
+        server = serve.server(monitor, args.port, profiler=prof, runner=runner)
     except OSError as error:
         print(f"monitor: port {args.port}: {error.strerror}", file=sys.stderr)
         return 1

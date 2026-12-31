@@ -1,7 +1,30 @@
 # monitor-analysis: contract of the monitor's data, HTTP and page
 
 **Date**: 2026-12-29
-**Status**: Accepted
+**Status**: Accepted; changed 2026-12-30 as the next section says
+
+## Changes of 2026-12-30
+Schema stays `1`: every field below keeps its name and type, and what follows
+was added. Where the rest of this document differs, this section holds.
+
+- **Static files.** `/` (`dist/index.html`), `/app.js`, `/app.css`. The Vue and
+  ECharts files are gone.
+- **Meanings.** A Counter has `title` and `meaning`, a Derived `label` and
+  `meaning`, a Total `meaning`: what to show a reader who does not know the
+  kernel's names. `name` and a Derived's `title` stay the keys.
+- **`health`.** `{state, headline, areas}`; an area is `{key, title, meaning,
+  state, line, findings}`. `key` is `cpu`, `schedule`, `memory`, `cache`,
+  `locks`, `messages` or `timer`; `state` is `ok`, `watch`, `bad` or `unknown`.
+  The page shows these states and derives none.
+- **Finding ids.** The closed set is that of `AREA_OF` in `analysis.py`, which
+  also names the area of each.
+- **`/run`.** GET: `{can_run, max_seconds, programs, runs}`. POST `{program,
+  seconds}`: 202, or 400 for a program that is not listed or seconds out of
+  range, or 409 while a program runs. A console somebody else holds is the
+  `error` of the run. `runs[].began` and `ended` are on
+  the clock of `times`.
+- **`/profile`** and its POST paths are in the monitor-workbench DESIGN.
+- A POST whose `Origin` is another site is 403.
 
 ## Scope
 This is the contract among three parties:

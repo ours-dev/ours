@@ -70,7 +70,13 @@ manual scans. Run any Python script with `--help` for exact flags.
   builds and boots queue for machine-wide slots (`tools/ours/common/host_gate.py`).
 - `./ours monitor [NAME]` — A web page of a running emulator's kernel counters,
   a line a CPU, per second of host time. It reads guest memory through the QMP
-  socket `./ours emu start` opens; the guest runs no code for it.
+  socket `./ours emu start` opens; the guest runs no code for it. The page also
+  runs a few programs of the guest and draws flame graphs, by typing at its shell.
+  It is React, in `tools/ours/monitor/web/`; the monitor serves the build checked
+  in under `dist/`, so running it needs no Node. After a change there, rebuild with
+  `npm ci && npm run build` in that directory; `test_monitor_page.py` fails while
+  `dist/` is older than the sources. `npm run dev` serves it live beside a monitor
+  on port 8771 (`OURS_MONITOR=http://127.0.0.1:PORT` for another).
 - `./ours out` — The build directories of every worktree with their size and
   age. `out rm DIR...` or `out rm --older-than DAYS` says what it would delete;
   `--yes` deletes. Directories in use are kept, and nothing that is not a build
