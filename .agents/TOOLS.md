@@ -126,6 +126,8 @@ without changing this file.
   and design documents.
 - `./ours docs` — Generate `docs/api/` from the `///` comments of
   C++ headers, and check changed function comments against their slots.
+  `--check` writes nothing and reports the documents your changes left out of
+  date; the pre-commit hook, `./ours check` and CI run it.
 - `./ours check eyesight` — Flag or remove short comments
   that restate code and go stale easily.
 - `./ours check comments` — Verify comment rules across

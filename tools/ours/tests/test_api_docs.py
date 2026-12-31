@@ -2,13 +2,19 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
+import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
-import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from ours.check import api_docs as gen  # noqa: E402
+from ours.common import gitdiff  # noqa: E402
 
 HEADER = """\
 /// SPDX-License-Identifier: MIT
@@ -150,6 +156,154 @@ class Generate(unittest.TestCase):
             self.assertTrue((root / "docs/api/k/a.hpp.md").is_file())
             found = gen.generate(root, "k/a.hpp", changed={legacy_line})
             self.assertTrue(found and all(p.startswith("k/a.hpp:") for p in found), found)
+
+
+class CheckDocuments(unittest.TestCase):
+    """`./ours docs --check`, in a scratch repository whose k/a.hpp and k/old.hpp have documents
+    and whose k/bare.hpp has none."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        # Under a hook git exports GIT_INDEX_FILE too, which names the real repository's index.
+        clean = {name: value for name, value in os.environ.items()
+                 if not name.startswith("GIT_") and name != gitdiff.BASE_VARIABLE}
+        patch = mock.patch.dict(os.environ, clean, clear=True)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.root)
+        self.git("init", "-q")
+        for name in ("k/a.hpp", "k/old.hpp", "k/bare.hpp"):
+            self.write(name, HEADER)
+        for name in ("k/a.hpp", "k/old.hpp"):
+            gen.generate(self.root, name, changed=set())
+        self.commit()
+
+    def git(self, *arguments):
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *arguments],
+                              cwd=self.root, check=True, capture_output=True, text=True).stdout
+
+    def commit(self):
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "c")
+
+    def write(self, name, text):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+    def change(self, name):
+        self.write(name, HEADER.replace("A range of memory.", "A span of memory."))
+
+    def check(self, *arguments):
+        with contextlib.redirect_stdout(io.StringIO()) as said:
+            status = gen.main(["--check", *arguments])
+        return status, said.getvalue()
+
+    def test_a_changed_header_is_refused_until_its_document_is_regenerated(self):
+        document = self.root / "docs/api/k/a.hpp.md"
+        before = document.read_text()
+        self.change("k/a.hpp")
+        status, said = self.check()
+        self.assertEqual(status, 1)
+        self.assertIn("docs/api/k/a.hpp.md", said)
+        self.assertIn("  ./ours docs k/a.hpp\n", said)
+        self.assertNotIn("old.hpp", said)
+        self.assertEqual(document.read_text(), before)  # it reports, it never writes
+        gen.generate(self.root, "k/a.hpp", changed=set())
+        self.assertEqual(self.check()[0], 0)
+
+    def test_a_header_without_a_document_is_left_alone(self):
+        self.change("k/bare.hpp")
+        self.write("k/new.hpp", HEADER)
+        self.assertEqual(self.check()[0], 0)
+        self.assertEqual(self.check("k/bare.hpp")[0], 0)
+
+    def test_a_document_that_was_stale_before_is_caught_when_its_header_changes(self):
+        self.write("docs/api/k/old.hpp.md", "# stale\n")
+        self.commit()
+        self.change("k/bare.hpp")
+        self.assertEqual(self.check()[0], 0)
+        self.write("k/old.hpp", HEADER + "\n")
+        self.assertEqual(self.check()[0], 1)
+
+    def test_a_document_edited_by_hand_is_refused(self):
+        with (self.root / "docs/api/k/a.hpp.md").open("a") as document:
+            document.write("More.\n")
+        status, said = self.check()
+        self.assertEqual(status, 1)
+        self.assertIn("  ./ours docs k/a.hpp\n", said)
+
+    def test_a_document_whose_header_has_nothing_left_to_document_is_refused(self):
+        self.write("k/a.hpp", "#pragma once\n")
+        self.assertEqual(self.check()[0], 1)
+        gen.generate(self.root, "k/a.hpp", changed=set())
+        self.assertEqual(self.check()[0], 0)
+
+    def test_a_deleted_header_must_take_its_document_along(self):
+        self.git("rm", "-q", "k/a.hpp")
+        status, said = self.check()
+        self.assertEqual(status, 1)
+        self.assertIn("  git rm docs/api/k/a.hpp.md\n", said)
+        self.git("rm", "-q", "docs/api/k/a.hpp.md")
+        self.assertEqual(self.check()[0], 0)
+
+    def test_a_renamed_header_names_both_halves_of_the_fix(self):
+        self.git("mv", "k/a.hpp", "k/moved.hpp")
+        status, said = self.check()
+        self.assertEqual(status, 1)
+        self.assertIn("  git rm docs/api/k/a.hpp.md\n", said)
+        self.assertIn("  ./ours docs k/moved.hpp\n", said)
+        # Moving the document by hand leaves the old path inside it.
+        self.git("mv", "docs/api/k/a.hpp.md", "docs/api/k/moved.hpp.md")
+        self.assertEqual(self.check()[0], 1)
+        gen.generate(self.root, "k/moved.hpp", changed=set())
+        self.assertEqual(self.check()[0], 0)
+
+    def test_a_base_adds_what_was_committed_since(self):
+        self.change("k/a.hpp")
+        self.git("rm", "-q", "k/old.hpp")
+        self.commit()
+        self.assertEqual(self.check()[0], 0)
+        with mock.patch.dict(os.environ, {gitdiff.BASE_VARIABLE: "HEAD~1"}):
+            status, said = self.check()
+        self.assertEqual(status, 1)
+        self.assertIn("docs/api/k/a.hpp.md", said)
+        self.assertIn("docs/api/k/old.hpp.md", said)
+
+    def test_staged_judges_only_what_is_staged(self):
+        self.change("k/a.hpp")
+        self.assertEqual(self.check("--staged")[0], 0)
+        self.git("add", "k/a.hpp")
+        status, said = self.check("--staged")
+        self.assertEqual(status, 1)
+        self.assertIn("  git add docs/api/k/a.hpp.md\n", said)
+
+    def test_a_regenerated_document_left_out_of_the_commit_is_refused(self):
+        self.change("k/a.hpp")
+        gen.generate(self.root, "k/a.hpp", changed=set())
+        self.git("add", "k/a.hpp")
+        status, said = self.check("--staged")
+        self.assertEqual(status, 1)
+        self.assertIn("not staged", said)
+        self.assertIn("  git add docs/api/k/a.hpp.md\n", said)
+        self.assertNotIn("./ours docs", said.split("\n", 1)[1])
+        self.git("add", "docs/api/k/a.hpp.md")
+        self.assertEqual(self.check("--staged")[0], 0)
+
+    def test_named_headers_are_compared_whether_or_not_they_changed(self):
+        self.write("docs/api/k/old.hpp.md", "# stale\n")
+        self.commit()
+        self.assertEqual(self.check("k/old.hpp")[0], 1)
+        self.assertEqual(self.check("k/a.hpp")[0], 0)
+
+    def test_a_listing_git_cannot_give_is_not_a_pass(self):
+        (self.root / ".git/index").write_text("broken")
+        with self.assertRaises(SystemExit) as stopped:
+            self.check("--staged")
+        self.assertIn("git diff", str(stopped.exception.code))
 
 
 if __name__ == "__main__":

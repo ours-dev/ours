@@ -6,12 +6,13 @@
     ./ours check --fix        rewrite what a tool can rewrite, report the rest
 
 format-cpp, format-gn and lint-docs are CI's (`./ours ci`) and judge the
-lines you changed. comments judges the files you touched. tidy runs clang-tidy
-on the C++ lines you changed, with the flags of the build in --out, which it
-brings up to date first: a header is checked inside a source that includes it.
-A file that build does not compile cannot be checked and is named. --fix
-rewrites layout and known comment lines; documents and clang-tidy findings are
-yours to fix.
+lines you changed. api-docs compares the docs/api document of each header you
+changed or deleted with what `./ours docs` generates. comments judges the files
+you touched. tidy runs clang-tidy on the C++ lines you changed, with the flags
+of the build in --out, which it brings up to date first: a header is checked
+inside a source that includes it. A file that build does not compile cannot be
+checked and is named. --fix rewrites layout and known comment lines; documents
+and clang-tidy findings are yours to fix.
 """
 
 # macOS still ships Python 3.9 as python3; this keeps the annotations lazy.
@@ -52,6 +53,10 @@ def changed_files(root: Path, base: str) -> list[str]:
     """Files of the working tree that differ from |base|, and the new ones."""
     names = git_listing(root, "diff", "-z", "--name-only", "--diff-filter=ACMR", base)
     return sorted({name for name in names + untracked(root) if (root / name).is_file()})
+
+
+def deleted_files(root: Path, base: str) -> list[str]:
+    return git_listing(root, "diff", "-z", "--name-only", "--no-renames", "--diff-filter=D", base)
 
 
 def relative(path: str, directory: Path, root: Path) -> str:
@@ -188,6 +193,9 @@ def check(root: Path, out: Path, files: list[str], fix: bool) -> bool:
         ok, rewritten = step(root, words, chosen)
         verdict(name, ok, f"rewrote {', '.join(rewritten)}" if rewritten else "")
 
+    # It finds its own files: |files| has no deleted header, whose document must go too.
+    verdict("api-docs", step(root, ["docs", "--check"], [])[0])
+
     touched = [path for path in files if path.endswith(ci.SOURCE_SUFFIXES + ci.GN_SUFFIXES)]
     if not touched:
         verdict("comments", True, "no such files")
@@ -227,7 +235,8 @@ def main(argv: list[str], root: Path = ROOT) -> int:
             return 1
     files = [path for path in changed_files(root, gitdiff.base_rev())
              if not path.startswith(NOT_JUDGED)]
-    if not files:
+    if not files and not any(not path.startswith(NOT_JUDGED)
+                             for path in deleted_files(root, gitdiff.base_rev())):
         hint = "" if args.base else "; --base REV also checks what you committed since REV"
         print(f"check: nothing changed{hint}")
         return 0

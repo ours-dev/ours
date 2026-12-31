@@ -155,6 +155,7 @@ class Run(Repository):
             ["fmt cpp --check", "kernel/x.cpp"],
             ["fmt gn --check", "BUILD.gn"],
             ["check docs --changed", "note.md"],
+            ["docs --check"],
             ["check eyesight", "BUILD.gn", "kernel/x.cpp"],
             ["check comments"]])
         self.assertEqual(self.tidied, [["kernel/x.cpp"]])
@@ -175,6 +176,14 @@ class Run(Repository):
         self.assertIn(["fmt cpp", "kernel/x.cpp"], self.ran)
         self.assertIn(["fmt gn", "BUILD.gn"], self.ran)
         self.assertIn(["check eyesight", "--fix", "BUILD.gn", "kernel/x.cpp"], self.ran)
+
+    def test_a_change_that_only_deletes_still_has_its_api_documents_checked(self):
+        (self.root / "gone.cpp").unlink()
+        self.failing = {"docs --check"}
+        status, said = self.run_check()
+        self.assertEqual(status, 1)
+        self.assertIn(["docs --check"], self.ran)
+        self.assertRegex(said, r"api-docs\s+FAIL")
 
     def test_vendored_code_is_not_judged(self):
         self.write("vendor/lib/a.cpp", "int x;\n")
