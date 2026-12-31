@@ -24,6 +24,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 
 from ours import ROOT, command  # noqa: E402
+from ours.common import jobs  # noqa: E402
 from ours.setup import llvm_runtimes as runtimes  # noqa: E402
 from ours.test import host as host_tests  # noqa: E402
 from ours.test import profiles  # noqa: E402
@@ -193,8 +194,9 @@ def main(argv: list[str]) -> int:
                if entry.get("corpus_dir")]
     data = [os.path.relpath(path, out) for corpus in corpora
             for path in sorted((ROOT / corpus).rglob("*")) if path.is_file()]
-    passed = run_tests(out, tests, args.stamp.resolve(), args.depfile, data, env)
-    return 0 if passed else 1
+    with jobs.stage("host-tests", "+".join(args.sanitize)) as stage:
+        stage.ok = run_tests(out, tests, args.stamp.resolve(), args.depfile, data, env)
+    return 0 if stage.ok else 1
 
 
 if __name__ == "__main__":

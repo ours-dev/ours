@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Callable
 
 from ours.emu.qmp import QmpError
-from ours.monitor import analysis, catalogue, explain, health, model, programs, runtime
+from ours.monitor import analysis, catalogue, explain, health, model, programs, runtime, tasks
 from ours.monitor import profiler as monitor_profiler
 from ours.monitor.console import Console
 
@@ -172,8 +172,8 @@ class Monitor:
 def server(monitor: Monitor, port: int,
            profiler: monitor_profiler.Profiler | None = None,
            runner: programs.Runner | None = None) -> ThreadingHTTPServer:
-    """Serves the page, monitor.snapshot(), the profiler and the guest's programs
-    to this host only."""
+    """Serves the page, monitor.snapshot(), the profiler, the guest's programs
+    and this machine's builds and tests to this host only."""
     prof = profiler or monitor_profiler.Profiler()
     guest = runner or programs.Runner(Console(None, None), ())
 
@@ -187,6 +187,8 @@ def server(monitor: Monitor, port: int,
                 self._send_json(200, prof.status())
             elif self.path == "/run":
                 self._send_json(200, guest.status())
+            elif self.path == "/tasks":
+                self._send_json(200, tasks.view())
             else:
                 self.send_error(404)
 

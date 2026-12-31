@@ -415,3 +415,76 @@ th:first-child, td:first-child { text-align: left; }
   .hot-bar { display: none; }
   .capture .segmented { overflow-x: auto; }
 }
+
+/* 任务 */
+.kinds { display: grid; gap: 8px; }
+.kinds > div { display: grid; grid-template-columns: 56px minmax(0, 1fr); align-items: baseline; }
+.kinds dt { color: var(--ink-2); font-size: 13px; }
+.kinds dd { display: flex; flex-wrap: wrap; gap: 6px; }
+.kind { padding: 2px 11px; border-radius: 99px; font-size: 13px; background: var(--sunk); }
+.kinds > div:first-child .kind { font-weight: 600; color: var(--accent-ink); background: var(--accent-soft); }
+.pools { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 22px; margin-top: 20px; }
+.pools h3 { display: flex; gap: 10px; align-items: baseline; margin-bottom: 8px; font-size: 14px; }
+.pools h3 span { font-size: 13px; font-weight: 400; color: var(--ink-2); }
+.slots { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 8px; }
+.slots li {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 58px; padding: 8px 14px;
+  border-radius: 12px; font-size: 13px; color: var(--ink-2); box-shadow: inset 0 0 0 1px var(--line);
+}
+.slots .is-taken { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
+.slots .is-waiting { background: var(--watch-soft); box-shadow: inset 3px 0 0 var(--watch); }
+.slots em { flex: none; font-style: normal; color: var(--watch); font-variant-numeric: tabular-nums; }
+.who { display: grid; min-width: 0; }
+.who > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.who strong { color: var(--ink); }
+.who code { font: 12px/1.6 var(--mono); color: var(--ink-2); }
+.jobs { display: grid; gap: 20px; }
+.jobs > li + li { padding-top: 18px; border-top: 1px solid var(--line); }
+.job-head { display: flex; align-items: center; gap: 14px; }
+.job-head .who { flex: 1; }
+.job-time { white-space: nowrap; font-size: 13px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.job-time.is-waiting { font-weight: 600; color: var(--watch); }
+.stages { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 0; padding: 0; list-style: none; }
+.stages li {
+  display: flex; align-items: center; gap: 7px; padding: 6px 12px 6px 9px; border-radius: 10px;
+  font-size: 13px; color: var(--ink-2); background: var(--sunk); font-variant-numeric: tabular-nums;
+}
+.stages strong { font-weight: 500; color: var(--ink); }
+.stages .is-running { background: var(--accent-soft); }
+.stages .is-running strong { font-weight: 600; }
+.stages .is-failed { background: var(--bad-soft); }
+.stages .is-pending, .stages .is-unreached { background: none; box-shadow: inset 0 0 0 1px var(--line); }
+.stages :is(.is-pending, .is-unreached, .is-skipped) strong { color: var(--ink-2); }
+.stage-icon { display: grid; place-items: center; flex: none; width: 18px; height: 18px; color: var(--ink-3); }
+.stage-icon.is-running { color: var(--accent); }
+.stage-icon.is-passed { color: var(--good); }
+.stage-icon.is-failed { color: var(--bad); }
+.stage-icon.is-interrupted { color: var(--watch); }
+.ended { margin: 0 -10px -8px; }
+.ended details { border-radius: 14px; }
+.ended details[open] { background: color-mix(in srgb, var(--sunk) 60%, transparent); }
+.ended summary {
+  display: grid; grid-template-columns: 18px minmax(0, 1.5fr) minmax(0, 1fr) 92px 84px 18px; align-items: center;
+  gap: 14px; padding: 9px 10px; border-radius: 14px; cursor: pointer; list-style: none;
+}
+.ended summary::-webkit-details-marker { display: none; }
+.ended summary:hover { background: var(--sunk); }
+.ended .stages { margin: 0; padding: 2px 16px 16px 42px; }
+.ended details[open] .stages li { background: var(--card); }
+.ended time { font-size: 13px; color: var(--ink-2); white-space: nowrap; }
+.ended .job-time { text-align: right; }
+.job-outcome { font-size: 13px; color: var(--ink-2); }
+.job-outcome.is-failed { background: none; color: var(--bad); }
+.job-outcome.is-interrupted { color: var(--watch); }
+@media (max-width: 760px) {
+  .pools { grid-template-columns: minmax(0, 1fr); }
+  .job-head { flex-wrap: wrap; gap: 4px 12px; }
+  .job-head .who { flex-basis: 100%; }
+  .ended summary { grid-template-columns: 18px minmax(0, 1fr) auto; gap: 2px 12px; }
+  .ended .who { grid-column: 2; }
+  .ended time { grid-column: 3; grid-row: 1; }
+  .job-outcome { grid-column: 2; }
+  .ended .job-time { grid-column: 3; }
+  .ended .chevron { display: none; }
+  .ended .stages { padding-left: 16px; }
+}

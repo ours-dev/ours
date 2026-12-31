@@ -7,8 +7,9 @@ NAME is an emulator of `./ours emu list`, started by `./ours emu start`; without
 a name, the only one of this tree. The guest runs no code for this: its memory
 is read through QMP. The page draws what each CPU's counters do in a second of
 the host's time, and how busy each CPU was: it looks many times a second whether
-the CPU is halted, so that share is an estimate. Ctrl-C ends it; the emulator
-keeps running.
+the CPU is halted, so that share is an estimate. One tab is not about the guest:
+it shows the builds and tests of every worktree, and who waits for a slot.
+Ctrl-C ends it; the emulator keeps running.
 """
 from __future__ import annotations
 

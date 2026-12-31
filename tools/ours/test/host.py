@@ -144,6 +144,9 @@ class HostTests:
         assert self.thread is not None
         self.thread.join()
 
+    def ok(self) -> bool:
+        return self.problem is None and self.count > 0 and not self.failures
+
     def report(self) -> bool:
         if self.problem is not None:
             print(f"{'host-tests':<10} FAIL  {self.problem}")
@@ -152,7 +155,7 @@ class HostTests:
             print(f"{'host-tests':<10} FAIL  GN found no host tests in //:default")
             return False
         passed = self.count - len(self.failures)
-        ok = not self.failures
+        ok = self.ok()
         print(f"{'host-tests':<10} {'PASS' if ok else 'FAIL'}  {passed} passed, "
               f"{len(self.failures)} failed · {self.elapsed:.1f}s · log {self.log_path}")
         for label, status, output in self.failures[:10]:

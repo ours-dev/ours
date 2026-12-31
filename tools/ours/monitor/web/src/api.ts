@@ -196,6 +196,68 @@ export interface Profile {
   active: Capture | null;
 }
 
+export type StageState =
+  "pending" | "running" | "passed" | "failed" | "skipped" | "interrupted" | "unreached";
+
+/** Times are seconds by the clock of Tasks.now. */
+export interface Stage {
+  name: string;
+  title: string;
+  state: StageState;
+  /** A name to tell it from another of its kind: a profile, a sanitizer. */
+  note: string;
+  /** Why it was skipped. */
+  why: string | null;
+  /** How many tests did which, for a stage that counts them. */
+  passed: number | null;
+  failed: number | null;
+  began: number | null;
+  ended: number | null;
+}
+
+/** One `./ours` command. */
+export interface Job {
+  key: string;
+  command: string;
+  /** The checkout it runs in. */
+  place: string;
+  state: "running" | "passed" | "failed" | "interrupted";
+  started: number;
+  /** Not known of a command that was killed. */
+  ended: number | null;
+  last: number;
+  /** Which run of how many, with --repeat. */
+  round: [number, number] | null;
+  /** The slots it waits for, and since when. */
+  waiting: string | null;
+  since: number | null;
+  stages: Stage[];
+}
+
+export interface Pool {
+  key: string;
+  title: string;
+  /** null for a free one; |what| is null for a command that keeps no record. */
+  slots: ({ place: string; what: string | null } | null)[];
+  waiting: { place: string; what: string | null; since: number }[];
+}
+
+export interface Kind {
+  title: string;
+  count: number;
+}
+
+export interface Tasks {
+  now: number;
+  queued: number;
+  pools: Pool[];
+  running: Job[];
+  recent: Job[];
+  /** The kinds of stages that run, and those the running jobs still have to do. */
+  active: Kind[];
+  ahead: Kind[];
+}
+
 export async function get<T>(path: string, signal?: AbortSignal): Promise<T> {
   const answer = await fetch(path, { signal, cache: "no-store" });
   if (!answer.ok) throw new Error(`${path}: ${answer.status}`);

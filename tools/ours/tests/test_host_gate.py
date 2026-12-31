@@ -89,6 +89,42 @@ class Gate(unittest.TestCase):
                                        "target"])
             self.assertTrue(host_gate.held("build"))
 
+    def test_who_holds_each_slot_can_be_seen(self):
+        self.assertEqual(host_gate.holders("qemu"), [None, None])
+        (slot,) = host_gate.acquire("qemu")
+        self.assertEqual(host_gate.holders("qemu"),
+                         [host_gate.Holder(os.getpid(), os.getcwd()), None])
+        slot.close()
+        # The file still names the last holder; nobody holds it.
+        self.assertEqual(host_gate.holders("qemu"), [None, None])
+
+    def test_looking_takes_no_slot(self):
+        self.assertEqual(host_gate.holders("build"), [None])
+        with contextlib.redirect_stderr(io.StringIO()) as said, host_gate.build():
+            pass
+        self.assertEqual(said.getvalue(), "")
+
+    def test_a_build_that_waits_is_listed_until_it_has_the_slot(self):
+        held = host_gate.acquire("build")
+        self.assertEqual(host_gate.waiting_builds(), [])
+        entered, leave = threading.Event(), threading.Event()
+
+        def build():
+            with contextlib.redirect_stderr(io.StringIO()), host_gate.build():
+                entered.set()
+                leave.wait(5)
+
+        thread = threading.Thread(target=build, daemon=True)
+        thread.start()
+        self.assertFalse(entered.wait(0.6))
+        (waiting,) = host_gate.waiting_builds()
+        self.assertEqual((waiting["pid"], waiting["tree"]), (os.getpid(), os.getcwd()))
+        held[0].close()
+        self.assertTrue(entered.wait(5))
+        self.assertEqual(host_gate.waiting_builds(), [])
+        leave.set()
+        thread.join(5)
+
     def test_the_build_lease_covers_the_children(self):
         with host_gate.build() as jobs:
             self.assertEqual(jobs, ["-j", str(host_gate.build_jobs())])

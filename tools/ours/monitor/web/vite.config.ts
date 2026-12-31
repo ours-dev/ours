@@ -29,7 +29,7 @@ const monitor = process.env.OURS_MONITOR ?? "http://127.0.0.1:8771";
 
 export default defineConfig({
   plugins: [react(), sources()],
-  server: { proxy: { "/data": monitor, "/profile": monitor, "/run": monitor } },
+  server: { proxy: { "/data": monitor, "/profile": monitor, "/run": monitor, "/tasks": monitor } },
   build: {
     outDir: "../dist",
     emptyOutDir: true,

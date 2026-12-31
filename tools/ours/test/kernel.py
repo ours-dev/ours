@@ -15,6 +15,7 @@ import time
 from pathlib import Path
 
 from ours import command
+from ours.common import jobs
 from ours.emu import instances as emu_instances
 from ours.test import hint
 from ours.test import selection as named_tests
@@ -67,20 +68,29 @@ def run_kernel_tests(root: Path, out: Path, logdir: Path, timeout: float,
     # Waited for here, where the line saying so is seen: `./ours ktest`'s
     # output is captured whole.
     slots = emu_instances.acquire()
-    done = subprocess.run(
-        [*command("ktest", root=root), "--out", str(out),
-         "--boot-timeout", str(timeout), "--command-timeout", str(4 * timeout),
-         *(commands or ["ktest all"])],
-        cwd=root, env=emu_instances.child_env(os.environ, slots),
-        pass_fds=[slot.fileno() for slot in slots],
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
-    for slot in slots:
-        slot.close()
-    elapsed = time.monotonic() - started
+    with jobs.stage("ktest") as stage:
+        done = subprocess.run(
+            [*command("ktest", root=root), "--out", str(out),
+             "--boot-timeout", str(timeout), "--command-timeout", str(4 * timeout),
+             *(commands or ["ktest all"])],
+            cwd=root, env=emu_instances.child_env(os.environ, slots),
+            pass_fds=[slot.fileno() for slot in slots],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+        for slot in slots:
+            slot.close()
+        ok = stage.ok = report(root, out, logdir / "ktest.log", done, expected, label, skip,
+                               time.monotonic() - started, stage)
+    return ok
+
+
+def report(root: Path, out: Path, log_path: Path, done: subprocess.CompletedProcess,
+           expected: int | None, label: str, skip: list[str], elapsed: float,
+           stage: jobs.Stage) -> bool:
+    """Judges |done|, the `./ours ktest` that ran, by its serial log, which it
+    keeps as |log_path|, and prints the verdict."""
 
     serial = ""
     logs = re.findall(r"^log: (.+)$", done.stdout, re.M)
-    log_path = logdir / "ktest.log"
     if logs and Path(logs[-1]).is_file():
         serial = Path(logs[-1]).read_text(errors="replace")
         log_path.write_text(serial)
@@ -92,6 +102,7 @@ def run_kernel_tests(root: Path, out: Path, logdir: Path, timeout: float,
     if summaries:
         ran, passed, failed, skipped = (sum(map(int, column)) for column in zip(*summaries))
         counts = f"{passed} passed, {failed} failed, {skipped} skipped"
+        stage.passed, stage.failed = passed, failed
     ok = done.returncode == 0 and bool(summaries)
     if ok and expected is not None and ran != expected:
         ok = False

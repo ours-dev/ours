@@ -52,6 +52,22 @@ export function bytes(count: number): string {
 export const span = (seconds: number): string =>
   seconds < 90 ? `${Math.round(seconds)} 秒` : `${short(seconds / 60)} 分钟`;
 
+/** How long something took, to the second: 45 秒, 3 分 05 秒, 1 小时 02 分. */
+export function took(seconds: number): string {
+  const whole = Math.max(0, Math.round(seconds));
+  if (whole < 60) return `${whole} 秒`;
+  const two = (part: number) => String(part).padStart(2, "0");
+  return whole < 3600 ? `${Math.floor(whole / 60)} 分 ${two(whole % 60)} 秒`
+    : `${Math.floor(whole / 3600)} 小时 ${two(Math.floor(whole / 60) % 60)} 分`;
+}
+
+export function ago(seconds: number): string {
+  if (seconds < 60) return "刚刚";
+  if (seconds < 3600) return `${Math.floor(seconds / 60)} 分钟前`;
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)} 小时前`;
+  return `${Math.floor(seconds / 86400)} 天前`;
+}
+
 export const pages = (frames: number): string => bytes(frames * 4096);
 
 /** The unit a counter's own values are in, by the end of its name. */

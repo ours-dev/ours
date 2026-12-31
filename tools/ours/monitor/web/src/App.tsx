@@ -1,6 +1,6 @@
 import { Moon, Pause, Play, Sun, Unplug } from "lucide-react";
 import { useEffect, useState } from "react";
-import type { Runs, Snapshot } from "./api.ts";
+import type { Runs, Snapshot, Tasks } from "./api.ts";
 import { usePolled, useTheme } from "./lib/hooks.ts";
 import { type Held, steady } from "./lib/steady.ts";
 import { tabOf, TABS, type TabId } from "./lib/tabs.ts";
@@ -8,6 +8,7 @@ import { FlamePage } from "./pages/Flame.tsx";
 import { Machine } from "./pages/Machine.tsx";
 import { Metrics } from "./pages/Metrics.tsx";
 import { Overview } from "./pages/Overview.tsx";
+import { TasksPage } from "./pages/Tasks.tsx";
 import { Empty, Segmented } from "./ui/parts.tsx";
 
 function useTab(): [TabId, (tab: TabId) => void] {
@@ -37,6 +38,7 @@ export function App() {
   const [paused, setPaused] = useState(false);
   const { data, error } = usePolled<Snapshot>("/data", 1000, !paused);
   const runs = usePolled<Runs>("/run", 1000, !paused && tab === "overview");
+  const tasks = usePolled<Tasks>("/tasks", 1000, !paused && tab === "tasks");
   const areas = useAreas(data);
   const trouble = error ? "连不上监视器" : data?.error ? "读不到模拟器" : null;
 
@@ -71,6 +73,7 @@ export function App() {
         </div>
       </header>
       <main key={tab} className="page">
+        {tab === "tasks" ? <TasksPage tasks={tasks.data} error={tasks.error} paused={paused} /> : <>
         {trouble && (
           <div className="notice" role="alert">
             <Unplug size={18} aria-hidden />
@@ -85,6 +88,7 @@ export function App() {
         ) : tab === "machine" ? <Machine snapshot={data} />
           : tab === "flame" ? <FlamePage paused={paused} />
             : <Metrics snapshot={data} theme={theme} />}
+        </>}
       </main>
     </>
   );

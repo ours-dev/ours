@@ -17,6 +17,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from ours import ROOT, cli, command  # noqa: E402
+from ours.common import jobs  # noqa: E402
 from ours.emu import qemu as qemu_boot  # noqa: E402
 
 class Tests(unittest.TestCase):
@@ -71,6 +72,30 @@ class Tests(unittest.TestCase):
         with mock.patch.dict(os.environ, environment):
             self.assertEqual(self.run_cli("build")[0], 0)
         self.assertEqual(self.ran, [[*self.ninja(), "-j", "3"]])
+
+    def recorded(self, *argv: str) -> dict:
+        """The job that running |argv| leaves (common/jobs.py)."""
+        with mock.patch.dict(os.environ, {"OURS_GATE": "1", "CI": "", "OURS_GATE_HELD": "",
+                                          "OURS_GATE_DIR": str(self.root / "gate")}):
+            os.environ.pop(jobs.VARIABLE, None)
+            self.run_cli(*argv)
+            (job,) = jobs.every()
+        return job
+
+    def test_a_build_is_one_job(self):
+        job = self.recorded("build")
+        self.assertEqual((job["command"], job["state"]), ("build", "passed"))
+        self.assertEqual([(s["name"], s["state"]) for s in job["stages"]], [("build", "passed")])
+
+    def test_a_build_that_fails_is_a_job_that_failed(self):
+        self.put("out/bringup.x86/build.ninja")
+        self.status = 1
+        job = self.recorded("build")
+        self.assertEqual((job["state"], job["stages"][0]["state"]), ("failed", "failed"))
+
+    def test_the_command_is_as_it_was_typed(self):
+        self.assertEqual(self.recorded("build", "--out", "out/two words")["command"],
+                         "build --out 'out/two words'")
 
     def test_build_configures_a_new_directory_first(self):
         self.assertEqual(self.run_cli("build")[0], 0)

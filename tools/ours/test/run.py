@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Callable
 
 from ours import ROOT
-from ours.common import host_gate
+from ours.common import host_gate, jobs
 from ours.emu import instances as emu_instances, qemu as qemu_boot
 from ours.emu.logdir import log_directory
 from ours.test import ledger, plan, profiles, scopes, selection as named_tests
@@ -89,8 +89,10 @@ def build(root: Path, out: Path, product: str, gn_args: tuple[str, ...] = (),
         return False
 
     start = time.monotonic()
-    with host_gate.ninja(root / "prebuilt/ninja/ninja", out, *targets) as command:
+    with host_gate.ninja(root / "prebuilt/ninja/ninja", out, *targets) as command, \
+            jobs.stage("build") as stage:
         ninja = subprocess.run(command, cwd=root, capture_output=True, text=True)
+        stage.ok = ninja.returncode == 0
     elapsed = time.monotonic() - start
     if ninja.returncode != 0:
         lines = [l for l in (ninja.stdout + ninja.stderr).splitlines() if LTO_WARNING not in l]
@@ -101,11 +103,32 @@ def build(root: Path, out: Path, product: str, gn_args: tuple[str, ...] = (),
     return True
 
 
-def repeated(times: int, run: Callable[[], bool]) -> int:
+def stages(profile: profiles.Profile, build: bool = True, only: str | None = None,
+           tests: bool = True, host: bool = True, ktest: bool = True) -> list[str]:
+    """The stages (common/jobs.py) of a check of |profile| with those flags."""
+    boots = [tag for tag in IMAGES if tag in profile.boots and only in (None, tag)]
+    typed = "dbg" in boots and "ktest" in profile.run and tests
+    return [name for name, wanted in (
+        ("build", build), ("host-tests", "host" in profile.run and tests and host),
+        *((f"boot-{tag}", True) for tag in boots),
+        ("ktest", typed and ktest), ("debugger", typed)) if wanted]
+
+
+def host_stage(tests: HostTests) -> None:
+    """Runs |tests| as a stage, under the build slot."""
+    with host_gate.build(), jobs.stage("host-tests") as stage:
+        tests.start()
+        tests.finish()
+        stage.ok = tests.ok()
+        stage.passed, stage.failed = tests.count - len(tests.failures), len(tests.failures)
+
+
+def repeated(times: int, run: Callable[[], bool], names: list[str]) -> int:
     """|run| up to |times| times, stopping at the first that fails, so that the
-    logs left are that run's."""
+    logs left are that run's. |names| are its stages."""
     for index in range(1, times + 1):
         if times > 1:
+            jobs.round_of(index, times, *names)
             print(f"{'run':<10} {index}/{times}", flush=True)
         if not run():
             if times > 1:
@@ -131,6 +154,8 @@ def prepare(root: Path, out: Path, args: argparse.Namespace) -> bool:
 def run_named(root: Path, out: Path, args: argparse.Namespace) -> int:
     """Builds, then runs only the tests |args.names| mean. No image is booted
     for its own sake: QEMU starts only if a name means a kernel test."""
+    if not args.no_build:
+        jobs.plan("build")
     with host_gate.build():
         if not prepare(root, out, args):
             return 1
@@ -149,25 +174,29 @@ def run_named(root: Path, out: Path, args: argparse.Namespace) -> int:
         print(f"{'select':<10} {line}")
     logdir = log_directory("ours-verify", out)
     logdir.mkdir(parents=True, exist_ok=True)
+    names = ["host-tests"] * bool(chosen.programs) + ["ktest"] * bool(chosen.commands)
+    jobs.plan(*names)
 
     def once() -> bool:
         ok = True
         if chosen.programs:
-            with host_gate.build():
-                tests = HostTests(root, out, logdir, chosen.programs)
-                tests.start()
-                tests.finish()
+            tests = HostTests(root, out, logdir, chosen.programs)
+            host_stage(tests)
             ok = tests.report()
         if chosen.commands:
             ok = run_kernel_tests(root, out, logdir, args.timeout, [], commands=chosen.commands,
                                   expected=chosen.expected) and ok
         return ok
 
-    return repeated(args.repeat, once)
+    return repeated(args.repeat, once, names)
 
 
 def run_check(root: Path, out: Path, args: argparse.Namespace) -> int:
     """The check: host tests, boots, and the selected kernel tests."""
+    ktest_plan = getattr(args, "ktest_plan", None) or resolve_ktest_plan(root, args)
+    names = stages(args.chosen, build=not args.no_build, only=args.only, tests=not args.no_tests,
+                   host=not args.no_host_tests, ktest=ktest_plan.mode != "none")
+    jobs.plan(*names)
     # The build slot covers the build and the host tests, both of them work
     # for every core. The boots come after and take QEMU slots, so this script
     # never holds one kind while it waits for the other.
@@ -176,7 +205,6 @@ def run_check(root: Path, out: Path, args: argparse.Namespace) -> int:
             return 1
     logdir = log_directory("ours-verify", out)
     logdir.mkdir(parents=True, exist_ok=True)
-    ktest_plan = getattr(args, "ktest_plan", None) or resolve_ktest_plan(root, args)
     use_cache = not (getattr(args, "force", False) or getattr(args, "all", False)
                      or args.repeat > 1)
     shim = out / qemu_boot.SHIM
@@ -192,10 +220,8 @@ def run_check(root: Path, out: Path, args: argparse.Namespace) -> int:
 
         tests = None
         if "host" in profile.run and not (args.no_tests or args.no_host_tests):
-            with host_gate.build():
-                tests = HostTests(root, out, logdir)
-                tests.start()
-                tests.finish()
+            tests = HostTests(root, out, logdir)
+            host_stage(tests)
 
         passed: dict[str, bool] = {}
         to_boot: list[tuple[Boot, str | None]] = []
@@ -203,6 +229,7 @@ def run_check(root: Path, out: Path, args: argparse.Namespace) -> int:
             b_key = ledger.artifact_key(f"boot-{b.tag}", [b.image, shim], os.environ)
             if use_cache and ledger.boot_passed(b_key):
                 print(f"{b.tag:<10} SKIP  unchanged image already passed")
+                jobs.skip(f"boot-{b.tag}", "passed-before")
                 passed[b.tag] = True
             else:
                 to_boot.append((b, b_key))
@@ -211,17 +238,23 @@ def run_check(root: Path, out: Path, args: argparse.Namespace) -> int:
         # other would wait for ever.
         for (b, _), slot in zip(to_boot, emu_instances.acquire(len(to_boot)) if to_boot else []):
             b.slots = [slot]
+        booting = {}
         for b, _ in to_boot:
+            booting[b.tag] = jobs.begin(f"boot-{b.tag}", profile.name * (profile.name != "default"))
             b.start()
         pending = [b for b, _ in to_boot]
+        ended = {}
         while pending:
-            pending = [b for b in pending if not b.poll()]
+            for b in [b for b in pending if b.poll()]:
+                pending.remove(b)
+                ended[b.tag] = time.time()
             time.sleep(0.2)
         for b, _ in to_boot:
             b.finish()
 
         for b, b_key in to_boot:
             ok = b.report()
+            booting[b.tag].end(ok, at=ended[b.tag])
             passed[b.tag] = ok
             if ok:
                 ledger.record_boot(b_key, root)
@@ -232,6 +265,9 @@ def run_check(root: Path, out: Path, args: argparse.Namespace) -> int:
         if "dbg" in passed and "ktest" in profile.run and not args.no_tests:
             if not passed["dbg"]:
                 print(f"{'ktest':<10} SKIP  the dbg image did not boot")
+                if ktest_plan.mode != "none":
+                    jobs.skip("ktest", "no-dbg-boot")
+                jobs.skip("debugger", "no-dbg-boot")
             elif ktest_plan.mode == "none":
                 why = ", ".join(ktest_plan.reasons) or "disabled"
                 print(f"{'ktest':<10} SKIP  {why} (pass --all for full suite)")
@@ -245,6 +281,7 @@ def run_check(root: Path, out: Path, args: argparse.Namespace) -> int:
                     if not missing:
                         print(f"{'ktest':<10} SKIP  {', '.join(ktest_plan.reasons)} already passed "
                               "on this kernel ELF")
+                        jobs.skip("ktest", "passed-before")
                     else:
                         ok = run_kernel_tests(root, out, logdir, args.timeout, args.ktest_skip,
                                               suites=missing, label=scope_label)
@@ -264,8 +301,10 @@ def run_check(root: Path, out: Path, args: argparse.Namespace) -> int:
                 "debugger", [out / named_tests.KERNEL_ELF, shim, *DEBUGGER_SOURCES], os.environ)
             if use_cache and ledger.boot_passed(d_key):
                 print(f"{'debugger':<10} SKIP  unchanged kernel and commands already passed")
+                jobs.skip("debugger", "passed-before")
             else:
-                ok = run_debugger_check(root, out, logdir, args.timeout)
+                with jobs.stage("debugger") as stage:
+                    ok = stage.ok = run_debugger_check(root, out, logdir, args.timeout)
                 results.append(ok)
                 if ok:
                     ledger.record_boot(d_key, root)
@@ -273,7 +312,7 @@ def run_check(root: Path, out: Path, args: argparse.Namespace) -> int:
             print(f"logs       {logdir}/{{{','.join(b.tag for b, _ in to_boot)}}}.log")
         return all(results)
 
-    return repeated(args.repeat, once)
+    return repeated(args.repeat, once, [name for name in names if name != "build"])
 
 
 def with_numa_counts(argv: list[str]) -> list[str]:

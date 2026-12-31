@@ -72,6 +72,11 @@ manual scans. Run any Python script with `--help` for exact flags.
   a line a CPU, per second of host time. It reads guest memory through the QMP
   socket `./ours emu start` opens; the guest runs no code for it. The page also
   runs a few programs of the guest and draws flame graphs, by typing at its shell.
+  Its tab 任务 shows what this machine builds and tests: who holds the slots, who
+  waits, the stages of each running `./ours build`, `test`, `check` and `commit`,
+  and the last 20 that ended. The commands say so through
+  `tools/ours/common/jobs.py`; a new kind of stage is added there and in
+  `tools/ours/monitor/tasks.py`.
   It is React, in `tools/ours/monitor/web/`; the monitor serves the build checked
   in under `dist/`, so running it needs no Node. After a change there, rebuild with
   `npm ci && npm run build` in that directory; `test_monitor_page.py` fails while

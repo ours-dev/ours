@@ -23,6 +23,11 @@ was added. Where the rest of this document differs, this section holds.
   range, or 409 while a program runs. A console somebody else holds is the
   `error` of the run. `runs[].began` and `ended` are on
   the clock of `times`.
+- **`/tasks`.** GET: `{now, queued, pools, running, recent, active, ahead}`, the
+  builds and tests of this machine, whether or not the emulator answers. Times
+  are seconds by the clock of `now`. The types are `Tasks`, `Pool`, `Job` and
+  `Stage` in `tools/ours/monitor/web/src/api.ts`; what they mean is in the
+  monitor-tasks DESIGN.
 - **`/profile`** and its POST paths are in the monitor-workbench DESIGN.
 - A POST whose `Origin` is another site is 403.
 

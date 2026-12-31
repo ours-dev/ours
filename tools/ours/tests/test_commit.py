@@ -16,6 +16,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from ours import commit  # noqa: E402
+from ours.common import jobs  # noqa: E402
 from ours.common.gitdiff import git_env  # noqa: E402
 from ours.test import ledger, plan  # noqa: E402
 from ours.test import run as test_run  # noqa: E402
@@ -235,7 +236,9 @@ class Ledger(Repository):
         self.assertIsNotNone(ledger.covered_plan("k", "all", ()))
 
 
-class Commit(Repository):
+class Commands(Repository):
+    """commit.main() with what it runs replaced by a recorder."""
+
     def setUp(self):
         super().setUp()
         self.ran: list[list[str]] = []
@@ -258,6 +261,8 @@ class Commit(Repository):
                 status = stop.code
         return status, output.getvalue()
 
+
+class Commit(Commands):
     def names(self) -> list[str]:
         return [words[0] for words in self.ran]
 
@@ -378,6 +383,59 @@ class Commit(Repository):
         self.assertNotEqual(status, 0)
         self.assertEqual(self.ran, [])
         self.assertIn("nothing is staged", output)
+
+
+class Recorded(Commands):
+    """Which stages a commit says are to come (common/jobs.py). What it runs is a
+    stand-in here, so only its own stages are begun."""
+
+    def stages(self, *arguments: str) -> dict[str, str]:
+        with tempfile.TemporaryDirectory() as gate, \
+                mock.patch.dict(os.environ, {"OURS_GATE_DIR": gate, "OURS_GATE": "1", "CI": "",
+                                             jobs.VARIABLE: ""}):
+            with jobs.command("commit") as job:
+                job.status, _ = self.commit(*arguments)
+            (job,) = jobs.every()
+        self.listed = [stage["name"] for stage in job["stages"]]
+        return {stage["name"]: stage["state"] for stage in job["stages"]}
+
+    def test_documents(self):
+        self.write("docs/x.md", "# y\n")
+        self.assertEqual(self.stages(), {"lint": "unreached", "tool-tests": "passed"})
+
+    def test_kernel_code_is_all_planned_before_anything_runs(self):
+        self.write("kernel/mm/pmm.cpp", "int p = 2;\n")
+        stages = self.stages("-m", "x", "kernel/mm/pmm.cpp")
+        self.assertEqual(self.listed, [
+            "lint", "build", "tidy", "tool-tests", "build", "host-tests", "boot-dbg", "boot-rel",
+            "ktest", "debugger", "commit"])
+        self.assertEqual((stages["tool-tests"], stages["commit"]), ("passed", "passed"))
+
+    def test_a_program_plans_no_kernel_tests(self):
+        self.write("system/driver/kbd.cpp", "int k = 2;\n")
+        self.assertNotIn("ktest", self.stages())
+
+    def test_what_passed_before_is_skipped(self):
+        self.write("tools/ours/perf/p.py", "x = 2\n")
+        self.assertEqual(self.stages()["tool-tests"], "passed")
+        self.assertEqual(self.stages()["tool-tests"], "skipped")
+        self.write("system/driver/kbd.cpp", "int k = 2;\n")
+        key = ledger.key(ledger.digest(self.root), self.root, self.root / "out/bringup.x86", os.environ)
+        ledger.record_plan(key, "none", (), self.root)
+        stages = self.stages()
+        self.assertEqual((stages["boot-dbg"], stages["host-tests"]), ("skipped", "skipped"))
+
+    def test_the_tools_tests_do_not_write_into_the_commits_job(self):
+        self.write("tools/ours/perf/p.py", "x = 2\n")
+        seen = []
+        self.during = lambda: seen.append(bool(os.environ.get(jobs.VARIABLE)))
+        self.stages()
+        self.assertEqual(seen, [True, False])  # check, then the unit tests
+
+    def test_a_deleted_file_has_nothing_to_check(self):
+        (self.root / "kernel/a.cpp").unlink()
+        self.stages()
+        self.assertEqual(self.listed.count("build"), 1)
 
 
 class Recording(Repository):
