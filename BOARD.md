@@ -46,4 +46,4 @@ Written by `./ours ticket`; do not edit.
 | T-0040 | Low | open | 2027-02-28 | - | kernel/mm | A program that runs out of memory is ended by a page fault and cannot be told: VmoOp::Commit is not built |
 | T-0041 | Medium | open | 2027-01-13 | - | tools/ours/emu | A volume-group disk image loses its PV header at the first write to its volume |
 | T-0042 | Low | open | 2027-02-28 | - | kernel/mm | Hardly any small object is allocated without the node's lock while programs exchange messages |
-| T-0043 | Medium | open | 2027-01-13 | - | kernel/tests | Two DeadlinePi tests cannot run on one CPU: one fails, one hangs, so the verify profile fails |
+| T-0043 | Medium | claimed | 2027-01-13 | agents/claude/kernel-monitor | kernel/tests | Two DeadlinePi tests cannot run on one CPU: one fails, one hangs, so the verify profile fails |
