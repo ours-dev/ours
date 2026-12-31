@@ -164,7 +164,7 @@ TEST(VolumeHeader, Refusals) {
     auto ghost = pv_header(0, 4, {}, {});
     ghost.segment_count = 1;
     ghost.segments[0] =
-        Segment{.lv = 2, .pv = 0, .first_logical = 0, .first_physical = 0, .extent_count = 1};
+        Segment{.lv = 2, .pv = 0, .first_logical = 0, .first_physical = 1, .extent_count = 1};
     EXPECT_EQ(volume::encode_header(bytes, ghost).unwrap_err(), Status::InvArgs);
 }
 
@@ -282,7 +282,7 @@ TEST(VolumeGroup, IncompleteAndRefusals) {
     lv.kind = Kind::Linear;
     lv.sector_count = 2 * u64{EXTENT_SECTORS};
     auto segments = std::array<Segment, 1>{Segment{
-        .lv = 0, .pv = 1, .role = 0, .first_logical = 0, .first_physical = 0, .extent_count = 2}};
+        .lv = 0, .pv = 1, .role = 0, .first_logical = 0, .first_physical = 1, .extent_count = 2}};
     auto group = volume::VolumeGroup{};
     ASSERT_EQ(group.add_pv(pv_header(0, 4, {&lv, 1}, segments)), Status::Ok);
     // The segment's PV (1) never joined: the group is not complete, and
@@ -365,7 +365,7 @@ TEST(VolumeGroup, MapRuns) {
                                                           .pv = 0,
                                                           .role = 0,
                                                           .first_logical = 0,
-                                                          .first_physical = 0,
+                                                          .first_physical = 2,
                                                           .extent_count = 1},
                                                   Segment{.lv = 0,
                                                           .pv = 1,
@@ -415,13 +415,13 @@ TEST(VolumeGroup, MapRuns) {
     }();
 
     // A linear request crossing the seam: sector 2045, four sectors --
-    // three on PV 0's extent 0, one on PV 1's extent 3.
+    // three on PV 0's extent 2, one on PV 1's extent 3.
     auto runs = std::array<volume::Run, 8>{};
     auto made = usize{0};
     ASSERT_EQ(group.map_runs(0, EXTENT_SECTORS - 3, 4, runs, made), Status::Ok);
     ASSERT_EQ(made, 2u);
     EXPECT_EQ(runs[0].pv, 0u);
-    EXPECT_EQ(runs[0].first_sector, EXTENT_SECTORS - 3);
+    EXPECT_EQ(runs[0].first_sector, 3 * u64{EXTENT_SECTORS} - 3);
     EXPECT_EQ(runs[0].count, 3u);
     EXPECT_EQ(runs[1].pv, 1u);
     EXPECT_EQ(runs[1].first_sector, 3 * u64{EXTENT_SECTORS});
@@ -464,7 +464,7 @@ TEST(VolumeHeader, DecodeRefusals) {
     lv.kind = Kind::Linear;
     lv.sector_count = 2 * u64{EXTENT_SECTORS};
     auto segments = std::array<Segment, 1>{Segment{
-        .lv = 0, .pv = 0, .role = 0, .first_logical = 0, .first_physical = 0, .extent_count = 2}};
+        .lv = 0, .pv = 0, .role = 0, .first_logical = 0, .first_physical = 1, .extent_count = 2}};
     auto bytes = std::array<u8, HEADER_BYTES>{};
     ASSERT_TRUE(volume::encode_header(bytes, pv_header(0, 8, {&lv, 1}, segments)).is_ok());
 
@@ -504,11 +504,12 @@ TEST(VolumeHeader, DecodeRefusals) {
     EXPECT_TRUE(refused(with_field(bytes, 240 + 4, 9)));     // the segment's role
     EXPECT_TRUE(refused(with_field(bytes, 240 + 0, 3)));     // the segment's lv
     EXPECT_TRUE(refused(with_field(bytes, 240 + 12, 9)));    // first_physical, 9 of 8
+    EXPECT_TRUE(refused(with_field(bytes, 240 + 12, 0)));    // first_physical, the header's extent
 }
 
 /// The encode's refusals the wire-level patches cannot reach: a segment
 /// whose role names no kind, and a segment whose extents run past the
-/// PV's own.
+/// PV's own or take the extent the header is in.
 TEST(VolumeHeader, EncodeRefusals) {
     auto lv = lv_with("root");
     lv.kind = Kind::Linear;
@@ -517,7 +518,7 @@ TEST(VolumeHeader, EncodeRefusals) {
     auto bytes = std::array<u8, HEADER_BYTES>{};
 
     auto wrong_role = std::array<Segment, 1>{Segment{
-        .lv = 0, .pv = 0, .role = 9, .first_logical = 0, .first_physical = 0, .extent_count = 1}};
+        .lv = 0, .pv = 0, .role = 9, .first_logical = 0, .first_physical = 1, .extent_count = 1}};
     EXPECT_EQ(volume::encode_header(bytes, pv_header(0, 4, lv_list, wrong_role)).unwrap_err(),
               Status::InvArgs);
 
@@ -530,10 +531,20 @@ TEST(VolumeHeader, EncodeRefusals) {
     EXPECT_EQ(volume::encode_header(bytes, pv_header(0, 4, lv_list, past)).unwrap_err(),
               Status::InvArgs);
 
+    // Extent 0 holds the header and its copy. A stripe leg maps from its first
+    // extent whatever its count, so an empty one there is refused as well.
+    auto over_header = std::array<Segment, 1>{Segment{
+        .lv = 0, .pv = 0, .role = 0, .first_logical = 0, .first_physical = 0, .extent_count = 2}};
+    EXPECT_EQ(volume::encode_header(bytes, pv_header(0, 4, lv_list, over_header)).unwrap_err(),
+              Status::InvArgs);
+    over_header[0].extent_count = 0;
+    EXPECT_EQ(volume::encode_header(bytes, pv_header(0, 4, lv_list, over_header)).unwrap_err(),
+              Status::InvArgs);
+
     // A PV index past the group's table: the last slot encodes, the one past
     // it does not.
     auto fits = std::array<Segment, 1>{Segment{
-        .lv = 0, .pv = 7, .role = 0, .first_logical = 0, .first_physical = 0, .extent_count = 1}};
+        .lv = 0, .pv = 7, .role = 0, .first_logical = 0, .first_physical = 1, .extent_count = 1}};
     EXPECT_TRUE(volume::encode_header(bytes, pv_header(7, 4, lv_list, fits)).is_ok());
     EXPECT_EQ(volume::encode_header(bytes, pv_header(8, 4, lv_list, fits)).unwrap_err(),
               Status::InvArgs);
@@ -580,23 +591,23 @@ TEST(VolumeGroup, AssemblerLimits) {
     lv.sector_count = u64{EXTENT_SECTORS};
     auto lv_list = std::array<Lv, 1>{lv};
     auto segments = std::array<Segment, 1>{Segment{
-        .lv = 0, .pv = 0, .role = 0, .first_logical = 0, .first_physical = 0, .extent_count = 1}};
+        .lv = 0, .pv = 0, .role = 0, .first_logical = 0, .first_physical = 1, .extent_count = 1}};
     auto group = volume::VolumeGroup{};
     // A second header of one uuid, whatever its index: refused while the
     // table still has room to compare it.
-    auto twin = pv_header(9, 1, lv_list, std::span<Segment const>{segments});
-    twin.uuid = pv_header(0, 1, lv_list, std::span<Segment const>{segments}).uuid;
-    ASSERT_EQ(group.add_pv(pv_header(0, 1, lv_list, std::span<Segment const>{segments})),
+    auto twin = pv_header(9, 2, lv_list, std::span<Segment const>{segments});
+    twin.uuid = pv_header(0, 2, lv_list, std::span<Segment const>{segments}).uuid;
+    ASSERT_EQ(group.add_pv(pv_header(0, 2, lv_list, std::span<Segment const>{segments})),
               Status::Ok);
     EXPECT_EQ(group.add_pv(twin), Status::InvArgs);
     for (auto index = usize{1}; index < 8; ++index) {
         auto header =
-            pv_header(static_cast<u32>(index), 1, lv_list, std::span<Segment const>{segments});
+            pv_header(static_cast<u32>(index), 2, lv_list, std::span<Segment const>{segments});
         header.uuid[15] = static_cast<u8>(index);
         ASSERT_EQ(group.add_pv(header), Status::Ok);
     }
     EXPECT_EQ(group.pv_count(), 8u);
-    auto ninth = pv_header(8, 1, lv_list, std::span<Segment const>{segments});
+    auto ninth = pv_header(8, 2, lv_list, std::span<Segment const>{segments});
     ninth.uuid[15] = 8;
     EXPECT_EQ(group.add_pv(ninth), Status::NoResource);
 
@@ -611,7 +622,7 @@ TEST(VolumeGroup, AssemblerLimits) {
                               .pv = 0,
                               .role = 0,
                               .first_logical = 0,
-                              .first_physical = static_cast<u32>(index),
+                              .first_physical = static_cast<u32>(index + 1),
                               .extent_count = 1};
     }
     auto full_group = volume::VolumeGroup{};
@@ -644,13 +655,13 @@ TEST(VolumeGroup, TwoLinearLvs) {
                                                    .pv = 0,
                                                    .role = 0,
                                                    .first_logical = 0,
-                                                   .first_physical = 0,
+                                                   .first_physical = 1,
                                                    .extent_count = 1},
                                            Segment{.lv = 1,
                                                    .pv = 0,
                                                    .role = 0,
                                                    .first_logical = 0,
-                                                   .first_physical = 1,
+                                                   .first_physical = 2,
                                                    .extent_count = 1}};
     auto group = volume::VolumeGroup{};
     ASSERT_EQ(group.add_pv(pv_header(0, 4, lv_list, segments)), Status::Ok);
@@ -659,9 +670,9 @@ TEST(VolumeGroup, TwoLinearLvs) {
 
     auto const a = group.map(0, 0);
     ASSERT_TRUE(a.is_ok());
-    EXPECT_EQ(a->sector, 0u);
+    EXPECT_EQ(a->sector, u64{EXTENT_SECTORS});
     auto const b = group.map(1, 0);
     ASSERT_TRUE(b.is_ok());
-    EXPECT_EQ(b->sector, u64{EXTENT_SECTORS});
+    EXPECT_EQ(b->sector, 2 * u64{EXTENT_SECTORS});
 }
 } // namespace

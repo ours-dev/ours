@@ -223,8 +223,9 @@ class FakePv {
     std::map<u64, u8> held_{};
 };
 
-/// A two-PV group of the tests' own: LV 0 linear (extent 0 on PV 0,
-/// extent 1 on PV 1), LV 1 striped over both, chunk 8 sectors.
+/// A two-PV group of the tests' own: LV 0 linear (its extent 0 is PV 0's
+/// extent 2, its extent 1 is PV 1's extent 3), LV 1 striped over both, chunk
+/// 8 sectors.
 auto make_group() -> volume::VolumeGroup {
     auto linear = Lv{};
     std::memcpy(linear.name.data(), "lin", 3);
@@ -241,7 +242,7 @@ auto make_group() -> volume::VolumeGroup {
                                               .pv = 0,
                                               .role = 0,
                                               .first_logical = 0,
-                                              .first_physical = 0,
+                                              .first_physical = 2,
                                               .extent_count = 1},
                                       Segment{.lv = 1,
                                               .pv = 0,
@@ -406,14 +407,14 @@ TEST_F(LvServerTest, GeometryIsTheLvs) {
 TEST_F(LvServerTest, ReadAcrossTheSeam) {
     auto const client = connect_block();
     auto control = prot::block::Client{client};
-    // Three sectors from logical 2046: two on PV 0's extent 0, one on PV
+    // Three sectors from logical 2046: two on PV 0's extent 2, one on PV
     // 1's extent 3 -- the reply's first 1024 bytes are PV 0's pattern for
-    // sectors 2046-2047, the last 512 PV 1's pattern for 6144.
+    // sectors 6142-6143, the last 512 PV 1's pattern for 6144.
     auto data = std::array<u8, 3 * SECTOR>{};
     auto const status = control.read(EXTENT_SECTORS - 2, 3, data);
     ASSERT_EQ(status, Status::Ok);
     for (auto i = usize{0}; i < 2 * SECTOR; ++i) {
-        EXPECT_EQ(data[i], pv_byte(0, EXTENT_SECTORS - 2 + i / SECTOR)) << i;
+        EXPECT_EQ(data[i], pv_byte(0, 3 * u64{EXTENT_SECTORS} - 2 + i / SECTOR)) << i;
     }
     for (auto i = usize{0}; i < SECTOR; ++i) {
         EXPECT_EQ(data[2 * SECTOR + i], pv_byte(1, 3 * u64{EXTENT_SECTORS})) << i;
@@ -455,7 +456,7 @@ TEST_F(LvServerTest, FailingPvFailsTheRequest) {
 TEST_F(LvServerTest, WriteLandsOnTheMappedPvs) {
     auto control = prot::block::Client{connect_block()};
     // A write across the linear seam: sectors 2046-2048, the first two
-    // mapped to PV 0, the last to PV 1's physical 6144.
+    // mapped to PV 0's physical 6142, the last to PV 1's physical 6144.
     auto data = std::array<u8, 3 * SECTOR>{};
     for (auto i = usize{0}; i < data.size(); ++i) {
         data[i] = static_cast<u8>(0x40 + i % 200);
@@ -464,8 +465,8 @@ TEST_F(LvServerTest, WriteLandsOnTheMappedPvs) {
     run();
     // The providers hold the write's bytes at the mapped physical
     // sectors, and nothing else changed there.
-    EXPECT_EQ(pvs_[0]->held(EXTENT_SECTORS - 2), data[0]);
-    EXPECT_EQ(pvs_[0]->held(EXTENT_SECTORS - 1), data[SECTOR]);
+    EXPECT_EQ(pvs_[0]->held(3 * u64{EXTENT_SECTORS} - 2), data[0]);
+    EXPECT_EQ(pvs_[0]->held(3 * u64{EXTENT_SECTORS} - 1), data[SECTOR]);
     EXPECT_EQ(pvs_[1]->held(3 * u64{EXTENT_SECTORS}), data[2 * SECTOR]);
 }
 
@@ -480,15 +481,15 @@ TEST_F(LvServerHoleTest, ARunOnAMissingPvAnswersNotFound) {
     EXPECT_EQ(control.read(EXTENT_SECTORS, 1, data), Status::NotFound);
     // PV 0's own side still answers, on the same connection.
     EXPECT_EQ(control.read(0, 1, data), Status::Ok);
-    EXPECT_EQ(data[0], pv_byte(0, 0));
+    EXPECT_EQ(data[0], pv_byte(0, 2 * u64{EXTENT_SECTORS}));
     // A write across the seam, the first two sectors on PV 0: refused whole,
     // and PV 0 holds nothing of it.
     for (auto i = usize{0}; i < data.size(); ++i) {
         data[i] = static_cast<u8>(0x40 + i % 200);
     }
     EXPECT_EQ(control.write(EXTENT_SECTORS - 2, data), Status::NotFound);
-    EXPECT_EQ(pvs_[0]->held(EXTENT_SECTORS - 2), pv_byte(0, EXTENT_SECTORS - 2));
-    EXPECT_EQ(pvs_[0]->held(EXTENT_SECTORS - 1), pv_byte(0, EXTENT_SECTORS - 1));
+    EXPECT_EQ(pvs_[0]->held(3 * u64{EXTENT_SECTORS} - 2), pv_byte(0, 3 * u64{EXTENT_SECTORS} - 2));
+    EXPECT_EQ(pvs_[0]->held(3 * u64{EXTENT_SECTORS} - 1), pv_byte(0, 3 * u64{EXTENT_SECTORS} - 1));
     run();
 }
 

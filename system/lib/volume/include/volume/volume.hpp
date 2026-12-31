@@ -24,12 +24,14 @@
 namespace volume {
 
 /// One sector, and one extent: 1 MiB of sectors, the unit the mapping
-/// hands out. The header's copies live at LBA 0 and LBA HEADER_SECTORS;
-/// data extents start at LBA EXTENT_SECTORS, the first extent boundary --
-/// the sectors between are padding, and the extent arithmetic stays free
-/// of the header's size.
+/// hands out. The header's copies live at LBA 0 and LBA HEADER_SECTORS,
+/// in extent 0, which holds nothing else: the sectors after them are
+/// padding, and the extent arithmetic stays free of the header's size.
+/// Data starts at extent FIRST_DATA_EXTENT, and the codec refuses a
+/// segment below it.
 inline constexpr u32 SECTOR_BYTES = 512;
 inline constexpr u32 EXTENT_SECTORS = 2048;
+inline constexpr u32 FIRST_DATA_EXTENT = 1;
 inline constexpr u32 HEADER_SECTORS = 2;
 inline constexpr u32 HEADER_BYTES = HEADER_SECTORS * SECTOR_BYTES;
 
@@ -116,18 +118,28 @@ struct Header {
 [[nodiscard]]
 auto crc32(std::span<u8 const> bytes) -> u32;
 
-/// Encodes |header| into |out| (HEADER_BYTES): the fields little-endian,
-/// the CRC at the tail. The names are stored NUL padded; a longer one, a
-/// segment naming an LV past lv_count, a segment past its PV's extents,
-/// a PV index of MAX_PVS or more, or a striped LV whose geometry does not
-/// add up (legs whose extents do not match the stripe's shape) is refused
-/// with InvArgs.
+/// Encodes |header| into |out|, one copy of the block a PV carries.
+///
+/// Behavior: the fields are little-endian, the names NUL padded, and the CRC
+/// is at the tail.
+///
+/// Returns:
+///   - Ok: |out| holds the block.
+///   - InvArgs: |out| is not HEADER_BYTES long, or |header| is one
+///     decode_header() refuses.
 [[nodiscard]]
 auto encode_header(std::span<u8> out, Header const &header) -> ustl::Result<void, ours::Status>;
 
-/// Decodes a header block: the CRC first, then the fields. Refused with
-/// InvArgs: bad magic, version, size, CRC, counts past the slots, a PV
-/// index of MAX_PVS or more, or a striped LV whose geometry does not add up.
+/// The header a block read from a disk holds.
+///
+/// Returns:
+///   - the header: every check passed.
+///   - InvArgs: a wrong size, CRC, magic or version.
+///   - InvArgs: a count past the slots, or a PV index of MAX_PVS or more.
+///   - InvArgs: an LV of no known kind, a striped LV with no legs or no
+///     chunk, or a linear LV with legs.
+///   - InvArgs: a segment of no known role or LV, one that starts below
+///     FIRST_DATA_EXTENT, or one that runs past the PV's extents.
 [[nodiscard]]
 auto decode_header(std::span<u8 const> in) -> ustl::Result<Header, ours::Status>;
 
