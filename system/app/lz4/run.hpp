@@ -3,32 +3,19 @@
 #ifndef LZ4_RUN_HPP
 #define LZ4_RUN_HPP 1
 
-#include <ours/status.hpp>
 #include <ours/types.hpp>
 
 #include <algorithm>
-#include <string_view>
 
 #include "frame.hpp"
 #include "request.hpp"
 #include <app/parallel.hpp>
+#include <app/stream.hpp>
 #include <ustl/option.hpp>
 
 namespace lz4 {
 /// How a run went.
 struct Outcome {
-    struct Failure {
-        enum class Doing : u8 {
-            Reading,
-            Writing,
-            GettingMemory,
-        };
-
-        Doing doing;
-        /// Words for the user.
-        std::string_view why;
-    };
-
     /// The bytes of the uncompressed file that were read, or written.
     u64 content = 0;
 
@@ -39,7 +26,7 @@ struct Outcome {
     usize threads = 1;
 
     /// What ended the run early.
-    ustl::Option<Failure> failure = ustl::NONE;
+    ustl::Option<app::Failure> failure = ustl::NONE;
 };
 
 /// A run works on a batch of blocks at a time. The calling thread reads them all, since fsio is for

@@ -18,7 +18,6 @@ using lz4::Outcome;
 using lz4::Request;
 using ours::Status;
 using Args = std::vector<std::string_view>;
-using Doing = Outcome::Failure::Doing;
 
 constexpr auto KIB = usize{1} << 10;
 
@@ -141,12 +140,12 @@ class RunTest: public ::testing::Test {
         if (outcome.failure.is_none()) {
             return {};
         }
-        EXPECT_EQ(outcome.failure->doing, Doing::Reading);
+        EXPECT_EQ(outcome.failure->doing, "reading");
         return std::string{outcome.failure->why};
     }
 
-    static auto expect_failure(Outcome const &outcome, Doing const doing, Status const status)
-        -> void {
+    static auto expect_failure(Outcome const &outcome, std::string_view const doing,
+                               Status const status) -> void {
         ASSERT_TRUE(outcome.failure.is_some());
         EXPECT_EQ(outcome.failure->doing, doing);
         EXPECT_EQ(outcome.failure->why, ours::to_string(status));
@@ -288,9 +287,9 @@ TEST_F(RunTest, SaysWhatIsWrongWithAFrame) {
 
 TEST_F(RunTest, LeavesTheOutputAloneWhenTheInputIsWrongFromItsStart) {
     put_file("/out", "kept");
-    expect_failure(run({"/none", "/out"}), Doing::Reading, Status::NotFound);
+    expect_failure(run({"/none", "/out"}), "reading", Status::NotFound);
     EXPECT_EQ(contents("/out"), "kept");
-    expect_failure(run({"-d", "/none", "/out"}), Doing::Reading, Status::NotFound);
+    expect_failure(run({"-d", "/none", "/out"}), "reading", Status::NotFound);
     EXPECT_EQ(contents("/out"), "kept");
     for (auto const frame:
          {"some text", "04224d18 6440a8", "04224d18 604082 03000000 78797a 00000000"}) {
@@ -304,7 +303,7 @@ TEST_F(RunTest, KeepsTheBatchesBeforeAFailure) {
     put_file("/in", content);
     fake::files().nodes["/in"].breaks_at = 4500 * KIB;
     auto const compressed = run({"/in", "/frame"});
-    expect_failure(compressed, Doing::Reading, Status::PeerClosed);
+    expect_failure(compressed, "reading", Status::PeerClosed);
     EXPECT_EQ(compressed.content, 4096 * KIB);
 
     auto const frame = frame_of(content, {});
@@ -318,29 +317,29 @@ TEST_F(RunTest, KeepsTheBatchesBeforeAFailure) {
 TEST_F(RunTest, SaysWhyItCannotWrite) {
     put_file("/in", noise(1000));
     fake::files().nodes["/frame"] = {.room = 500};
-    expect_failure(run({"/in", "/frame"}), Doing::Writing, Status::NoSpace);
+    expect_failure(run({"/in", "/frame"}), "writing", Status::NoSpace);
     fake::files().nodes["/frame"] = {.opens = Status::AccessDenied};
-    expect_failure(run({"/in", "/frame"}), Doing::Writing, Status::AccessDenied);
+    expect_failure(run({"/in", "/frame"}), "writing", Status::AccessDenied);
     fake::files().nodes["/frame"] = {.closes = Status::NoSpace};
-    expect_failure(run({"/in", "/frame"}), Doing::Writing, Status::NoSpace);
+    expect_failure(run({"/in", "/frame"}), "writing", Status::NoSpace);
 
     fake::files().nodes["/frame"] = {};
     auto const _ = frame_of(noise(1000), {});
     fake::files().nodes["/out"] = {.room = 500};
-    expect_failure(run({"-d", "/frame", "/out"}), Doing::Writing, Status::NoSpace);
+    expect_failure(run({"-d", "/frame", "/out"}), "writing", Status::NoSpace);
     fake::files().nodes["/out"] = {.closes = Status::NoSpace};
-    expect_failure(run({"-d", "/frame", "/out"}), Doing::Writing, Status::NoSpace);
+    expect_failure(run({"-d", "/frame", "/out"}), "writing", Status::NoSpace);
     // Nothing is written there, so only the close can tell.
     put_file("/frame", from_hex(FRAME_OF_NOTHING));
     fake::files().nodes["/out"] = {.opens = Status::AccessDenied};
-    expect_failure(run({"-d", "/frame", "/out"}), Doing::Writing, Status::AccessDenied);
+    expect_failure(run({"-d", "/frame", "/out"}), "writing", Status::AccessDenied);
 }
 
 TEST_F(RunTest, SaysWhyItCannotReadOn) {
     put_file("/frame", from_hex(FRAME_WITH_BLOCK_CHECKSUMS));
     for (auto at = usize{0}; at < contents("/frame").size(); ++at) {
         fake::files().nodes["/frame"].breaks_at = at;
-        expect_failure(run({"-d", "/frame", "/out"}), Doing::Reading, Status::PeerClosed);
+        expect_failure(run({"-d", "/frame", "/out"}), "reading", Status::PeerClosed);
     }
 }
 // NOLINTEND(modernize-use-trailing-return-type)

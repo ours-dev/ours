@@ -54,27 +54,6 @@ auto run(lz4::Request const &request, ours::Uandle const vma) -> lz4::Outcome {
     }
     return lz4::decompress(request, vma);
 }
-
-auto report(lz4::Request const &request, lz4::Outcome::Failure const &failure) -> void {
-    using Doing = lz4::Outcome::Failure::Doing;
-
-    switch (failure.doing) {
-        case Doing::Reading: {
-            auto _ =
-                ort::debug_line({"lz4: reading ", request.input.view(), " failed: ", failure.why});
-            return;
-        }
-        case Doing::Writing: {
-            auto _ =
-                ort::debug_line({"lz4: writing ", request.output.view(), " failed: ", failure.why});
-            return;
-        }
-        case Doing::GettingMemory: {
-            auto _ = ort::debug_line({"lz4: no memory to work in: ", failure.why});
-            return;
-        }
-    }
-}
 } // namespace
 
 auto main(int const argc, char **const argv) -> int {
@@ -94,7 +73,8 @@ auto main(int const argc, char **const argv) -> int {
     auto const outcome = run(*request, vma);
     auto const elapsed = ours::clock_get_monotonic() - begun;
     if (outcome.failure.is_some()) {
-        report(*request, *outcome.failure);
+        auto const &[doing, what, why] = *outcome.failure;
+        auto _ = ort::debug_line({"lz4: ", doing, " ", what, " failed: ", why});
     }
     // The rate is of the content in both directions, so that it can be compared.
     auto _ = ort::debug_line({"lz4: ", app::format_transfer(outcome.content, elapsed).view(),

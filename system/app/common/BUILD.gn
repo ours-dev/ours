@@ -21,14 +21,15 @@ source_set("pure") {
 }
 
 # Whole files, trees of files, memory and threads, for the programs
-# themselves. The first two are tested on the host over stand-ins for the
-# calls they make (test/), the others on the target (test/guest_checks.cpp).
+# themselves. What is about files is tested on the host over stand-ins for the
+# calls it makes (test/), the rest on the target (test/guest_checks.cpp).
 if (is_user_toolchain) {
   source_set("runtime") {
     sources = [
       "src/file.cpp",
       "src/mapped_buffer.cpp",
       "src/parallel.cpp",
+      "src/stream.cpp",
       "src/tree_walk.cpp",
     ]
     public_deps = [
@@ -50,6 +51,7 @@ cpp_interface("headers") {
     "include/app/mapped_buffer.hpp",
     "include/app/parallel.hpp",
     "include/app/path.hpp",
+    "include/app/stream.hpp",
     "include/app/text.hpp",
     "include/app/tree_walk.hpp",
   ]

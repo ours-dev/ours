@@ -110,11 +110,13 @@ no pipes/redirection; `kernel.dev.dbg_1` remains minimal.
 9. **Implement `sort` (`//system/app/sort`) and package into `kernel.dev`**
    - Why now: Completes the three compute-intensive utilities (VMO page-fault + memory-bandwidth +
      multi-thread merge sort).
-   - Failing test first: write `sort_test` covering lexicographic, `-r`, `-n`, `-u`, edge cases,
-     and multi-chunk merge equivalence against `std::sort`.
-   - Verification: `sort_test` passes on host; `kernel.dev` boots with `/boot/bin/sort`; `./ours
-     check` clean.
+   - Failing test first: write `sort_test` covering each row of the `sort` table in `DESIGN.md`, and
+     equivalence against `std::sort` on any number of threads.
+   - Verification: `sort_test` passes on host, under TSan too; `kernel.dev` boots with
+     `/boot/bin/sort`, which the shell's `check_sort` runs at each boot; what it makes is what the
+     host's `sort` makes; `./ours check` clean.
    - Commit: `feat(app): add multi-threaded sort utility`.
+   - Done 2026-12-30; what was verified is in `STATUS.md`.
 
 10. **End-to-end QEMU & monitor verification and record `RESULT.md`**
     - Why now: Prove all six utilities, `memfs`, `btreefs` (`/vfs/disk`), and shell `&` work
@@ -138,8 +140,8 @@ no pipes/redirection; `kernel.dev.dbg_1` remains minimal.
 - `system/app/sha256sum/{BUILD.gn,request.hpp,request.cpp,sha256sum.cpp,sums.hpp,sums.cpp,test/{BUILD.gn,request_test.cpp,sums_test.cpp}}` (created)
 - `build/secondary/vendor/lz4/{BUILD.gn,freestanding/{assert.h,stdlib.h}}` (modified/created)
 - `system/lib/libc/include/stddef.h` (modified)
-- `system/app/lz4/{BUILD.gn,codec.hpp,codec.cpp,compress.cpp,decompress.cpp,files.hpp,files.cpp,frame.hpp,frame.cpp,lz4.cpp,request.hpp,request.cpp,run.hpp,test/{BUILD.gn,frame_test.cpp,request_test.cpp,run_test.cpp}}` (created)
-- `system/app/sort/{BUILD.gn,sort_core.hpp,sort_core.cpp,main.cpp,test/BUILD.gn,test/sort_test.cpp}` (created)
+- `system/app/lz4/{BUILD.gn,codec.hpp,codec.cpp,compress.cpp,decompress.cpp,frame.hpp,frame.cpp,lz4.cpp,request.hpp,request.cpp,run.hpp,test/{BUILD.gn,frame_test.cpp,request_test.cpp,run_test.cpp}}` (created)
+- `system/app/sort/{BUILD.gn,order.hpp,order.cpp,request.hpp,request.cpp,run.hpp,run.cpp,sort.cpp,sorted_lines.hpp,sorted_lines.cpp,test/{BUILD.gn,order_test.cpp,request_test.cpp,run_test.cpp,sorted_lines_test.cpp}}` (created)
 - `kernel/products/image/dev/BUILD.gn` (modified)
 - `BUILD.gn` (modified to register new host tests in `//:host_tests`)
 - `.agents/tasks/userland-workloads/{DESIGN.md,PLAN.md,RESULT.md}` (created)

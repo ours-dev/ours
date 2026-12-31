@@ -58,6 +58,12 @@ auto parse_u64(std::string_view text) -> ustl::Option<u64>;
 [[nodiscard]]
 auto parse_byte_size(std::string_view text) -> ustl::Option<u64>;
 
+/// Whether a terminal shows |text| rather than obeying it.
+///
+/// Behavior: a tab and a carriage return are text, and so is every byte above ASCII.
+[[nodiscard]]
+auto is_printable(std::string_view text) -> bool;
+
 /// |value| in decimal.
 [[nodiscard]]
 auto format_u64(u64 value) -> Text<20>;

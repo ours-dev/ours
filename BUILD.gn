@@ -109,6 +109,7 @@ group("host_tests") {
       "//system/app/lz4/test:tests",
       "//system/app/sha256sum/test:tests",
       "//system/app/shell/test:tests",
+      "//system/app/sort/test:tests",
       "//system/driver/pc-ps2/test:tests",
       "//system/lib/block-server:tests",
       "//system/lib/bootfs:tests",

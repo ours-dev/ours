@@ -11,8 +11,6 @@ if (is_host_toolchain) {
       "../codec.hpp",
       "../compress.cpp",
       "../decompress.cpp",
-      "../files.cpp",
-      "../files.hpp",
       "../frame.cpp",
       "../frame.hpp",
       "../request.cpp",

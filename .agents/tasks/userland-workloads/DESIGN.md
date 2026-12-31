@@ -124,10 +124,11 @@ only), which has all of it.
 
 | Header | Target | What it gives | What can go wrong |
 |---|---|---|---|
-| `text.hpp` | pure | `parse_u64`, `parse_byte_size` (`4096`, `4K`, `1M`, `2G`), `format_u64`, `format_hex`, `format_rate` (`29257 KiB/s`); a result is a `Text<N>`, held in place | NONE for anything that is no number or does not fit a u64 |
+| `text.hpp` | pure | `parse_u64`, `parse_byte_size` (`4096`, `4K`, `1M`, `2G`), `format_u64`, `format_hex`, `format_rate` (`29257 KiB/s`), `is_printable`; a result is a `Text<N>`, held in place | NONE for anything that is no number or does not fit a u64 |
 | `arguments.hpp` | pure | `Arguments`: the next argument, or the value of an option, attached (`-j4`) or the next argument (`-j 4`), for `sha256sum`, `lz4` and `sort` | NONE when there is none, or no number in the range |
 | `path.hpp` | pure | `Path`, always absolute and clean: `parse`, `name`, `push`, `pop`, `is_at_or_below` (for `cp -r` into itself) | NotFound for a relative path, BadPath past 1024 characters or for a name that is none |
 | `file.hpp` | runtime | `File`, a connection that closes itself; `read_all` into a buffer, `read_block` until a block is full, `write_all` | BufferTooSmall when the file goes on, NoSpace when the server takes no more, else what the server answers |
+| `stream.hpp` | runtime | `Input` and `Output`: a file read or written from its begin to its end, for `lz4` and `sort`; the output is opened, which empties it, by the first write | A `Failure`: what was being done, with which file, and why |
 | `tree_walk.hpp` | runtime | `TreeWalk`: one entry a call, a directory before what is in it | A directory that cannot be read, is 16 deep or has too long a path is one failure with its path, and the walk goes on past it |
 | `mapped_buffer.hpp` | runtime | `MappedBuffer`: zeroed memory that takes frames as it is touched | InvArgs for 0 bytes, else what the kernel answers |
 | `parallel.hpp` | runtime | `parallel_for(vma, tasks, workers, work)`: `work(task, worker)` once a task on up to 16 threads, the caller among them | A thread that cannot be started leaves its tasks to the others; the return value says how many there were |
@@ -318,7 +319,7 @@ worker threads via `parallel_for` (no `fsio` calls from workers):
    | The input cannot be read, is no frame, or is damaged in the first batch | As it was | `lz4: reading /x failed: <why>`, and the last line | 1 |
    | It breaks off or is damaged later, or a checksum, the size or what follows is wrong | The batches before that | The same | 1 |
    | The output cannot be written | What fitted | `lz4: writing /y failed: NoSpace`, and the last line | 1 |
-   | No memory to work in | As it was | `lz4: no memory to work in: NoMemory`, and the last line | 1 |
+   | No memory to work in | As it was | `lz4: getting memory failed: NoMemory`, and the last line | 1 |
    | An argument is wrong or missing, or both files are the same | As it was | What is wrong, and the usage | 2 |
 
    - The rate is of the content in both directions, so that they compare.
@@ -326,12 +327,38 @@ worker threads via `parallel_for` (no `fsio` calls from workers):
      working sets, spiking CPU busy, `mem.page_faults`, `pm.node.local.*`, and `dispatcher.vmo/vma`.
 
 6. **`sort`** (`//system/app/sort`):
-   - Usage: `sort [-r] [-u] [-n] [-j N] <in> [out]`.
-   - Loads `<in>` into a `MappedBuffer`, builds a `LineRef { u32 offset; u32 length; }` index array
-     in a second `MappedBuffer`, partitions the index range across `-j N` worker threads for
-     non-recursive iterative merge sort / heapsort, then merges sorted runs into a scratch index
-     buffer (alternating passes, zero heap allocation). Supports reverse (`-r`), numeric prefix
-     order (`-n`), and unique deduplication (`-u`).
+   - Usage: `sort [-r] [-u] [-n] [-j <threads>] <input> [<output>]`, one thread when not given.
+     Options can be written together and anywhere. Without an output the lines go to the console, cut
+     and left out as `grep` does.
+   - Lines go by their bytes, as other systems' `sort` has them in the C locale. With `-n` they go by
+     the number they start with (blanks, `-`, digits, `.`, digits), whatever its length, and 0
+     without one; lines with the same number go by their bytes. `-u` keeps one of the lines that are
+     the same, with `-n` of those with the same number, the first in the input. `-r` turns the whole
+     order round.
+   - The order tells any two lines apart, those that are alike by where they are. So there is one
+     right result, and neither the algorithm nor `-j` shows in it.
+   - The file is read whole into a `MappedBuffer`, 256 MiB at most, and closed. Each step after that
+     is a `parallel_for` over pieces, up to four for each thread there can be:
+     1. Find the lines: count those that begin in each piece of the text, which says where each
+        piece's lines go, then write them down. A line is 16 bytes: where it is, its size, and a key
+        of 8 bytes, its first ones or its number, which tells most lines apart without the text.
+     2. Sort each piece of the lines in place.
+     3. Merge pieces two by two into a second array of the same size, and back, until there is one.
+        A thread does not merge two runs but fills one piece of the result: a binary search finds
+        which lines of the two runs belong there. So the last round, which is one merge, is work for
+        all threads too.
+   - Only then is the output opened, so it may be the input. It is written in blocks of 256 KiB.
+
+   | Case | The output | Printed | Exit |
+   |---|---|---|---|
+   | All went well | The lines, each with a `'\n'`, the last too; nothing for an empty file | `sort: 8388608 bytes in 1013 ms, 8083 KiB/s, lines: 131072 of 131072, threads: 4` | 0 |
+   | The input cannot be read, or has more than 256 MiB | As it was | `sort: reading /x failed: <why>`, and the last line | 1 |
+   | The output cannot be written | What fitted, also when it was the input | `sort: writing /y failed: NoSpace`, and the last line | 1 |
+   | The kernel refuses the memory | As it was | `sort: getting memory failed: NoMemory`, and the last line | 1 |
+   | The machine runs out of memory while it works (T-0040) | As it was | The shell's `sort exited with -1028`: the program is ended by a page fault | -1028 |
+   | An argument is wrong or missing | As it was | What is wrong, and the usage | 2 |
+
+   - `lines: 99 of 131072` says how many are left with `-u`.
    - Monitor profile: large VMO allocation and page faulting, high memory bandwidth, and
      multi-thread work fan-out (`mem.page_faults`, `pm.node.local.*`, `dispatcher.vmo/vma/thread`,
      `schedule.steals`, CPU busy).
@@ -391,8 +418,9 @@ worker threads via `parallel_for` (no `fsio` calls from workers):
     byte for byte; every level, block size and number of threads gives back what it took; a frame cut
     short anywhere, or with any one bit wrong, never gives other content; every row of the `lz4`
     table.
-  - `sort_test`: lexicographic, `-r`, `-n`, `-u`, empty/single-line/no-trailing-newline inputs,
-    multi-chunk parallel merge equivalence against `std::sort`.
+  - `sort_test`: arguments, right and wrong; every two of a list of lines in every order; texts of
+    all sizes on 1 to 16 threads against `std::sort`; every row of the `sort` table but the page
+    fault.
 - **Target verification in QEMU**:
   - `./ours check` (clang-format, clang-tidy, docs, comment hygiene) and `./ours test` (both dev
     images boot and pass existing tests).

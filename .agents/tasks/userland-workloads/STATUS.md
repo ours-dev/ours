@@ -252,3 +252,49 @@ At `-1` and with `-d` most of the time is reading and writing files, which one t
 threads hardly help. A load for all CPUs is `-9` or `-12`.
 
 Not covered: a disk at any automatic check of `lz4`; no boot check attaches one.
+
+## Step 9: sort (done)
+
+`//system/app/sort`, in `kernel.dev` as `/boot/bin/sort`, as section 5 of `DESIGN.md` has it: `order`
+(which line goes first), `sorted_lines` (the parallel sort), `request` (the arguments), `run` and a
+`main()`. No kernel code and no server changed.
+
+Two things moved to `system/app/common`, since a second program needs them: `lz4`'s `files` are
+`app::Input` and `app::Output` in `stream.hpp`, and `grep`'s test for a line a terminal would obey is
+`app::is_printable`. `lz4` says `getting memory failed` where it said `no memory to work in`.
+
+Verified:
+
+- Host: 27 cases in `//system/app/sort/test` and seven new ones of `common`, plain, under ASan with
+  UBSan and under TSan, among all 252 host test programs. Of 65 deliberate breaks, 62 failed a case,
+  one more does under ASan alone, and two change nothing one can see: a key of 7 bytes, and a search
+  that ends one earlier.
+- Against another system's `sort` (macOS, C locale): 1200 random runs under ASan and UBSan, with all
+  eight sets of `-n`, `-r` and `-u` and 1 to 16 threads, gave the same bytes. So did 8 MiB sorted in
+  the guest without options, with `-n` and with `-r`.
+- Guest: `check_sort` in `shell_tests.cpp` at each boot of rel, on the default, `up` and `low-mem`
+  machines: 4096 lines on two threads, each after the one before it; in place, round and back, the
+  same bytes (0); a file that is not there (1); no arguments (2).
+- Typed at an emulator: each row of the table but the memory refused, which nothing has. On
+  `/vfs/disk`, in place. A `sort` of 16 MiB, an `lz4` and a `sha256sum`, four threads each, at once in
+  the background. Over six runs each of `-nj8` and one that fails, as many processes, threads, VMOs
+  and VMAs were destroyed as created, and no object of the kernel's caches was left.
+
+Rates at an emulator with 4 CPUs, for 8 MiB of `dd in=lines` (131072 lines) in `/vfs/tmp`:
+
+| Threads | By bytes, KiB/s | `-n`, KiB/s |
+|---|---|---|
+| 1 | 8605 | 3787 |
+| 2 | 10118 | 5915 |
+| 4 | 10674 | 8083 |
+
+By bytes, most of the time is reading and writing the file, which one thread does. A load for all
+CPUs is `-n`.
+
+Limits:
+
+- On the `low-mem` machine, a file of 24 MiB beside another of 16 in `/vfs/tmp` takes more memory than
+  there is, and `sort` is ended by a page fault. It cannot do better: a program has no way to ask for
+  memory before it touches it (T-0040). The files were as before.
+- In place, an output that cannot be written whole has lost the rest, as with other systems' `sort`.
+- No boot check attaches a disk.

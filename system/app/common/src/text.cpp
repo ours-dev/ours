@@ -39,6 +39,13 @@ auto parse_byte_size(std::string_view const text) -> ustl::Option<u64> {
     return ustl::some(*count << unit->shift);
 }
 
+auto is_printable(std::string_view const text) -> bool {
+    return std::ranges::none_of(text, [](char const character) {
+        auto const byte = static_cast<u8>(character);
+        return (byte < 0x20 && character != '\t' && character != '\r') || byte == 0x7F;
+    });
+}
+
 auto format_u64(u64 const value) -> Text<20> {
     static_assert(std::numeric_limits<u64>::digits10 + 1 == 20);
     auto digits = std::array<char, 20>{};

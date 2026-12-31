@@ -37,6 +37,15 @@ TEST(ParseByteSize, RefusesWhatIsNoSizeAndWhatDoesNotFit) {
     EXPECT_TRUE(app::parse_byte_size("17179869184G").is_none());
 }
 
+TEST(IsPrintable, IsAboutWhatATerminalObeys) {
+    EXPECT_TRUE(app::is_printable(""));
+    EXPECT_TRUE(app::is_printable("a line\twith tabs, ~ and \xE4\xB8\xAD\r"));
+    for (auto const *const text: {"\x1B[2J", "a\n", "\x01", "\x1F", "\x7F"}) {
+        EXPECT_FALSE(app::is_printable(text));
+    }
+    EXPECT_FALSE(app::is_printable(std::string_view{"a\0b", 3}));
+}
+
 TEST(FormatU64, WritesEveryValueWhole) {
     EXPECT_EQ(app::format_u64(0).view(), "0");
     EXPECT_EQ(app::format_u64(1'048'576).view(), "1048576");

@@ -2245,6 +2245,89 @@ auto check_lz4(bool const component, ours::Uandle const job) -> void {
     }
 }
 
+/// How many lines the file at |path| holds, all of |SIZE| bytes, or NONE when it cannot be read or
+/// one of them does not go after the one before it.
+template <usize SIZE>
+auto count_when_rising(std::string_view const path) -> ustl::Option<usize> {
+    auto const file = app::File::open(path, prot::io::Flags::PermReadBytes);
+    if (file.is_err()) {
+        return ustl::NONE;
+    }
+    auto count = usize{0};
+    auto before = std::array<u8, SIZE>{};
+    for (;;) {
+        auto line = std::array<u8, SIZE>{};
+        auto const read = app::read_block(file->handle(), line);
+        if (read.is_err()) {
+            return ustl::NONE;
+        }
+        if (*read == 0) {
+            return ustl::some(count);
+        }
+        if (*read != SIZE || line <= before) {
+            return ustl::NONE;
+        }
+        before = line;
+        count += 1;
+    }
+}
+
+/// The sort program over the real servers: on two threads it leaves some thousand lines each after
+/// the one before it, and in place it turns them round and back; and it exits with 1 for a file
+/// that is not there. Only on dev.
+auto check_sort(bool const component, ours::Uandle const job) -> void {
+    using ours::Status;
+    using Argv = std::initializer_list<std::string_view>;
+
+    if (!component || job == ours::Uandle::Invalid) {
+        auto _ = ort::debug_line("shell: sort checks skipped (no namespace)");
+        return;
+    }
+    constexpr auto LINES = std::string_view{"/vfs/tmp/sort-lines"};
+    constexpr auto SORTED = std::string_view{"/vfs/tmp/sort-sorted"};
+    constexpr auto NEVER_MADE = std::string_view{"/vfs/tmp/sort-none"};
+    // As dd makes them: none twice.
+    constexpr auto LINE_SIZE = usize{64};
+    constexpr auto NUM_LINES = usize{4096};
+
+    auto ok = true;
+    auto const run = [&](std::string_view const what, Argv const argv, i64 const want) {
+        ok &= exits_with(want, job, what, argv);
+    };
+    auto const sort = boot_path<user_programs::SORT>();
+    run("shell: spawn(dd in=lines) = ",
+        {boot_path<user_programs::DD>(), "in=lines", "out=/vfs/tmp/sort-lines", "bs=64K",
+         "count=4"},
+        0);
+    run("shell: spawn(sort -j2 lines) = ", {sort, "-j2", LINES, SORTED}, 0);
+    if (auto const count = count_when_rising<LINE_SIZE>(SORTED);
+        count.is_none() || *count != NUM_LINES) {
+        ok = false;
+        auto _ = ort::debug_line("shell: sort left lines out of order FAILED");
+    }
+    run("shell: spawn(sort -r lines in place) = ", {sort, "-r", LINES, LINES}, 0);
+    if (count_when_rising<LINE_SIZE>(LINES).is_some()) {
+        ok = false;
+        auto _ = ort::debug_line("shell: sort -r did not turn the lines round FAILED");
+    }
+    run("shell: spawn(sort -u lines in place) = ", {sort, "-u", LINES, LINES}, 0);
+    if (size_when_same(LINES, SORTED).is_none()) {
+        ok = false;
+        auto _ = ort::debug_line("shell: sort has two orders for the same lines FAILED");
+    }
+    run("shell: spawn(sort none) = ", {sort, "/boot/none", NEVER_MADE}, 1);
+    run("shell: spawn(sort without arguments) = ", {sort}, 2);
+    ok &= expect("shell: unlink(sort-lines) = ", fsio::unlink(LINES), Status::Ok);
+    ok &= expect("shell: unlink(sort-sorted) = ", fsio::unlink(SORTED), Status::Ok);
+    ok &= expect("shell: unlink(sort-none) = ", fsio::unlink(NEVER_MADE), Status::NotFound);
+
+    if (ok) {
+        auto _ = ort::debug_line("shell: sort checks passed");
+    } else {
+        auto _ = ort::debug_line("shell: sort checks FAILED");
+    }
+}
+
 /// The composed tree at /vfs (macro-fs design): fshost's directory, in which
 /// `boot` is the root's built-in BootFS directory mounted as a remote entry.
 /// Listing /vfs names the mount point; opening /vfs/boot binds to the
@@ -10597,6 +10680,7 @@ auto run(Inputs const &inputs) -> void {
     check_grep(inputs.component, inputs.job);
     check_sha256sum(inputs.component, inputs.job);
     check_lz4(inputs.component, inputs.job);
+    check_sort(inputs.component, inputs.job);
     app::tests::check_library(inputs.vma, inputs.component);
     check_kv_vault_multiprocess(inputs);
     check_handle_close(inputs.job);

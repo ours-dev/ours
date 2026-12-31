@@ -10,6 +10,7 @@ if (is_host_toolchain) {
     testonly = true
     sources = [
       "../src/file.cpp",
+      "../src/stream.cpp",
       "../src/tree_walk.cpp",
       "fake_fsio.cpp",
       "fake_fsio.hpp",
@@ -38,6 +39,7 @@ if (is_host_toolchain) {
       "arguments_test.cpp",
       "file_test.cpp",
       "path_test.cpp",
+      "stream_test.cpp",
       "text_test.cpp",
       "tree_walk_test.cpp",
     ]

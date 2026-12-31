@@ -38,6 +38,9 @@ using ours::Uandle;
 
 auto MappedBuffer::create(Uandle const vma, usize const size)
     -> ustl::Result<MappedBuffer, Status> {
+    if (size == 0) {
+        return ustl::err(Status::InvArgs);
+    }
     return ustl::ok(MappedBuffer{vma, {std::make_unique<u8[]>(size).release(), size}});
 }
 

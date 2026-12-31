@@ -54,6 +54,19 @@ G for 2^10, 2^20 or 2^30 of them.
 
 - NONE: |text| is anything else, or is more than a u64.
 
+## app::is_printable
+
+```cpp
+[[nodiscard]]
+auto is_printable(std::string_view text) -> bool;
+```
+
+Whether a terminal shows |text| rather than obeying it.
+
+**Behavior**
+
+a tab and a carriage return are text, and so is every byte above ASCII.
+
 ## app::format_u64
 
 ```cpp

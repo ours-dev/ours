@@ -21,8 +21,6 @@ user_executable("lz4") {
     "codec.hpp",
     "compress.cpp",
     "decompress.cpp",
-    "files.cpp",
-    "files.hpp",
     "frame.cpp",
     "frame.hpp",
     "lz4.cpp",

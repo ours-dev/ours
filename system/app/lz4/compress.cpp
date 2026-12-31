@@ -2,7 +2,6 @@
 /// Copyright (c) 2026 ours Developers
 #include <algorithm>
 
-#include "files.hpp"
 #include "run.hpp"
 #include <app/mapped_buffer.hpp>
 #include <ustl/collections/static_vec.hpp>
@@ -10,7 +9,7 @@
 
 namespace lz4 {
 namespace {
-    using Failure = Outcome::Failure;
+    using app::Failure;
 
     /// A block on its way through a thread.
     struct Block {
@@ -61,8 +60,7 @@ namespace {
             auto const memory =
                 app::MappedBuffer::create(m_vma, states_size + batch * block_size + packed_size);
             if (memory.is_err()) {
-                return ustl::some(Failure{.doing = Failure::Doing::GettingMemory,
-                                          .why = ours::to_string(memory.unwrap_err())});
+                return ustl::some(Failure::getting_memory(memory.unwrap_err()));
             }
             auto const states = memory->bytes().first(states_size);
             auto const room = memory->bytes().subspan(states_size, batch * block_size);
@@ -129,8 +127,8 @@ namespace {
         Request::Packing const &m_packing;
         usize m_most_threads;
         ours::Uandle m_vma;
-        Input m_input;
-        Output m_output;
+        app::Input m_input;
+        app::Output m_output;
         ustl::collections::StaticVec<Block, MAX_BATCH> m_blocks{};
         Checksum m_checksum{};
         usize m_threads = 1;

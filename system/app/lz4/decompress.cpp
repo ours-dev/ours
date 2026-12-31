@@ -3,19 +3,13 @@
 #include <algorithm>
 #include <array>
 
-#include "files.hpp"
 #include "run.hpp"
 #include <app/mapped_buffer.hpp>
 #include <ustl/collections/static_vec.hpp>
 
 namespace lz4 {
 namespace {
-    using Failure = Outcome::Failure;
-
-    /// The input is not what it has to be.
-    auto wrong(std::string_view const why) -> Failure {
-        return {.doing = Failure::Doing::Reading, .why = why};
-    }
+    using app::Failure;
 
     constexpr auto CUT_SHORT = std::string_view{"it ends before its frame does"};
     constexpr auto DAMAGED_BLOCK = std::string_view{"a block of its frame is damaged"};
@@ -51,10 +45,7 @@ namespace {
     class Decompression final {
       public:
         Decompression(Request const &request, ours::Uandle const vma)
-            : m_most_threads(request.threads)
-            , m_vma(vma)
-            , m_input(request.input)
-            , m_output(request.output) {}
+            : m_request(request), m_vma(vma), m_input(request.input), m_output(request.output) {}
 
         auto run() -> Outcome {
             auto const failure = decompress_all();
@@ -70,13 +61,12 @@ namespace {
             if (header.is_err()) {
                 return ustl::some(header.unwrap_err());
             }
-            auto const batch = batch_of(header->block_size, m_most_threads);
+            auto const batch = batch_of(header->block_size, m_request.threads);
             auto const block_size = header->block_size.bytes();
             auto const memory =
                 app::MappedBuffer::create(m_vma, batch * (block_size + MAX_TAIL + block_size));
             if (memory.is_err()) {
-                return ustl::some(Failure{.doing = Failure::Doing::GettingMemory,
-                                          .why = ours::to_string(memory.unwrap_err())});
+                return ustl::some(Failure::getting_memory(memory.unwrap_err()));
             }
             auto const data = memory->bytes().first(batch * (block_size + MAX_TAIL));
             auto const room = memory->bytes().subspan(data.size(), batch * block_size);
@@ -100,6 +90,12 @@ namespace {
                 return failure;
             }
             return m_output.finish();
+        }
+
+        /// The input is not what it has to be.
+        [[nodiscard]]
+        auto wrong(std::string_view const why) const -> Failure {
+            return Failure::reading(m_request.input, why);
         }
 
         /// Fills |memory| from the input, or returns what is wrong.
@@ -173,7 +169,7 @@ namespace {
         /// Unpacks m_blocks and writes their content, once all of them are right.
         auto unpack() -> ustl::Option<Failure> {
             auto const work = [this](usize const task, usize) { m_blocks[task].unpack(); };
-            auto const threads = app::parallel_for(m_vma, m_blocks.size(), m_most_threads, work);
+            auto const threads = app::parallel_for(m_vma, m_blocks.size(), m_request.threads, work);
             m_threads = std::max(m_threads, threads);
             if (std::ranges::any_of(m_blocks,
                                     [](Block const &block) { return block.content.is_none(); })) {
@@ -217,10 +213,10 @@ namespace {
         /// What can come after the data of a block: a checksum, and the next word.
         static constexpr auto MAX_TAIL = sizeof(u32) + BlockWord::SIZE;
 
-        usize m_most_threads;
+        Request const &m_request;
         ours::Uandle m_vma;
-        Input m_input;
-        Output m_output;
+        app::Input m_input;
+        app::Output m_output;
         ustl::collections::StaticVec<Block, MAX_BATCH> m_blocks{};
         Checksum m_checksum{};
         usize m_threads = 1;

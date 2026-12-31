@@ -2,8 +2,6 @@
 /// Copyright (c) 2026 ours Developers
 #include "search.hpp"
 
-#include <algorithm>
-
 #include <app/file.hpp>
 #include <app/text.hpp>
 #include <ort/debug.hpp>
@@ -14,16 +12,6 @@ using ours::Status;
 using prot::io::DirentType;
 using prot::io::Flags;
 using Show = Request::Show;
-
-namespace {
-    /// Whether a terminal shows |text| rather than obeying it.
-    auto is_printable(std::string_view const text) -> bool {
-        return std::ranges::none_of(text, [](char const character) {
-            auto const byte = static_cast<u8>(character);
-            return (byte < 0x20 && character != '\t' && character != '\r') || byte == 0x7F;
-        });
-    }
-} // namespace
 
 Search::Search(Request const &request, app::TreeWalk &walk, std::span<u8> const block)
     : m_request(request), m_walk(walk), m_block(block) {}
@@ -82,7 +70,7 @@ auto Search::search_file(std::string_view const path) -> void {
             if (m_request.show != Show::Lines) {
                 continue;
             }
-            if (is_printable(line->text)) {
+            if (app::is_printable(line->text)) {
                 print(path, *line);
             } else {
                 binary_lines += 1;
