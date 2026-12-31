@@ -12,7 +12,8 @@ Goals:
 
 - A web page on the development host that draws how fast each counter moves, per CPU, while the
   kernel runs under QEMU.
-- Only the counters that exist today.
+- Charts grouped by module, with metrics worked out from the counters (2026-12-26).
+- Kernel counters for context switches, system calls, page faults and interrupts.
 
 Non-goals:
 
@@ -47,6 +48,34 @@ sample a second and keeps the last 120 points; an HTTP server on 127.0.0.1 hands
   the gap; the points already taken stay.
 - A count is drawn as a rate only when its descriptor says it is a monotonic Sum.
 - Past 8 CPUs a chart has one folded line, the tooltip each CPU's value.
+
+### Modules and metrics
+`monitor/catalogue.py` holds both tables. A counter is a module's by the longest listed prefix of its
+name, so a new counter shows up without a change there. A metric names the counters it needs and is
+offered only when the kernel has them all: a ratio of two counts' changes on each CPU, with no value
+for a second nothing happened in, or how many objects are alive, all created less all destroyed over
+all CPUs. `schedule.steals` counts threads pulled, so steals a look is not a success rate.
+
+### Kernel counters
+| Counter | Where | Counts |
+|---|---|---|
+| `schedule.context_switches` | `Scheduler::reschedule_common()` | switches to another thread; replaces `Scheduler::m_num_switches` |
+| `syscall.calls` | `syscall_dispatch()` | entries, before interrupts are on |
+| `mem.page_faults` | `x86_handle_page_fault()` | every fault raised, resolved or not |
+| `irq.interrupts` | `x86_dispatch_exception()` | vectors from `PlatformIrqMin` up; no exceptions, no NMI |
+
+### CPU busy share
+An estimate, chosen on 2026-12-26. Every 20 ms the monitor reads `since_ns` of each CPU's
+`IdlePowerThread` halt clock, which is 0 outside a halt; a second's busy share is the share of its
+looks that found the CPU running. No kernel change. The symbol and the 24-byte size of `HaltClock`
+are checked, so a change to it stops the monitor with that message instead of misreading.
+Set aside: reading `halted_ns` against the guest's present time, which the host does not know
+without estimating a clock offset; a counter of halted time, which stands still for as long as a
+halt lasts, about a second on an idle CPU.
+
+### The page
+A dial a CPU for the busy share, four totals over all CPUs (system calls, context switches,
+interrupts, page faults), then a section a module. Flat colors, a light fill under each line.
 
 ## Alternatives considered
 - A guest program that prints the counters on the serial line: puts load and output into the system
