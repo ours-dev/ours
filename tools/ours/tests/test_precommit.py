@@ -20,6 +20,7 @@ except formatter.FormatError:
 
 BAD = "int   a =1;\n"
 GOOD = "int a = 1;\n"
+API_HEADER = "/// Makes it.\nauto make() -> int;\n"
 GN_BAD = 'group( "x" ){\ndeps=[":b",":a"]\n}\n'
 GN_GOOD = 'group("x") {\n  deps = [\n    ":b",\n    ":a",\n  ]\n}\n'  # :b before :a on purpose
 GN_BROKEN = 'group("x" {\n'
@@ -83,6 +84,63 @@ class PreCommit(unittest.TestCase):
         self.write(".agents/TOOLS.md", catalogue + "\nOne more line.\n")
         result = self.commit(".agents/TOOLS.md")
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def with_an_api_document(self):
+        """k/a.hpp with its docs/api document, committed, and the generator the hook calls."""
+        self.write("tools/ours/check/api_docs.py", (REPO / "tools/ours/check/api_docs.py").read_text())
+        self.write("k/a.hpp", API_HEADER)
+        self.regenerate("k/a.hpp")
+        self.git("add", "-A")
+        self.git("commit", "-q", "--no-verify", "-m", "a documented header")
+
+    def regenerate(self, rel):
+        subprocess.run([sys.executable, "tools/ours/cli.py", "docs", rel], cwd=self.top, env=self.env, check=True,
+                       capture_output=True)
+
+    def test_a_documented_header_needs_its_regenerated_document_in_the_commit(self):
+        self.with_an_api_document()
+        self.write("k/a.hpp", API_HEADER.replace("Makes it.", "Builds it."))
+        refused = self.commit("k/a.hpp")
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("./ours docs k/a.hpp", refused.stderr)
+        self.regenerate("k/a.hpp")
+        refused = self.commit("k/a.hpp")                            # regenerated, and forgotten
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("git add docs/api/k/a.hpp.md", refused.stderr)
+        result = self.commit("k/a.hpp", "docs/api/k/a.hpp.md")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_the_commit_only_paths_form_must_name_the_document_too(self):
+        self.with_an_api_document()
+        self.write("k/a.hpp", API_HEADER.replace("Makes it.", "Builds it."))
+        self.regenerate("k/a.hpp")
+        refused = self.git("commit", "-m", "x", "--", "k/a.hpp", check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("docs/api/k/a.hpp.md", refused.stderr)
+        result = self.git("commit", "-m", "x", "--", "k/a.hpp", "docs/api/k/a.hpp.md", check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_a_deleted_header_and_a_hand_edited_document_are_refused(self):
+        self.with_an_api_document()
+        document = self.top / "docs/api/k/a.hpp.md"
+        document.write_text(document.read_text() + "\nMore.\n")
+        self.assertIn("./ours docs k/a.hpp", self.commit("docs/api/k/a.hpp.md").stderr)
+        self.git("reset", "-q", "--hard")
+        self.git("rm", "-q", "k/a.hpp")
+        refused = self.git("commit", "-m", "x", check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("git rm docs/api/k/a.hpp.md", refused.stderr)
+
+    def test_an_api_document_check_that_cannot_run_is_reported_not_fatal(self):
+        self.write("k/a.hpp", API_HEADER)
+        result = self.commit("k/a.hpp")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("API document check skipped: this worktree has no tools/ours/check/api_docs.py", result.stderr)
+        self.write("tools/ours/check/api_docs.py", "raise SystemExit('broken')\n")
+        self.write("k/a.hpp", API_HEADER.replace("Makes it.", "Builds it."))
+        result = self.commit("k/a.hpp")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("API document check skipped: broken", result.stderr)
 
     def test_clean_work_is_committed(self):
         self.write("a.cpp", GOOD)

@@ -118,6 +118,13 @@ headers it touched, and fix each comment the script reports:
 ./ours docs <path-to-header>...
 ```
 
+For a header that already has a document under `docs/api/`, forgetting this is
+caught: the pre-commit hook, `./ours check` and CI run `./ours docs --check`,
+which refuses a document that is not what the header generates, or that is left
+behind by a deleted or renamed header, and prints the commands that fix it. It
+does not judge the comments, and says nothing about a header that has no
+document yet, so running the generator is still your step for those.
+
 ## Verification
 
 Before considering a C++ change complete, confirm:
@@ -130,6 +137,7 @@ Before considering a C++ change complete, confirm:
 - [ ] Every diagnostic clang-tidy reported on changed lines is either fixed
       or has a narrow `// NOLINT(<check>)` with a stated reason
 - [ ] `./ours docs` exited 0 on every header touched, and the
-      documents under `docs/api/` are in the change
+      documents under `docs/api/` are in the change (the hook checks the
+      second half for a header that already had one)
 - [ ] Nothing was suppressed repo-wide (`.clang-tidy` itself) just to make a
       single finding go away

@@ -13,7 +13,8 @@ this, so a red run is reproduced by running the same command locally.
 
 check: the pre-commit checks, over everything since REV instead of over the
 index: C/C++ lines clang-format clean (`./ours fmt cpp`), GN files in gn's layout
-(`./ours fmt gn`), documents in the layout standard (`./ours check docs`), then the
+(`./ours fmt gn`), documents in the layout standard (`./ours check docs`), docs/api
+documents what their headers generate (`./ours docs --check`), then the
 scripts' own unit tests. "Since REV" is from the merge base of REV and HEAD, so
 a branch is judged on its own commits, not on what its base gained since. The
 checkers compare against HEAD by themselves; here OURS_DIFF_BASE points them at
@@ -213,6 +214,8 @@ def check(base: str) -> bool:
             results.append(report(name, True, "nothing changed"))
             continue
         results.append(run_step(name, command(*words, *chosen), env))
+    # Not one of CHECKS: it finds its own files, because |paths| has no deleted header.
+    results.append(run_step("api-docs", command("docs", "--check"), env))
     if any(path.endswith(SOURCE_SUFFIXES) for path in paths):
         results.append(run_step("verify-comments", command("check", "comments")))
     else:

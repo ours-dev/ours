@@ -2,7 +2,7 @@
 
 """Check what is about to be committed. Changes nothing.
 
-Five checks, each on what this commit changes and nothing older:
+Six checks, each on what this commit changes and nothing older:
 
   - C and C++: the changed lines must be clang-format clean
     (./ours fmt cpp --check).
@@ -16,6 +16,8 @@ Five checks, each on what this commit changes and nothing older:
     (./ours check eyesight --changed).
   - The tool catalogue and the skills' trigger cases, when either side changes,
     must match the commands and skills there are (./ours check agents).
+  - A header that has a docs/api document: the document must be what ./ours docs
+    generates, and staged with it (./ours docs --check).
 
 Claude Code already formats and checks on every edit, so this is the gate for
 everything else: another agent, an editor, or an edit made through a shell. It
@@ -42,6 +44,7 @@ import sys
 from pathlib import Path
 
 SOURCE_SUFFIXES = (".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx", ".inc")
+HEADER_SUFFIXES = (".h", ".hh", ".hpp", ".hxx", ".inc")
 GN_SUFFIXES = (".gn", ".gni")  # the root dotfile, named .gn, ends with one too
 # What ./ours check agents compares.
 CATALOGUED = ("tools/ours/cli.py", ".agents/TOOLS.md", ".agents/skills/", ".agents/evals/skill_triggers.json")
@@ -186,6 +189,24 @@ def check_agents(root: Path) -> int:
     return 1
 
 
+def check_api_docs(root: Path) -> int:
+    # Deletions count: a header that goes or moves must not leave its document behind.
+    changed = git("diff", "--cached", "--name-only", "-z", "--no-renames").split("\0")
+    if not any(path.endswith(HEADER_SUFFIXES) or path.startswith("docs/api/") for path in changed):
+        return 0
+    if missing(root, "api_docs.py", "API document check"):
+        return 0
+    result = run_tool(root, "docs", "--check", "--staged")
+    if result.returncode == 0:
+        return 0
+    if not result.stdout.strip():
+        print(f"pre-commit: API document check skipped: {last_line(result.stderr)}", file=sys.stderr)
+        return 0
+    print("pre-commit: these API documents do not match their headers:", file=sys.stderr)
+    print(result.stdout.rstrip(), file=sys.stderr)
+    return 1
+
+
 def main() -> int:
     root = Path(git("rev-parse", "--show-toplevel").strip())
     os.chdir(root)
@@ -197,6 +218,7 @@ def main() -> int:
         check_eyesight_comments(root, paths),
         check_docs(root, paths),
         check_agents(root),
+        check_api_docs(root),
     ]
     return 1 if any(failed) else 0
 
