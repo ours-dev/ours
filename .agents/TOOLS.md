@@ -54,6 +54,10 @@ without changing this file.
   the module-scoped tests the changed files call for (`build/test_scopes.json`),
   then the commit. `--base baseline/20260824` before merging; `--full` for
   every kernel test locally.
+- `./ours merge-check BRANCH` — Read-only: whether BRANCH can be merged into the
+  newest baseline now, which dirty files of that checkout are in the way, or why
+  to stop. `--after BRANCH [--dirty N]` checks the merge that was made. The
+  skill `merge` says what to do with the answers.
 - `./ours test` — Scoped verification: build, host tests, changed boots
   (`dbg` + `rel`), and the `ktest` suites covering your changes (or `smoke`
   when clean), skipping unchanged images and already-passed suites by artifact
