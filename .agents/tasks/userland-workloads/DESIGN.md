@@ -262,11 +262,30 @@ All three perform file I/O on the main thread and dispatch pure integer/memory c
 worker threads via `parallel_for` (no `fsio` calls from workers):
 
 4. **`sha256sum`** (`//system/app/sha256sum`):
-   - Usage: `sha256sum [-r] [-j N] [-n rounds] <path...>`.
-   - Standard FIPS 180-4 SHA-256 (32-bit integer bitwise ops, zero float/SSE). Outputs standard
-     `<64-hex>  <path>` lines.
-   - `-r` collects files recursively; `-j N` hashes files (or repeated verification rounds `-n`) in
-     parallel across `N` worker threads over bounded batches of mapped buffers.
+   - Usage: `sha256sum [-r] [-j <threads>] [-n <rounds>] <path>...`, 1 to 16 threads and 1 to 10000
+     rounds, 1 of each when not given. `-j4` and `-j 4` are the same, options can be written together
+     and anywhere, and `--` ends them.
+   - The hash is `wire::Sha256`, the one the tree had for method ordinals, which learned to take a
+     message in pieces. A second one would be the same 64 rounds twice.
+   - Files are taken 16 at a time. The main thread reads a block of 256 KiB of each that goes on,
+     then `parallel_for` hashes those blocks, and so on until all have ended. The memory is 4 MiB
+     whatever the files are, and a file shorter than a block is closed before the next is opened.
+   - One file hashed once is a chain that only one thread at a time can go along, so `-j` helps with
+     several files or with `-n`. The last line says how many threads there really were.
+   - `-n` hashes each block that many times over one read. The rounds are compared: they differ only
+     when memory or a thread's registers changed under the program, so a long load is a check of the
+     kernel too.
+
+   | Case | Printed | Exit |
+   |---|---|---|
+   | A file is hashed | `<64 hex digits>  /path`, as other systems' `sha256sum`; in the order of the paths, whatever `-j` is | 0 |
+   | Something cannot be read, or breaks off | `sha256sum: reading /x failed: NotFound` for each as it is found, and the rest is hashed | 1 |
+   | A directory without `-r` | `sha256sum: /boot is a directory, which takes -r`, and the rest is hashed | 1 |
+   | The rounds of a file differ | `sha256sum: /x: its rounds gave different sums`, and no sum for it | 1 |
+   | An argument is wrong or missing | What is wrong, and the usage | 2 |
+
+   - Unless the arguments were wrong, the last line is `sha256sum: 85132000 bytes in 409 ms, 202895
+     KiB/s, files: 1, threads: 4`; the bytes count once for each round.
    - Monitor profile: pure CPU-bound integer compute pushing CPU busy dials to 100%, with minimal
      syscalls during hashing; oversubscribing `-j` > SMP drives `schedule.preempt_past`,
      `schedule.context_switches`, and `schedule.steals`.
@@ -340,8 +359,11 @@ worker threads via `parallel_for` (no `fsio` calls from workers):
   - `grep_test`: arguments, right and wrong; the lines found, the same for chunks of every size and
     as searching each line by itself finds; every row of the `grep` table over the same stand-in,
     against what is written to the console.
-  - `sha256sum_test`: official FIPS 180-4 test vectors (empty, `"abc"`, multi-block, 1M `'a'`),
-    incremental chunked update equivalence.
+  - `wire_test`: the FIPS 180-4 examples (empty, `"abc"`, two blocks, 1M `'a'`), and the same sum
+    from pieces of every size.
+  - `sha256sum_test`: arguments, right and wrong; every row of the `sha256sum` table, and the same
+    output from 1, 2, 3 and 16 threads. `parallel_for` runs on the host's threads there
+    (`common/test:over_host_threads`), so the TSan run sees what the threads share.
   - `lz4_test`: round-trip compress/decompress across levels 1/6/9/12, incompressible data (stored
     block bit 31), multi-block parallel equivalence, corrupt magic/checksum rejection, standard
     LZ4 frame header byte verification.

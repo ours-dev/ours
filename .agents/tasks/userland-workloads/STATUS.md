@@ -168,3 +168,41 @@ Limits: a line typed at the shell has no quotes, so the text cannot hold a space
 `grep -r <text> /counters` ends with 2, since `.names` and `.counts` in it cannot be read as files.
 
 Not covered: a disk at any automatic check of `grep`; no boot check attaches one.
+
+## Step 7: sha256sum (done)
+
+`//system/app/sha256sum`, in `kernel.dev` as `/boot/bin/sha256sum`, as section 5 of `DESIGN.md` has
+it: `request` (the arguments), `sums` (the files, the threads and what is printed), and a `main()`.
+The plan had a new hash; the tree had one, `wire::sha256()`, so that learned to take pieces
+(`wire::Sha256`) and is one thing still. It costs the compiler what it did: 7010 steps for a selector
+of 34 bytes, 6946 before. For the tests, `common` has `parallel_for` over the host's threads, which
+`lz4` and `sort` can use. No kernel code and no server changed.
+
+Verified:
+
+- Host: 14 cases in `//system/app/sha256sum/test` and three more in `wire_test`, plain, under ASan
+  with UBSan and under TSan, among all 250 host test programs. Each of 40 deliberate breaks failed a
+  case.
+- Guest: `check_sha256sum` in `shell_tests.cpp` at each boot of rel, on the default, `up` and
+  `low-mem` machines, by exit code: 40 rounds of one file on four threads agree (0), a directory of
+  two batches (0), a directory without `-r` and a file that is not there (1), no arguments (2).
+- Typed at an emulator: each row of the table but the rounds that differ, which only the host tests
+  have. The sums of all 43 files in `/boot` are those the host's hashlib gives for the files the
+  build made, on one thread and on four; so is that of 8 MiB of zeros. The same file has the same sum
+  in `/vfs/tmp` and `/vfs/disk`. Two at four threads and a `dd` at once in the background all ended
+  with 0. Over six runs with eight threads, as many processes, threads, VMOs and VMAs were destroyed
+  as created, and no object of the kernel's caches was left.
+
+Rates at an emulator with 4 CPUs, 200 rounds of `/boot/bin/shell`:
+
+| Threads | KiB/s | Against one |
+|---|---|---|
+| 1 | 55306 | 1.0 |
+| 2 | 105468 | 1.9 |
+| 4 | 202895 | 3.7 |
+| 16 | 199129 | 3.6 |
+
+`-rj4 /boot` without `-n` is 1.25 times as fast as one thread: most of its time is reading, which one
+thread does. A load that keeps the CPUs busy needs `-n`.
+
+Not covered: a disk at any automatic check of `sha256sum`; no boot check attaches one.

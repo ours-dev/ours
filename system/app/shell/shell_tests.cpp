@@ -2177,6 +2177,34 @@ auto check_grep(bool const component, ours::Uandle const job) -> void {
     }
 }
 
+/// The sha256sum program over the real servers and on several threads at once: the rounds of one
+/// file have to agree, whichever thread and CPU each ran on, or it exits with 1, as it does for what
+/// it cannot read. Only on dev.
+auto check_sha256sum(bool const component, ours::Uandle const job) -> void {
+    using Argv = std::initializer_list<std::string_view>;
+
+    if (!component || job == ours::Uandle::Invalid) {
+        auto _ = ort::debug_line("shell: sha256sum checks skipped (no namespace)");
+        return;
+    }
+    auto ok = true;
+    auto const run = [&](std::string_view const what, Argv const argv, i64 const want) {
+        ok &= exits_with(want, job, what, argv);
+    };
+    auto const sha256sum = boot_path<user_programs::SHA256SUM>();
+    run("shell: spawn(sha256sum -j4 -n40 file) = ", {sha256sum, "-j4", "-n40", sha256sum}, 0);
+    run("shell: spawn(sha256sum -rj4 directory) = ", {sha256sum, "-rj4", "/boot/meta"}, 0);
+    run("shell: spawn(sha256sum directory) = ", {sha256sum, "/boot/meta"}, 1);
+    run("shell: spawn(sha256sum none) = ", {sha256sum, "/boot/none"}, 1);
+    run("shell: spawn(sha256sum without arguments) = ", {sha256sum}, 2);
+
+    if (ok) {
+        auto _ = ort::debug_line("shell: sha256sum checks passed");
+    } else {
+        auto _ = ort::debug_line("shell: sha256sum checks FAILED");
+    }
+}
+
 /// The composed tree at /vfs (macro-fs design): fshost's directory, in which
 /// `boot` is the root's built-in BootFS directory mounted as a remote entry.
 /// Listing /vfs names the mount point; opening /vfs/boot binds to the
@@ -10527,6 +10555,7 @@ auto run(Inputs const &inputs) -> void {
     check_dd(inputs.component, inputs.job);
     check_cp(inputs.component, inputs.job);
     check_grep(inputs.component, inputs.job);
+    check_sha256sum(inputs.component, inputs.job);
     app::tests::check_library(inputs.vma, inputs.component);
     check_kv_vault_multiprocess(inputs);
     check_handle_close(inputs.job);

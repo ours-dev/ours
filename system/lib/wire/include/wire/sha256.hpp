@@ -3,6 +3,7 @@
 #ifndef WIRE_SHA256_HPP
 #define WIRE_SHA256_HPP 1
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <string_view>
@@ -16,7 +17,8 @@
 /// it uses no heap, no mutable static state and nothing the standard library
 /// leaves out of a freestanding build.
 ///
-/// It is meant for short messages: selectors and test vectors. The compiler
+/// At run time a message can have any length, and come in pieces. In a constant
+/// expression it is meant to be short, a selector or a test vector: the compiler
 /// bounds how much one constant expression may evaluate (clang's
 /// -fconstexpr-steps, 1,048,576 by default), and a message pays for each of its
 /// 64-byte blocks, about 6,500 steps with clang 23. A selector of 34 bytes, the
@@ -122,50 +124,73 @@ namespace detail {
     }
 } // namespace detail
 
+/// SHA-256 over a message that comes in pieces of any size.
+class Sha256 final {
+  public:
+    /// Puts |piece| after what the message has.
+    constexpr auto update(std::string_view piece) -> void {
+        auto const pending = static_cast<usize>(m_size % detail::SHA256_BLOCK_SIZE);
+        m_size += piece.size();
+        if (pending != 0) {
+            auto const taken = std::min(piece.size(), detail::SHA256_BLOCK_SIZE - pending);
+            std::ranges::copy(piece.substr(0, taken), m_pending.data() + pending);
+            if (pending + taken < detail::SHA256_BLOCK_SIZE) {
+                return;
+            }
+            detail::sha256_compress(m_state, {m_pending.data(), m_pending.size()});
+            piece.remove_prefix(taken);
+        }
+        while (piece.size() >= detail::SHA256_BLOCK_SIZE) {
+            detail::sha256_compress(m_state, piece.substr(0, detail::SHA256_BLOCK_SIZE));
+            piece.remove_prefix(detail::SHA256_BLOCK_SIZE);
+        }
+        std::ranges::copy(piece, m_pending.data());
+    }
+
+    /// The digest of the message so far, which can go on after.
+    [[nodiscard]]
+    constexpr auto finish() const -> Sha256Digest {
+        // The message is padded as FIPS 180-4, 5.1.1 says: a 1 bit (0x80), zeros, and its length in
+        // bits as 8 big-endian bytes at the end of a block. That fits the block the message ends in
+        // when it has at most 55 bytes there; from 56 it needs a block more.
+        auto const pending = static_cast<usize>(m_size % detail::SHA256_BLOCK_SIZE);
+        auto length_at = detail::SHA256_LENGTH_OFFSET - pending;
+        if (pending >= detail::SHA256_LENGTH_OFFSET) {
+            length_at += detail::SHA256_BLOCK_SIZE;
+        }
+        auto padding = std::array<char, 2 * detail::SHA256_BLOCK_SIZE>{};
+        padding[0] = static_cast<char>(0x80);
+        auto const bit_length = m_size * 8;
+        for (auto i = usize{0}; i < 8; ++i) {
+            padding[length_at + i] = static_cast<char>(bit_length >> (56 - 8 * i));
+        }
+        auto padded = *this;
+        padded.update({padding.data(), length_at + 8});
+
+        auto digest = Sha256Digest{};
+        for (auto i = usize{0}; i < padded.m_state.size(); ++i) {
+            for (auto j = usize{0}; j < 4; ++j) {
+                digest[4 * i + j] = static_cast<u8>(padded.m_state[i] >> (24 - 8 * j));
+            }
+        }
+        return digest;
+    }
+
+  private:
+    /// Of the message's whole blocks.
+    detail::Sha256State m_state = detail::SHA256_INITIAL_STATE;
+    /// The bytes after those, fewer than a block, at its front.
+    std::array<char, detail::SHA256_BLOCK_SIZE> m_pending{};
+    /// How many bytes the message has.
+    u64 m_size = 0;
+};
+
 /// The SHA-256 digest of |message|, any length.
-///
-/// The whole 64-byte blocks of the message are compressed as they are. The
-/// rest is copied into a buffer of two blocks and padded as FIPS 180-4, 5.1.1
-/// says: a 1 bit (0x80), zeros, and the message's length in bits as 8
-/// big-endian bytes at the end of the last block. The padding fits the rest's
-/// own block when the rest is at most 55 bytes; from 56 it needs a block more.
 [[nodiscard]]
 constexpr auto sha256(std::string_view const message) -> Sha256Digest {
-    auto state = detail::SHA256_INITIAL_STATE;
-
-    auto const whole_blocks = message.size() / detail::SHA256_BLOCK_SIZE;
-    for (auto i = usize{0}; i < whole_blocks; ++i) {
-        detail::sha256_compress(
-            state, message.substr(i * detail::SHA256_BLOCK_SIZE, detail::SHA256_BLOCK_SIZE));
-    }
-
-    auto const rest = message.size() - whole_blocks * detail::SHA256_BLOCK_SIZE;
-    auto tail = std::array<char, 2 * detail::SHA256_BLOCK_SIZE>{};
-    for (auto i = usize{0}; i < rest; ++i) {
-        tail[i] = message[whole_blocks * detail::SHA256_BLOCK_SIZE + i];
-    }
-    tail[rest] = static_cast<char>(0x80);
-
-    auto tail_size = detail::SHA256_BLOCK_SIZE;
-    if (rest > detail::SHA256_LENGTH_OFFSET - 1) {
-        tail_size = 2 * detail::SHA256_BLOCK_SIZE;
-    }
-    auto const bit_length = u64{message.size()} * 8;
-    for (auto i = usize{0}; i < 8; ++i) {
-        tail[tail_size - 1 - i] = static_cast<char>(bit_length >> (8 * i));
-    }
-    for (auto offset = usize{0}; offset < tail_size; offset += detail::SHA256_BLOCK_SIZE) {
-        detail::sha256_compress(state,
-                                std::string_view{tail.data() + offset, detail::SHA256_BLOCK_SIZE});
-    }
-
-    auto digest = Sha256Digest{};
-    for (auto i = usize{0}; i < state.size(); ++i) {
-        for (auto j = usize{0}; j < 4; ++j) {
-            digest[4 * i + j] = static_cast<u8>(state[i] >> (24 - 8 * j));
-        }
-    }
-    return digest;
+    auto hash = Sha256{};
+    hash.update(message);
+    return hash.finish();
 }
 } // namespace wire
 

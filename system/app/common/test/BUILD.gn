@@ -21,6 +21,18 @@ if (is_host_toolchain) {
     visibility = [ "//system/app/*" ]
   }
 
+  # parallel_for() and the memory of a program over the host's own, for the
+  # tests of a program that computes on several threads.
+  source_set("over_host_threads") {
+    testonly = true
+    sources = [
+      "host_threads.cpp",
+      "host_threads.hpp",
+    ]
+    public_deps = [ "//system/app/common:pure" ]
+    visibility = [ "//system/app/*" ]
+  }
+
   host_test("common") {
     sources = [
       "file_test.cpp",

@@ -88,11 +88,13 @@ no pipes/redirection; `kernel.dev.dbg_1` remains minimal.
 
 7. **Implement `sha256sum` (`//system/app/sha256sum`) and package into `kernel.dev`**
    - Why now: First compute-intensive utility (pure integer CPU compute + `-j` parallelism).
-   - Failing test first: write `sha256sum_test` with official FIPS 180-4 test vectors and
-     incremental multi-chunk equivalence checks.
-   - Verification: `sha256sum_test` passes on host; `kernel.dev` boots with `/boot/bin/sha256sum`;
-     `./ours check` clean.
+   - Failing test first: `wire_test` learns the FIPS 180-4 example of a million bytes and messages in
+     pieces; write `sha256sum_test` covering each row of the `sha256sum` table in `DESIGN.md`.
+   - Verification: both pass on host, `sha256sum_test` under TSan too; `kernel.dev` boots with
+     `/boot/bin/sha256sum`, which the shell's `check_sha256sum` runs at each boot; the sums of all of
+     `/boot` are the host's; `./ours check` clean.
    - Commit: `feat(app): add multi-threaded sha256sum utility`.
+   - Done 2026-12-30; what was verified is in `STATUS.md`.
 
 8. **Add freestanding `vendor/lz4` target and implement `lz4` (`//system/app/lz4`)**
    - Why now: Second compute-intensive utility (HC compression + large working-set memory access)
@@ -131,7 +133,8 @@ no pipes/redirection; `kernel.dev.dbg_1` remains minimal.
 - `system/app/dd/{BUILD.gn,copy.hpp,copy.cpp,dd.cpp,generator.hpp,generator.cpp,request.hpp,request.cpp,test/{BUILD.gn,copy_test.cpp,generator_test.cpp,request_test.cpp}}` (created)
 - `system/app/cp/{BUILD.gn,copy.hpp,copy.cpp,cp.cpp,request.hpp,request.cpp,test/{BUILD.gn,copy_test.cpp,request_test.cpp}}` (created)
 - `system/app/grep/{BUILD.gn,grep.cpp,pattern.hpp,pattern.cpp,request.hpp,request.cpp,scanner.hpp,scanner.cpp,search.hpp,search.cpp,test/{BUILD.gn,request_test.cpp,scanner_test.cpp,search_test.cpp}}` (created)
-- `system/app/sha256sum/{BUILD.gn,sha256.hpp,sha256.cpp,main.cpp,test/BUILD.gn,test/sha256_test.cpp}` (created)
+- `system/lib/wire/{include/wire/sha256.hpp,test/wire_test.cpp}` (modified)
+- `system/app/sha256sum/{BUILD.gn,request.hpp,request.cpp,sha256sum.cpp,sums.hpp,sums.cpp,test/{BUILD.gn,request_test.cpp,sums_test.cpp}}` (created)
 - `build/secondary/vendor/lz4/BUILD.gn` (modified)
 - `system/app/lz4/{BUILD.gn,lz4_frame.hpp,lz4_frame.cpp,main.cpp,test/BUILD.gn,test/lz4_test.cpp}` (created)
 - `system/app/sort/{BUILD.gn,sort_core.hpp,sort_core.cpp,main.cpp,test/BUILD.gn,test/sort_test.cpp}` (created)

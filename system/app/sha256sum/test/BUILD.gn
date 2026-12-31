@@ -1,0 +1,35 @@
+# Copyright 2026 The Ours Authors. All rights reserved.
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+# sha256sum without its main(): what its arguments mean, and what it prints,
+# over stand-ins for the file calls and the host's threads. ort's line printer
+# is built only for the user toolchains, so its source is compiled here
+# directly, and the test has the console it writes to.
+if (is_host_toolchain) {
+  host_test("sha256sum") {
+    sources = [
+      "../request.cpp",
+      "../request.hpp",
+      "../sums.cpp",
+      "../sums.hpp",
+      "//system/lib/ort/src/debug.cpp",
+      "request_test.cpp",
+      "sums_test.cpp",
+    ]
+    deps = [
+      "//system/app/common:pure",
+      "//system/app/common/test:over_fake_fsio",
+      "//system/app/common/test:over_host_threads",
+      "//system/lib/ort:headers",
+      "//system/lib/wire:headers",
+      "//vendor/googletest:gtest_main",
+    ]
+    visibility = [ "*" ]
+  }
+}
+
+group("tests") {
+  testonly = true
+  deps = [ ":sha256sum($host_toolchain)" ]
+}
