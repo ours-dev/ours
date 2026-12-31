@@ -2,6 +2,8 @@
 
 Check this catalog before writing ad-hoc scripts or falling back to
 manual scans. Run any Python script with `--help` for exact flags.
+`./ours check agents` refuses a commit that adds or removes a command
+without changing this file.
 
 ## Code Intelligence & Prebuilt Toolchain
 
@@ -19,6 +21,13 @@ manual scans. Run any Python script with `--help` for exact flags.
 
 ## Build, Workspace & CI
 
+- `./ours build` — Build the images, configuring the build directory first
+  if it is new.
+- `./ours package` — Make the Docker image that boots the system.
+- `./ours tasks [WORD]` — The index of `.agents/tasks/`: date, status, topic
+  and title of each task, read from its documents. `--all` adds the archive;
+  `--finished` says which tasks could be archived and what holds the
+  others back, and moves nothing.
 - `./ours configure` — Configure a GN build directory (`out/<dir>`) for a
   product and target CPU (also wires `ccache`).
 - `./ours worktree` — Create an isolated git worktree under
@@ -26,8 +35,17 @@ manual scans. Run any Python script with `--help` for exact flags.
 - `./ours ticket` — Numbered problem tickets every worktree shares: who
   is on what, in which worktree and branch, and by when. `list`, `new`,
   `claim`, `done`; `--help` for the rest.
+- `./ours ticket nightly` — Open or update a ticket for each failure of the
+  nightly CI runs; a hook runs it when a Claude Code session starts.
+- `./ours ticket landed` — Close the claimed tickets whose fix is on the
+  newest baseline branch; git hooks run it after a commit or merge there.
+  `--dry-run` only says what it would close.
 - `./ours ci` — Reproduce the full CI check locally (formatting,
   lints, script unit tests, build, dual-image boot, and tests).
+- `./ours setup artifacts` — Download the prebuilt artifacts a YAML
+  manifest declares.
+- `./ours debug-menu` — Regenerate VS Code's debug menu in
+  `ours.code-workspace` from the tree; `./ours configure` runs it.
 - `./ours setup hooks` — Enable the repository's git hooks in the
   current worktree.
 
@@ -41,6 +59,10 @@ manual scans. Run any Python script with `--help` for exact flags.
   the module-scoped tests the changed files call for (`build/test_scopes.json`),
   then the commit. `--base baseline/20260824` before merging; `--full` for
   every kernel test locally.
+- `./ours merge-check BRANCH` — Read-only: whether BRANCH can be merged into the
+  newest baseline now, which dirty files of that checkout are in the way, or why
+  to stop. `--after BRANCH [--dirty N]` checks the merge that was made. The
+  skill `merge` says what to do with the answers.
 - `./ours test` — Scoped verification: build, host tests, changed boots
   (`dbg` + `rel`), and the `ktest` suites covering your changes (or `smoke`
   when clean), skipping unchanged images and already-passed suites by artifact
@@ -60,14 +82,16 @@ manual scans. Run any Python script with `--help` for exact flags.
   declared with `ours_fuzzer()` (`//build/testing/fuzzer.gni`) in
   `out/fuzz-host`.
 - `./ours ktest` — Boot a dev image in QEMU and run kernel
-  shell or `ktest` commands; `./ours ktest-icount` runs the
-  same under deterministic `-icount`.
+  shell or `ktest` commands; `--icount` runs the same under
+  deterministic `-icount`.
 - `./ours emu` — The emulators, like Fuchsia's `ffx emu`: `start` (in the
   background; `--console` for the serial line, `--debug` for a halted boot
   with the gdbstub open, `--gui` for a window to type in), `console` to type at
   one in the background and leave it running (Ctrl-] detaches), `list`, `show`,
   `stop`, and `add-disk` to hot-plug a block device over QMP. Every worktree's
   builds and boots queue for machine-wide slots (`tools/ours/common/host_gate.py`).
+- `./ours qemu` — Boot one kernel image under QEMU through GRUB, in the
+  foreground.
 - `./ours monitor [NAME]` — A web page of a running emulator's kernel counters,
   a line a CPU, per second of host time. It reads guest memory through the QMP
   socket `./ours emu start` opens; the guest runs no code for it. Its tab 程序
@@ -110,6 +134,7 @@ manual scans. Run any Python script with `--help` for exact flags.
 - `./ours perf code-size` — Measure executed code bytes for an operation.
 - `./ours perf step-count` — Count guest instructions between two entries
   of a function via single-stepping.
+- `./ours coverage` — Everything the tests reach, as build steps.
 - `./ours coverage host` / `./ours coverage kernel` — Run host or kernel
   tests with coverage instrumentation and report reached code.
 
@@ -118,10 +143,14 @@ manual scans. Run any Python script with `--help` for exact flags.
 - `./ours fmt cpp` — Incrementally format changed C/C++ lines
   with the repo's `clang-format` (also wired as a PostToolUse hook).
 - `./ours fmt gn` — Format GN files with the repo's `gn`.
+- `./ours check agents` — Hold this catalogue to the commands there are, and
+  the trigger cases to the skills; the pre-commit hook runs it.
 - `./ours check docs` — Check Markdown layout conventions for agent
   and design documents.
 - `./ours docs` — Generate `docs/api/` from the `///` comments of
   C++ headers, and check changed function comments against their slots.
+  `--check` writes nothing and reports the documents your changes left out of
+  date; the pre-commit hook, `./ours check` and CI run it.
 - `./ours check eyesight` — Flag or remove short comments
   that restate code and go stale easily.
 - `./ours check comments` — Verify comment rules across

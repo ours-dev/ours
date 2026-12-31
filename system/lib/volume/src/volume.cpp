@@ -80,6 +80,13 @@ namespace {
         }
         return true;
     }
+
+    /// Whether |segment| lies in the extents a PV of |pv_extent_count| has for
+    /// data: past the extent the header is in, and not past the PV's end.
+    auto in_data_extents(Segment const &segment, u32 const pv_extent_count) -> bool {
+        return segment.first_physical >= FIRST_DATA_EXTENT &&
+               segment.first_physical + u64{segment.extent_count} <= pv_extent_count;
+    }
 } // namespace
 
 auto crc32(std::span<u8 const> const bytes) -> u32 {
@@ -119,7 +126,7 @@ auto encode_header(std::span<u8> const out, Header const &header) -> ustl::Resul
         if (segment.lv >= header.lv_count) {
             return ustl::err(Status::InvArgs);
         }
-        if (segment.first_physical + u64{segment.extent_count} > header.pv_extent_count) {
+        if (!in_data_extents(segment, header.pv_extent_count)) {
             return ustl::err(Status::InvArgs);
         }
     }
@@ -226,7 +233,7 @@ auto decode_header(std::span<u8 const> const in) -> ustl::Result<Header, Status>
         segment.first_logical = get32(in, at + 8);
         segment.first_physical = get32(in, at + 12);
         segment.extent_count = get32(in, at + 16);
-        if (segment.first_physical + u64{segment.extent_count} > header.pv_extent_count) {
+        if (!in_data_extents(segment, header.pv_extent_count)) {
             return ustl::err(Status::InvArgs);
         }
     }

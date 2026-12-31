@@ -15,6 +15,7 @@
 #include <ours/task/thread.hpp>
 
 #include <arch/auto_interrupt_disabler.hpp>
+#include <kernel/kernel/task/scheduler_impl.hpp>
 
 namespace ours::task {
 /// Test-only inspection and probe helpers over a CPU's Scheduler and FairScheduler under m_rqlock.
@@ -24,23 +25,23 @@ struct SchedulerTestAccess {
     static constexpr SchedDuration LONG_SLICE = to_sched_duration(Milliseconds(64));
 
     static auto placement(Thread &thread) -> task::Placement::Value {
-        return Scheduler::state_of(thread).placement();
+        return thread.scheduler_state().placement();
     }
 
     static auto exec_runtime(Thread &thread) -> SchedDuration {
-        return Scheduler::state_of(thread).exec_runtime();
+        return thread.scheduler_state().exec_runtime();
     }
 
     static auto vruntime(Thread &thread) -> SchedDuration {
-        return Scheduler::state_of(thread).vruntime();
+        return thread.scheduler_state().vruntime();
     }
 
     static auto virtual_deadline(Thread &thread) -> SchedTime {
-        return Scheduler::state_of(thread).virtual_deadline();
+        return thread.scheduler_state().virtual_deadline();
     }
 
     static auto deadline_state(Thread &thread) -> DeadlineDynamicState {
-        auto &ctx = Scheduler::state_of(thread);
+        auto &ctx = thread.scheduler_state();
         auto &scheduler = Scheduler::of(ctx.curr_cpu());
         Guard<sync::SpinLock, IrqSave> guard{scheduler.get_lock()};
         return ctx.m_deadline;
@@ -111,11 +112,11 @@ struct SchedulerTestAccess {
 
     static auto current_switches() -> SchedulerState::Metrics {
         arch::AutoInterruptDisabler const no_interrupts;
-        return Scheduler::state_of(*Thread::Current::get()).m_metrics;
+        return Thread::Current::get()->scheduler_state().m_metrics;
     }
 
     static auto set_slice(Thread &thread, SchedDuration const slice) -> void {
-        auto &timeslice = Scheduler::state_of(thread).m_timeslice;
+        auto &timeslice = thread.scheduler_state().m_timeslice;
         timeslice.m_base = static_cast<u32>(slice.raw());
         timeslice.m_extension |= Timeslice::TIMESLICE_CUSTOM_BIT;
     }
@@ -130,7 +131,7 @@ struct SchedulerTestAccess {
 
     static auto standing(Thread &thread) -> Standing {
         Guard<sync::ChainSpinLock, lockdep::IrqSave> const guard{thread.get_pi_lock()};
-        auto const &profile = Scheduler::state_of(thread).m_profile;
+        auto const &profile = thread.scheduler_state().m_profile;
         return {.base = profile.base.weight,
                 .inherited = profile.inherited.inherited_weight,
                 .effective = profile.effective.weight,
@@ -172,7 +173,7 @@ struct SchedulerTestAccess {
             if (requests.count == CAPACITY) {
                 return false;
             }
-            requests.entries[requests.count] = {.thread = Scheduler::thread_of(ctx),
+            requests.entries[requests.count] = {.thread = Thread::of(&ctx),
                                                 .vruntime = ctx.vruntime(),
                                                 .deadline = ctx.virtual_deadline(),
                                                 .lag = queue.lag_of(ctx)};
@@ -225,7 +226,7 @@ struct SchedulerTestAccess {
         }
         auto const deadline_waiting = deadline_count;
 
-        auto &current = Scheduler::state_of(*scheduler.m_curr_thread);
+        auto &current = scheduler.m_curr_thread->scheduler_state();
         if (current.runqueue_state().is_active()) {
             if (current.discipline() == Discipline::Deadline) {
                 ++deadline_count;
@@ -248,13 +249,13 @@ struct SchedulerTestAccess {
         auto &scheduler = Scheduler::of(cpu);
         Snapshot shot;
         Guard<sync::SpinLock, IrqSave> guard{scheduler.get_lock()};
-        shot.switches = Scheduler::num_switches(cpu);
+        shot.switches = Scheduler::Impl::num_switches(cpu);
         shot.current = scheduler.m_curr_thread;
         scheduler.m_fair.m_queue.for_each([&shot](SchedulerState &ctx) -> bool {
             if (shot.num_queued == Snapshot::CAPACITY) {
                 return false;
             }
-            shot.queued[shot.num_queued] = Scheduler::thread_of(ctx);
+            shot.queued[shot.num_queued] = Thread::of(&ctx);
             shot.num_queued += 1;
             return true;
         });
@@ -273,21 +274,21 @@ struct SchedulerTestAccess {
     }
 
     static auto num_switches(CpuNum const cpu) -> usize {
-        return Scheduler::num_switches(cpu);
+        return Scheduler::Impl::num_switches(cpu);
     }
 
     static auto reschedule(CpuNum const cpu) -> void {
-        Scheduler::reschedule_mask(CpuMask::of(cpu));
+        Scheduler::Impl::reschedule_mask(CpuMask::of(cpu));
     }
 
     [[nodiscard]]
     static auto num_kept(CpuNum const cpu) -> u64 {
-        return Scheduler::num_kept(cpu);
+        return Scheduler::Impl::num_kept(cpu);
     }
 
     [[nodiscard]]
     static auto num_profile_reschedules(CpuNum const cpu) -> u64 {
-        return Scheduler::num_profile_reschedules(cpu);
+        return Scheduler::Impl::num_profile_reschedules(cpu);
     }
 
     static auto place_waiting_again(CpuNum const cpu) -> Placements {
@@ -301,7 +302,7 @@ struct SchedulerTestAccess {
     static auto running_locked(Scheduler &scheduler, FairRunQueue &queue) -> Running {
         Running running;
         auto *const thread = scheduler.m_curr_thread;
-        auto &ctx = Scheduler::state_of(*thread);
+        auto &ctx = thread->scheduler_state();
         if (ctx.discipline() == Discipline::Normal && ctx.runqueue_state().is_active()) {
             running = {.thread = thread,
                        .lag = queue.lag_of(ctx),
@@ -309,7 +310,7 @@ struct SchedulerTestAccess {
                        .deadline = ctx.virtual_deadline(),
                        .weight = ctx.weight(),
                        .total_weight = queue.total_weight(),
-                       .switches = Scheduler::num_switches(scheduler.m_which_cpu)};
+                       .switches = Scheduler::Impl::num_switches(scheduler.m_which_cpu)};
         }
         return running;
     }
@@ -339,7 +340,7 @@ struct SchedulerTestAccess {
 
     TA_REQUIRES(scheduler.get_lock())
     static auto round_trip(Scheduler &scheduler, SchedulerState &ctx) -> void {
-        auto *const thread = Scheduler::thread_of(ctx);
+        auto *const thread = Thread::of(&ctx);
         [[maybe_unused]]
         auto const dequeued = scheduler.dequeue_thread(thread, DequeueOptions::None);
         DEBUG_ASSERT(dequeued);

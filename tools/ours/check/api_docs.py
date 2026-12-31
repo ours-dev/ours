@@ -3,6 +3,7 @@
 
     ./ours docs HEADER...
     ./ours docs --all-comments HEADER...
+    ./ours docs --check [--staged | HEADER...]
 
 Each header's commented types and public functions go to
 docs/api/<header path>.md. The script also checks the function comments you
@@ -10,6 +11,15 @@ changed (every one with --all-comments, or in an untracked header) against the
 slots of modern-cpp-development/references/comments.md, and exits 1 if any is
 out of them. The documents are written either way: a comment that predates the
 slots is carried over as the prose it is.
+
+--check writes nothing. It compares the documents of the headers you changed,
+or of the HEADERs named, with what would be generated, and exits 1 with the
+commands that bring them up to date. A header without a document is left alone;
+a document whose header is gone, or that was edited by hand, is reported. It
+does not judge comment slots. "Changed" is since HEAD, or since OURS_DIFF_BASE
+(`./ours check --base`, `./ours ci`). --staged, for the pre-commit hook, takes
+the names from the index and the contents from the working tree, as the hook's
+other checks do, and also reports a document that is up to date but not staged.
 
 The header is read as text, not compiled, so a declaration built by a macro is
 not seen.
@@ -20,6 +30,7 @@ from __future__ import annotations
 
 import argparse
 import re
+import shlex
 import subprocess
 import sys
 import textwrap
@@ -27,9 +38,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
-from ours.common.gitdiff import added_lines, git_env, has_head, repo_diff
+from ours.common.gitdiff import added_lines, base_rev, git_env, has_head, repo_diff
 
 OUTPUT = "docs/api"
+HEADERS = (".h", ".hh", ".hpp", ".hxx", ".inc")
 SLOTS = ("Behavior", "Returns", "Pre", "Post")
 LISTS = ("Returns", "Pre", "Post")
 HEADINGS = {"Behavior": "Behavior", "Returns": "Returns", "Pre": "Preconditions",
@@ -348,11 +360,15 @@ def render(path: str, items: list[Item]) -> str:
     return "\n\n".join(out) + "\n"
 
 
+def document_of(rel: str) -> str:
+    return f"{OUTPUT}/{rel}.md"
+
+
 def generate(root: Path, rel: str, changed: Optional[set[int]]) -> list[str]:
     """Writes the document of the header `rel`; returns what is wrong with the
     comments that have a line in `changed`, or with all of them when None."""
     items = parse((root / rel).read_text(encoding="utf-8"))
-    document = root / OUTPUT / f"{rel}.md"
+    document = root / document_of(rel)
     if items:
         document.parent.mkdir(parents=True, exist_ok=True)
         document.write_text(render(rel, items), encoding="utf-8")
@@ -368,17 +384,115 @@ def git(root: Path, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, env=git_env())
 
 
+def listing(root: Path, *args: str) -> list[str]:
+    """The fields of a git command that ends each with a NUL (-z)."""
+    done = git(root, *args)
+    if done.returncode:  # an empty list would read as "nothing changed" and pass
+        sys.exit(f"gen_api_docs: git {' '.join(args)}: {done.stderr.strip()}")
+    return [name for name in done.stdout.split("\0") if name]
+
+
+def diff_from(root: Path, staged: bool) -> list[str]:
+    """The `git diff` arguments for what is being judged."""
+    return ["diff", "-z", "--cached"] if staged else ["diff", "-z", base_rev()]
+
+
+def changed_headers(root: Path, staged: bool) -> list[str]:
+    """The headers whose document the change may have left behind: each changed
+    header, and the header of each changed document. A deleted header counts,
+    and a renamed one under both of its names."""
+    if staged or has_head(root):
+        paths = listing(root, *diff_from(root, staged), "--name-only", "--no-renames")
+    else:
+        paths = listing(root, "ls-files", "-z")
+    if not staged:
+        paths += listing(root, "ls-files", "-z", "--others", "--exclude-standard")
+    names = {path[len(OUTPUT) + 1:-len(".md")]
+             if path.startswith(f"{OUTPUT}/") and path.endswith(".md") else path for path in paths}
+    return sorted(name for name in names if name.endswith(HEADERS))
+
+
+def renamed(root: Path, staged: bool) -> dict[str, str]:
+    """Old name -> new name of each file the change renames."""
+    if not staged and not has_head(root):
+        return {}
+    fields = listing(root, *diff_from(root, staged), "--name-status", "-M", "--diff-filter=R")
+    return dict(zip(fields[1::3], fields[2::3]))
+
+
+def check_documents(root: Path, headers: list[str], staged: bool) -> int:
+    """Reports each document of |headers| that is not what would be generated."""
+    unstaged = set(listing(root, "diff", "-z", "--name-only", "--no-renames", "--", OUTPUT)) if staged else set()
+    problems: list[str] = []
+    regenerate: list[str] = []
+    remove: list[str] = []
+    add: list[str] = []
+    checked = 0
+    for rel in headers:
+        name = document_of(rel)
+        document = root / name
+        if not document.is_file() and name not in unstaged:
+            continue
+        checked += 1
+        actual = document.read_text(encoding="utf-8") if document.is_file() else None
+        expected = None
+        if (root / rel).is_file():
+            items = parse((root / rel).read_text(encoding="utf-8"))
+            expected = render(rel, items) if items else None
+            if actual != expected:
+                problems.append(f"{name}: not what `./ours docs` generates from {rel}")
+                regenerate.append(rel)
+                add.append(name)
+                continue
+        elif actual is not None:
+            problems.append(f"{name}: its header {rel} is gone")
+            remove.append(name)
+            moved = renamed(root, staged).get(rel)
+            if moved and moved.endswith(HEADERS):
+                regenerate.append(moved)
+                add.append(document_of(moved))
+            continue
+        if name in unstaged:
+            problems.append(f"{name}: up to date, but not staged for this commit")
+            add.append(name)
+    if not problems:
+        print(f"gen_api_docs: {checked} document(s) checked, up to date")
+        return 0
+    commands = [["git", "rm", *remove]] if remove else []
+    if regenerate:
+        commands.append(["./ours", "docs", *dict.fromkeys(regenerate)])
+    if staged and add:
+        commands.append(["git", "add", *dict.fromkeys(add)])
+    print("\n".join(problems))
+    print("Bring them up to date with:")
+    for words in commands:
+        print(f"  {shlex.join(words)}")
+    return 1
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--all-comments", action="store_true",
                         help="check every comment, not only the changed ones")
-    parser.add_argument("headers", nargs="+", type=Path)
+    parser.add_argument("--check", action="store_true",
+                        help="write nothing; exit 1 if a document is not what would be generated")
+    parser.add_argument("--staged", action="store_true",
+                        help="with --check: the headers staged for commit (for pre-commit)")
+    parser.add_argument("headers", nargs="*", type=Path,
+                        help="with --check, by default those you changed")
     args = parser.parse_args(argv)
+    if not args.check and (args.staged or not args.headers):
+        parser.error("name the headers to generate from; --staged goes with --check")
+    if args.check and (args.all_comments or (args.staged and args.headers)):
+        parser.error("--check takes either --staged or headers, and does not judge comments")
     top = git(Path.cwd(), "rev-parse", "--show-toplevel")
     if top.returncode:
         print("gen_api_docs: not in a git worktree", file=sys.stderr)
         return 2
     root = Path(top.stdout.strip()).resolve()
+    if args.check:
+        named = [header.resolve().relative_to(root).as_posix() for header in args.headers]
+        return check_documents(root, named or changed_headers(root, args.staged), args.staged)
     diff = repo_diff(root) if has_head(root) else None
     problems: list[str] = []
     for header in args.headers:
@@ -386,7 +500,7 @@ def main(argv: list[str]) -> int:
         tracked = git(root, "ls-files", "--error-unmatch", rel).returncode == 0
         whole = args.all_comments or diff is None or not tracked
         problems += generate(root, rel, None if whole else added_lines(diff, rel))
-        print(f"gen_api_docs: {OUTPUT}/{rel}.md")
+        print(f"gen_api_docs: {document_of(rel)}")
     for problem in problems:
         print(problem)
     return 1 if problems else 0

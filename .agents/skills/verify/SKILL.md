@@ -297,7 +297,8 @@ also uploads the unstripped ELFs.
 
 `.github/workflows/nightly.yaml` runs `./ours ci nightly` once a day on the
 default branch: the `high-mem` boot and the `numa` boot with its kernel tests,
-leaving out what `ci` leaves out.
+leaving out what `ci` leaves out. `./ours ticket nightly` turns what failed
+there into tickets; a Claude Code session runs it when it starts.
 
 A new machine gets `prebuilt/` with `./ours setup prebuilt`: it
 downloads exactly the versions pinned in `build/prebuilt.json`, checks their

@@ -105,8 +105,12 @@ user name.
 | `block` | refused | owner; clears the owner | refused | refused |
 | `unblock` | refused | refused | anyone; records the answer | refused |
 | `done` | refused | owner only | refused | refused |
+| `landed` | says so | a git hook, whoever holds it | unchanged | unchanged |
 | `wontfix` | with a reason | with a reason | with a reason | refused |
 | `reopen` | refused | refused | refused | new deadline, same number |
+
+`failed-again` is a log line `./ours ticket nightly` writes on a ticket in any
+state but `done` and `wontfix`; it needs no claim and renews none.
 
 `new`, `list`, `show` and `due` (move a deadline, with a reason) complete the
 command set. A refusal exits non-zero and says who holds the ticket and why.
@@ -161,6 +165,47 @@ a cherry-pick. A reopened ticket counts only commits authored after its last
 `reopen`, and `done` refuses an earlier one, so the first fix does not count
 again.
 
+### A landed fix closes its ticket
+
+`./ours ticket landed` closes, as `agents/git/landed`, every claimed ticket whose
+fix is on the newest local `baseline/*` branch. What counts as a fix is what
+`list` counts. The ticket keeps its owner, worktree and branch, and its log
+names the commit and the baseline. An open ticket with a fix there is only
+printed; a blocked or closed one is not touched. Running it again changes
+nothing.
+
+Two git hooks run it when HEAD is a baseline branch:
+
+| What happens on the baseline | Hook git runs |
+|---|---|
+| fast-forward merge, merge commit, `git pull` that merges | `post-merge` |
+| conflicted merge finished by `git commit` or `git merge --continue` | `post-commit` |
+| direct commit, amend, cherry-pick, revert | `post-commit` |
+| `git pull --rebase`, `git rebase` | `post-commit`, with HEAD detached: not seen |
+| `git update-ref`, `git branch -f`, a push or fetch into the branch | none |
+
+The command reads the whole branch, not the commit the hook ran for, so the next
+commit or merge on the baseline catches up on the last two rows, and on a write
+that failed. A hook cannot fail the git command: it prints the error and
+succeeds. It gives up on a locked `tickets` branch after 10 tries.
+
+A worktree whose branch has no such hook is unaffected. Its merges into the
+baseline are caught up like the last two rows.
+
+The line `Ticket: T-NNNN` therefore says that the commit completes the fix. A
+partial fix that carries it closes the ticket, and a ticket claimed for what is
+left closes again at the next hook. `reopen` ends that: only a commit written
+after it counts.
+
+### Failures of the nightly CI run
+
+`./ours ticket nightly` reads the failed scheduled runs with `gh` and records
+each failing kernel test under its name: on the ticket that names it, or on a
+new one. A `done` ticket is reopened only if the run's commit had its fix, and
+a `wontfix` one is left alone. It runs on a developer's machine, from a
+SessionStart hook, because the `tickets` branch is not on `origin`; so a
+failure is recorded when somebody next starts a session, not when it happens.
+
 ### Relation to `docs/repairs/`
 
 New problems are opened as tickets, and `docs/repairs/` only drains. An old item
@@ -181,6 +226,9 @@ supplies it.
 | `tools/ours/ticket/model.py` | the record, the transitions, the marks |
 | `tools/ours/ticket/run.py` | arguments and printing |
 | `tools/ours/ticket/repairs.py` | reading an item of `docs/repairs/` |
+| `tools/ours/ticket/nightly.py` | the nightly runs' failures, as tickets |
+| `tools/ours/ticket/landed.py` | closing the tickets whose fix has landed |
+| `.githooks/post-commit`, `.githooks/post-merge` | run `./ours ticket landed` on a baseline |
 | `tools/ours/cli.py` | forwards `./ours ticket` |
 | `AGENTS.md` | run `./ours ticket list` before starting; open and close |
 
@@ -226,6 +274,9 @@ Python tests in `tools/ours/tests/test_ticket.py`, written before the code:
 - in a temporary repository with two worktrees: concurrent `new`s get distinct
   numbers; concurrent `claim`s of one ticket give one success; concurrent
   imports of one source give one ticket; neither worktree's status changes.
+
+`tools/ours/tests/test_landed.py` runs the real hooks under real git in a
+temporary repository, one test for each way a commit reaches the baseline.
 
 Then `./ours check`. Whether agents obey the rule in `AGENTS.md` cannot be
 tested.

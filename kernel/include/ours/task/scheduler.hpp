@@ -7,6 +7,7 @@
 #include <ours/mm/cpu_local.hpp>
 #include <ours/platform/timer.hpp>
 #include <ours/sync/spin_lock.hpp>
+#include <ours/task/count_log.hpp>
 #include <ours/task/deadline.hpp>
 #include <ours/task/fair.hpp>
 #include <ours/task/schedule.hpp>
@@ -63,6 +64,59 @@ class Scheduler {
     };
 
     class Pi;
+
+    /// A watch on one CPU's thread count. While it lives, every change of num_runnable() goes into
+    /// the CountLog it was made with, except a thread being taken off and put back to apply a new
+    /// profile.
+    class CountWatch {
+      public:
+        CountWatch(CountWatch &&other) noexcept
+            : m_scheduler(std::exchange(other.m_scheduler, nullptr)) {}
+        CountWatch(CountWatch const &) = delete;
+        auto operator=(CountWatch const &) -> CountWatch & = delete;
+        auto operator=(CountWatch &&) -> CountWatch & = delete;
+        ~CountWatch();
+
+      private:
+        friend class Scheduler;
+
+        explicit CountWatch(Scheduler &scheduler) : m_scheduler(&scheduler) {}
+
+        /// Null once the watch has been moved from.
+        Scheduler *m_scheduler;
+    };
+
+    /// Watches this CPU's thread count, beginning |log| anew with the count it holds.
+    ///
+    /// Returns:
+    ///   - The watch: |log| is being written.
+    ///   - NONE: the CPU is already watched, and |log| is as it was.
+    ///
+    /// Pre:
+    ///   - |log| outlives the watch.
+    ///   - Nothing reads |log| until the watch has ended.
+    [[nodiscard]]
+    TA_EXCLUDES(get_lock()) auto watch_count(CountLog &log) -> ustl::Option<CountWatch>;
+
+    /// A thread that waits on a CPU's queue, copied out: the thread is the queue's to read only
+    /// while its lock is held.
+    struct Waiter {
+        Thread::Name name;
+        /// The CPU's thread count, the running one included.
+        usize num_runnable;
+    };
+
+    /// A thread that waits on this CPU and that |thief| may run: what a pull asks of a victim,
+    /// without the pull.
+    ///
+    /// Behavior: Fair threads only, and no more than MAX_SCAN of them are looked at, so one further
+    /// back is not seen.
+    ///
+    /// Returns:
+    ///   - The thread and this CPU's count, as they were at one moment.
+    ///   - NONE: none of those looked at may move to |thief|, or this CPU is not active.
+    [[nodiscard]]
+    TA_EXCLUDES(get_lock()) auto waiter_for(CpuNum thief) -> ustl::Option<Waiter>;
 
     /// The scheduler of the calling CPU.
     ///
@@ -188,7 +242,7 @@ class Scheduler {
     /// Stops this CPU taking threads and moves those that can run elsewhere.
     ///
     /// Behavior: the idle thread, running here with interrupts off, clears Active and notifies
-    /// disciplines under the run queue lock, then walks waiting queues (`for_each_waiting()`) and
+    /// disciplines under the run queue lock, then walks the waiting queues and
     /// migrates each thread that can run on another active CPU.
     static auto deactivate() -> void;
 
@@ -288,6 +342,13 @@ class Scheduler {
     friend class RunQueueGuard;
     friend struct SchedulerTestAccess;
 
+    /// The adapters more than one of the scheduler's sources calls, in its private
+    /// kernel/kernel/task/scheduler_impl.hpp.
+    struct Impl;
+
+    /// The adapters only scheduler.cpp calls, defined there.
+    struct Local;
+
     static auto preempt(Thread *curr) -> void;
     static auto reschedule(Thread *curr) -> void;
     static auto yield_thread(Thread *curr) -> void;
@@ -299,40 +360,11 @@ class Scheduler {
         self.set_state(State::Idling, on);
     }
 
-    /// How many times |cpu| has switched from one thread to another.
-    [[nodiscard]]
-    static auto num_switches(CpuNum cpu) -> u64;
-
-    [[nodiscard]]
-    static auto num_kept(CpuNum cpu) -> u64;
-
-    [[nodiscard]]
-    static auto num_profile_reschedules(CpuNum cpu) -> u64;
-
-    static auto thread_of(SchedulerState &ctx) -> Thread * {
-        return Thread::of(&ctx);
-    }
-    static auto state_of(Thread &thread) -> SchedulerState & {
-        return thread.scheduler_state();
-    }
-
     [[nodiscard]]
     static auto select_cpu_for(Thread &thread, UnparkOptions options) -> CpuNum;
 
-    auto assert_thread_in_scheduler(Thread *thread) -> void;
-
-    static auto reschedule_mask(CpuMask const &mask) -> void;
-
     TA_REQUIRES(thread->get_pi_lock())
     static auto enforce_affinity(Thread *thread) -> void;
-
-    static auto is_misplaced(Thread &thread, CpuNum cpu) -> bool;
-
-    template <typename Option = IrqSave, typename F>
-    static auto with_target_rq(Thread *thread, CpuNum first, F f) -> CpuNum;
-
-    template <typename Option = sync::NoIrqSave, typename F>
-    static auto with_thread_rq(Thread &thread, F f) -> void;
 
     TA_EXCLUDES(get_lock())
     auto reschedule_common(Thread *curr, Mode mode) -> void;
@@ -357,32 +389,14 @@ class Scheduler {
         return elapsed;
     }
 
-    TA_REQUIRES(m_rqlock)
-    [[nodiscard]]
-    FORCE_INLINE
-    auto is_current_charged() const -> bool {
-        return m_curr_started_time == m_clock;
-    }
-
     TA_REQUIRES(get_lock())
     auto update_runtime() -> void;
 
     TA_NO_THREAD_SAFETY_ANALYSIS
     auto switch_context(Thread *curr, Thread *next) -> void;
 
-    static auto wait_until_off_cpu(Thread &thread) -> void;
-
     TA_NO_THREAD_SAFETY_ANALYSIS
     static auto complete_context_switch() -> void;
-
-    TA_REQUIRES(get_lock())
-    auto schedule_of(Discipline discipline) -> ISchedule &;
-
-    auto schedule_unlocked(Discipline discipline) -> ISchedule &;
-
-    template <typename Visit>
-    TA_REQUIRES(get_lock())
-    auto for_each_waiting(Visit &&visit) -> void;
 
     TA_REQUIRES(get_lock())
     auto enqueue_thread(Thread *thread, EnqueueOptions options) -> void;
@@ -419,10 +433,10 @@ class Scheduler {
     auto arm_preemption_deadline(Thread const *next) -> void;
 
     TA_REQUIRES(get_lock())
-    auto account_enqueue() -> void;
+    auto account_enqueue(EnqueueOptions options) -> void;
 
     TA_REQUIRES(get_lock())
-    auto account_dequeue() -> void;
+    auto account_dequeue(DequeueOptions options) -> void;
 
     TA_EXCLUDES(m_migrating_threads_lock)
     auto drain_migrations() -> void;
@@ -463,6 +477,9 @@ class Scheduler {
 
     std::atomic<usize> m_num_runnable{};
     static_assert(decltype(m_num_runnable)::is_always_lock_free);
+
+    /// The log of the watch on this CPU, or null when nothing watches it.
+    CountLog *m_count_log TA_GUARDED(m_rqlock) = nullptr;
 
     Thread *m_prev_thread;
 
@@ -523,56 +540,6 @@ class TA_SCOPED_CAPABILITY RunQueueGuard {
 };
 
 RunQueueGuard(Scheduler &) -> RunQueueGuard<IrqSave>;
-
-FORCE_INLINE
-inline auto Scheduler::schedule_of(Discipline const discipline) -> ISchedule & {
-    auto *const schedule = m_schedules[std::to_underlying(discipline)];
-    DEBUG_ASSERT(schedule != nullptr, "No scheduler for discipline[{}]",
-                 std::to_underlying(discipline));
-    return *schedule;
-}
-
-FORCE_INLINE
-inline auto Scheduler::schedule_unlocked(Discipline const discipline) -> ISchedule & {
-    auto *const schedule = m_schedules[std::to_underlying(discipline)];
-    DEBUG_ASSERT(schedule != nullptr, "No scheduler for discipline[{}]",
-                 std::to_underlying(discipline));
-    return *schedule;
-}
-
-template <typename Visit>
-auto Scheduler::for_each_waiting(Visit &&visit) -> void {
-    bool more = true;
-    for (auto const discipline: DISCIPLINES_BY_RANK) {
-        if (auto *const schedule = m_schedules[std::to_underlying(discipline)];
-            schedule != nullptr && more) {
-            schedule->for_each_waiting([&visit, &more](Thread &thread) -> bool {
-                more = visit(thread);
-                return more;
-            });
-        }
-    }
-}
-
-template <typename Option, typename F>
-auto Scheduler::with_thread_rq(Thread &thread, F f) -> void {
-    auto &state = thread.scheduler_state();
-    for (;;) {
-        auto const cpu = state.curr_cpu();
-        auto &self = of(cpu);
-        {
-            RunQueueGuard<Option> guard{self};
-            // A Migrating thread sits between two run queue locks and still names the source CPU;
-            // spin with the lock dropped until attach_thread() lands it.
-            auto const at = state.placement();
-            if (at.cpu == cpu && at.state != Placement::State::Migrating) {
-                f(guard);
-                return;
-            }
-        }
-        arch::spin_hint();
-    }
-}
 
 } // namespace ours::task
 

@@ -227,6 +227,19 @@ auto log_domain() -> logz4::Domain const *&;
 
 The slot logz4 keeps this thread's current log domain in; see m_log_domain.
 
+## ours::task::Thread::scheduler_state
+
+```cpp
+FORCE_INLINE
+auto scheduler_state() const -> SchedulerState const &;
+```
+
+The thread's scheduling state, for anyone to read.
+
+**Behavior**
+
+takes no lock, so what another CPU writes may be stale by the time it is read.
+
 ## ours::task::Thread::Current::request_stack_sample
 
 ```cpp

@@ -11,7 +11,8 @@ Agent-facing resources live under `.agents/`:
   for repository skills.
 - `.agents/tasks/` — Per-task working records under `<topic>/`. Follow
   `.agents/tasks/TEMPLATE.md` for document names and structure; accepted
-  designs that outlive a task graduate to `docs/design/`.
+  designs that outlive a task graduate to `docs/design/`. List them with
+  `./ours tasks`.
 - `.agents/evals/` — Skill-trigger evaluation cases and harness; see
   `.agents/evals/README.md` for how to run them.
 - `.agents/TOOLS.md` — Catalog of ready-made repository tools
@@ -32,10 +33,12 @@ Problems are tracked as tickets that every worktree sees
 (`./ours ticket --help`). Before starting on a problem, run
 `./ours ticket list`, and claim it before changing code; an item still in
 `docs/repairs/` becomes a ticket when you take it (`new --from`). A
-problem you find and do not fix gets `./ours ticket new`. The fixing
-commit carries `Ticket: T-NNNN`; then run `done`. Only the user decides
-`wontfix` or moves a deadline. Your name is `agents/<tool>/<session>`,
-given by `--agent` or `OURS_AGENT`.
+problem you find and do not fix gets `./ours ticket new`. The commit that
+completes the fix carries `Ticket: T-NNNN`: a git hook closes the claimed
+ticket when that commit lands on the newest baseline branch, so `done` is
+not needed, and an earlier, partial commit must not carry the line. Only
+the user decides `wontfix` or moves a deadline. Your name is
+`agents/<tool>/<session>`, given by `--agent` or `OURS_AGENT`.
 
 ## Talking Loop
 

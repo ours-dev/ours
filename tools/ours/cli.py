@@ -104,6 +104,7 @@ FORWARDS = {
     ("perf", "flamegraph"): ("perf.flamegraph", ()),
     ("perf", "code-size"): ("perf.code_size", ()),
     ("perf", "step-count"): ("perf.step_count", ()),
+    ("check", "agents"): ("check.agents", ()),
     ("check", "docs"): ("check.docs", ()),
     ("check", "comments"): ("check.comments", ("production",)),
     ("check", "eyesight"): ("check.comments", ("eyesight",)),
@@ -114,14 +115,21 @@ FORWARDS = {
     ("fmt", "gn"): ("check.format", ("gn",)),
     ("ci",): ("ci", ()),
     ("commit",): ("commit", ()),
+    ("merge-check",): ("merge_check", ()),
     ("docs",): ("check.api_docs", ()),
+    ("tasks",): ("tasks", ()),
     ("worktree",): ("setup.worktree", ()),
+    ("ticket", "nightly"): ("ticket.nightly", ()),
+    ("ticket", "landed"): ("ticket.landed", ()),
+    # After the longer names, as `check` is.
     ("ticket",): ("ticket.run", ()),
 }
 # The module `./ours test` runs.
 BUILTIN = ("test.run",)
 # Those of FORWARDS that have stages to record (common/jobs.py).
 STAGED = ("check.run", "commit")
+# The commands parse() declares.
+OWN = ("build", "test", "coverage", "package")
 
 
 def forwarded(argv: list[str]) -> tuple[str, str, list[str]] | None:
@@ -145,6 +153,11 @@ Caller = Callable[[str, str, "list[str]"], int]
 
 def group_commands(group: str) -> list[str]:
     return [words[1] for words in FORWARDS if words[0] == group and len(words) == 2]
+
+
+def command_names() -> list[tuple[str, ...]]:
+    """Every command there is, by its words."""
+    return [*((name,) for name in OWN), *FORWARDS]
 
 
 class Stop(Exception):

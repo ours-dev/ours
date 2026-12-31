@@ -132,6 +132,8 @@ def commit(root: Path, messages: list[str], message_file: str | None, paths: lis
     if done.returncode != 0:
         say(f"FAIL  git commit:\n{(done.stdout + done.stderr).strip()}")
         return False
+    if done.stderr.strip():  # what the git hooks said: a skipped check, a closed ticket
+        say(done.stderr.strip())
     say(git(root, "log", "-1", "--format=%h %s").stdout.strip())
     return True
 
@@ -180,7 +182,8 @@ def main(argv: list[str], root: Path = ROOT,
         return 0
 
     scopes_test = any(path.startswith(scopes.KERNEL_TESTS_DIR) for path in changes)
-    jobs.plan(*check_run.stages([path for path in changes if (root / path).is_file()]),
+    there = [path for path in changes if (root / path).is_file()]
+    jobs.plan(*check_run.stages(there, set(changes) - set(there)),
               *["tool-tests"] * (plan.TOOLS in needed or bool(changes)),
               *["tool-tests"] * (plan.TOOLS not in needed and scopes_test),
               *(boot_stages(root, ktest_plan) if ktest_plan is not None else []),

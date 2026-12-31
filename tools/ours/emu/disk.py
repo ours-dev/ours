@@ -11,11 +11,13 @@
         the disks the volume-manager's checks read. There is no partition
         table: the volume-manager scans whole devices, and the PV header at a
         device's first sectors, written twice (LBA 0-1 and 2-3), is the disk
-        saying what it is. One image is a linear volume group of one physical
-        volume (the boot check's disk); two are a volume group of two, with a
-        striped volume across them beside the linear one (chunk 8 sectors;
-        the demo's cross-disk shape, DISK + NVME_DISK). The linear volume is
-        "root" and spans both extents of each physical volume.
+        saying what it is. The header has extent 0 to itself, and the volumes'
+        data is in extents 1 and 2. One image is a linear volume group of one
+        physical volume (the boot check's disk); two are a volume group of
+        two, with a striped volume across them beside the linear one (chunk 8
+        sectors; the demo's cross-disk shape, DISK + NVME_DISK). The linear
+        volume is "root": both data extents of the one physical volume, or the
+        first of each of the two.
 """
 
 from __future__ import annotations
@@ -43,6 +45,11 @@ MAGIC = b"BTREEFS"
 PV_BLOCKS = 131072 - 2048
 # One extent: 1 MiB, the mapping's unit, in sectors.
 EXTENT_SECTORS = 2048
+# The first extent a volume may have, FIRST_DATA_EXTENT in volume.hpp: extent 0
+# holds the header and its copy, and a write to a volume there destroys both.
+FIRST_DATA_EXTENT = 1
+# How many extents of a physical volume its volumes use.
+DATA_EXTENTS = 2
 # The metadata block: HEADER_SECTORS sectors, written twice.
 HEADER_BYTES = 1024
 HEADER_SECTORS = 2
@@ -174,7 +181,7 @@ def pv_header_bytes(pv_index: int, pv_uuid: bytes, lv_count: int, sector_count: 
     raw[44:44 + 3] = b"vg0"
     put32(raw, 60, EXTENT_SECTORS)
     put32(raw, 64, pv_index)
-    put32(raw, 68, 2)  # this PV holds extents 0-1
+    put32(raw, 68, FIRST_DATA_EXTENT + DATA_EXTENTS)  # the header's extent counts
     put32(raw, 72, lv_count)
     put32(raw, 76, len(segments))
 
@@ -220,15 +227,15 @@ def make_pv_image(path: Path, pv_index: int, two_legged: bool) -> None:
     if two_legged:
         lv_count, sector_count = 2, 2 * extent_sectors
         # PV |pv_index| carries the linear piece at logical extent
-        # |pv_index| (physical extent 0), and the stripe leg |pv_index|
-        # (physical extent 1).
+        # |pv_index| (the first data extent), and the stripe leg |pv_index|
+        # (the second).
         segments = [
-            (0, pv_index, 0, pv_index, 0, 1),
-            (1, pv_index, 1, pv_index, 1, 1),
+            (0, pv_index, 0, pv_index, FIRST_DATA_EXTENT, 1),
+            (1, pv_index, 1, pv_index, FIRST_DATA_EXTENT + 1, 1),
         ]
     else:
         lv_count, sector_count = 1, 2 * extent_sectors
-        segments = [(0, pv_index, 0, pv_index * 2, 0, 2)]
+        segments = [(0, pv_index, 0, pv_index * 2, FIRST_DATA_EXTENT, DATA_EXTENTS)]
 
     header = pv_header_bytes(pv_index, uuid.uuid4().bytes, lv_count, sector_count, segments)
     # At LBA 0 and 2: the volume-manager routes whole devices and never
@@ -239,7 +246,7 @@ def make_pv_image(path: Path, pv_index: int, two_legged: bool) -> None:
     path.write_bytes(image)
     print(f"disk volume-group: {path}, PV {pv_index}, "
           f"{'striped of two' if two_legged else 'linear'}, "
-          f"LV extents at LBAs {PARTITION_FIRST_LBA * EXTENT_SECTORS // EXTENT_SECTORS}+")
+          f"LV extents at LBAs {FIRST_DATA_EXTENT * EXTENT_SECTORS}+")
 
 
 def main(argv: list[str]) -> int:

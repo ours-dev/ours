@@ -16,11 +16,15 @@
     ./ours ticket wontfix T-0001 --reason "..."     the user's call
     ./ours ticket reopen T-0001 --reason "..."
     ./ours ticket due T-0001 2027-01-10 --reason "..."     the user's call
+    ./ours ticket nightly           record what failed in the nightly CI runs
+    ./ours ticket landed            close the claimed tickets whose fix has landed
 
 A command that changes a ticket needs to know who you are: --agent
 agents/<tool>/<session>, or OURS_AGENT. A claim another agent has not touched
 for 48 hours, or one the deadline passed under, can be claimed over. A done
 ticket stays listed until the newest baseline/* branch has a commit naming it.
+Git hooks run `landed` after a commit or a merge there, so `done` is for a fix
+that should not wait for it.
 
 New problems are opened as tickets. An older one, still in docs/repairs/,
 becomes a ticket when somebody takes it (`new --from`); the commit that fixes
@@ -60,7 +64,8 @@ class Fix:
 
 def parse_fix(commit: str, authored: str, body: str) -> Fix:
     named = frozenset(re.findall(r"^Ticket: (T-\d+)[ \t]*$", body, re.M))
-    return Fix(commit, datetime.fromisoformat(authored), named)
+    # git writes UTC as Z, which Python reads only from 3.11 on.
+    return Fix(commit, datetime.fromisoformat(authored.replace("Z", "+00:00")), named)
 
 
 def finish(ticket: model.Ticket, args: argparse.Namespace) -> model.Ticket:
@@ -121,8 +126,8 @@ def find_fix(rev: str, cwd: Path) -> Fix:
 
 
 def baseline_fixes(cwd: Path) -> tuple[str, list[Fix]]:
-    """The newest baseline/* branch and its commits that name a ticket; "" when
-    there is no baseline to have landed in."""
+    """The newest baseline/* branch and its commits that name a ticket, newest
+    first; "" when there is no baseline to have landed in."""
     names = git("for-each-ref", "--format=%(refname:short)", "refs/heads/baseline/", cwd=cwd).split()
     if not names:
         return "", []
@@ -209,6 +214,17 @@ def same_item(one: str, other: str) -> bool:
     return (path, repairs.title_of(heading)) == (path_b, repairs.title_of(heading_b))
 
 
+def opening(files: dict[str, str], title: str, module: str, severity: str, detail: str,
+            source: str | None, agent: str, now: datetime) -> tuple[dict[str, str], str, model.Ticket]:
+    """The change that opens a ticket under the next number."""
+    number = int(files.get("NEXT", "1"))
+    if file_of(number) in files:
+        raise model.Refused(f"NEXT says {number}, but {file_of(number)} exists; "
+                            "a number is never used twice, so NEXT has to be put right")
+    ticket = model.open_ticket(number, title, module, severity, detail, source, agent, now)
+    return {**written(files, ticket), "NEXT": f"{number + 1}\n"}, message(ticket), ticket
+
+
 def new(tree: store.Store, args: argparse.Namespace) -> None:
     if args.from_:
         source, detail = take_item(args)
@@ -221,16 +237,11 @@ def new(tree: store.Store, args: argparse.Namespace) -> None:
         detail = Path(args.detail).read_text(encoding="utf-8")
 
     def change(files):
-        number = int(files.get("NEXT", "1"))
-        if file_of(number) in files:
-            raise model.Refused(f"NEXT says {number}, but {file_of(number)} exists; "
-                                "a number is never used twice, so NEXT has to be put right")
         for ticket in tickets(files):
             if source and ticket.source and same_item(ticket.source, source):
                 raise model.Refused(f"{ticket.name} is this item already, {ticket.state}")
-        ticket = model.open_ticket(number, args.title, args.module, args.severity, detail,
-                                   source, args.agent, args.now)
-        return {**written(files, ticket), "NEXT": f"{number + 1}\n"}, message(ticket), ticket
+        return opening(files, args.title, args.module, args.severity, detail, source,
+                       args.agent, args.now)
 
     ticket = tree.transact(change)
     print(f"{ticket.name} opened, due {ticket.due}")

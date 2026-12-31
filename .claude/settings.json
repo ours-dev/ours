@@ -36,6 +36,12 @@
             "command": "\"$CLAUDE_PROJECT_DIR/ours\" setup hooks --claude-hook",
             "timeout": 15,
             "statusMessage": "git hooks"
+          },
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR/ours\" ticket nightly --claude-hook",
+            "timeout": 60,
+            "statusMessage": "nightly CI"
           }
         ]
       }

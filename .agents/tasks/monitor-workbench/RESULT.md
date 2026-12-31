@@ -81,7 +81,6 @@ On `feat/monitor-page` (`T-0021`), not merged, in three commits: the kernel's co
 
 ## Not done
 
-- **Merging**: the baseline has moved the scheduler's own operations to `Scheduler::Impl` in `kernel/kernel/task/scheduler_impl.hpp` since this branch left it, `num_kept()` among them; `num_switches()` goes there beside it when the two meet.
 - **Counters that never move**: `schedule.idle_past`, `schedule.preempt_past` and `thread.suspend` (`T-0011`).
 - **What the page points at**: almost every small object is allocated under the node's lock while programs exchange messages (`T-0042`).
 - **Archiving**: this directory and `monitor-analysis` move to `.agents/tasks/archive/` once the branch is merged.

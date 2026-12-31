@@ -156,6 +156,7 @@ class Run(Repository):
             ["fmt cpp --check", "kernel/x.cpp"],
             ["fmt gn --check", "BUILD.gn"],
             ["check docs --changed", "note.md"],
+            ["docs --check"],
             ["check eyesight", "BUILD.gn", "kernel/x.cpp"],
             ["check comments"]])
         self.assertEqual(self.tidied, [["kernel/x.cpp"]])
@@ -196,10 +197,24 @@ class Run(Repository):
         self.assertEqual(self.stages(), [("lint", "failed"), ("build", "unreached"),
                                          ("tidy", "unreached")])
 
+    def test_a_change_that_only_deletes_is_linted_and_not_built(self):
+        (self.root / "gone.cpp").unlink()
+        self.assertEqual(self.stages(), [("lint", "passed")])
+        self.assertEqual(check.stages([], ["gone.cpp"]), ["lint"])
+        self.assertEqual(check.stages([], ["vendor/lib/a.cpp"]), [])
+
     def test_a_source_with_no_changed_line_is_not_built_for_tidy(self):
         (self.root / "kept.cpp").chmod(0o755)
         self.assertEqual(self.stages(), [("lint", "passed"), ("build", "skipped"),
                                          ("tidy", "skipped")])
+
+    def test_a_change_that_only_deletes_still_has_its_api_documents_checked(self):
+        (self.root / "gone.cpp").unlink()
+        self.failing = {"docs --check"}
+        status, said = self.run_check()
+        self.assertEqual(status, 1)
+        self.assertIn(["docs --check"], self.ran)
+        self.assertRegex(said, r"api-docs\s+FAIL")
 
     def test_vendored_code_is_not_judged(self):
         self.write("vendor/lib/a.cpp", "int x;\n")

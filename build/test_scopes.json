@@ -90,6 +90,7 @@
       "paths": [
         "kernel/include/ours/task/",
         "kernel/kernel/task/",
+        "kernel/lib/sched_checker/",
         "kernel/lib/sched_domain/"
       ],
       "suites": [
@@ -99,6 +100,7 @@
         "BlockWeight",
         "BootOptions",
         "Charge",
+        "CountWatch",
         "DeadlineBalance",
         "DeadlinePi",
         "DeadlinePiStress",
@@ -115,12 +117,14 @@
         "Keep",
         "Placement",
         "Preempt",
+        "SchedChecker",
         "SchedDomains",
         "SchedStress",
         "Scheduler",
         "Steal",
         "StealPolicy",
         "ThreadJoin",
+        "WaiterFor",
         "WakePlace",
         "YieldTo"
       ]

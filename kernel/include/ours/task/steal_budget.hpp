@@ -184,8 +184,12 @@ class PullBudget {
     }
 
   private:
+    /// Whether moving a thread of |load| lowers the busier of the two loads by at least a quarter of
+    /// |load|.
     constexpr auto fits_the_gap(Load const &load) const -> bool {
-        return !(m_gap < load) && !(m_gap - load < load);
+        // A thread as heavy as the gap would only swap which CPU is the busier. The quarter keeps a
+        // light thread that is awake for a moment from tipping CPUs that are one thread apart.
+        return !(m_gap < load + load / 4);
     }
 
     Load m_left;
