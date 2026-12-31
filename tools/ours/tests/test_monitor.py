@@ -1761,7 +1761,6 @@ class ProfilerTests(unittest.TestCase):
 
             prof = profiler.Profiler(
                 console=console.Console(None, log, send=fake_sender), fold_runner=fake_fold,
-                poll_interval=0.01,
             )
             code, body = prof.start_capture({"mode": "watch", "seconds": 2})
             self.assertEqual(code, 202)

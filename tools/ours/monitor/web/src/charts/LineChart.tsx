@@ -1,5 +1,5 @@
 import { LineChart as Lines } from "echarts/charts";
-import { GridComponent, MarkAreaComponent, TooltipComponent } from "echarts/components";
+import { GridComponent, TooltipComponent } from "echarts/components";
 import { init, type EChartsType, use } from "echarts/core";
 import { CanvasRenderer } from "echarts/renderers";
 import { useEffect, useRef } from "react";
@@ -7,13 +7,7 @@ import { NONE } from "../lib/format.ts";
 import type { Theme } from "../lib/hooks.ts";
 import type { Series } from "../lib/series.ts";
 
-use([Lines, GridComponent, TooltipComponent, MarkAreaComponent, CanvasRenderer]);
-
-export interface Shade {
-  from: number;
-  to: number;
-  name: string;
-}
+use([Lines, GridComponent, TooltipComponent, CanvasRenderer]);
 
 interface Props {
   /** Seconds back from now: -119 … 0. */
@@ -23,7 +17,6 @@ interface Props {
   theme: Theme;
   /** The top of the scale, when the unit has one. */
   top?: number;
-  shades?: readonly Shade[];
   height?: number;
   label: string;
 }
@@ -48,7 +41,7 @@ function tooltip(at: number, rows: readonly { series: Series; value: number | nu
   return box;
 }
 
-export function LineChart({ times, series, format, theme, top, shades = [], height = 220, label }: Props) {
+export function LineChart({ times, series, format, theme, top, height = 220, label }: Props) {
   const box = useRef<HTMLDivElement>(null);
   const chart = useRef<EChartsType>(null);
 
@@ -94,24 +87,15 @@ export function LineChart({ times, series, format, theme, top, shades = [], heig
             series.map((one) => ({ series: one, value: one.values[at] ?? null })), format);
         },
       },
-      series: series.map((one, index) => ({
+      series: series.map((one) => ({
         type: "line", name: one.name, showSymbol: false, symbolSize: 8, connectNulls: false,
         color: token(`--series-${one.slot + 1}`),
         lineStyle: { width: 2, join: "round", cap: "round" },
         areaStyle: series.length === 1 ? { opacity: 0.1 } : undefined,
         data: times.map((at, i) => [at, one.values[i] ?? null]),
-        markArea: index === 0 ? {
-          silent: true,
-          itemStyle: { color: token("--shade") },
-          label: { ...text, distance: 6 },
-          // A name is wider than a short run, so it reads away from the nearer edge.
-          data: shades.map(({ from, to, name }) => [{
-            xAxis: from, name, label: { position: from > (times[0] ?? 0) / 2 ? "insideTopRight" : "insideTopLeft" },
-          }, { xAxis: to }]),
-        } : undefined,
       })),
     }, { replaceMerge: ["series"] });
-  }, [times, series, format, theme, top, shades]);
+  }, [times, series, format, theme, top]);
 
   return <div ref={box} className="chart" style={{ height }} role="img" aria-label={label} />;
 }

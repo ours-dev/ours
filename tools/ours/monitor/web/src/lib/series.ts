@@ -1,4 +1,4 @@
-import type { Reading, Run, Snapshot } from "../api.ts";
+import type { Reading, Snapshot } from "../api.ts";
 
 export interface Series {
   name: string;
@@ -84,17 +84,6 @@ export function latest(values: readonly Reading[], times: readonly number[]):
 }
 
 export const last = (values: readonly Reading[]): Reading => values.at(-1) ?? null;
-
-/** The mean of |values| while |run| went on, and in as many seconds before it.
- * The points at both ends are left out: only part of what they count is the run. */
-export function beforeAndDuring(times: readonly number[], values: readonly Reading[], run: Run,
-  interval: number): { before: Reading; during: Reading } {
-  const ended = run.ended ?? Infinity;
-  const length = Math.min(ended, times.at(-1) ?? run.began) - run.began;
-  const within = (from: number, to: number) =>
-    mean(values.filter((_, i) => times[i]! - interval >= from && times[i]! <= to));
-  return { before: within(run.began - Math.max(length, 5), run.began), during: within(run.began, ended) };
-}
 
 /** Seconds of |times| as the page shows them: back from the newest. */
 export const ago = (times: readonly number[]): number[] => {

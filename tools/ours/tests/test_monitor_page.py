@@ -114,6 +114,23 @@ class NamedStacks(unittest.TestCase):
                          "ours::sync::Mutex::acquire_common")
         self.assertEqual(profiler.short_name("ours::Foo::operator bool() const"), "ours::Foo::operator bool")
 
+    def test_a_function_inside_another_loses_the_parameters_of_that_one(self):
+        name = ("unsigned long app::parallel_for<void sort::(anonymous namespace)::Sorter::run<T>(unsigned long)>"
+                "(ours::Uandle, sort::(anonymous namespace)::Sorter::count()::'lambda'(unsigned long) const&)")
+        self.assertEqual(profiler.short_name(name + "::Shared::run(unsigned long) [user]"),
+                         "app::parallel_for::Shared::run")
+        self.assertEqual(profiler.short_name(name + "::'lambda'(unsigned long)::__invoke(unsigned long)"),
+                         "app::parallel_for::'lambda'::__invoke")
+
+    def test_an_operator_keeps_its_parentheses(self):
+        self.assertEqual(profiler.short_name("sort::Order::operator()(sort::Line const&) const [user]"),
+                         "sort::Order::operator()")
+
+    def test_a_name_has_no_abi_tag(self):
+        self.assertEqual(profiler.short_name("std::pair<A*, bool> std::__partition[abi:nqn230100]<A*>(A*, A*) [user]"),
+                         "std::__partition")
+        self.assertEqual(profiler.short_name("operator new[](unsigned long)"), "operator new[]")
+
     def test_the_callers_of_user_code_are_user_code(self):
         data = profiler.build_flame_data({"程序 profile;_start;spin [user]": 4})
         self.assertEqual([(row["short"], row["group"]) for row in data["top_total"]],
@@ -238,93 +255,191 @@ class Explained(unittest.TestCase):
 
 
 class Guest:
-    """A console whose shell answers each line with |says|, after |takes|."""
+    """A console whose shell answers each line with |says| of it, after |takes|.
+    With |hangs|, a line gets no prompt until answer()."""
 
-    def __init__(self, directory: Path, says="x: passed", takes=0.0):
+    def __init__(self, directory: Path, says=lambda line: "x: passed", takes=0.0, hangs=False):
         self.log = directory / "log"
         self.log.write_text("--- end ---\nours> ")
         self.typed: list[str] = []
-        self.says, self.takes = says, takes
+        self.says, self.takes, self.hangs = says, takes, hangs
 
     def console(self) -> console.Console:
-        return console.Console(None, self.log, send=self.send)
+        return console.Console(None, self.log, send=self.send, poll=0.001)
 
     def send(self, line: str) -> None:
         self.typed.append(line)
         time.sleep(self.takes)
+        self.write(f"{line}\r\n")
+        if not self.hangs:
+            self.answer(line)
+
+    def answer(self, line: str) -> None:
+        self.write(f"{self.says(line)}\r\nours> [12 cpu1 info] object: process 'x' destroyed\r\n")
+
+    def write(self, text: str) -> None:
         with self.log.open("a") as log:
-            log.write(f"{line}\r\n{self.says}\r\nours> ")
+            log.write(text)
 
 
-class Programs(unittest.TestCase):
+class Case(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.directory = Path(directory.name)
 
-    def runner(self, guest, carried=("syscall_contract",), clock=time.monotonic):
-        return programs.Runner(guest.console(), set(carried), clock=clock, poll=0.001)
 
-    def ran(self, runner, seconds=1, name="syscall_contract"):
-        code, body = runner.start({"program": name, "seconds": seconds})
+class Line(Case):
+    """One line at the shell, from typing it to the next prompt."""
+
+    def test_it_returns_what_was_said_before_the_next_prompt(self):
+        said = Guest(self.directory).console().run("x", 5)
+        self.assertEqual(said, "x\r\nx: passed\r")
+
+    def test_the_prompts_words_inside_a_line_are_no_prompt(self):
+        guest = Guest(self.directory, says=lambda line: "a script says ours> here\nx: over")
+        self.assertIn("x: over", guest.console().run("x", 5))
+
+    def test_a_line_that_outlasts_the_patience_keeps_the_next_one_waiting(self):
+        guest = Guest(self.directory, hangs=True)
+        line = guest.console()
+        with self.assertRaises(console.Overdue):
+            line.run("slow", 0.02)
+        with self.assertRaises(console.Busy):
+            line.run("next", 0.02)
+        self.assertEqual(guest.typed, ["slow"])
+        # Its prompt answers it, and not the line typed after it.
+        guest.answer("slow")
+        guest.hangs, guest.says = False, lambda line: "from next"
+        self.assertIn("from next", line.run("next", 5))
+
+    def test_a_line_the_shell_would_not_take_is_refused(self):
+        for bad in ("", "x; y", "x > y", "x &", "x\ny", "x" * 128, " ".join("x" * 17)):
+            with self.subTest(bad), self.assertRaises(ValueError):
+                console.fitting(bad)
+        self.assertEqual(console.fitting("grep  -c a+b /x_y/1.z,2 bs=1M "), "grep -c a+b /x_y/1.z,2 bs=1M")
+
+
+DATA = programs.INPUT
+
+
+class Programs(Case):
+    def runner(self, guest, carried=("syscall_contract", "sort", "dd")):
+        return programs.Runner(guest.console(), set(carried))
+
+    def ran(self, runner, **payload):
+        payload = {"program": "syscall_contract", **payload}
+        code, body = runner.start(payload)
         self.assertEqual(code, 202, body)
         runner.wait(10)
-        return runner.status()["runs"][-1]
+        return runner.status()["runs"][payload["program"]]
 
     def test_only_programs_the_image_carries_are_offered(self):
-        offered = self.runner(Guest(self.directory)).status()["programs"]
+        offered = self.runner(Guest(self.directory), {"syscall_contract"}).status()["programs"]
         self.assertEqual([item["name"] for item in offered], ["syscall_contract"])
         self.assertTrue(offered[0]["about"])
 
-    def test_a_program_is_run_again_until_its_seconds_are_over(self):
-        guest = Guest(self.directory, takes=0.05)
-        before = time.monotonic()
-        run = self.ran(self.runner(guest))
-        self.assertGreater(run["times"], 2)
-        self.assertEqual(guest.typed, ["syscall_contract"] * run["times"])
-        self.assertGreaterEqual(run["began"], before)
-        self.assertGreaterEqual(run["ended"] - run["began"], 1.0)
-        self.assertIsNone(run["error"])
+    def test_every_default_line_is_one_the_shell_takes_even_when_sampled(self):
+        for program in programs.PROGRAMS:
+            with self.subTest(program.name):
+                line = console.fitting(f"{program.name} {program.arguments}")
+                profiler.validate_capture_request({"mode": "exec", "seconds": 30, "command": line,
+                                                   "period_us": program.period_us})
 
-    def test_a_program_that_fails_ends_the_run_with_what_the_shell_said(self):
-        guest = Guest(self.directory, says="shell: syscall_contract exited with 1")
-        run = self.ran(self.runner(guest))
-        self.assertEqual(run["times"], 1)
-        self.assertIn("exited with 1", run["error"])
+    def test_every_program_is_one_that_is_built(self):
+        named = "\n".join(path.read_text("utf-8") for folder in ("system", "examples")
+                          for path in (ROOT / folder).rglob("BUILD.gn"))
+        for program in programs.PROGRAMS:
+            with self.subTest(program.name):
+                self.assertIn(f'"{program.name}"', named)
 
-    def test_the_run_in_progress_has_no_end(self):
+    def test_a_run_says_how_it_went_and_what_was_printed(self):
+        guest = Guest(self.directory, says=lambda line: "[7 cpu0 info] object: x\r\nsort: 8 lines")
+        run = self.ran(self.runner(guest), program="sort", arguments="-n  /boot/a")
+        self.assertEqual(guest.typed, ["sort -n /boot/a"])
+        self.assertEqual((run["state"], run["line"], run["output"], run["error"]),
+                         ("passed", "sort -n /boot/a", ["sort: 8 lines"], None))
+        self.assertGreaterEqual(run["ended"], run["began"])
+
+    def test_only_the_last_lines_are_kept(self):
+        guest = Guest(self.directory, says=lambda line: "\n".join(map(str, range(50))))
+        output = self.ran(self.runner(guest))["output"]
+        self.assertEqual((len(output), output[-1]), (programs.LINES_KEPT, "49"))
+
+    def test_a_program_that_fails_says_what_the_shell_said(self):
+        for said in ("shell: syscall_contract exited with 1", "shell: launch failed: NotFound"):
+            with self.subTest(said):
+                run = self.ran(self.runner(Guest(self.directory, says=lambda line: f"why\n{said}")))
+                self.assertEqual((run["state"], run["error"], run["output"]),
+                                 ("failed", said.removeprefix("shell: "), ["why"]))
+
+    def test_one_line_runs_at_a_time(self):
         guest = Guest(self.directory, takes=0.2)
         runner = self.runner(guest)
-        runner.start({"program": "syscall_contract", "seconds": 1})
-        self.assertIsNone(runner.status()["runs"][-1]["ended"])
-        self.assertEqual(runner.start({"program": "syscall_contract", "seconds": 1})[0], 409)
+        runner.start({"program": "syscall_contract"})
+        self.assertEqual(runner.status()["runs"]["syscall_contract"]["state"], "running")
+        self.assertEqual(runner.start({"program": "sort"})[0], 409)
+        runner.wait(10)
+        self.assertEqual(runner.start({"program": "syscall_contract"})[0], 202)
         runner.wait(10)
 
-    def test_what_is_no_offered_program_or_no_time_is_refused(self):
+    def test_what_is_not_offered_or_no_plain_words_is_refused(self):
         guest = Guest(self.directory)
-        for payload in ({"program": "nosuch", "seconds": 1}, {"program": "x; rm", "seconds": 1},
-                        {"program": "syscall_contract", "seconds": 0},
-                        {"program": "syscall_contract", "seconds": 61},
-                        {"program": "syscall_contract", "seconds": True}, {}):
+        for payload in ({"program": "nosuch"}, {"program": "x; rm"}, {}, {"program": ["sort"]},
+                        {"program": "sort", "arguments": "/a; rm /b"},
+                        {"program": "sort", "arguments": "/a &"},
+                        {"program": "sort", "arguments": 3},
+                        {"program": "sort", "arguments": "x" * 200}):
             with self.subTest(payload):
                 self.assertEqual(self.runner(guest).start(payload)[0], 400)
         self.assertEqual(guest.typed, [])
+
+    def test_a_file_to_read_is_made_when_the_guest_has_none(self):
+        def says(line):
+            return "dd: reading in= failed: NotFound\nshell: dd exited with 1" \
+                if line == programs.PROBE else "over"
+        guest = Guest(self.directory, says=says)
+        run = self.ran(self.runner(guest), program="sort", arguments=f"-j 4 {DATA} /vfs/tmp/b")
+        self.assertEqual(guest.typed, [programs.PROBE, programs.MAKE, f"sort -j 4 {DATA} /vfs/tmp/b"])
+        self.assertEqual((run["state"], run["output"]), ("passed", ["over"]))
+
+    def test_a_file_that_is_there_is_left_as_it_is(self):
+        guest = Guest(self.directory)
+        self.ran(self.runner(guest), program="dd", arguments=f"in={DATA} out=null")
+        self.assertEqual(guest.typed, [programs.PROBE, f"dd in={DATA} out=null"])
+
+    def test_a_line_that_reads_no_such_file_makes_none(self):
+        guest = Guest(self.directory)
+        self.ran(self.runner(guest), program="dd", arguments=f"in=lines out={DATA}")
+        self.ran(self.runner(guest), program="sort", arguments="/boot/a")
+        self.assertEqual(guest.typed, [f"dd in=lines out={DATA}", "sort /boot/a"])
+
+    def test_a_file_that_cannot_be_made_fails_the_run(self):
+        def says(line):
+            return "failed: NotFound" if line == programs.PROBE \
+                else "dd: writing out= failed: NoSpace\nshell: dd exited with 1"
+        guest = Guest(self.directory, says=says)
+        run = self.ran(self.runner(guest), program="sort", arguments=DATA)
+        self.assertEqual(run["state"], "failed")
+        self.assertIn("dd exited with 1", run["error"])
+        self.assertEqual(guest.typed, [programs.PROBE, programs.MAKE])
 
     def test_a_console_someone_else_types_at_is_left_alone(self):
         pipe = self.directory / "console"
         pipe.touch()
         log = self.directory / "log"
         log.write_text("ours> ")
-        runner = programs.Runner(console.Console(pipe, log), {"syscall_contract"}, poll=0.001)
+        runner = programs.Runner(console.Console(pipe, log), {"syscall_contract"})
         with console.Console(pipe, log).held():
             run = self.ran(runner)
+        self.assertEqual(run["state"], "failed")
         self.assertIn("占用", run["error"])
         self.assertEqual(pipe.read_bytes(), b"")
 
     def test_an_image_without_a_console_offers_nothing_to_run(self):
         runner = programs.Runner(console.Console(None, None), {"syscall_contract"})
         self.assertFalse(runner.status()["can_run"])
-        self.assertEqual(runner.start({"program": "syscall_contract", "seconds": 1})[0], 400)
+        self.assertEqual(runner.start({"program": "syscall_contract"})[0], 400)
 
     def test_the_programs_of_an_image_are_those_its_debug_list_names(self):
         listed = self.directory / "kernel.debug.json"
@@ -332,6 +447,83 @@ class Programs(unittest.TestCase):
                                       {"debug": "kernel/vmours", "environment": "kernel"}, {}]))
         self.assertEqual(programs.carried_by(listed), {"syscall_contract"})
         self.assertEqual(programs.carried_by(self.directory / "none"), set())
+
+
+class Sampled(Case):
+    """A program run under the guest's profiler."""
+
+    DUMP = "PROF_BEGIN\nPROF1 11\nSAMPB BB\nPROF_END"
+
+    def sampled(self, guest, folded="pid 0;tid 2;idle 60\npid 7;tid 8;a [user] 30\npid 7;tid 8;b [user] 10\n",
+                **payload):
+        prof = profiler.Profiler(console=guest.console(), fold_runner=lambda dump: (folded, {}))
+        code, body = prof.start_capture({"mode": "exec", "seconds": 5, "command": f"sort {DATA}", **payload})
+        self.assertEqual(code, 202, body)
+        prof.wait_idle(5)
+        return prof.status()
+
+    def test_it_has_a_file_to_read_before_the_sampling_begins(self):
+        guest = Guest(self.directory, says=lambda line: "failed: NotFound" if line == programs.PROBE
+                      else self.DUMP if line.startswith("profile ") else "over")
+        self.assertEqual(self.sampled(guest)["state"], "ready")
+        self.assertEqual(guest.typed[:2], [programs.PROBE, programs.MAKE])
+        self.assertTrue(guest.typed[2].endswith(f"--exec sort {DATA}"))
+
+    def test_the_history_names_the_program_and_its_hottest_functions(self):
+        one, = self.sampled(Guest(self.directory, says=lambda line: self.DUMP))["history"]
+        self.assertEqual(one["program"], "sort")
+        # Of the samples that found something running, not of all.
+        self.assertEqual([(hot["short"], hot["pct"]) for hot in one["hot"]], [("a", 75.0), ("b", 25.0)])
+        self.assertEqual(one["busy_samples"], 40)
+
+    def test_the_history_has_what_the_program_itself_printed(self):
+        # The profiler prints its samples after it, and does not say how it ended.
+        says = "a: reading /none failed: NotFound\n[12 cpu0 info] gone\n" + self.DUMP + "\nprofile: 1 samples"
+        before = time.time()
+        one, = self.sampled(Guest(self.directory, says=lambda line: says))["history"]
+        self.assertEqual(one["line"], f"sort {DATA}")
+        self.assertEqual(one["output"], ["a: reading /none failed: NotFound"])
+        self.assertGreaterEqual(one["ended"], before)
+
+    def test_sampling_the_machine_names_no_program(self):
+        one, = self.sampled(Guest(self.directory, says=lambda line: self.DUMP), mode="watch")["history"]
+        self.assertIsNone(one["program"])
+
+    def captured(self, metas, **payload):
+        """The lines typed when the captures come with |metas|, one after another."""
+        guest = Guest(self.directory, says=lambda line: self.DUMP)
+        left = iter(metas)
+        prof = profiler.Profiler(console=guest.console(),
+                                 fold_runner=lambda dump: ("pid 7;tid 8;a [user] 1\n", next(left)))
+        prof.start_capture({"mode": "exec", "seconds": 5, "command": "sort /boot/a",
+                            "period_us": 1000, **payload})
+        prof.wait_idle(5)
+        return prof.status(), [int(line.split()[6]) for line in guest.typed]
+
+    def test_samples_lost_at_the_end_of_a_program_are_taken_again_further_apart(self):
+        # The guest keeps the first ones and drops the rest, so they show its start alone.
+        status, periods = self.captured([{"samples": 2048, "dropped": 2048}, {"samples": 1700, "dropped": 0}])
+        self.assertEqual(status["state"], "ready")
+        self.assertEqual(periods[0], 1000)
+        self.assertGreater(periods[1], 2000)
+        self.assertLess(periods[1], 3000)
+        self.assertEqual([one["dropped"] for one in status["history"]], [0])
+
+    def test_a_few_lost_samples_are_let_go(self):
+        self.assertEqual(self.captured([{"samples": 2000, "dropped": 40}])[1], [1000])
+
+    def test_a_program_is_not_run_a_third_time(self):
+        status, periods = self.captured([{"samples": 2048, "dropped": 2048}] * 2)
+        self.assertEqual(len(periods), 2)
+        self.assertEqual(status["history"][0]["drop_rate_pct"], 50.0)
+
+    def test_a_look_at_the_machine_is_taken_once(self):
+        self.assertEqual(self.captured([{"samples": 2048, "dropped": 2048}], mode="watch")[1], [1000])
+
+    def test_a_line_too_long_for_the_shell_is_refused(self):
+        prof = profiler.Profiler(console=Guest(self.directory).console(), fold_runner=lambda dump: ("", {}))
+        code, _ = prof.start_capture({"mode": "exec", "command": "sort " + "x" * 100})
+        self.assertEqual(code, 400)
 
 
 class Page(unittest.TestCase):

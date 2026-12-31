@@ -17,14 +17,20 @@ import time
 import uuid
 from collections import deque
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterable
 
-from ours.monitor.console import Console
+from ours.monitor import programs
+from ours.monitor.console import Console, fitting
 from ours.perf import flamegraph as perf_flamegraph
 
 VALID_MODES = ("watch", "demo", "exec")
 VALID_TARGETS = ("both", "kernel", "user")
-SAFE_CMD_RE = re.compile(r"^[A-Za-z0-9._/-]+(?: +[A-Za-z0-9._=:/-]+)*$")
+# Seconds the guest may take to print its samples.
+PRINTING = 60.0
+MAX_PERIOD_US = 100_000
+PERIOD_RE = re.compile(r"--period-us (\d+)")
+# The share of lost samples that changes no order among the hot functions.
+FEW_LOST = 0.05
 PROF_STATS_RE = re.compile(
     r"prof-fold:\s*(\d+)\s+samples\s*\((\d+)\s+dropped,\s*(\d+)\s+ticks unmatched\)"
     r"(?:,\s*load base\s*(0x[0-9a-fA-F]+))?"
@@ -38,7 +44,10 @@ PROCESS_RE = re.compile(r"^PROFP (\d+)\n(?:\{\{\{reset\}\}\}\n)?"
 OWNER_RE = re.compile(r"pid (\d+);tid \d+")
 KERNEL_THREADS = "内核线程"
 USER = " [user]"
-RETURNS_RE = re.compile(r"^(?!.*\boperator\b)[\w:*& ]+ (?=[\w:~]+$)")
+RETURNS_RE = re.compile(r"^(?!.*\boperator\b)[\w:*& ]+ (?=[\w:~']+$)")
+# Parameters, which only the functions that others are declared in still have here.
+PARAMETERS_RE = re.compile(r"(?<!operator)\([^()]*\)")
+ABI_TAG_RE = re.compile(r"\[abi:\w+\]")
 # The entry of a packed vtable: the method it calls is the name to show.
 PACKED_RE = re.compile(r"gktl::VtablePacker<.*?>::pack<&([\w:~]+)")
 
@@ -114,6 +123,9 @@ def short_name(name: str) -> str:
     if packed := PACKED_RE.search(name):
         return packed[1]
     short = perf_flamegraph.short_name(name[:-len(USER)] if name.endswith(USER) else name)
+    short, found = ABI_TAG_RE.sub("", short), 1
+    while found:  # A parameter's type can have parameters.
+        short, found = PARAMETERS_RE.subn("", short)
     # A template's name comes with the type it returns.
     return RETURNS_RE.sub("", short)
 
@@ -260,17 +272,40 @@ def validate_capture_request(payload: dict) -> str:
     if targets not in VALID_TARGETS:
         raise ValueError(f"targets must be one of {', '.join(VALID_TARGETS)}")
     period_us = payload.get("period_us", 1000)
-    if isinstance(period_us, bool) or not isinstance(period_us, int) or not (100 <= period_us <= 100_000):
+    if isinstance(period_us, bool) or not isinstance(period_us, int) or not (100 <= period_us <= MAX_PERIOD_US):
         raise ValueError("period_us must be an integer between 100 and 100000")
 
     base = f"profile --seconds {seconds} --targets {targets} --period-us {period_us}"
     if mode == "watch":
         return base
 
-    command = str(payload.get("command") or "").strip()
-    if not command or not SAFE_CMD_RE.fullmatch(command):
-        raise ValueError("exec command must be a safe binary name and arguments")
-    return f"{base} --exec {command}"
+    # The command by itself first: with the profiler's words before it, it always
+    # starts with a program.
+    return fitting(f"{base} --exec {fitting(str(payload.get('command') or ''))}")
+
+
+def further_apart(command: str, meta: dict) -> str | None:
+    """|command| with its samples so far apart that a run like the one of |meta|
+    loses none; None when that one lost few. The guest keeps what fits its
+    buffers and drops what comes later, so a run with losses shows how a program
+    began and not where its time went."""
+    kept, lost = meta.get("samples", 0), meta.get("dropped", 0)
+    if not kept or lost <= FEW_LOST * (kept + lost):
+        return None
+    # A quarter more, since two runs are not alike.
+    return PERIOD_RE.sub(lambda found: f"--period-us "
+                         f"{min(MAX_PERIOD_US, int(found[1]) * (kept + lost) * 5 // (kept * 4))}",
+                         command, count=1)
+
+
+def hottest(capture: dict, count: int = 5) -> tuple[int, list[dict]]:
+    """How many samples of |capture| found something running, and the functions
+    that most of those found, with their share of them."""
+    busy = capture["total_samples"] - sum(part["samples"] for part in capture["subsystem_breakdown"]
+                                          if part["group"] == "idle")
+    rows = [row for row in capture["top_self"] if row["group"] != "idle"][:count]
+    return busy, [{"name": row["name"], "short": row["short"], "group": row["group"],
+                   "pct": round(100.0 * row["self"] / busy, 1)} for row in rows]
 
 
 def _is_dump_line(line: str) -> bool:
@@ -365,16 +400,14 @@ class Profiler:
         debug_json: Path | None = None,
         prof_fold: Path | None = None,
         console: Console | None = None,
-        history: int = 10,
+        history: int = 20,
         fold_runner: Callable[[str], tuple[str, dict]] | None = None,
-        poll_interval: float = 0.1,
     ):
         self._kernel_elf = kernel_elf
         self._debug_json = debug_json
         self._prof_fold = prof_fold
         self._console = console or Console(None, None)
         self._fold_runner = fold_runner
-        self._poll_interval = poll_interval
 
         self._lock = threading.Lock()
         self._state = "idle"
@@ -382,6 +415,8 @@ class Profiler:
         self._error: str | None = None
         self._started_at: float | None = None
         self._worker: threading.Thread | None = None
+        # Whose samples are being taken, or were last.
+        self._program: str | None = None
         self._captures: deque = deque(maxlen=history)
         self._active_id: str | None = None
 
@@ -423,7 +458,7 @@ class Profiler:
             tmp_path.unlink(missing_ok=True)
 
     def _record_capture(self, folded_text: str, meta: dict, source: str, label: str,
-                        command: str = "", dump: str = "") -> dict:
+                        command: str = "", dump: str = "", output: Iterable[str] = ()) -> dict:
         folded = by_program(parse_folded(folded_text), process_names(dump, self._debug_json))
         flame = build_flame_data(folded)
         meta = dict(meta)
@@ -433,12 +468,17 @@ class Profiler:
         dropped = int(meta.get("dropped") or 0)
         attempted = samples + dropped
         meta["drop_rate_pct"] = round(100.0 * dropped / attempted, 2) if attempted > 0 else 0.0
+        line = command.partition(" --exec ")[2]
         capture = {
             "id": uuid.uuid4().hex[:8],
             "created_at": time.strftime("%H:%M:%S"),
             "source": source,
             "label": label,
             "command": command,
+            "ended": time.time(),
+            "program": line.partition(" ")[0] or None,
+            "line": line,
+            "output": list(output),
             "meta": meta,
             **flame,
         }
@@ -461,6 +501,7 @@ class Profiler:
 
         seconds = int(payload.get("seconds", 3)) if payload.get("mode", "watch") != "demo" else 8
         mode = payload.get("mode", "watch")
+        program = command.partition(" --exec ")[2].split(" ")[0] or None
         label = {
             "demo": "演示",
             "watch": f"看现在 {seconds} 秒",
@@ -471,33 +512,31 @@ class Profiler:
             if self._state in ("capturing", "folding"):
                 return 409, {"error": "已有采样正在进行中"}
             self._state = "capturing"
+            self._program = program
             self._error = None
             self._message = f"正在执行 `{command}`..."
             self._started_at = time.monotonic()
 
         worker = threading.Thread(
             target=self._capture_worker,
-            args=(command, seconds, label),
+            args=(command, seconds, label, program),
             daemon=True,
         )
         self._worker = worker
         worker.start()
         return 202, self.status()
 
-    def _capture_worker(self, command: str, seconds: int, label: str) -> None:
+    def _capture_worker(self, command: str, seconds: int, label: str, program: str | None) -> None:
         try:
             with self._console.held():
-                captured = self._sampled(command, seconds)
-            dump = extract_latest_dump(captured)
-            if not dump:
-                raise RuntimeError(f"采样程序没有交出结果。它说：{complaint(captured)}")
-
-            with self._lock:
-                self._state = "folding"
-                self._message = "正在把地址换成函数名并合并调用栈..."
-            folded_text, meta = self._run_prof_fold(dump)
+                programs.prepare(self._console, command)
+                folded_text, meta, dump, output = self._captured(command, seconds)
+                if program and (slower := further_apart(command, meta)):
+                    command = slower
+                    self._enter("capturing", "丢了一部分样本，正在放慢重采一次...")
+                    folded_text, meta, dump, output = self._captured(command, seconds)
             self._record_capture(folded_text, meta, source="capture", label=label, command=command,
-                                 dump=dump)
+                                 dump=dump, output=output)
         except Exception as error:
             with self._lock:
                 self._state = "error"
@@ -505,24 +544,28 @@ class Profiler:
                 self._message = str(error)
                 self._started_at = None
 
-    def _sampled(self, command: str, seconds: int) -> str:
-        """What the machine said to |command| until the profiler in it ended."""
-        start = self._console.end()
-        self._console.type(command)
-        deadline = time.monotonic() + max(15.0, seconds + 20.0)
-        while time.monotonic() < deadline:
-            captured = self._console.said_since(start)
-            if any(mark in captured for mark in (
-                    "PROF_END", "processes described", "exited with", "launch failed",
-                    "profile: getting")):
-                return captured
-            time.sleep(self._poll_interval)
-        raise RuntimeError("等待采样输出超时，请确认 guest 处于 `ours> ` 提示符")
+    def _enter(self, state: str, message: str) -> None:
+        with self._lock:
+            self._state = state
+            self._message = message
+
+    def _captured(self, command: str, seconds: int) -> tuple[str, dict, str, list[str]]:
+        """The folded stacks, the numbers and the dump of one sampled run, and the
+        last lines of the program in it. The caller holds the console."""
+        # The guest prints the samples once it has them all.
+        captured = self._console.run(command, seconds + PRINTING)
+        dump = extract_latest_dump(captured)
+        if not dump:
+            raise RuntimeError(f"采样程序没有交出结果。它说：{complaint(captured)}")
+        self._enter("folding", "正在把地址换成函数名并合并调用栈...")
+        # The samples come once the program has ended.
+        output = programs.printed(captured.partition("PROF_BEGIN")[0])[-programs.LINES_KEPT:]
+        return (*self._run_prof_fold(dump), dump, output)
 
     def load_from_log(self) -> tuple[int, dict]:
         if not self._console.has_log:
             return 404, {"error": "当前模拟器没有可读的串口日志"}
-        dump = extract_latest_dump(self._console.said_since(0))
+        dump = extract_latest_dump(self._console.whole_log())
         if not dump:
             return 404, {"error": "串口日志中还没有找到 PROF1/SAMPB 采样记录"}
         try:
@@ -563,8 +606,10 @@ class Profiler:
             active = next((item for item in self._captures if item["id"] == self._active_id), None)
             elapsed = (round(time.monotonic() - self._started_at, 1)
                        if self._started_at is not None else None)
-            history = [
-                {
+            history = []
+            for item in self._captures:
+                busy, hot = hottest(item)
+                history.append({
                     "id": item["id"],
                     "created_at": item["created_at"],
                     "source": item["source"],
@@ -574,14 +619,19 @@ class Profiler:
                     "dropped": item["meta"].get("dropped", 0),
                     "active_compute_pct": item["active_compute_pct"],
                     "drop_rate_pct": item["meta"].get("drop_rate_pct", 0.0),
-                }
-                for item in self._captures
-            ]
+                    "ended": item["ended"],
+                    "program": item["program"],
+                    "line": item["line"],
+                    "output": item["output"],
+                    "busy_samples": busy,
+                    "hot": hot,
+                })
             return {
                 "state": self._state,
                 "message": self._message,
                 "error": self._error,
                 "elapsed": elapsed,
+                "program": self._program,
                 "can_capture": self.can_capture,
                 "has_log": self._console.has_log,
                 "has_prof_fold": self.has_prof_fold,

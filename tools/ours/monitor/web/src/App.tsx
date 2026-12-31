@@ -1,6 +1,6 @@
 import { Moon, Pause, Play, Sun, Unplug } from "lucide-react";
 import { useEffect, useState } from "react";
-import type { Runs, Snapshot, Tasks } from "./api.ts";
+import type { Snapshot, Tasks } from "./api.ts";
 import { usePolled, useTheme } from "./lib/hooks.ts";
 import { type Held, steady } from "./lib/steady.ts";
 import { tabOf, TABS, type TabId } from "./lib/tabs.ts";
@@ -8,6 +8,7 @@ import { FlamePage } from "./pages/Flame.tsx";
 import { Machine } from "./pages/Machine.tsx";
 import { Metrics } from "./pages/Metrics.tsx";
 import { Overview } from "./pages/Overview.tsx";
+import { ProgramsPage } from "./pages/Programs.tsx";
 import { TasksPage } from "./pages/Tasks.tsx";
 import { Empty, Segmented } from "./ui/parts.tsx";
 
@@ -37,7 +38,6 @@ export function App() {
   const [theme, toggleTheme] = useTheme();
   const [paused, setPaused] = useState(false);
   const { data, error } = usePolled<Snapshot>("/data", 1000, !paused);
-  const runs = usePolled<Runs>("/run", 1000, !paused && tab === "overview");
   const tasks = usePolled<Tasks>("/tasks", 1000, !paused && tab === "tasks");
   const areas = useAreas(data);
   const trouble = error ? "连不上监视器" : data?.error ? "读不到模拟器" : null;
@@ -84,8 +84,9 @@ export function App() {
         {!data ? !trouble && (
           <Empty icon={<span className="spinner" />} title="正在等第一组数据" />
         ) : tab === "overview" ? (
-          <Overview snapshot={data} areas={areas} runs={runs.data} refreshRuns={runs.refresh} theme={theme} />
+          <Overview snapshot={data} areas={areas} />
         ) : tab === "machine" ? <Machine snapshot={data} />
+          : tab === "programs" ? <ProgramsPage paused={paused} onFlame={() => setTab("flame")} />
           : tab === "flame" ? <FlamePage paused={paused} />
             : <Metrics snapshot={data} theme={theme} />}
         </>}

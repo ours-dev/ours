@@ -119,29 +119,32 @@ export interface Snapshot {
 }
 
 export interface Program {
+  /** Of its binary, and what is typed before the arguments. */
   name: string;
-  /** What is typed at the guest's shell for it. */
-  line: string;
-  title: string;
+  /** Those it gets when nobody says otherwise. */
+  arguments: string;
+  group: string;
   about: string;
+  /** Between two samples, when it is sampled. */
+  period_us: number;
 }
 
-/** Began and ended by the same clock as Snapshot.times. */
+/** The last run of a program. Times are seconds by the clock of Runs.now. */
 export interface Run {
-  program: string;
-  title: string;
-  seconds: number;
+  line: string;
+  state: "running" | "passed" | "failed";
   began: number;
   ended: number | null;
-  times: number;
   error: string | null;
+  /** The last lines it printed. */
+  output: string[];
 }
 
 export interface Runs {
+  now: number;
   can_run: boolean;
-  max_seconds: number;
   programs: Program[];
-  runs: Run[];
+  runs: Record<string, Run>;
 }
 
 export interface Frame {
@@ -171,9 +174,20 @@ export interface CaptureSummary {
   total_samples: number;
   active_compute_pct: number;
   drop_rate_pct: number;
+  /** Seconds, by the clock of Runs.now. */
+  ended: number;
+  /** The program that was run for it, if one was, with its arguments in |line|. */
+  program: string | null;
+  line: string;
+  /** The last lines that program printed. */
+  output: string[];
+  /** Samples that found something running, and the functions most of them found
+   * with their share of those. */
+  busy_samples: number;
+  hot: { name: string; short: string; group: string; pct: number }[];
 }
 
-export interface Capture extends Omit<CaptureSummary, "drop_rate_pct"> {
+export interface Capture extends Omit<CaptureSummary, "drop_rate_pct" | "busy_samples" | "hot"> {
   kernel_samples: number;
   user_samples: number;
   subsystem_breakdown: { group: string; samples: number; pct: number }[];
@@ -188,6 +202,8 @@ export interface Profile {
   message: string;
   error: string | null;
   elapsed: number | null;
+  /** Whose samples are being taken, or were last. */
+  program: string | null;
   can_capture: boolean;
   has_log: boolean;
   has_prof_fold: boolean;

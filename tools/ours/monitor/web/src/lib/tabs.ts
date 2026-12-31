@@ -1,6 +1,7 @@
 export const TABS = [
   { id: "overview", title: "总览" },
   { id: "machine", title: "CPU 与内存" },
+  { id: "programs", title: "程序" },
   { id: "flame", title: "火焰图" },
   { id: "metrics", title: "全部指标" },
   { id: "tasks", title: "任务" },

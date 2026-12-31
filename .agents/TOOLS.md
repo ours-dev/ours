@@ -70,8 +70,11 @@ manual scans. Run any Python script with `--help` for exact flags.
   builds and boots queue for machine-wide slots (`tools/ours/common/host_gate.py`).
 - `./ours monitor [NAME]` — A web page of a running emulator's kernel counters,
   a line a CPU, per second of host time. It reads guest memory through the QMP
-  socket `./ours emu start` opens; the guest runs no code for it. The page also
-  runs a few programs of the guest and draws flame graphs, by typing at its shell.
+  socket `./ours emu start` opens; the guest runs no code for it. Its tab 程序
+  lists the programs of the image that can be run by hand, and runs one, or runs
+  it while sampling and says which functions took the time; the tab 火焰图 draws
+  the whole flame graph. Both type at the guest's shell. A new program needs a
+  line in `tools/ours/monitor/programs.py` to be listed.
   Its tab 任务 shows what this machine builds and tests: who holds the slots, who
   waits, the stages of each running `./ours build`, `test`, `check` and `commit`,
   and the last 20 that ended. The commands say so through

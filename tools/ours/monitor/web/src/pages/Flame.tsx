@@ -6,6 +6,7 @@ import { GROUPS, groupOf } from "../flame/groups.ts";
 import { matched, ROOT, withoutIdle } from "../flame/layout.ts";
 import { short } from "../lib/format.ts";
 import { usePolled } from "../lib/hooks.ts";
+import { ENOUGH_SAMPLES, lineOf } from "../lib/programs.ts";
 import { Card, Empty, Segmented, StateIcon } from "../ui/parts.tsx";
 
 type Mode = "watch" | "exec" | "demo";
@@ -94,7 +95,7 @@ function CaptureBar({ profile, going, act, refused }: {
           <Field title="程序">
             <input className="text" list={list} value={command} onChange={(event) => setCommand(event.target.value)}
               aria-label="要运行的程序" spellCheck={false} />
-            <datalist id={list}>{known.map((one) => <option key={one.name} value={one.line}>{one.title}</option>)}</datalist>
+            <datalist id={list}>{known.map((one) => <option key={one.name} value={lineOf(one, one.arguments)}>{one.about}</option>)}</datalist>
           </Field>
         )}
         {mode === "watch" && (
@@ -132,8 +133,6 @@ function Field({ title, children }: { title: string; children: React.ReactNode }
 }
 
 const ORDER = Object.keys(GROUPS);
-/** Fewer than this and a share is off by a tenth or more by chance alone. */
-const ENOUGH_SAMPLES = 100;
 
 function Shown({ capture }: { capture: Capture }) {
   const busyTree = useMemo(() => withoutIdle(capture.tree), [capture]);

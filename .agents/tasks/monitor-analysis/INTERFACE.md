@@ -18,17 +18,20 @@ was added. Where the rest of this document differs, this section holds.
   The page shows these states and derives none.
 - **Finding ids.** The closed set is that of `AREA_OF` in `analysis.py`, which
   also names the area of each.
-- **`/run`.** GET: `{can_run, max_seconds, programs, runs}`. POST `{program,
-  seconds}`: 202, or 400 for a program that is not listed or seconds out of
-  range, or 409 while a program runs. A console somebody else holds is the
-  `error` of the run. `runs[].began` and `ended` are on
-  the clock of `times`.
+- **`/run`.** GET: `{now, can_run, programs, runs}`, `runs` by the program's
+  name. POST `{program, arguments}`: 202, or 400 for a program that is not
+  listed or a line the guest's shell would not take, or 409 while a program
+  runs. A console somebody else holds is the `error` of the run. Times are
+  seconds by the clock of `now`. The types are `Runs`, `Program` and `Run` in
+  `tools/ours/monitor/web/src/api.ts`; what they mean is in the
+  monitor-programs DESIGN.
 - **`/tasks`.** GET: `{now, queued, pools, running, recent, active, ahead}`, the
   builds and tests of this machine, whether or not the emulator answers. Times
   are seconds by the clock of `now`. The types are `Tasks`, `Pool`, `Job` and
   `Stage` in `tools/ours/monitor/web/src/api.ts`; what they mean is in the
   monitor-tasks DESIGN.
-- **`/profile`** and its POST paths are in the monitor-workbench DESIGN.
+- **`/profile`** and its POST paths are in the monitor-workbench DESIGN, and
+  what its `history` says of a sampled program in the monitor-programs DESIGN.
 - A POST whose `Origin` is another site is 403.
 
 ## Scope
