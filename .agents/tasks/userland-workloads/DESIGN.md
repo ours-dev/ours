@@ -125,6 +125,7 @@ only), which has all of it.
 | Header | Target | What it gives | What can go wrong |
 |---|---|---|---|
 | `text.hpp` | pure | `parse_u64`, `parse_byte_size` (`4096`, `4K`, `1M`, `2G`), `format_u64`, `format_hex`, `format_rate` (`29257 KiB/s`); a result is a `Text<N>`, held in place | NONE for anything that is no number or does not fit a u64 |
+| `arguments.hpp` | pure | `Arguments`: the next argument, or the value of an option, attached (`-j4`) or the next argument (`-j 4`), for `sha256sum`, `lz4` and `sort` | NONE when there is none, or no number in the range |
 | `path.hpp` | pure | `Path`, always absolute and clean: `parse`, `name`, `push`, `pop`, `is_at_or_below` (for `cp -r` into itself) | NotFound for a relative path, BadPath past 1024 characters or for a name that is none |
 | `file.hpp` | runtime | `File`, a connection that closes itself; `read_all` into a buffer, `read_block` until a block is full, `write_all` | BufferTooSmall when the file goes on, NoSpace when the server takes no more, else what the server answers |
 | `tree_walk.hpp` | runtime | `TreeWalk`: one entry a call, a directory before what is in it | A directory that cannot be read, is 16 deep or has too long a path is one failure with its path, and the walk goes on past it |
@@ -145,7 +146,8 @@ Why it is shaped so:
   padding after it. Files are read by `fsio::read` until it returns 0.
 - `vma` is passed in: the program's root region is a startup handle that can be taken once, by
   `main`.
-- A thread's stack is 64 KiB with an unmapped page below it.
+- A thread's stack is 128 KiB (`WORKER_STACK_SIZE`) with an unmapped page below it. What `lz4` needs
+  most decides: a table of 64 KiB and the calls around it.
 
 ### 3. Background jobs in the shell (`system/app/shell`)
 
@@ -290,15 +292,36 @@ worker threads via `parallel_for` (no `fsio` calls from workers):
      syscalls during hashing; oversubscribing `-j` > SMP drives `schedule.preempt_past`,
      `schedule.context_switches`, and `schedule.steals`.
 
-5. **`lz4`** (`//system/app/lz4` + `//build/secondary/vendor/lz4:lz4_freestanding`):
-   - Usage: `lz4 [-d] [-1..-12] [-j N] [-b 64K|256K|1M|4M] <in> <out>`.
-   - Reuses `//vendor/lz4` (`lz4.c`, `lz4hc.c`, `xxhash.c`, BSD-2-Clause) via a new freestanding
-     GN target (`LZ4_FREESTANDING=1`, `LZ4_HEAPMODE=0`, zero `malloc`). Each worker thread owns an
-     external state buffer (`LZ4_sizeofState()` / `LZ4_sizeofStateHC()`) inside a `MappedBuffer`.
-   - Uses the **standard LZ4 Frame Format** (magic `0x184D2204`, `B.Indep = 1` independent blocks,
-     standard XXH32 header checksum, 4-byte block size with bit 31 for incompressible stored blocks,
-     4-byte zero EndMark), making archives interoperable with host `lz4` while allowing lock-free
-     parallel block compression and decompression across `-j N` threads.
+5. **`lz4`** (`//system/app/lz4`, `//vendor/lz4:lz4_freestanding`):
+   - Usage: `lz4 [-d] [-1..-12] [-j <threads>] [-b 64K|256K|1M|4M] <input> <output>`. Level 1, one
+     thread and blocks of 256 KiB when not given. Options can be written together and anywhere, and
+     the last of two that disagree wins. `-d` with a level or `-b` is refused: the file has both.
+   - The compressor is `vendor/lz4` (`lz4.c`, `lz4hc.c`, `xxhash.c`) without a C library and without
+     `malloc`: each thread works in its part of one `MappedBuffer`. Level 1 is the fast compressor,
+     2 to 12 the thorough one, as upstream has it.
+   - Levels 10 to 12 keep a table of 64 KiB on the stack, which is all that a program's first thread
+     has unless its file asks for more (`PT_GNU_STACK`). `lz4` asks for `app::WORKER_STACK_SIZE`, what
+     the threads of `parallel_for` have. A page of stack takes memory only once it is touched.
+   - It writes the standard LZ4 frame, with independent blocks and a checksum of the content, byte for
+     byte as other systems' `lz4 -B4` to `-B7` do. A block that would not get shorter is stored.
+   - It reads those, and frames with checksums of the blocks, with the content's size or without a
+     checksum. It refuses blocks that depend on each other (`lz4 -BD`), dictionaries, and anything
+     after the frame.
+   - The main thread reads a batch of blocks (4 MiB, or a block for each thread when that is more),
+     `parallel_for` packs or unpacks them, and the main thread writes them in order. The checksum of
+     the content is a chain: a task beside the blocks when compressing, and the main thread's work
+     when decompressing, since what it needs is only there then.
+
+   | Case | The output | Printed | Exit |
+   |---|---|---|---|
+   | All went well | The frame, or the content | `lz4: 8388608 bytes in 1393 ms, 5879 KiB/s, compressed: 2097615 bytes, threads: 4` | 0 |
+   | The input cannot be read, is no frame, or is damaged in the first batch | As it was | `lz4: reading /x failed: <why>`, and the last line | 1 |
+   | It breaks off or is damaged later, or a checksum, the size or what follows is wrong | The batches before that | The same | 1 |
+   | The output cannot be written | What fitted | `lz4: writing /y failed: NoSpace`, and the last line | 1 |
+   | No memory to work in | As it was | `lz4: no memory to work in: NoMemory`, and the last line | 1 |
+   | An argument is wrong or missing, or both files are the same | As it was | What is wrong, and the usage | 2 |
+
+   - The rate is of the content in both directions, so that they compare.
    - Monitor profile: heavy compute (especially HC levels `-9`/`-12`) combined with large VMO
      working sets, spiking CPU busy, `mem.page_faults`, `pm.node.local.*`, and `dispatcher.vmo/vma`.
 
@@ -364,9 +387,10 @@ worker threads via `parallel_for` (no `fsio` calls from workers):
   - `sha256sum_test`: arguments, right and wrong; every row of the `sha256sum` table, and the same
     output from 1, 2, 3 and 16 threads. `parallel_for` runs on the host's threads there
     (`common/test:over_host_threads`), so the TSan run sees what the threads share.
-  - `lz4_test`: round-trip compress/decompress across levels 1/6/9/12, incompressible data (stored
-    block bit 31), multi-block parallel equivalence, corrupt magic/checksum rejection, standard
-    LZ4 frame header byte verification.
+  - `lz4_test`: arguments, right and wrong; frames made by another system's `lz4` read, and written
+    byte for byte; every level, block size and number of threads gives back what it took; a frame cut
+    short anywhere, or with any one bit wrong, never gives other content; every row of the `lz4`
+    table.
   - `sort_test`: lexicographic, `-r`, `-n`, `-u`, empty/single-line/no-trailing-newline inputs,
     multi-chunk parallel merge equivalence against `std::sort`.
 - **Target verification in QEMU**:

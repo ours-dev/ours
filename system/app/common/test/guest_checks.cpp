@@ -102,7 +102,6 @@ namespace {
         auto stack_ends = false;
         begun = 0;
         parallel_for(vma, 2, 2, [&](usize, usize const worker) {
-            constexpr auto STACK_SIZE = usize{64} << 10;
             begun.fetch_add(1);
             while (begun.load() != 2) {
                 ort::spin_hint();
@@ -110,7 +109,7 @@ namespace {
             if (worker == 1) {
                 auto const local = u64{0};
                 auto const top = ustl::round_up(reinterpret_cast<usize>(&local), usize{4096});
-                auto const bottom = top - STACK_SIZE;
+                auto const bottom = top - WORKER_STACK_SIZE;
                 stack_ends = is_writable(vmo, bottom) && !is_writable(vmo, bottom - sizeof(u64));
             }
         });

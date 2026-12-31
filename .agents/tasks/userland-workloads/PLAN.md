@@ -99,12 +99,13 @@ no pipes/redirection; `kernel.dev.dbg_1` remains minimal.
 8. **Add freestanding `vendor/lz4` target and implement `lz4` (`//system/app/lz4`)**
    - Why now: Second compute-intensive utility (HC compression + large working-set memory access)
      using standard interoperable independent-block LZ4 frames.
-   - Failing test first: write `lz4_test` covering standard frame header encoding/validation,
-     round-trip compression/decompression across levels 1/6/9/12, incompressible stored blocks,
-     multi-block parallelism, and corrupt frame rejection.
-   - Verification: `lz4_test` passes on host; `kernel.dev` boots with `/boot/bin/lz4`; `./ours
-     check` clean.
+   - Failing test first: write `lz4_test` covering each row of the `lz4` table in `DESIGN.md`, with
+     frames another system's `lz4` made.
+   - Verification: `lz4_test` passes on host, under TSan too; `kernel.dev` boots with
+     `/boot/bin/lz4`, which the shell's `check_lz4` runs at each boot; the frames made in the guest
+     are the host's `lz4`'s, and the other way round they are read; `./ours check` clean.
    - Commit: `feat(app): add multi-threaded lz4 compression utility`.
+   - Done 2026-12-30; what was verified is in `STATUS.md`.
 
 9. **Implement `sort` (`//system/app/sort`) and package into `kernel.dev`**
    - Why now: Completes the three compute-intensive utilities (VMO page-fault + memory-bandwidth +
@@ -135,8 +136,9 @@ no pipes/redirection; `kernel.dev.dbg_1` remains minimal.
 - `system/app/grep/{BUILD.gn,grep.cpp,pattern.hpp,pattern.cpp,request.hpp,request.cpp,scanner.hpp,scanner.cpp,search.hpp,search.cpp,test/{BUILD.gn,request_test.cpp,scanner_test.cpp,search_test.cpp}}` (created)
 - `system/lib/wire/{include/wire/sha256.hpp,test/wire_test.cpp}` (modified)
 - `system/app/sha256sum/{BUILD.gn,request.hpp,request.cpp,sha256sum.cpp,sums.hpp,sums.cpp,test/{BUILD.gn,request_test.cpp,sums_test.cpp}}` (created)
-- `build/secondary/vendor/lz4/BUILD.gn` (modified)
-- `system/app/lz4/{BUILD.gn,lz4_frame.hpp,lz4_frame.cpp,main.cpp,test/BUILD.gn,test/lz4_test.cpp}` (created)
+- `build/secondary/vendor/lz4/{BUILD.gn,freestanding/{assert.h,stdlib.h}}` (modified/created)
+- `system/lib/libc/include/stddef.h` (modified)
+- `system/app/lz4/{BUILD.gn,codec.hpp,codec.cpp,compress.cpp,decompress.cpp,files.hpp,files.cpp,frame.hpp,frame.cpp,lz4.cpp,request.hpp,request.cpp,run.hpp,test/{BUILD.gn,frame_test.cpp,request_test.cpp,run_test.cpp}}` (created)
 - `system/app/sort/{BUILD.gn,sort_core.hpp,sort_core.cpp,main.cpp,test/BUILD.gn,test/sort_test.cpp}` (created)
 - `kernel/products/image/dev/BUILD.gn` (modified)
 - `BUILD.gn` (modified to register new host tests in `//:host_tests`)

@@ -206,3 +206,49 @@ Rates at an emulator with 4 CPUs, 200 rounds of `/boot/bin/shell`:
 thread does. A load that keeps the CPUs busy needs `-n`.
 
 Not covered: a disk at any automatic check of `sha256sum`; no boot check attaches one.
+
+## Step 8: lz4 (done)
+
+`//system/app/lz4`, in `kernel.dev` as `/boot/bin/lz4`, as section 5 of `DESIGN.md` has it: `frame`
+(the format), `codec` (what `vendor/lz4` does), `request` (the arguments), `files`, `compress`,
+`decompress` and a `main()`. `//vendor/lz4:lz4_freestanding` is the library for programs of the
+system. `sha256sum` and `lz4` share `app::Arguments`. No kernel code and no server changed.
+
+Two things that were there had to change:
+
+- A thread of `parallel_for` had 64 KiB of stack, and so has a program's first one. Levels 10 to 12
+  keep a table of that size there. Built with 64 KiB, `lz4 -12` ends with a page fault, and
+  `check_lz4` says so; it is 128 KiB for both.
+- `system/lib/libc/include/stddef.h` had a `NULL` that only C++ knows. No C had used it before.
+
+Verified:
+
+- Host: 25 cases in `//system/app/lz4/test` and those of `app::Arguments`, plain, under ASan with
+  UBSan and under TSan, among all 251 host test programs. Each of 53 deliberate breaks failed a case.
+- Against another system's `lz4` 1.10.0: a file of 427532 bytes compressed in the guest at levels 1,
+  2, 5, 9 and 12 has the sum of what that one makes. 36 frames it made, of six contents and with six
+  sets of options, are read. 12000 of those damaged at random were read under ASan and UBSan without
+  a report. None that has a checksum gave other content than it should; of those without
+  (`--no-frame-crc`), some did, which nothing in them can show.
+- Guest: `check_lz4` in `shell_tests.cpp` at each boot of rel, on the default, `up` and `low-mem`
+  machines: its own file at level 12 on two threads and back, the same bytes (0); what is no frame
+  and a file that is not there (1); no arguments (2).
+- Typed at an emulator: each row of the table but NoSpace and NoMemory, which only the host tests
+  have or, for NoMemory, nothing has. Through `/vfs/disk` and back. Two runs and a `sha256sum`, four
+  threads each, at once in the background. Over six runs each of `-9 -j8`, `-dj8` and one that fails,
+  as many processes, threads and VMAs were destroyed as created, and no object of the kernel's caches
+  was left.
+
+Rates at an emulator with 4 CPUs, KiB/s, for 8 MiB of `dd in=lines` in `/vfs/tmp`:
+
+| Threads | `-1` | `-9` | `-12` | `-d` |
+|---|---|---|---|---|
+| 1 | 10096 | 2420 | 1445 | 7450 |
+| 2 | 12529 | 4440 | 2553 | 7777 |
+| 4 | 12525 | 5879 | 4445 | 7615 |
+| Compressed to | 35% | 25% | 24% | |
+
+At `-1` and with `-d` most of the time is reading and writing files, which one thread does, so more
+threads hardly help. A load for all CPUs is `-9` or `-12`.
+
+Not covered: a disk at any automatic check of `lz4`; no boot check attaches one.

@@ -19,6 +19,11 @@ namespace app {
 /// The most threads parallel_for() uses, the calling one among them.
 inline constexpr auto MAX_WORKERS = usize{16};
 
+/// The stack of each thread that parallel_for() starts.
+///
+/// A page of it takes memory once it is touched, so what is not needed costs addresses alone.
+inline constexpr auto WORKER_STACK_SIZE = usize{128} << 10;
+
 namespace detail {
     /// The threads one parallel_for() started. They use its frame, so the destructor waits for
     /// each of them to end.
@@ -77,8 +82,8 @@ namespace detail {
 ///     past MAX_WORKERS, or when the kernel had no room for more.
 ///
 /// Pre:
-///   - |work| makes no fsio call, since fsio is for one thread, and needs less than 64 KiB of
-///     stack.
+///   - |work| makes no fsio call, since fsio is for one thread. The stack it needs is less than
+///     WORKER_STACK_SIZE, and less than the calling thread has left.
 ///   - Two calls of |work| may run at once.
 ///
 /// Post:

@@ -16,12 +16,11 @@ using ours::Uandle;
 using ours::VirtAddr;
 
 namespace {
-    constexpr auto STACK_SIZE = usize{64} << 10;
     constexpr auto GUARD_SIZE = usize{4096};
 } // namespace
 
 auto Crew::start(Entry const entry, usize const shared, usize const worker) -> Status {
-    auto stack = MappedBuffer::create(m_vma, GUARD_SIZE + STACK_SIZE);
+    auto stack = MappedBuffer::create(m_vma, GUARD_SIZE + WORKER_STACK_SIZE);
     if (stack.is_err()) {
         return stack.unwrap_err();
     }

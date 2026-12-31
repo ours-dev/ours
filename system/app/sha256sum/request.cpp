@@ -4,8 +4,8 @@
 
 #include <utility>
 
+#include <app/arguments.hpp>
 #include <app/parallel.hpp>
-#include <app/text.hpp>
 #include <ustl/option.hpp>
 
 namespace sha256sum {
@@ -15,11 +15,11 @@ namespace {
     /// Goes through the arguments and fills a request from them.
     class Parser final {
       public:
-        explicit Parser(std::span<std::string_view const> const args) : m_rest(args) {}
+        explicit Parser(std::span<std::string_view const> const args) : m_arguments(args) {}
 
         auto run() -> ustl::Result<Request, Why> {
             auto takes_options = true;
-            for (auto arg = next(); arg.is_some(); arg = next()) {
+            for (auto arg = m_arguments.next(); arg.is_some(); arg = m_arguments.next()) {
                 if (takes_options && *arg == "--") {
                     takes_options = false;
                 } else if (takes_options && arg->starts_with('-')) {
@@ -37,15 +37,6 @@ namespace {
         }
 
       private:
-        auto next() -> ustl::Option<std::string_view> {
-            if (m_rest.empty()) {
-                return ustl::NONE;
-            }
-            auto const arg = m_rest.front();
-            m_rest = m_rest.subspan(1);
-            return ustl::some(arg);
-        }
-
         /// Takes the options one argument has after its '-', and returns what is wrong with them.
         auto take_options(std::string_view const letters) -> ustl::Option<Why> {
             constexpr auto UNKNOWN = Why{"the options are -r, -j and -n"};
@@ -61,7 +52,7 @@ namespace {
                         break;
                     case 'j': {
                         static_assert(app::MAX_WORKERS == 16);
-                        auto const threads = number_in(rest, app::MAX_WORKERS);
+                        auto const threads = m_arguments.number(rest, app::MAX_WORKERS);
                         if (threads.is_none()) {
                             return ustl::some(Why{"-j takes a number of threads from 1 to 16"});
                         }
@@ -70,7 +61,7 @@ namespace {
                     }
                     case 'n': {
                         static_assert(Request::MAX_ROUNDS == 10'000);
-                        auto const rounds = number_in(rest, Request::MAX_ROUNDS);
+                        auto const rounds = m_arguments.number(rest, Request::MAX_ROUNDS);
                         if (rounds.is_none()) {
                             return ustl::some(Why{"-n takes a number of rounds from 1 to 10000"});
                         }
@@ -84,21 +75,7 @@ namespace {
             return ustl::NONE;
         }
 
-        /// The number of an option that |attached| comes right after, or the next argument when
-        /// that is empty: from 1 to |most|, or NONE.
-        auto number_in(std::string_view const attached, usize const most) -> ustl::Option<usize> {
-            auto const text = attached.empty() ? next() : ustl::some(attached);
-            if (text.is_none()) {
-                return ustl::NONE;
-            }
-            auto const number = app::parse_u64(*text);
-            if (number.is_none() || *number == 0 || *number > most) {
-                return ustl::NONE;
-            }
-            return ustl::some(static_cast<usize>(*number));
-        }
-
-        std::span<std::string_view const> m_rest;
+        app::Arguments m_arguments;
         Request m_request{};
     };
 } // namespace

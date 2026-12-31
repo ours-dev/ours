@@ -5,10 +5,11 @@
 # What the command-line programs of //system/app share (<app/text.hpp> says
 # why they need it). In two parts, by what each builds for.
 
-# Numbers and paths as text. No system call, so the host tests of a program's
-# own logic can use it.
+# Arguments, and numbers and paths as text. No system call, so the host tests
+# of a program's own logic can use it.
 source_set("pure") {
   sources = [
+    "src/arguments.cpp",
     "src/path.cpp",
     "src/text.cpp",
   ]
@@ -44,6 +45,7 @@ if (is_user_toolchain) {
 
 cpp_interface("headers") {
   public = [
+    "include/app/arguments.hpp",
     "include/app/file.hpp",
     "include/app/mapped_buffer.hpp",
     "include/app/parallel.hpp",

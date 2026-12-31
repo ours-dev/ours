@@ -74,8 +74,8 @@ started leaves its part to the others. |vma| is this process's root region
 
 **Preconditions**
 
-- |work| makes no fsio call, since fsio is for one thread, and needs less than
-  64 KiB of stack.
+- |work| makes no fsio call, since fsio is for one thread. The stack it needs is
+  less than WORKER_STACK_SIZE, and less than the calling thread has left.
 - Two calls of |work| may run at once.
 
 **Postconditions**

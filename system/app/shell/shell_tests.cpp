@@ -2205,6 +2205,46 @@ auto check_sha256sum(bool const component, ours::Uandle const job) -> void {
     }
 }
 
+/// The lz4 program over the real servers: its own file comes back whole from a frame made at the
+/// highest level, which takes the most stack, on the first thread and on another; and it exits with
+/// 1 for a file that is no frame. Only on dev.
+auto check_lz4(bool const component, ours::Uandle const job) -> void {
+    using ours::Status;
+    using Argv = std::initializer_list<std::string_view>;
+
+    if (!component || job == ours::Uandle::Invalid) {
+        auto _ = ort::debug_line("shell: lz4 checks skipped (no namespace)");
+        return;
+    }
+    constexpr auto FRAME = std::string_view{"/vfs/tmp/lz4-frame"};
+    constexpr auto BACK = std::string_view{"/vfs/tmp/lz4-back"};
+    constexpr auto NEVER_MADE = std::string_view{"/vfs/tmp/lz4-none"};
+
+    auto ok = true;
+    auto const run = [&](std::string_view const what, Argv const argv, i64 const want) {
+        ok &= exits_with(want, job, what, argv);
+    };
+    auto const lz4 = boot_path<user_programs::LZ4>();
+    run("shell: spawn(lz4 -12 -j2 file) = ", {lz4, "-12", "-j2", "-b64K", lz4, FRAME}, 0);
+    run("shell: spawn(lz4 -d -j2 frame) = ", {lz4, "-d", "-j2", FRAME, BACK}, 0);
+    run("shell: spawn(lz4 -d no frame) = ", {lz4, "-d", lz4, NEVER_MADE}, 1);
+    run("shell: spawn(lz4 none) = ", {lz4, "/boot/none", NEVER_MADE}, 1);
+    run("shell: spawn(lz4 without arguments) = ", {lz4}, 2);
+    if (size_when_same(lz4, BACK).is_none()) {
+        ok = false;
+        auto _ = ort::debug_line("shell: lz4 did not give back what it compressed FAILED");
+    }
+    ok &= expect("shell: unlink(lz4-frame) = ", fsio::unlink(FRAME), Status::Ok);
+    ok &= expect("shell: unlink(lz4-back) = ", fsio::unlink(BACK), Status::Ok);
+    ok &= expect("shell: unlink(lz4-none) = ", fsio::unlink(NEVER_MADE), Status::NotFound);
+
+    if (ok) {
+        auto _ = ort::debug_line("shell: lz4 checks passed");
+    } else {
+        auto _ = ort::debug_line("shell: lz4 checks FAILED");
+    }
+}
+
 /// The composed tree at /vfs (macro-fs design): fshost's directory, in which
 /// `boot` is the root's built-in BootFS directory mounted as a remote entry.
 /// Listing /vfs names the mount point; opening /vfs/boot binds to the
@@ -10556,6 +10596,7 @@ auto run(Inputs const &inputs) -> void {
     check_cp(inputs.component, inputs.job);
     check_grep(inputs.component, inputs.job);
     check_sha256sum(inputs.component, inputs.job);
+    check_lz4(inputs.component, inputs.job);
     app::tests::check_library(inputs.vma, inputs.component);
     check_kv_vault_multiprocess(inputs);
     check_handle_close(inputs.job);
