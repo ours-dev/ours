@@ -25,11 +25,11 @@ import json
 import os
 import re
 import subprocess
+from collections.abc import Iterable
 from pathlib import Path
 
 from ours import ci
-from ours.common import gitdiff
-from ours.common import host_gate
+from ours.common import gitdiff, host_gate, jobs
 
 DEFAULT_OUT = "out/bringup.x86"
 # Code this repository did not write is not held to its rules.
@@ -53,6 +53,14 @@ def changed_files(root: Path, base: str) -> list[str]:
     """Files of the working tree that differ from |base|, and the new ones."""
     names = git_listing(root, "diff", "-z", "--name-only", "--diff-filter=ACMR", base)
     return sorted({name for name in names + untracked(root) if (root / name).is_file()})
+
+
+def stages(files: list[str], deleted: Iterable[str] = ()) -> list[str]:
+    """The stages (common/jobs.py) of a check of |files|, and of the documents
+    that those |deleted| leave behind."""
+    judged = [path for path in files if not path.startswith(NOT_JUDGED)]
+    return ["lint"] * (bool(judged) or any(not path.startswith(NOT_JUDGED) for path in deleted)) \
+        + ["build", "tidy"] * any(path.endswith(UNITS + HEADERS) for path in judged)
 
 
 def deleted_files(root: Path, base: str) -> list[str]:
@@ -143,10 +151,11 @@ def tidy(root: Path, out: Path, files: list[str],
             found = [f"{source}: clang-tidy failed: {done.stderr.strip()[-300:]}"]
         return found
 
-    with host_gate.build():
+    with host_gate.build(), jobs.stage("tidy") as stage:
         with concurrent.futures.ThreadPoolExecutor(host_gate.build_jobs()) as pool:
             # A header two sources compile reports each finding twice.
             found = list(dict.fromkeys(line for lines in pool.map(one, runs) for line in lines))
+        stage.ok = not found
     for line in found:
         # The compiler names files from the build directory; print them from
         # the root, where they can be opened.
@@ -177,7 +186,9 @@ def step(root: Path, words: list[str], arguments: list[str]) -> tuple[bool, list
     return status == 0, re.findall(r"^(.+?): formatted: reformatted", output, re.M)
 
 
-def check(root: Path, out: Path, files: list[str], fix: bool) -> bool:
+def lint(root: Path, files: list[str], fix: bool) -> bool:
+    """The checks that read |files| alone: their layout, documents and
+    comments."""
     results = []
 
     def verdict(name: str, ok: bool, detail: str = "") -> None:
@@ -205,6 +216,13 @@ def check(root: Path, out: Path, files: list[str], fix: bool) -> bool:
                for path in touched):
             ok = step(root, ["check", "comments"], [])[0] and ok
         verdict("comments", ok)
+    return all(results)
+
+
+def check(root: Path, out: Path, files: list[str], fix: bool) -> bool:
+    jobs.plan(*stages(files))
+    with jobs.stage("lint") as stage:
+        clean = stage.ok = lint(root, files, fix)
 
     new = set(untracked(root))
     diff = gitdiff.repo_diff(root)
@@ -213,10 +231,11 @@ def check(root: Path, out: Path, files: list[str], fix: bool) -> bool:
               for path in files if path.endswith(UNITS + HEADERS)}
     cpp = [path for path, lines in ranges.items() if lines != []]
     if cpp:
-        verdict("tidy", *tidy(root, out, cpp, ranges))
-    else:
-        verdict("tidy", True, "no such files")
-    return all(results)
+        return ci.report("tidy", *tidy(root, out, cpp, ranges)) and clean
+    for name in stages(files)[1:]:
+        jobs.skip(name, "nothing-to-check")
+    ci.report("tidy", True, "no such files")
+    return clean
 
 
 def main(argv: list[str], root: Path = ROOT) -> int:

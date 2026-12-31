@@ -89,8 +89,11 @@ constexpr auto SERVED_RIGHTS = prot::io::RX_STAR_DIR | prot::io::W_STAR_DIR;
 constexpr auto NODES = usize{16};
 
 /// How many connections may be live at once: the outgoing directory itself,
-/// plus every view connection and every connection made through them.
-constexpr auto CONNECTIONS = usize{8};
+/// plus every view connection and every connection made through them. Each
+/// program started with /vfs in its namespace holds at least one for as long
+/// as it runs, so this bounds how many run at once. What is opened behind a
+/// mount point is not counted: the server that owns it serves it.
+constexpr auto CONNECTIONS = usize{64};
 
 /// The Loop's slots: one per connection, and one spare for the port's own
 /// bookkeeping.

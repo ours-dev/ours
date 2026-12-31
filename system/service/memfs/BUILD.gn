@@ -12,8 +12,8 @@ assert(
     toolchain_environment == "user",
     "system/service/memfs must be built in a //build/toolchain/ours:user-* toolchain")
 
-# The first writable filesystem (macro-fs design): a flat directory of files
-# in this process's memory, served by speaking ours.io directly. It uses
+# The first writable filesystem (macro-fs design): directories and files in
+# this process's memory, served by speaking ours.io directly. It uses
 # nothing and exposes its tree as the directory `tmp`, which root.cm offers
 # to fshost; the tree's `tmp` entry mounts it, and clients of /vfs reach the
 # files at /vfs/tmp/...
@@ -22,7 +22,13 @@ user_executable("memfs") {
     ":*",
     "//kernel/products/image/*",
   ]
-  sources = [ "memfs.cpp" ]
+  sources = [
+    "filesystem.cpp",
+    "filesystem.hpp",
+    "memfs.cpp",
+    "server.cpp",
+    "server.hpp",
+  ]
   deps = [
     "//system/lib/ioservice",
     "//system/lib/loop",

@@ -16,9 +16,17 @@ GKTL_COUNTER(DISPATCHER_PORT_CREATE_COUNT, "dispatcher.port.create");
 GKTL_COUNTER(PORT_OBSERVER_TORN_DOWN, "port.observer.torn_down");
 // NOLINTNEXTLINE(readability-identifier-naming): as above.
 GKTL_COUNTER(PORT_OBSERVER_YIELDED, "port.observer.yielded_to_tear_down");
+// NOLINTNEXTLINE(readability-identifier-naming): as above.
+GKTL_COUNTER(PORT_PACKETS, "port.packets");
 
 namespace ours::object {
 namespace {
+    /// Posts the unit of a packet just queued, for whoever reads the port.
+    auto announce_packet(sync::Semaphore &queued) -> void {
+        PORT_PACKETS.add(1);
+        queued.post();
+    }
+
     /// Hands |packet|, which is off every queue, back to whoever frees it:
     /// its owner, the observer or kernel object it lives in, or the
     /// allocator, for a port_queue packet. Called with no lock held, because
@@ -115,7 +123,7 @@ auto PortDispatcher::queue_user(PortPacket const &packet) -> Status {
     // push and the post, because every waiter takes a unit before it looks at
     // the queue: one that arrives in the gap finds no unit, sleeps, and this
     // post wakes it.
-    m_sema.post();
+    announce_packet(m_sema);
     return Status::Ok;
 }
 
@@ -194,7 +202,7 @@ auto PortDispatcher::queue(QueuedPacket *const packet) -> Status {
 
     // After the lock, as in queue_user(). From the unlock on, a waiter may
     // already have taken the packet and handed it back to its owner.
-    m_sema.post();
+    announce_packet(m_sema);
     return Status::Ok;
 }
 
@@ -318,7 +326,7 @@ auto PortDispatcher::queue_interrupt_packet(PortInterruptPacket *const packet,
         packet->timestamp = timestamp;
         m_interrupt_packets.push_back(*packet);
     }
-    m_sema.post();
+    announce_packet(m_sema);
     return true;
 }
 
@@ -389,7 +397,7 @@ auto PortDispatcher::queue_observer_packet(PortObserver *const observer, Signals
     // already have taken the packet and freed |observer| with it, so nothing
     // here touches the observer again. The port stays alive: on_match()
     // holds a reference to it for the length of this call.
-    m_sema.post();
+    announce_packet(m_sema);
     return {};
 }
 

@@ -1,0 +1,32 @@
+# Copyright 2026 The Ours Authors. All rights reserved.
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+import("//system/user_executable.gni")
+
+assert(
+    toolchain_environment == "user",
+    "system/app/dd must be built in a //build/toolchain/ours:user-* toolchain")
+
+# Copies a file, or makes one up: the header of dd.cpp has its operands. It
+# reads and writes through the namespace it inherits, the shell's.
+user_executable("dd") {
+  visibility = [
+    "//system/app/*",
+    "//kernel/products/image/*",
+  ]
+  sources = [
+    "copy.cpp",
+    "copy.hpp",
+    "dd.cpp",
+    "generator.cpp",
+    "generator.hpp",
+    "request.cpp",
+    "request.hpp",
+  ]
+  deps = [
+    "//system/app/common:runtime",
+    "//system/lib/fsio",
+    "//system/lib/ort",
+  ]
+}

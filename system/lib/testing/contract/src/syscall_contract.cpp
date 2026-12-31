@@ -7,6 +7,7 @@
 #include <ours/status.hpp>
 #include <ours/types.hpp>
 #include <ours/vdso.hpp>
+#include <ours/vmo.hpp>
 
 #include <array>
 #include <string_view>
@@ -352,6 +353,41 @@ namespace {
                         Status::BadHandle);
     }
 
+    auto test_vmo_reads_zero_until_written_and_keeps_its_bounds(CaseRunner &r) -> void {
+        // Far more than is touched: a VMO takes memory only where it is written.
+        constexpr auto SIZE = u64{64} << 20;
+        constexpr auto MARK = std::array<u8, 4>{0xDE, 0xAD, 0xBE, 0xEF};
+        constexpr auto ZEROS = std::array<u8, 4>{};
+        auto vmo = Uandle::Invalid;
+        if (!r.expect_status("vmo_create", ours::vmo_create(SIZE, ours::VmoOptions::None, &vmo),
+                             Status::Ok)) {
+            return;
+        }
+        auto back = MARK;
+        r.expect_status("read unwritten",
+                        ours::vmo_read(vmo, back.data(), SIZE - back.size(), back.size()),
+                        Status::Ok);
+        r.check(back == ZEROS, "bytes nobody wrote are not zero");
+
+        // Across a page boundary, so that both pages are made.
+        constexpr auto ACROSS = u64{4094};
+        r.expect_status("write", ours::vmo_write(vmo, MARK.data(), ACROSS, MARK.size()),
+                        Status::Ok);
+        r.expect_status("read back", ours::vmo_read(vmo, back.data(), ACROSS, back.size()),
+                        Status::Ok);
+        r.check(back == MARK, "bytes do not read back");
+
+        r.expect_status("write across the end",
+                        ours::vmo_write(vmo, MARK.data(), SIZE - 1, MARK.size()),
+                        Status::OutOfRange);
+        r.expect_status("read of the last byte", ours::vmo_read(vmo, back.data(), SIZE - 1, 1),
+                        Status::Ok);
+        r.check(back[0] == 0, "a refused write wrote something");
+        r.expect_status("read past the end", ours::vmo_read(vmo, back.data(), SIZE, 1),
+                        Status::OutOfRange);
+        close_if_valid(vmo);
+    }
+
     auto test_debug_write_rejects_oversized_buffer(CaseRunner &r) -> void {
         auto oversized = std::array<char, ours::MAX_DEBUG_WRITE + 1>{};
         oversized.fill('x');
@@ -364,7 +400,7 @@ namespace {
         auto (*fn)(CaseRunner &) -> void;
     };
 
-    constexpr auto CASES = std::array<CaseEntry, 7>{
+    constexpr auto CASES = std::array<CaseEntry, 8>{
         CaseEntry{"ChannelFifoAndPartialBuffers", test_channel_fifo_and_partial_buffers},
         CaseEntry{"ChannelPeerClosedDrainsThenReports",
                   test_channel_peer_closed_drains_then_reports},
@@ -373,6 +409,8 @@ namespace {
         CaseEntry{"PortWaitAsyncCancelOnCloseAndPeerClosed",
                   test_port_wait_async_cancel_on_close_and_peer_closed_signal},
         CaseEntry{"HandleCloseInvalidAndDoubleClose", test_handle_close_invalid_and_double_close},
+        CaseEntry{"VmoReadsZeroUntilWrittenAndKeepsItsBounds",
+                  test_vmo_reads_zero_until_written_and_keeps_its_bounds},
         CaseEntry{"DebugWriteRejectsOversizedBuffer", test_debug_write_rejects_oversized_buffer},
     };
 } // namespace

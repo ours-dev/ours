@@ -15,8 +15,8 @@
 /// Scope boundary: covers only the semantics fake_kernel promises to model
 /// (channel FIFO, partial-buffer reporting, PeerClosed drain & handle
 /// consumption, one-shot level-triggered object_wait_async, cancel-on-close,
-/// port packet FIFO, uandle_close invalid/double-close, and debug_write max
-/// length). Rights enforcement and cross-table handle transfer remain outside
+/// port packet FIFO, uandle_close invalid/double-close, a VMO's zeros and
+/// bounds, and debug_write max length). Rights enforcement and cross-table handle transfer remain outside
 /// fake_kernel's contract and are verified separately in routing_checks.
 namespace contract {
 

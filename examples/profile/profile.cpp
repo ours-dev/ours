@@ -34,7 +34,9 @@
 // the user ones in this program's own code and some in the worker's; 1 when
 // a resource could not be had or a call failed; 2 when a target recorded
 // nothing, or no user sample lay in this program or in the worker.
+#include <ours/event_ring.hpp>
 #include <ours/exception.hpp>
+#include <ours/object.hpp>
 #include <ours/object_info.hpp>
 #include <ours/rights.hpp>
 #include <ours/sampler.hpp>
@@ -61,15 +63,15 @@
 #include <prot/resource_client.hpp>
 
 namespace {
-/// Records each CPU keeps. At the kernel's 100 Hz tick, more than half a
-/// second of samples.
-constexpr u64 RECORDS_PER_CPU = 64;
+/// Records each CPU keeps. At the kernel's 100 Hz tick, ~5 seconds of samples
+/// per CPU without dropping in passive watch mode.
+constexpr u64 RECORDS_PER_CPU = 512;
 
 /// The most CPUs a session can have a buffer for: the kernel's MP_MAX_CPUS.
 constexpr usize MAX_CPUS = 16;
 
-/// Where the dump is read to. Static rather than on the stack: at 16 CPUs it
-/// is about 150 KiB.
+/// Where the dump is read to. Static rather than on the stack: at 16 CPUs and
+/// 512 records each it is about 1.25 MiB of BSS.
 u8 DUMP[sizeof(ours::SamplerDumpHeader) + MAX_CPUS * RECORDS_PER_CPU * sizeof(ours::SamplerRecord)];
 
 auto report(std::string_view const what, ours::Status const status) -> void {
@@ -382,6 +384,201 @@ auto set_up(ours::Uandle const root_job, ours::Uandle const debugger, std::strin
     *worker = spawned.unwrap();
     return answer_starts(debugger, koid_of(*worker));
 }
+/// Waits until |deadline| expires or |child| terminates, sleeping in 25 ms
+/// slices on an idle EventRing while answering starts on |debugger|.
+///
+/// Behavior: ignores |child| when it is `Uandle::Invalid`.
+///
+/// Returns:
+///   - true: |deadline| elapsed or |child| terminated.
+///   - false: a system call failed; the error was written to the debug log.
+auto wait_sampling_window(ours::Uandle const debugger, ours::Uandle const child,
+                          ours::Instant const deadline) -> bool {
+    using ours::EventRingCreateOptions;
+    using ours::EventRingEnterOptions;
+    using ours::Signals;
+    using ours::Status;
+
+    constexpr ours::Instant SLICE_NS = 25'000'000;
+    constexpr ours::Instant NOW = 0;
+
+    auto ring = ours::Uandle::Invalid;
+    auto ring_vmo = ours::Uandle::Invalid;
+    if (auto const status = ours::event_ring_create(EventRingCreateOptions::None, &ring, &ring_vmo);
+        status != Status::Ok) {
+        report("event_ring_create", status);
+        return false;
+    }
+
+    auto ok = true;
+    for (;;) {
+        if (!answer_starts(debugger, 0)) {
+            ok = false;
+            break;
+        }
+        if (child != ours::Uandle::Invalid) {
+            auto seen = Signals::None;
+            auto const waited = ours::object_wait_one(child, Signals::Terminated, NOW, &seen);
+            if (waited == Status::Ok && !!(seen & Signals::Terminated)) {
+                break;
+            }
+            if (waited != Status::TimeOut) {
+                report("waiting for --exec child", waited);
+                ok = false;
+                break;
+            }
+        }
+        auto const now = ours::clock_get_monotonic();
+        if (now >= deadline) {
+            break;
+        }
+        auto const remaining = deadline - now;
+        auto const slice_deadline = remaining < SLICE_NS ? deadline : now + SLICE_NS;
+        u32 submitted = 0;
+        u32 cq_ready = 0;
+        auto const waited = ours::event_ring_enter(ring, 0, EventRingEnterOptions::Wait,
+                                                   slice_deadline, &submitted, &cq_ready);
+        if (waited != Status::TimeOut && waited != Status::Ok) {
+            report("event_ring_enter", waited);
+            ok = false;
+            break;
+        }
+    }
+
+    if (ok && !answer_starts(debugger, 0)) {
+        ok = false;
+    }
+    // Local sleep ring and backing VMO: close errors have no caller to report to.
+    auto _ = ours::uandle_close(ring_vmo);
+    auto _ = ours::uandle_close(ring);
+    return ok;
+}
+
+struct Options final {
+    bool custom = false;
+    u64 seconds = 3;
+    i64 period_ns = 1'000'000;
+    ours::SamplerTargets targets = ours::SamplerTargets::Kernel | ours::SamplerTargets::User;
+    int exec_index = 0;
+};
+
+constexpr u64 MAX_SECONDS = 30;
+constexpr u64 NS_PER_SECOND = 1'000'000'000;
+constexpr usize MAX_EXEC_ARGS = 16;
+constexpr usize MAX_PATH_BYTES = 128;
+
+auto parse_u64(std::string_view const text, u64 *const out) -> bool {
+    if (text.empty()) {
+        return false;
+    }
+    u64 value = 0;
+    for (char const c: text) {
+        if (c < '0' || c > '9') {
+            return false;
+        }
+        auto const digit = static_cast<u64>(c - '0');
+        if (value > (~u64{0} - digit) / 10) {
+            return false;
+        }
+        value = value * 10 + digit;
+    }
+    *out = value;
+    return true;
+}
+
+auto parse_options(int const argc, char **const argv, Options *const opts) -> bool {
+    bool has_seconds = false;
+    for (int i = 1; i < argc; ++i) {
+        if (argv[i] == nullptr) {
+            continue;
+        }
+        auto const arg = std::string_view{argv[i]};
+        if (arg == "--seconds") {
+            u64 seconds = 0;
+            if (i + 1 >= argc || argv[i + 1] == nullptr || !parse_u64(argv[i + 1], &seconds) ||
+                seconds == 0 || seconds > MAX_SECONDS) {
+                auto _ = ort::debug_line("profile: --seconds takes an integer from 1 to 30");
+                return false;
+            }
+            opts->custom = true;
+            opts->seconds = seconds;
+            has_seconds = true;
+            ++i;
+            continue;
+        }
+        if (arg == "--period-us") {
+            u64 period_us = 0;
+            if (i + 1 >= argc || argv[i + 1] == nullptr || !parse_u64(argv[i + 1], &period_us)) {
+                auto _ = ort::debug_line("profile: --period-us takes microseconds");
+                return false;
+            }
+            auto const period_ns = static_cast<i64>(period_us) * 1000;
+            if (period_ns < ours::SAMPLER_MIN_PERIOD || period_ns > ours::SAMPLER_MAX_PERIOD) {
+                auto _ = ort::debug_line("profile: --period-us is out of kernel sampler bounds");
+                return false;
+            }
+            opts->custom = true;
+            opts->period_ns = period_ns;
+            ++i;
+            continue;
+        }
+        if (arg == "--targets") {
+            if (i + 1 >= argc || argv[i + 1] == nullptr) {
+                auto _ = ort::debug_line("profile: --targets takes both, kernel, or user");
+                return false;
+            }
+            auto const value = std::string_view{argv[i + 1]};
+            if (value == "both") {
+                opts->targets = ours::SamplerTargets::Kernel | ours::SamplerTargets::User;
+            } else if (value == "kernel") {
+                opts->targets = ours::SamplerTargets::Kernel;
+            } else if (value == "user") {
+                opts->targets = ours::SamplerTargets::User;
+            } else {
+                auto _ = ort::debug_line("profile: --targets takes both, kernel, or user");
+                return false;
+            }
+            opts->custom = true;
+            ++i;
+            continue;
+        }
+        if (arg == "--exec") {
+            if (i + 1 >= argc || argv[i + 1] == nullptr) {
+                auto _ = ort::debug_line("profile: --exec requires a program name");
+                return false;
+            }
+            opts->custom = true;
+            opts->exec_index = i + 1;
+            if (!has_seconds) {
+                opts->seconds = 15;
+            }
+            break;
+        }
+        auto _ = ort::debug_line({"profile: unknown argument ", arg});
+        return false;
+    }
+    return true;
+}
+
+/// The path to start |name| from: |name| when it is absolute, else the program
+/// of that name in /boot/bin, built in |buffer|. The shell passes argv[0] and
+/// what follows --exec as they were typed, so neither is a path by itself.
+///
+/// Returns:
+///   - the path; empty when it does not fit |buffer|.
+auto resolve_exec_path(std::string_view const name, char (&buffer)[MAX_PATH_BYTES])
+    -> std::string_view {
+    if (!name.empty() && name[0] == '/') {
+        return name;
+    }
+    constexpr std::string_view PREFIX = "/boot/bin/";
+    if (PREFIX.size() + name.size() > MAX_PATH_BYTES) {
+        return {};
+    }
+    std::memcpy(buffer, PREFIX.data(), PREFIX.size());
+    std::memcpy(buffer + PREFIX.size(), name.data(), name.size());
+    return {buffer, PREFIX.size() + name.size()};
+}
 } // namespace
 
 auto main(int argc, char **argv) -> int {
@@ -392,6 +589,11 @@ auto main(int argc, char **argv) -> int {
     }
     if (argc < 1 || argv[0] == nullptr) {
         auto _ = ort::debug_line("profile: no argv[0] to start the worker from");
+        return 1;
+    }
+
+    Options options{};
+    if (!parse_options(argc, argv, &options)) {
         return 1;
     }
 
@@ -415,14 +617,25 @@ auto main(int argc, char **argv) -> int {
         return 1;
     }
     auto worker = ours::Uandle::Invalid;
-    if (!set_up(root_job, debugger, argv[0], &worker)) {
+    if (!options.custom) {
+        char self_buf[MAX_PATH_BYTES] = {};
+        auto const self = resolve_exec_path(argv[0], self_buf);
+        if (self.empty()) {
+            auto _ = ort::debug_line("profile: argv[0] is too long");
+            return 1;
+        }
+        if (!set_up(root_job, debugger, self, &worker)) {
+            return 1;
+        }
+    } else if (auto const status = describe_listed(root_job); status != Status::Ok) {
+        report("object_get_info(the root job, JobProcesses)", status);
         return 1;
     }
 
     auto const config = ours::SamplerConfig{
-        .period = 1'000'000,
+        .period = options.period_ns,
         .buffer_size = RECORDS_PER_CPU * sizeof(ours::SamplerRecord),
-        .targets = ours::SamplerTargets::Kernel | ours::SamplerTargets::User,
+        .targets = options.targets,
         .reserved = 0,
     };
     auto sampler = ours::Uandle::Invalid;
@@ -435,25 +648,61 @@ auto main(int argc, char **argv) -> int {
         report("sampler_start", status);
         return 1;
     }
-    // Between rounds, the starts of processes something else began: each
-    // waits until it is answered, so not for longer than a round.
-    for (auto round = 0; round < ROUNDS; ++round) {
-        kernel_work();
-        auto _ = user_work();
+
+    auto child = ours::Uandle::Invalid;
+    if (!options.custom) {
+        // Between rounds, the starts of processes something else began: each
+        // waits until it is answered, so not for longer than a round.
+        for (auto round = 0; round < ROUNDS; ++round) {
+            kernel_work();
+            auto _ = user_work();
+            if (!answer_starts(debugger, 0)) {
+                return 1;
+            }
+        }
+        // The worker's rounds are in the session too.
+        if (auto const status = ours::object_wait_one(worker, ours::Signals::Terminated,
+                                                      ours::INSTANT_INFINITE, nullptr);
+            status != Status::Ok) {
+            report("waiting for the worker", status);
+            return 1;
+        }
         if (!answer_starts(debugger, 0)) {
             return 1;
         }
+    } else if (options.exec_index > 0) {
+        char path_buf[MAX_PATH_BYTES] = {};
+        auto const path = resolve_exec_path(argv[options.exec_index], path_buf);
+        if (path.empty()) {
+            auto _ = ort::debug_line("profile: --exec path is too long");
+            return 1;
+        }
+        std::string_view child_argv[MAX_EXEC_ARGS];
+        usize child_argc = 0;
+        for (int i = options.exec_index; i < argc && child_argc < MAX_EXEC_ARGS; ++i) {
+            if (argv[i] != nullptr) {
+                child_argv[child_argc++] = argv[i];
+            }
+        }
+        auto const spawned = fsio::spawn(root_job, path, std::span{child_argv}.first(child_argc));
+        if (spawned.is_err()) {
+            report("spawning --exec program", spawned.unwrap_err());
+            return 1;
+        }
+        child = spawned.unwrap();
+        auto const deadline = ours::clock_get_monotonic() +
+                              static_cast<ours::Instant>(options.seconds * NS_PER_SECOND);
+        if (!wait_sampling_window(debugger, child, deadline)) {
+            return 1;
+        }
+    } else {
+        auto const deadline = ours::clock_get_monotonic() +
+                              static_cast<ours::Instant>(options.seconds * NS_PER_SECOND);
+        if (!wait_sampling_window(debugger, ours::Uandle::Invalid, deadline)) {
+            return 1;
+        }
     }
-    // The worker's rounds are in the session too.
-    if (auto const status = ours::object_wait_one(worker, ours::Signals::Terminated,
-                                                  ours::INSTANT_INFINITE, nullptr);
-        status != Status::Ok) {
-        report("waiting for the worker", status);
-        return 1;
-    }
-    if (!answer_starts(debugger, 0)) {
-        return 1;
-    }
+
     if (auto const status = ours::sampler_stop(sampler); status != Status::Ok) {
         report("sampler_stop", status);
         return 1;
@@ -473,12 +722,17 @@ auto main(int argc, char **argv) -> int {
     auto _ = ours::uandle_close(sampler);
 
     auto const self = koid_of(ort::process_self());
-    auto const worker_koid = koid_of(worker);
-    auto _ = ours::uandle_close(worker);
+    auto const worker_koid = worker != ours::Uandle::Invalid ? koid_of(worker) : 0;
+    if (worker != ours::Uandle::Invalid) {
+        auto _ = ours::uandle_close(worker);
+    }
+    if (child != ours::Uandle::Invalid) {
+        auto _ = ours::uandle_close(child);
+    }
     auto _ = ours::uandle_close(root_job);
     auto const *const described_self = find_process(self);
-    auto const *const described_worker = find_process(worker_koid);
-    if (described_self == nullptr || described_worker == nullptr) {
+    auto const *const described_worker = worker_koid != 0 ? find_process(worker_koid) : nullptr;
+    if (!options.custom && (described_self == nullptr || described_worker == nullptr)) {
         auto _ = ort::debug_line("profile: this program or its worker was not described");
         return 1;
     }
@@ -491,6 +745,8 @@ auto main(int argc, char **argv) -> int {
                     sizeof(record));
         return record;
     };
+
+    auto _ = ort::debug_line("PROF_BEGIN");
 
     // Each described process that a user record names, once.
     u32 named = 0;
@@ -516,10 +772,12 @@ auto main(int argc, char **argv) -> int {
             ++user;
             // A pc a described module holds says the markup above put the
             // code where the samples found it.
-            if (record.pid == self && described_self->runs(record.ips[0])) {
+            if (described_self != nullptr && record.pid == self &&
+                described_self->runs(record.ips[0])) {
                 ++own;
             }
-            if (record.pid == worker_koid && described_worker->runs(record.ips[0])) {
+            if (described_worker != nullptr && record.pid == worker_koid &&
+                described_worker->runs(record.ips[0])) {
                 ++worker_samples;
             }
         }
@@ -541,7 +799,9 @@ auto main(int argc, char **argv) -> int {
     auto _ = ort::debug_line(
         {"profile: ", ort::decimal(static_cast<u32>(NUM_PROCESSES), described_count),
          " processes described, ", ort::decimal(named, named_count), " named in the samples"});
-    if (user == 0 || user == header.num_records || own == 0 || worker_samples == 0) {
+    auto _ = ort::debug_line("PROF_END");
+    if (!options.custom &&
+        (user == 0 || user == header.num_records || own == 0 || worker_samples == 0)) {
         return 2;
     }
     return 0;

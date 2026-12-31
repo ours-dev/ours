@@ -18,14 +18,21 @@ assert(
 # install names (programs.hpp), and the directory its command lookup searches:
 # fault_probe, which dbg_1's probes start from its BootFS, profile, which
 # dbg_1's sampler check starts with the SAMPLING resource
-# (check_profile()), and routing_checks, which dev's spawn check starts from
-# /boot (check_spawn()). None is packaged through this list; each image
-# carries the ones it starts.
+# (check_profile()), and, from /boot on dev, routing_checks (check_spawn()),
+# dd (check_dd()), cp (check_cp()), grep (check_grep()), sha256sum
+# (check_sha256sum()), lz4 (check_lz4()) and sort (check_sort()). None is
+# packaged through this list; each image carries the ones it starts.
 user_program_names("programs") {
   visibility = [ ":*" ]
   programs = [
     "//kernel/lib/syscall/test/fault_probe",
     "//examples/profile",
+    "//system/app/cp",
+    "//system/app/dd",
+    "//system/app/grep",
+    "//system/app/lz4",
+    "//system/app/sha256sum",
+    "//system/app/sort",
     "//system/service/init/test/routing_checks",
     "//system/service/kv_vault",
   ]
@@ -48,6 +55,7 @@ user_executable("shell") {
   sources = [
     "shell.cpp",
     "shell_input.cpp",
+    "shell_jobs.cpp",
     "shell_stats.cpp",
     "shell_tests.cpp",
   ]
@@ -61,6 +69,8 @@ user_executable("shell") {
   # check_loop() checks.
   deps = [
     ":programs",
+    "//system/app/common:runtime",
+    "//system/app/common/test:guest_checks",
     "//system/lib/bootfs:headers",
     "//system/lib/counters:client",
     "//system/lib/event_ring:headers",

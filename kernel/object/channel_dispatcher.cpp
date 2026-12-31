@@ -9,6 +9,10 @@
 
 // NOLINTNEXTLINE(readability-identifier-naming): named like every other GKTL_COUNTER in the tree.
 GKTL_COUNTER(DISPATCHER_CHANNEL_CREATE_COUNT, "dispatcher.channel.create");
+// NOLINTNEXTLINE(readability-identifier-naming): as above.
+GKTL_COUNTER(CHANNEL_MESSAGES, "channel.messages");
+// NOLINTNEXTLINE(readability-identifier-naming): as above.
+GKTL_COUNTER_DEFINE_EX(CHANNEL_BYTES, "channel.bytes", Sum, Bytes, Monotonic);
 
 namespace ours::object {
 ChannelDispatcher::ChannelDispatcher(ustl::Arc<PeerHolder> holder) : Base(ustl::move(holder)) {}
@@ -79,6 +83,8 @@ auto ChannelDispatcher::write_self_locked(ustl::Box<MessagePacket> &message) -> 
     if (m_message_count >= CHANNEL_MAX_PENDING_MESSAGES) {
         return Status::NoResource;
     }
+    CHANNEL_MESSAGES.add(1);
+    CHANNEL_BYTES.add(message->num_bytes());
     m_messages.push_back(*message.into_raw());
     m_message_count += 1;
 

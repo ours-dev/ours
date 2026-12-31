@@ -1,7 +1,11 @@
 #ifndef OURS_SYSTEM_LIB_LIBC_INCLUDE_STDDEF_H_
 #define OURS_SYSTEM_LIB_LIBC_INCLUDE_STDDEF_H_
 
+#ifdef __cplusplus
 #define NULL __null
+#else
+#define NULL ((void *)0)
+#endif
 #define offsetof(type, member) __builtin_offsetof(type, member)
 
 typedef __SIZE_TYPE__ size_t;

@@ -2,12 +2,15 @@
 /// Copyright (c) 2026 ours Developers
 #include "fake_kernel.hpp"
 
-#include <algorithm>
-
-#include <cstring>
-
 #include <ours/syscall.hpp>
 #include <ours/vdso.hpp>
+
+#include <algorithm>
+#include <ranges>
+#include <span>
+#include <utility>
+
+#include <cstring>
 
 namespace fake {
 auto kernel() -> Kernel & {
@@ -21,6 +24,15 @@ auto Kernel::reset() -> void {
 
 auto Kernel::fail_next_wait_async(ours::Status const status) -> void {
     m_fail_next = status;
+}
+
+auto Kernel::fail_next_vmo_call(ours::Status const status) -> void {
+    m_fail_next_vmo_call = status;
+}
+
+auto Kernel::open_vmos() const -> usize {
+    return static_cast<usize>(std::ranges::count_if(
+        m_objects, [](auto const &entry) { return entry.second.kind == Kind::Vmo; }));
 }
 
 auto Kernel::is_open(ours::Uandle const handle) const -> bool {
@@ -55,11 +67,26 @@ auto Kernel::make(Kind const kind) -> ours::Uandle {
     // (<ours/types.hpp>), so that no value here is Invalid.
     auto const handle = static_cast<ours::Uandle>((m_next << 2) | 3);
     ++m_next;
-    m_objects.emplace(handle, Object{kind, ours::Uandle::Invalid, {}, {}});
+    m_objects.emplace(handle, Object{.kind = kind, .peer = ours::Uandle::Invalid});
     return handle;
 }
 
+auto Kernel::make_process() -> ours::Uandle {
+    return make(Kind::Process);
+}
+
+auto Kernel::end_process(ours::Uandle const handle, i64 const return_code) -> void {
+    m_objects.at(handle).return_code = return_code;
+    fire(handle);
+}
+
 auto Kernel::signals_of(Object const &object) const -> ours::Signals {
+    if (object.kind == Kind::Process) {
+        if (object.return_code.has_value()) {
+            return ours::Signals::Terminated;
+        }
+        return ours::Signals::None;
+    }
     auto signals = ours::Signals::None;
     if (!object.messages.empty()) {
         signals |= ours::Signals::Readable;
@@ -217,7 +244,8 @@ auto Kernel::object_wait_async(ours::Uandle const handle, ours::Uandle const por
         return ours::Status::BadHandle;
     }
     auto const found = m_objects.find(handle);
-    if (found == m_objects.end() || found->second.kind != Kind::Channel) {
+    if (found == m_objects.end() ||
+        (found->second.kind != Kind::Channel && found->second.kind != Kind::Process)) {
         return ours::Status::BadHandle;
     }
     if (options != ours::WaitAsyncOptions::None) {
@@ -225,6 +253,95 @@ auto Kernel::object_wait_async(ours::Uandle const handle, ours::Uandle const por
     }
     m_armed.push_back(Armed{handle, port, key, signals});
     fire(handle);
+    return ours::Status::Ok;
+}
+
+auto Kernel::vmo_create(u64 const size, ours::VmoOptions const options, ours::Uandle *const out)
+    -> ours::Status {
+    if (m_fail_next_vmo_call != ours::Status::Ok) {
+        return std::exchange(m_fail_next_vmo_call, ours::Status::Ok);
+    }
+    if (options != ours::VmoOptions::None) {
+        return ours::Status::NotSupported;
+    }
+    constexpr auto PAGE = u64{4096};
+    *out = make(Kind::Vmo);
+    m_objects.at(*out).size = (size + PAGE - 1) / PAGE * PAGE;
+    return ours::Status::Ok;
+}
+
+auto Kernel::vmo_read(ours::Uandle const vmo, void *const buffer, u64 const offset,
+                      usize const length) -> ours::Status {
+    auto const found = m_objects.find(vmo);
+    if (found == m_objects.end()) {
+        return ours::Status::BadHandle;
+    }
+    auto const &object = found->second;
+    if (object.kind != Kind::Vmo) {
+        return ours::Status::BadType;
+    }
+    if (offset > object.size || length > object.size - offset) {
+        return ours::Status::OutOfRange;
+    }
+    auto const out = std::span{static_cast<u8 *>(buffer), length};
+    std::ranges::fill(out, u8{0});
+    if (offset < object.memory.size()) {
+        std::ranges::copy(std::span{object.memory}.subspan(offset) |
+                              std::views::take(static_cast<std::ptrdiff_t>(length)),
+                          out.begin());
+    }
+    return ours::Status::Ok;
+}
+
+auto Kernel::vmo_write(ours::Uandle const vmo, void const *const buffer, u64 const offset,
+                       usize const length) -> ours::Status {
+    if (m_fail_next_vmo_call != ours::Status::Ok) {
+        return std::exchange(m_fail_next_vmo_call, ours::Status::Ok);
+    }
+    auto const found = m_objects.find(vmo);
+    if (found == m_objects.end()) {
+        return ours::Status::BadHandle;
+    }
+    auto &object = found->second;
+    if (object.kind != Kind::Vmo) {
+        return ours::Status::BadType;
+    }
+    if (offset > object.size || length > object.size - offset) {
+        return ours::Status::OutOfRange;
+    }
+    if (length == 0) {
+        return ours::Status::Ok;
+    }
+    object.memory.resize(std::max<usize>(object.memory.size(), offset + length));
+    std::ranges::copy(std::span{static_cast<u8 const *>(buffer), length},
+                      std::span{object.memory}.subspan(offset).begin());
+    return ours::Status::Ok;
+}
+
+auto Kernel::object_get_info(ours::Uandle const handle, ours::InfoTopic const topic,
+                             void *const buffer, usize const size) -> ours::Status {
+    if (topic != ours::InfoTopic::Process) {
+        return ours::Status::NotSupported;
+    }
+    auto const found = m_objects.find(handle);
+    if (found == m_objects.end()) {
+        return ours::Status::BadHandle;
+    }
+    if (found->second.kind != Kind::Process) {
+        return ours::Status::BadType;
+    }
+    auto info = ours::InfoProcess{.return_code = 0,
+                                  .start_time = 0,
+                                  .flags = ours::InfoProcessFlags::Started,
+                                  .padding1 = {}};
+    if (auto const code = found->second.return_code; code.has_value()) {
+        info.return_code = *code;
+        info.flags |= ours::InfoProcessFlags::Exited;
+    }
+    if (size < sizeof(info)) {
+        return ours::Status::BufferTooSmall;
+    }
+    std::memcpy(buffer, &info, sizeof(info));
     return ours::Status::Ok;
 }
 
@@ -280,6 +397,26 @@ auto ours::port_wait(Uandle const port, Instant const deadline, PortPacket *cons
 auto ours::object_wait_async(Uandle const handle, Uandle const port, u64 const key,
                              Signals const signals, WaitAsyncOptions const options) -> Status {
     return fake::kernel().object_wait_async(handle, port, key, signals, options);
+}
+
+auto ours::vmo_create(u64 const size, VmoOptions const options, Uandle *const out) -> Status {
+    return fake::kernel().vmo_create(size, options, out);
+}
+
+auto ours::vmo_read(Uandle const vmo, void *const buffer, u64 const offset, usize const length)
+    -> Status {
+    return fake::kernel().vmo_read(vmo, buffer, offset, length);
+}
+
+auto ours::vmo_write(Uandle const vmo, void const *const buffer, u64 const offset,
+                     usize const length) -> Status {
+    return fake::kernel().vmo_write(vmo, buffer, offset, length);
+}
+
+// What a caller asks about the record's size is not modelled: nothing that is tested here does.
+auto ours::object_get_info(Uandle const handle, InfoTopic const topic, void *const buffer,
+                           usize const size, usize *, usize *) -> Status {
+    return fake::kernel().object_get_info(handle, topic, buffer, size);
 }
 
 auto ours::debug_write(char const *const buffer, usize const length) -> Status {

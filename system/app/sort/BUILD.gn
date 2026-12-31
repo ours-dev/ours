@@ -1,0 +1,35 @@
+# Copyright 2026 The Ours Authors. All rights reserved.
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+import("//system/user_executable.gni")
+
+assert(
+    toolchain_environment == "user",
+    "system/app/sort must be built in a //build/toolchain/ours:user-* toolchain")
+
+# Puts the lines of a file in order, on several threads: the header of sort.cpp
+# has its arguments. It reads and writes through the namespace it inherits, the
+# shell's.
+user_executable("sort") {
+  visibility = [
+    "//system/app/*",
+    "//kernel/products/image/*",
+  ]
+  sources = [
+    "order.cpp",
+    "order.hpp",
+    "request.cpp",
+    "request.hpp",
+    "run.cpp",
+    "run.hpp",
+    "sort.cpp",
+    "sorted_lines.cpp",
+    "sorted_lines.hpp",
+  ]
+  deps = [
+    "//system/app/common:runtime",
+    "//system/lib/fsio",
+    "//system/lib/ort",
+  ]
+}

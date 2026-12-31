@@ -16,10 +16,14 @@ from __future__ import annotations
 import contextlib
 import fcntl
 import os
+import re
 import sys
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import NamedTuple
+
+from ours.common import records
 
 POLL = 0.2     # seconds between looks for a free slot
 NOTICE = 60.0  # seconds between lines saying what is being waited for
@@ -74,6 +78,31 @@ def _try_lock(path: Path) -> int | None:
     return fd
 
 
+class Holder(NamedTuple):
+    pid: int
+    directory: str
+
+    def __str__(self) -> str:
+        return f"pid {self.pid} in {self.directory}"
+
+
+def holders(pool: str) -> list[Holder | None]:
+    """Who holds each slot of |pool|, None for a free one. A look holds a free
+    slot for that moment; a command that wanted it then gets it POLL later."""
+    found: list[Holder | None] = []
+    for index in range(capacity(pool)):
+        path = directory() / f"{pool}-{index}.lock"
+        said = records.held(path) and re.match(r"pid (\d+) in (.+)", path.read_text(errors="replace"))
+        found.append(Holder(int(said[1]), said[2]) if said else None)
+    return found
+
+
+def waiting_builds() -> list[dict]:
+    """The commands that wait for the build slot, in no order of their turns:
+    whoever looks first when it is free gets it."""
+    return records.live(directory() / "waiting")
+
+
 def acquire(pool: str, count: int = 1,
             on_wait: Callable[[], object] | None = None) -> list[Slot]:
     """Waits for |count| slots of |pool|, at most its capacity, and returns
@@ -90,14 +119,14 @@ def acquire(pool: str, count: int = 1,
     said = None
     note = None
 
-    def waiting(holders: list[str]) -> None:
+    def waiting(others: list[str]) -> None:
         nonlocal said, note
         if said is None and on_wait is not None:
             note = on_wait()
         now = time.monotonic()
         if said is None or now - said >= NOTICE:
             said = now
-            names = "; ".join(holders) or "others queued ahead"
+            names = "; ".join(others) or "others queued ahead"
             print(f"gate: waiting for a {pool} slot ({now - started:.0f}s): {names}",
                   file=sys.stderr, flush=True)
 
@@ -114,21 +143,21 @@ def acquire(pool: str, count: int = 1,
                 waiting([])
                 time.sleep(POLL)
         while True:
-            holders = []
+            others = []
             for index in range(size):
                 if len(slots) == count or index in slots:
                     continue
                 path = root / f"{pool}-{index}.lock"
                 fd = _try_lock(path)
                 if fd is None:
-                    holders.append(path.read_text(errors="replace").strip())
+                    others.append(path.read_text(errors="replace").strip())
                     continue
                 os.ftruncate(fd, 0)
-                os.write(fd, f"pid {os.getpid()} in {os.getcwd()}".encode())
+                os.write(fd, str(Holder(os.getpid(), os.getcwd())).encode())
                 slots[index] = Slot(fd)
             if len(slots) == count:
                 return list(slots.values())
-            waiting(holders)
+            waiting(others)
             time.sleep(POLL)
     except BaseException:
         for slot in slots.values():
@@ -151,7 +180,11 @@ def ninja(binary: object, out: object, *targets: str) -> Iterator[list[str]]:
 def build() -> Iterator[list[str]]:
     """Holds the build slot, for itself and every child, and yields the
     arguments that cap ninja's jobs."""
-    slots = acquire("build")
+    def waiting() -> records.Record:
+        return records.publish(directory() / "waiting", f"build-{os.getpid()}",
+                               {"pid": os.getpid(), "tree": os.getcwd(), "started": time.time()})
+
+    slots = acquire("build", on_wait=waiting)
     before = os.environ.get("OURS_GATE_HELD")
     if slots:
         os.environ["OURS_GATE_HELD"] = ",".join(filter(None, [before, "build"]))

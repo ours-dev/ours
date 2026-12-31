@@ -6,6 +6,7 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -14,6 +15,7 @@ from unittest import mock
 
 SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from ours.common import jobs  # noqa: E402
 from ours.test import run as test_run  # noqa: E402
 from ours.test import selection as named_tests  # noqa: E402
 
@@ -114,6 +116,65 @@ class Repeat(Base):
     def test_no_runs_at_all_is_refused(self):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             self.main("S.Host", "--repeat", "0")
+
+
+class Recorded(Base):
+    """Which stages a run says it has (common/jobs.py). The build and the kernel
+    tests are stand-ins here, which begin none."""
+
+    def recorded(self, *arguments: str) -> dict:
+        class Boot:
+            def __init__(self, tag, *_):
+                self.tag, self.image = tag, mock.Mock(is_file=lambda: True)
+
+            def start(self): pass
+            def poll(self): return True
+            def finish(self): pass
+            def report(self): return self.tag == "dbg"
+
+        environment = {"OURS_GATE": "1", "CI": "", "OURS_GATE_HELD": "", jobs.VARIABLE: "",
+                       "OURS_GATE_DIR": str(self.out / "gate")}
+        with mock.patch.dict(os.environ, environment), \
+                mock.patch.object(test_run, "Boot", Boot), \
+                mock.patch.object(test_run.HostTests, "find",
+                                  lambda _: [(PROGRAM, self.out / "program", [])]), \
+                mock.patch.object(test_run.emu_instances, "acquire", return_value=[]), \
+                jobs.command("test") as job:
+            job.status, _ = self.main(*arguments)
+        with mock.patch.dict(os.environ, environment):
+            (job,) = jobs.every()
+        return job
+
+    def stages(self, *arguments: str) -> list[tuple[str, str]]:
+        return [(s["name"], s["state"]) for s in self.recorded(*arguments)["stages"]]
+
+    def test_the_whole_check(self):
+        self.assertEqual(self.stages("--no-host-tests", "--all"), [
+            ("build", "unreached"), ("boot-dbg", "passed"), ("boot-rel", "failed"),
+            ("ktest", "unreached"), ("debugger", "passed")])
+
+    def test_only_what_the_flags_leave(self):
+        self.assertEqual(self.stages("--no-build", "--only", "rel"),
+                         [("host-tests", "passed"), ("boot-rel", "failed")])
+        shutil.rmtree(self.out / "gate")
+        self.assertEqual(self.stages("--no-tests", "--only", "dbg"),
+                         [("build", "unreached"), ("boot-dbg", "passed")])
+        shutil.rmtree(self.out / "gate")
+        self.assertNotIn("ktest", dict(self.stages("--no-ktest", "--no-host-tests")))
+
+    def test_named_tests_run_only_their_kind(self):
+        self.assertEqual(self.stages("--no-build", "S.Host"), [("host-tests", "passed")])
+        shutil.rmtree(self.out / "gate")
+        self.assertEqual(self.stages("--no-build", "S.Kernel"), [("ktest", "unreached")])
+
+    def test_the_tests_are_counted(self):
+        self.fail_on.write_text("1")
+        (tests,) = self.recorded("--no-build", "S.Host")["stages"]
+        self.assertEqual((tests["passed"], tests["failed"]), (0, 1))
+
+    def test_repeated_runs_are_rounds_of_the_same_stages(self):
+        job = self.recorded("--no-build", "S.Host", "--repeat", "3")
+        self.assertEqual((job["round"], len(job["stages"])), ([3, 3], 1))
 
 
 class Machine(Base):

@@ -9,6 +9,7 @@ The kernel defines a counter where it counts, with one line:
 
   GKTL_COUNTER(SCHEDULE_STEALS, "schedule.steals");
   GKTL_COUNTER_DEFINE(SCHEDULE_STEAL_MAX_NS, "schedule.steal_max_ns", Max);
+  GKTL_COUNTER_DEFINE_EX(MUTEX_WAIT_NS, "sync.mutex.wait_ns", Sum, Nanoseconds, Monotonic);
 
 so the sources are the one list of counters, and this script reads them
 rather than a second list that could fall behind. Each counter becomes an
@@ -50,8 +51,9 @@ MAX_NAME_LENGTH = 62
 
 SEGMENT = re.compile(r"[a-z][a-z0-9_]*\Z")
 
+# GKTL_COUNTER_DEFINE_EX takes a unit and flags after the type.
 _DEFINE = re.compile(
-    r'\bGKTL_COUNTER_DEFINE\s*\(\s*[A-Za-z_]\w*\s*,\s*"([^"\\]*)"\s*,\s*(Sum|Min|Max)\s*\)'
+    r'\bGKTL_COUNTER_DEFINE(?:_EX)?\s*\(\s*[A-Za-z_]\w*\s*,\s*"([^"\\]*)"\s*,\s*(Sum|Min|Max)\s*[,)]'
 )
 _PLAIN = re.compile(r'\bGKTL_COUNTER\s*\(\s*[A-Za-z_]\w*\s*,\s*"([^"\\]*)"\s*\)')
 

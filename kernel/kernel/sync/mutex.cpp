@@ -10,6 +10,8 @@
 #include <arch/auto_interrupt_disabler.hpp>
 #include <arch/spin_hint.hpp>
 #include <concurrent/chain_lock.hpp>
+#include <gktl/counter.hpp>
+#include <gktl/defer.hpp>
 #include <kconcurrent/chain_lock_transaction.hpp>
 #include <ustl/option.hpp>
 
@@ -21,6 +23,10 @@ namespace ours::sync {
 static_assert(alignof(Thread) >= 8);
 
 namespace {
+    // Each acquire that did not find its Mutex free, and how long it took until it had it.
+    GKTL_COUNTER(MUTEX_CONTENDED, "sync.mutex.contended");
+    GKTL_COUNTER_DEFINE_EX(MUTEX_WAIT_NS, "sync.mutex.wait_ns", Sum, Nanoseconds, Monotonic);
+
     /// Mutex::give_ways().
     std::atomic<u64> GIVE_WAYS{0};
 
@@ -153,6 +159,10 @@ Mutex::acquire_slowpath(Duration spining_duration, task::Thread *current_thread,
     auto const spin_start = time::SteadyClock::now();
     DEBUG_ASSERT(spin_start.time_since_epoch() != Duration::zero(),
                  "a mutex is contended before the steady clock runs");
+    auto const count = gktl::defer([spin_start] {
+        MUTEX_CONTENDED.add(1);
+        MUTEX_WAIT_NS.add((time::SteadyClock::now() - spin_start).count());
+    });
     auto spin_until = spin_start + spining_duration;
     while (true) {
         // The adaptive spin: keep looking on the bet that the holder is running

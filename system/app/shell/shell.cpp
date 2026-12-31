@@ -3,10 +3,11 @@
 ///
 /// A user-mode command shell that talks to the kernel only through the vDSO.
 ///
-/// It provides a prompt, bounded line editing, built-ins, and foreground launching of programs. The
-/// syscall checks below run before the prompt, so boot verification exercises the same kernel
-/// boundary. Its system calls are the vDSO's entries, ours_* from <ours/vdso.hpp>, called directly,
-/// the checks of the raw ABI (bad pointers, option words) among them.
+/// It provides a prompt, bounded line editing, built-ins, and programs run in the foreground or, with
+/// a final `&`, in the background. The syscall checks below run before the prompt, so boot
+/// verification exercises the same kernel boundary. Its system calls are the vDSO's entries, ours_*
+/// from <ours/vdso.hpp>, called directly, the checks of the raw ABI (bad pointers, option words)
+/// among them.
 ///
 /// It runs on the runtime (//system/lib/ort): the entry point is the runtime's, which reads the
 /// processargs message this program was started with and calls main. What main finds among the
@@ -26,7 +27,6 @@
 /// The C library it links is mem* and strlen (//system/lib/libc), and check_libc() is where this
 /// program makes sure it is there and right.
 
-#include <ours/object_info.hpp>
 #include <ours/process_args.hpp>
 #include <ours/resource.hpp>
 #include <ours/rights.hpp>
@@ -36,6 +36,7 @@
 #include <ours/vdso.hpp>
 
 #include <algorithm>
+#include <array>
 #include <iterator>
 #include <limits>
 #include <span>
@@ -45,9 +46,11 @@
 
 #include "programs.hpp"
 #include "shell_input.hpp"
+#include "shell_jobs.hpp"
 #include "shell_launcher.hpp"
 #include "shell_stats.hpp"
 #include "shell_tests.hpp"
+#include <app/text.hpp>
 #include <bootfs/format.hpp>
 #include <bootfs/view.hpp>
 #include <fsio/fsio.hpp>
@@ -63,6 +66,8 @@
 #include <wire/wire.hpp>
 
 namespace {
+using shell::Command;
+using shell::JobTable;
 using shell::Launcher;
 using shell::spells;
 using shell::Starter;
@@ -265,7 +270,8 @@ auto launch_for_tests(void *const context, ours::Uandle const job, std::string_v
     return launch_program(*launcher, job, name, bootstrap);
 }
 
-constexpr usize SHELL_LINE_BYTES = 128;
+/// A line and the NUL split_words() ends it with.
+constexpr usize SHELL_LINE_BYTES = shell::MAX_LINE_SIZE + 1;
 constexpr usize SHELL_ARG_MAX = 16;
 
 /// Room for any command's path: /boot/ on dev, the directory, a `/`, and a
@@ -360,15 +366,14 @@ auto start_with_library(Launcher const &launcher, ours::Uandle const job,
     return ustl::ok(child.process);
 }
 
-/// Runs a typed command and waits for it to end: on dev, spawned through the
-/// root's ours.process.Launcher with a clone of this shell's namespace, with
-/// fsio::spawn() (design D12); on dbg_1, started with the library. A command
-/// that ends with a code other than 0 says so.
-auto launch_command(Starter const &starter, ours::Uandle const job,
-                    std::span<std::string_view const> const args) -> void {
-    using ours::Signals;
-    using ours::Status;
-
+/// Starts the typed command |args|: on dev, spawned through the root's ours.process.Launcher with a
+/// clone of this shell's namespace, with fsio::spawn() (design D12); on dbg_1, started with the
+/// library.
+///
+/// Returns:
+///   - NONE: it was not started, and why has been printed.
+auto start_command(Starter const &starter, ours::Uandle const job,
+                   std::span<std::string_view const> const args) -> ustl::Option<ours::Uandle> {
     // argv[0] stays as typed; only the lookup takes the full name.
     CommandPath path_buffer;
     std::string_view root;
@@ -378,45 +383,74 @@ auto launch_command(Starter const &starter, ours::Uandle const job,
     auto const path = command_path(root, args[0], path_buffer);
     if (path.empty()) {
         auto _ = ort::debug_line("shell: command name too long");
-        return;
+        return ustl::NONE;
     }
 
-    auto process = ours::Uandle::Invalid;
     if (starter.component) {
         // The Launcher adds the root region and the vDSO; the command gets
         // argv, a duplicate of |job| and this shell's namespace, cloned.
         auto const spawned = fsio::spawn(job, path, args);
         if (spawned.is_err()) {
             report("shell: launch failed: ", spawned.unwrap_err());
-            return;
+            return ustl::NONE;
         }
-        process = spawned.unwrap();
-    } else {
-        auto const started = start_with_library(starter.library, job, path, args);
-        if (started.is_err()) {
-            return;
-        }
-        process = started.unwrap();
+        return ustl::some(*spawned);
     }
+    auto const started = start_with_library(starter.library, job, path, args);
+    if (started.is_err()) {
+        return ustl::NONE;
+    }
+    return ustl::some(*started);
+}
+
+/// Waits for |process|, which runs the command |name|, to end, and closes it. A command that ends
+/// with a code other than 0 says so.
+auto wait_for_command(ours::Uandle const process, std::string_view const name) -> void {
+    using ours::Signals;
+    using ours::Status;
 
     auto observed = Signals::None;
     if (auto const status =
             ours::object_wait_one(process, Signals::Terminated, ours::INSTANT_INFINITE, &observed);
         status != Status::Ok) {
         report("shell: waiting for program = ", status);
-    } else {
-        ours::InfoProcess info{};
-        if (auto const status = ours::object_get_info(process, ours::InfoTopic::Process, &info,
-                                                      sizeof(info), nullptr, nullptr);
-            status != Status::Ok) {
-            report("shell: reading the program's exit code = ", status);
-        } else if (info.return_code != 0) {
-            char code[21];
-            auto _ = ort::debug_line(
-                {"shell: ", args[0], " exited with ", ort::signed_decimal(info.return_code, code)});
-        }
+    } else if (auto const exit_code = shell::exit_code_of(process); exit_code.is_err()) {
+        report("shell: reading the program's exit code = ", exit_code.unwrap_err());
+    } else if (*exit_code != 0) {
+        char code[21];
+        auto _ = ort::debug_line(
+            {"shell: ", name, " exited with ", ort::signed_decimal(*exit_code, code)});
     }
     auto _ = ours::uandle_close(process);
+}
+
+/// Runs the program |command| names, and waits for it unless it is to run in the background, where
+/// |jobs| follows it.
+auto run_program(Starter const &starter, ours::Uandle const job, JobTable &jobs,
+                 Command const &command) -> void {
+    if (job == ours::Uandle::Invalid || !starter.can_start()) {
+        auto _ = ort::debug_line("shell: program launching is unavailable");
+        return;
+    }
+    // Before the start: a program that is running has to have a place.
+    if (command.in_background && !jobs.make_room()) {
+        auto _ = ort::debug_line("shell: too many jobs; wait for one to end");
+        return;
+    }
+    auto const process = start_command(starter, job, command.args);
+    if (process.is_none()) {
+        return;
+    }
+    if (!command.in_background) {
+        wait_for_command(*process, command.args[0]);
+        return;
+    }
+    auto const added = jobs.add(*process, command.args);
+    if (added.is_err()) {
+        report("shell: the program runs, but not as a job: ", added.unwrap_err());
+        return;
+    }
+    auto _ = ort::debug_line({"[", app::format_u64(*added).view(), "]"});
 }
 
 auto split_words(char *const line, std::string_view *const words, usize const capacity) -> usize {
@@ -447,21 +481,56 @@ auto split_words(char *const line, std::string_view *const words, usize const ca
     return count;
 }
 
-auto dispatch_command(Starter const &starter, ours::Uandle const job, std::string_view *const args,
-                      usize const count) -> bool {
+/// Does what |command| asks for, and returns whether that is to leave the shell.
+auto dispatch_command(Starter const &starter, ours::Uandle const job, JobTable &jobs,
+                      Command const &command) -> bool {
+    auto const args = command.args;
+    auto const count = args.size();
     if (count == 0) {
         return false;
     }
+    // A built-in is this program's own work, so there is none to leave to the background.
+    if (command.in_background) {
+        run_program(starter, job, jobs, command);
+        return false;
+    }
     if (args[0] == "exit") {
+        // The programs listed run on without the shell.
+        jobs.report_ended();
+        jobs.show_running();
         return true;
+    }
+    if (args[0] == "jobs") {
+        if (count > 1) {
+            auto _ = ort::debug_line("shell: usage: jobs");
+            return false;
+        }
+        jobs.report_ended();
+        jobs.show_running();
+        return false;
+    }
+    if (args[0] == "wait") {
+        if (count == 1) {
+            jobs.wait_for_all();
+            return false;
+        }
+        auto const number = app::parse_u64(args[1]);
+        if (count > 2 || number.is_none()) {
+            auto _ = ort::debug_line("shell: usage: wait [job number]");
+            return false;
+        }
+        jobs.wait_for(*number);
+        return false;
     }
     if (args[0] == "help") {
         if (starter.component) {
             auto _ = ort::debug_line("shell: builtins: help ls [directory] stats [name] echo "
-                                     "commands clear exit; other names run /boot/bin programs");
+                                     "commands clear jobs wait [job] exit; other names run "
+                                     "/boot/bin programs, in the background with a final &");
         } else {
-            auto _ = ort::debug_line("shell: builtins: help ls echo commands clear exit; other "
-                                     "names run BootFS programs");
+            auto _ = ort::debug_line("shell: builtins: help ls echo commands clear jobs wait [job] "
+                                     "exit; other names run BootFS programs, in the background "
+                                     "with a final &");
         }
         return false;
     }
@@ -528,11 +597,7 @@ auto dispatch_command(Starter const &starter, ours::Uandle const job, std::strin
         }
         return false;
     }
-    if (job == ours::Uandle::Invalid || !starter.can_start()) {
-        auto _ = ort::debug_line("shell: program launching is unavailable");
-        return false;
-    }
-    launch_command(starter, job, {args, count});
+    run_program(starter, job, jobs, command);
     return false;
 }
 
@@ -541,6 +606,12 @@ auto interactive_shell(ours::Uandle const debug_resource, ours::Uandle const vma
     using ours::Status;
 
     constexpr std::string_view PROMPT{"ours> "};
+    auto jobs = JobTable{};
+    // A job's end is said here and not when it happens, which could be in the middle of a line.
+    auto const prompt = [&] {
+        jobs.report_ended();
+        auto _ = ort::debug_write(PROMPT);
+    };
     char line[SHELL_LINE_BYTES] = {};
     char input[ours::MAX_DEBUG_READ] = {};
     usize line_size = 0;
@@ -576,24 +647,28 @@ auto interactive_shell(ours::Uandle const debug_resource, ours::Uandle const vma
                     auto _ = ort::debug_line("shell: command line is too long");
                 } else {
                     line[line_size] = '\0';
-                    std::string_view args[SHELL_ARG_MAX];
-                    auto const count = split_words(line, args, SHELL_ARG_MAX);
-                    if (count > SHELL_ARG_MAX) {
+                    auto words = std::array<std::string_view, SHELL_ARG_MAX>{};
+                    auto const count = split_words(line, words.data(), words.size());
+                    if (count > words.size()) {
                         auto _ = ort::debug_line("shell: too many command arguments");
-                    } else if (dispatch_command(starter, job, args, count)) {
+                    } else if (auto const command = Command::parse(std::span{words}.first(count));
+                               command.is_none()) {
+                        auto _ = ort::debug_line("shell: & goes after a command, at the end of "
+                                                 "the line");
+                    } else if (dispatch_command(starter, job, jobs, *command)) {
                         return 0;
                     }
                 }
                 line_size = 0;
                 line_overflow = false;
-                auto _ = ort::debug_write(PROMPT);
+                prompt();
                 continue;
             }
             if (byte == 3) {
                 line_size = 0;
                 line_overflow = false;
                 auto _ = ort::debug_write("^C\n");
-                auto _ = ort::debug_write(PROMPT);
+                prompt();
                 continue;
             }
             if (byte == '\b' || byte == 127) {

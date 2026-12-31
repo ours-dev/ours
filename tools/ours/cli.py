@@ -41,6 +41,7 @@ if __name__ == "__main__":
 import argparse  # noqa: E402
 import importlib  # noqa: E402
 import os  # noqa: E402
+import shlex  # noqa: E402
 import shutil  # noqa: E402
 import subprocess  # noqa: E402
 from typing import Callable  # noqa: E402
@@ -125,6 +126,8 @@ FORWARDS = {
 }
 # The module `./ours test` runs.
 BUILTIN = ("test.run",)
+# Those of FORWARDS that have stages to record (common/jobs.py).
+STAGED = ("check.run", "commit")
 # The commands parse() declares.
 OWN = ("build", "test", "coverage", "package")
 
@@ -179,13 +182,15 @@ class Cli:
         if not (self.out / "build.ninja").is_file():
             self.step(*command("configure", "bringup.x86", "--out", self.out, root=self.root))
 
-    def ninja(self, *targets: str) -> None:
+    def ninja(self, *targets: str, stage: str = "build", note: str = "") -> None:
+        from ours.common import host_gate, jobs
+
+        jobs.plan(stage)
         self.configure()
         # `ninja verify` holds the build slot for the whole matrix; its boots
         # inherit that and take QEMU slots of their own.
-        from ours.common import host_gate
-
-        with host_gate.ninja(self.root / "prebuilt/ninja/ninja", self.out, *targets) as command:
+        with host_gate.ninja(self.root / "prebuilt/ninja/ninja", self.out, *targets) as command, \
+                jobs.stage(stage, note):
             self.step(*command)
 
     def run_test(self, *extra: str) -> None:
@@ -215,7 +220,7 @@ class Cli:
             plan.append((targets, name))
         for targets, name in plan:
             if targets:
-                self.ninja(*targets)
+                self.ninja(*targets, stage="ninja", note=name)
             else:
                 self.run_test("--profile", name, *extra)
 
@@ -292,8 +297,17 @@ def list_profiles(root: Path) -> None:
 def main(argv: list[str], root: Path = ROOT, run: Runner | None = None,
          call: Caller = call_module) -> int:
     # Before the check for tools: `setup` is how they get there.
-    if target := forwarded(argv):
+    target = forwarded(argv)
+    if target and target[1] not in STAGED:
         return call(*target)
+    from ours.common import jobs
+
+    with jobs.command(shlex.join(argv)) as job:
+        job.status = call(*target) if target else run_builtin(argv, root, run, call)
+    return job.status
+
+
+def run_builtin(argv: list[str], root: Path, run: Runner | None, call: Caller) -> int:
     if len(argv) == 1 and (commands := group_commands(argv[0])) and argv[0] != "coverage":
         print(f"ours: {argv[0]} needs one of: {', '.join(commands)}", file=sys.stderr)
         return 2

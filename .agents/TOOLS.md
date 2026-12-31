@@ -94,7 +94,21 @@ without changing this file.
   foreground.
 - `./ours monitor [NAME]` — A web page of a running emulator's kernel counters,
   a line a CPU, per second of host time. It reads guest memory through the QMP
-  socket `./ours emu start` opens; the guest runs no code for it.
+  socket `./ours emu start` opens; the guest runs no code for it. Its tab 程序
+  lists the programs of the image that can be run by hand, and runs one, or runs
+  it while sampling and says which functions took the time; the tab 火焰图 draws
+  the whole flame graph. Both type at the guest's shell. A new program needs a
+  line in `tools/ours/monitor/programs.py` to be listed.
+  Its tab 任务 shows what this machine builds and tests: who holds the slots, who
+  waits, the stages of each running `./ours build`, `test`, `check` and `commit`,
+  and the last 20 that ended. The commands say so through
+  `tools/ours/common/jobs.py`; a new kind of stage is added there and in
+  `tools/ours/monitor/tasks.py`.
+  It is React, in `tools/ours/monitor/web/`; the monitor serves the build checked
+  in under `dist/`, so running it needs no Node. After a change there, rebuild with
+  `npm ci && npm run build` in that directory; `test_monitor_page.py` fails while
+  `dist/` is older than the sources. `npm run dev` serves it live beside a monitor
+  on port 8771 (`OURS_MONITOR=http://127.0.0.1:PORT` for another).
 - `./ours out` — The build directories of every worktree with their size and
   age. `out rm DIR...` or `out rm --older-than DAYS` says what it would delete;
   `--yes` deletes. Directories in use are kept, and nothing that is not a build

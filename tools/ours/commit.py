@@ -31,8 +31,11 @@ from collections.abc import Callable
 from pathlib import Path
 
 from ours import ROOT, command
+from ours.check import run as check_run
+from ours.common import jobs
 from ours.common.gitdiff import git_env
-from ours.test import ledger, plan, scopes
+from ours.test import ledger, plan, profiles, scopes
+from ours.test import run as test_run
 
 DEFAULT_OUT = "out/bringup.x86"
 UNITTEST = [sys.executable, "-m", "unittest", "discover", "-q", "-b", "-s", "tools/ours/tests", "-p"]
@@ -61,17 +64,30 @@ def ktest_plan_for(root: Path, changes: list[str], base: str, full: bool) -> sco
     return scopes.resolve(root, plan.boot_paths(root, changes, base))
 
 
+def unit_tests(words: list[str], run: Callable[[list[str]], int]) -> bool:
+    # Sealed: some of them run commands, whose stages are not this commit's.
+    with jobs.stage("tool-tests", sealed=True) as stage:
+        stage.ok = run(words) == 0
+    return stage.ok
+
+
 def tool_tests(root: Path, force: bool, run: Callable[[list[str]], int]) -> bool:
     content = ledger.digest(root, documents=True)
     name = content and f"tools-{content}"
     passed = None if force else ledger.covered_plan(name, "all")
     if passed:
         say(f"tool tests not repeated: this tree passed them at {passed['when']} in {passed['root']}")
+        jobs.skip("tool-tests", "passed-before")
         return True
-    ok = run(TOOL_TESTS) == 0
+    ok = unit_tests(TOOL_TESTS, run)
     if ok and name and ledger.digest(root, documents=True) == content:
         ledger.record_plan(name, "all", (), root)
     return ok
+
+
+def boot_stages(root: Path, ktest_plan: scopes.KtestPlan) -> list[str]:
+    """What the `./ours test` that boot() runs goes through."""
+    return test_run.stages(profiles.load(root).get("default"), ktest=ktest_plan.mode != "none")
 
 
 def boot(root: Path, out: str, ktest_plan: scopes.KtestPlan, force: bool,
@@ -80,6 +96,8 @@ def boot(root: Path, out: str, ktest_plan: scopes.KtestPlan, force: bool,
     passed = None if force else ledger.covered_plan(name, ktest_plan.mode, ktest_plan.suites)
     if passed:
         say(f"boot not repeated: this content passed it at {passed['when']} in {passed['root']}")
+        for stage in boot_stages(root, ktest_plan):
+            jobs.skip(stage, "passed-before")
         return True
     if ktest_plan.mode == "all":
         flags = ["--all"]
@@ -163,6 +181,14 @@ def main(argv: list[str], root: Path = ROOT,
     if args.plan:
         return 0
 
+    scopes_test = any(path.startswith(scopes.KERNEL_TESTS_DIR) for path in changes)
+    there = [path for path in changes if (root / path).is_file()]
+    jobs.plan(*check_run.stages(there, set(changes) - set(there)),
+              *["tool-tests"] * (plan.TOOLS in needed or bool(changes)),
+              *["tool-tests"] * (plan.TOOLS not in needed and scopes_test),
+              *(boot_stages(root, ktest_plan) if ktest_plan is not None else []),
+              *["commit"] * committing)
+
     since = ["--base", args.base] if args.base != "HEAD" else []
     tested = ledger.digest(root)
     failed = None
@@ -170,10 +196,9 @@ def main(argv: list[str], root: Path = ROOT,
         failed = "check"
     elif plan.TOOLS in needed and not tool_tests(root, args.force, run):
         failed = "tool tests"
-    elif plan.TOOLS not in needed and changes and run(LAYOUT_TEST) != 0:
+    elif plan.TOOLS not in needed and changes and not unit_tests(LAYOUT_TEST, run):
         failed = "layout test"
-    elif plan.TOOLS not in needed and any(p.startswith(scopes.KERNEL_TESTS_DIR) for p in changes) \
-            and run(SCOPES_TEST) != 0:
+    elif plan.TOOLS not in needed and scopes_test and not unit_tests(SCOPES_TEST, run):
         failed = "scopes test"
     elif plan.BOOT in needed and ktest_plan is not None \
             and not boot(root, args.out, ktest_plan, args.force, run):
@@ -186,6 +211,8 @@ def main(argv: list[str], root: Path = ROOT,
     if committing and ledger.digest(root) != tested:
         say("FAIL  the tree changed while it was being tested; nothing committed, run it again")
         return 1
-    if committing and not commit(root, args.messages, args.message_file, args.paths):
-        return 1
+    if committing:
+        with jobs.stage("commit") as stage:
+            stage.ok = commit(root, args.messages, args.message_file, args.paths)
+        return int(not stage.ok)
     return 0

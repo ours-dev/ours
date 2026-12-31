@@ -3,27 +3,30 @@
 #ifndef TESTING_FAKE_KERNEL_HPP
 #define TESTING_FAKE_KERNEL_HPP 1
 
-#include <deque>
-#include <map>
-#include <string>
-#include <vector>
-
 #include <ours/debug.hpp>
 #include <ours/object.hpp>
+#include <ours/object_info.hpp>
 #include <ours/port.hpp>
 #include <ours/signals.hpp>
 #include <ours/status.hpp>
 #include <ours/types.hpp>
+#include <ours/vmo.hpp>
+
+#include <deque>
+#include <map>
+#include <optional>
+#include <string>
+#include <vector>
 
 /// The system calls a Loop and the servers on it make (ioservice::LoopServer,
 /// ioservice::Outgoing, server::ProtocolServer), answered on the host by a model of
-/// ports and channels small enough to read in one sitting.
+/// ports, channels, VMOs and processes small enough to read in one sitting.
 /// fake_kernel.cpp defines them under the vDSO's own symbol names
 /// (<ours/vdso.hpp>), so the library's source is compiled unchanged and links
 /// against these instead: channel_create, channel_read, channel_write,
 /// uandle_close, uandle_duplicate, object_wait_async, port_create,
-/// port_wait and debug_write. A call the library is not meant to make has no definition
-/// here, and the test fails to link.
+/// port_wait, vmo_create, vmo_read, vmo_write, object_get_info and debug_write. A call the library is
+/// not meant to make has no definition here, and the test fails to link.
 ///
 /// The model keeps the kernel's rules the library depends on:
 ///   - a channel end is Readable while messages are queued on it, and
@@ -38,11 +41,15 @@
 ///   - a port hands its packets out in the order they were queued;
 ///   - a wait a test has made fail (fail_next_wait_async()) answers the
 ///     status it was given and arms nothing;
+///   - a VMO reads as zero where nobody has written, and refuses a range that
+///     is not wholly inside it with OutOfRange, writing nothing;
+///   - a process is Terminated once the test has ended it, and stays so, and object_get_info says
+///     what it ended with;
 ///   - a debug_write longer than MAX_DEBUG_WRITE answers OutOfRange and
 ///     writes nothing, as the kernel does, so that a library that does not
 ///     split or cut its line shows as a line that is missing.
 ///
-/// What it leaves out: rights, and moving handles between tables. A handle
+/// What it leaves out: rights, resizable VMOs (NotSupported), and moving handles between tables. A handle
 /// written into a message keeps its value and stays open in the model, and
 /// reading the message hands the same value back, so a test can follow a
 /// channel end through the outgoing directory by its value.
@@ -56,6 +63,21 @@ class Kernel final {
     /// kernel does when it has no memory for the wait. A Loop's re-arm is an
     /// object_wait_async, so this is how a test makes one fail.
     auto fail_next_wait_async(ours::Status status) -> void;
+
+    /// The next vmo_create or vmo_write answers |status| and does nothing, as
+    /// the kernel does when it has no memory left.
+    auto fail_next_vmo_call(ours::Status status) -> void;
+
+    /// How many VMO handles are open: what a program that should have let go
+    /// of its memory still holds.
+    [[nodiscard]]
+    auto open_vmos() const -> usize;
+
+    /// Makes a process, which runs until end_process().
+    auto make_process() -> ours::Uandle;
+
+    /// Ends the running process |handle| with |return_code|.
+    auto end_process(ours::Uandle handle, i64 return_code) -> void;
 
     /// Whether |handle| names an open object.
     [[nodiscard]]
@@ -90,6 +112,11 @@ class Kernel final {
         -> ours::Status;
     auto object_wait_async(ours::Uandle handle, ours::Uandle port, u64 key, ours::Signals signals,
                            ours::WaitAsyncOptions options) -> ours::Status;
+    auto vmo_create(u64 size, ours::VmoOptions options, ours::Uandle *out) -> ours::Status;
+    auto vmo_read(ours::Uandle vmo, void *buffer, u64 offset, usize length) -> ours::Status;
+    auto vmo_write(ours::Uandle vmo, void const *buffer, u64 offset, usize length) -> ours::Status;
+    auto object_get_info(ours::Uandle handle, ours::InfoTopic topic, void *buffer, usize size)
+        -> ours::Status;
     auto debug_write(char const *buffer, usize length) -> ours::Status;
 
   private:
@@ -101,14 +128,22 @@ class Kernel final {
     enum class Kind : u8 {
         Port,
         Channel,
+        Vmo,
+        Process,
     };
 
     struct Object {
         Kind kind;
         /// A channel end's peer; Invalid once it is closed.
         ours::Uandle peer;
-        std::deque<Message> messages;
-        std::deque<ours::PortPacket> packets;
+        std::deque<Message> messages = {};
+        std::deque<ours::PortPacket> packets = {};
+        /// A VMO's size, and its bytes up to the last one written: the rest
+        /// reads as zero.
+        u64 size = 0;
+        std::vector<u8> memory = {};
+        /// What a process ended with, once it has.
+        std::optional<i64> return_code = {};
     };
 
     struct Armed {
@@ -133,6 +168,7 @@ class Kernel final {
     std::vector<ours::Uandle> m_closed;
     std::vector<std::string> m_debug_writes;
     ours::Status m_fail_next = ours::Status::Ok;
+    ours::Status m_fail_next_vmo_call = ours::Status::Ok;
 };
 
 /// The one model the fake system calls reach.

@@ -13,6 +13,7 @@ from unittest import mock
 
 SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from ours.common import jobs  # noqa: E402
 from ours.test import run as test_run  # noqa: E402
 from ours.test import selection as named_tests  # noqa: E402
 
@@ -153,6 +154,10 @@ class NamedRun(unittest.TestCase):
 class KernelVerdict(unittest.TestCase):
     """The ktest line of a named run, over a serial log written here."""
 
+    def begin(self, name: str, note: str) -> mock.Mock:
+        self.stage = mock.Mock(ok=True)
+        return self.stage
+
     def verdict(self, expected: int, *ran: int) -> bool:
         with tempfile.TemporaryDirectory() as directory:
             serial = Path(directory) / "serial.log"
@@ -161,6 +166,7 @@ class KernelVerdict(unittest.TestCase):
             done = mock.Mock(returncode=0, stdout=f"log: {serial}\n")
             with mock.patch.dict(os.environ, {"OURS_GATE": "0"}), \
                     mock.patch.object(test_run.subprocess, "run", return_value=done), \
+                    mock.patch.object(jobs, "begin", self.begin), \
                     contextlib.redirect_stdout(io.StringIO()):
                 return test_run.run_kernel_tests(
                     Path(directory), Path(directory), Path(directory), 1.0, [],
@@ -168,6 +174,11 @@ class KernelVerdict(unittest.TestCase):
 
     def test_every_line_typed_counts_towards_the_tests_expected(self):
         self.assertTrue(self.verdict(3, 1, 2))
+
+    def test_the_stage_counts_the_tests_of_every_line(self):
+        self.verdict(4, 1, 2)
+        self.assertEqual((self.stage.passed, self.stage.failed), (3, 0))
+        self.stage.end.assert_called_once_with(False)
 
     def test_fewer_tests_run_than_the_image_names_is_a_failure(self):
         self.assertFalse(self.verdict(3, 2))

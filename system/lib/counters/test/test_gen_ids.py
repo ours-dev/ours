@@ -56,6 +56,15 @@ class Scan(unittest.TestCase):
             found, [("x.max", "Max"), ("x.min", "Min"), ("x.sum", "Sum")]
         )
 
+    def test_finds_a_definition_that_gives_a_unit_and_flags(self) -> None:
+        found = definitions(
+            {
+                "a.cpp": 'GKTL_COUNTER_DEFINE_EX(A, "x.wait_ns", Sum, Nanoseconds, Monotonic);\n'
+                'GKTL_COUNTER_DEFINE_EX(B, "x.longest_ns", Max,\n    Nanoseconds, None);\n'
+            }
+        )
+        self.assertEqual(found, [("x.longest_ns", "Max"), ("x.wait_ns", "Sum")])
+
     def test_a_definition_may_span_lines(self) -> None:
         found = definitions({"a.cpp": 'GKTL_COUNTER(\n    A,\n    "x.y"\n);\n'})
         self.assertEqual(found, [("x.y", "Sum")])
