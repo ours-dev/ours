@@ -40,3 +40,4 @@ Written by `./ours ticket`; do not edit.
 | T-0034 | Medium | done | 2027-01-13 | agents/claude/24f18bba | tools/ours | A failed nightly run opens no ticket |
 | T-0035 | Medium | open | 2027-01-13 | - | kernel | Sleep.SuspendBeforeDeadline fails in the nightly run |
 | T-0036 | Low | open | 2027-02-28 | - | tools/ours | A header can change without its docs/api document |
+| T-0037 | Low | open | 2027-02-28 | - | tools/ours | A landed fix leaves its ticket claimed |
