@@ -11,6 +11,7 @@
 #include <arch/x86/interrupt.hpp>
 #include <arch/x86/macro/mmu.hpp>
 #include <arch/x86/system.hpp>
+#include <gktl/counter.hpp>
 #include <logz4/log.hpp>
 
 // The instructions of x86_user_copy and x86_user_copy_smap, which are the only
@@ -20,6 +21,8 @@ extern "C" char const x86_user_copy_end[];
 
 namespace ours {
 namespace {
+    GKTL_COUNTER(MEM_PAGE_FAULTS, "mem.page_faults");
+
     constexpr usize PAGE_FAULT_PRESENT = 1u << 0;
     constexpr usize PAGE_FAULT_WRITE = 1u << 1;
     constexpr usize PAGE_FAULT_USER = 1u << 2;
@@ -138,6 +141,8 @@ using mm::VmFault;
 
 auto x86_handle_page_fault(arch::IrqFrame *frame, VirtAddr const addr) -> Status {
     usize const error_code = frame->error_code;
+    // Every fault the MMU raised, resolved or not.
+    MEM_PAGE_FAULTS.add(1);
 
     // Ring 0 may touch a user address in exactly one place: inside a user
     // copy (user_copy.S). Anywhere else it is a kernel bug -- something

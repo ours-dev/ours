@@ -966,9 +966,11 @@ auto MemCache::allocate(Gaf alloc_flags, NodeId nid) -> void * {
         CpuLocal::Pinned<CpuCache, IrqSave> pcpu{m_cpu_caches};
         if (auto *const object = pcpu->pop_local(m_next_offset)) [[likely]]
         {
+            OBJECT_CACHE_ALLOCATE_FAST_PATH.add(1);
             return object;
         }
     }
+    OBJECT_CACHE_ALLOCATE_SLOW_PATH.add(1);
 
     task::AutoPreemptDisabler preempt_disabler{};
 
@@ -1002,9 +1004,11 @@ auto MemCache::free(void *object) -> void {
     {
         CpuLocal::Pinned<CpuCache, IrqSave> pcpu{m_cpu_caches};
         if (pcpu->try_push_local(host, object, m_next_offset)) [[likely]] {
+            OBJECT_CACHE_FREE_FAST_PATH.add(1);
             return;
         }
     }
+    OBJECT_CACHE_FREE_SLOW_PATH.add(1);
 
     auto *const node_cache = SlabHandle::node_cache(host);
     DEBUG_ASSERT(node_cache, "slab without an owning node cache");

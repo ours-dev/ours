@@ -4,14 +4,20 @@
 #include <ours/mm/arch_vm_aspace.hpp>
 #include <ours/mm/physmap.hpp>
 #include <ours/mm/vm_aspace.hpp>
+#include <ours/time/clock.hpp>
 
 #include <utility>
 
 #include <arch/x86/system.hpp>
 #include <arch/x86/tlb.hpp>
+#include <gktl/counter.hpp>
 
 namespace ours::mm {
 namespace {
+    // Each time CPUs were asked to drop translations, and how long until the last one had.
+    GKTL_COUNTER(TLB_SHOOTDOWNS, "mem.tlb.shootdowns");
+    GKTL_COUNTER_DEFINE_EX(TLB_SHOOTDOWN_NS, "mem.tlb.shootdown_ns", Sum, Nanoseconds, Monotonic);
+
     constexpr auto INVALID_PCID = u16{0xffff};
 
     /// Maximum page count invalidated via per-page `invlpg` in a non-PCID user
@@ -32,6 +38,15 @@ namespace {
                 return;
             }
         }
+    }
+
+    /// Has every CPU of |targets| run |flush|, and returns once all have.
+    auto shoot_down(CpuMask const targets, IpiService::SyncTask const flush, void *const context)
+        -> void {
+        auto const start = time::SteadyClock::now();
+        IpiService::sync_exec(targets, flush, context);
+        TLB_SHOOTDOWNS.add(1);
+        TLB_SHOOTDOWN_NS.add((time::SteadyClock::now() - start).count());
     }
 } // namespace
 
@@ -444,7 +459,7 @@ auto ArchVmAspace::invalidate(VirtAddr const va, usize const n) -> void {
             return;
         }
         if (n > SINGLE_PAGE_FLUSH_CEILING) {
-            IpiService::sync_exec(targets, [](void *) { arch::tlb_invalidate_all(); }, nullptr);
+            shoot_down(targets, [](void *) { arch::tlb_invalidate_all(); }, nullptr);
             return;
         }
     } else {
@@ -468,7 +483,7 @@ auto ArchVmAspace::invalidate(VirtAddr const va, usize const n) -> void {
             arch::x86_invlpg(r.va + i * PAGE_SIZE);
         }
     };
-    IpiService::sync_exec(targets, invalidate_here, &range);
+    shoot_down(targets, invalidate_here, &range);
 }
 
 /// invalidate() for every page at once: each CPU in |m_active_cpus| reloads
@@ -489,7 +504,7 @@ auto ArchVmAspace::invalidate_all() -> void {
     if (targets.none()) {
         return;
     }
-    IpiService::sync_exec(targets, [](void *) { arch::tlb_invalidate_all(); }, nullptr);
+    shoot_down(targets, [](void *) { arch::tlb_invalidate_all(); }, nullptr);
 }
 
 auto ArchVmAspace::invalidate_local(VirtAddr const va) -> void {
@@ -599,6 +614,6 @@ auto TlbShootdownBatch::flush() -> void {
             return;
         }
     };
-    IpiService::sync_exec(all_targets, flush_here, &ctx);
+    shoot_down(all_targets, flush_here, &ctx);
 }
 } // namespace ours::mm

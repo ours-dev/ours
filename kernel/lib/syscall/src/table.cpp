@@ -10,6 +10,7 @@
 #include <arch/interrupt.hpp>
 #include <arch/nospec.hpp>
 #include <arch/syscall.hpp>
+#include <gktl/counter.hpp>
 #include <logz4/log.hpp>
 #include <ours/assert.hpp>
 #include <ours/compiler.hpp>
@@ -22,6 +23,8 @@
 
 namespace ours {
 namespace {
+    GKTL_COUNTER(SYSCALL_CALLS, "syscall.calls");
+
     /// x86_syscall (arch/x86/kernel/syscall.S) saves the user registers into an arch::SyscallFrame
     /// on the kernel stack and calls syscall_dispatch() below with %rdi pointing at it; the
     /// dispatcher checks where the trap came from, clamps and confines the number, and calls the
@@ -158,6 +161,8 @@ extern "C" auto syscall_dispatch(arch::SyscallFrame *const frame) -> void {
     // assumes it, and a misaligned stack says so only later, as an aligned
     // spill faulting somewhere unrelated.
     DEBUG_ASSERT(reinterpret_cast<usize>(frame) % 16 == 0, "misaligned syscall frame");
+    // Before interrupts are on again, so the CPU counting is the one entered.
+    SYSCALL_CALLS.add(1);
 
     // SYSCALL entered with IF clear (IA32_FMASK), and everything up to here
     // needed that: the stub was still juggling the user %rsp through a

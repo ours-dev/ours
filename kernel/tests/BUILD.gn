@@ -384,6 +384,14 @@ _kernel_tests = [
     ]
   },
   {
+    name = "activity_counter"
+    deps = [
+      "//kernel/lib/arch:headers",
+      "//kernel/lib/gktl:headers",
+      "//kernel/lib/user_copy:headers",
+    ]
+  },
+  {
     name = "counter_vmo"
     deps = [
       "//kernel/lib/counter_export:headers",

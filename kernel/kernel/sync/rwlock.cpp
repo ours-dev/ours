@@ -8,6 +8,8 @@
 #include <ours/time/clock.hpp>
 
 #include <arch/spin_hint.hpp>
+#include <gktl/counter.hpp>
+#include <gktl/defer.hpp>
 #include <kconcurrent/chain_lock_transaction.hpp>
 
 namespace ours::sync {
@@ -22,6 +24,10 @@ using Transaction = kconcurrent::ChainLockTransaction;
 static_assert(alignof(Thread) >= 8);
 
 namespace {
+    // Each acquire of either kind that did not get its RwLock at once, and how long it took.
+    GKTL_COUNTER(RWLOCK_CONTENDED, "sync.rwlock.contended");
+    GKTL_COUNTER_DEFINE_EX(RWLOCK_WAIT_NS, "sync.rwlock.wait_ns", Sum, Nanoseconds, Monotonic);
+
     /// Which waiters a release wakes, by the mode they wait in. Shared instances: a hook is asked
     /// under the queue's lock, where nothing may be constructed on first use.
     OwnedWaitQueue::INotifyRequeueHook SHARED_HOOK{
@@ -92,6 +98,10 @@ auto RwLock::acquire_shared() -> void {
 auto RwLock::acquire_slowpath(WaitMode const mode) -> void {
     auto *const curr = Thread::Current::get();
     bool const exclusive = mode == WaitMode::Exclusive;
+    auto const count = gktl::defer([start = time::SteadyClock::now()] {
+        RWLOCK_CONTENDED.add(1);
+        RWLOCK_WAIT_NS.add((time::SteadyClock::now() - start).count());
+    });
 
     auto const attempt =
         [&]() TA_NO_THREAD_SAFETY_ANALYSIS -> Transaction::Result<ustl::Option<Status>> {

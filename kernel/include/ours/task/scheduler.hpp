@@ -299,6 +299,10 @@ class Scheduler {
         self.set_state(State::Idling, on);
     }
 
+    /// How many times |cpu| has switched from one thread to another.
+    [[nodiscard]]
+    static auto num_switches(CpuNum cpu) -> u64;
+
     [[nodiscard]]
     static auto num_kept(CpuNum cpu) -> u64;
 
@@ -461,7 +465,6 @@ class Scheduler {
     static_assert(decltype(m_num_runnable)::is_always_lock_free);
 
     Thread *m_prev_thread;
-    usize m_num_switches;
 
     Thread *m_idle_thread;
     sched_domain::SchedDomain const *m_sched_domain = nullptr;

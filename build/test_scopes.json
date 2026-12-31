@@ -56,6 +56,7 @@
         "kernel/mm/"
       ],
       "suites": [
+        "ActivityCounter",
         "Bti",
         "BtiStress",
         "KernelStack",
@@ -92,6 +93,7 @@
         "kernel/lib/sched_domain/"
       ],
       "suites": [
+        "ActivityCounter",
         "Affinity",
         "Balancer",
         "BlockWeight",
@@ -141,6 +143,7 @@
         "system/lib/lockdep/"
       ],
       "suites": [
+        "ActivityCounter",
         "BlockWeight",
         "ChainLockTransaction",
         "ChainSpinLock",
@@ -212,6 +215,7 @@
         "system/public/"
       ],
       "suites": [
+        "ActivityCounter",
         "Dispatcher",
         "EventRing",
         "HandleRevoke",
@@ -243,6 +247,7 @@
         "kernel/lib/user_copy/"
       ],
       "suites": [
+        "ActivityCounter",
         "CpuLocal",
         "KernelStack",
         "StringPatch",

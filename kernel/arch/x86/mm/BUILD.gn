@@ -10,7 +10,10 @@ if (toolchain_environment == "kernel") {
     ]
 
     # ours/task/thread.hpp holds a sampler::StackSampleRequest.
-    deps = [ "//kernel/lib/sampler:request" ]
+    deps = [
+      "//kernel/lib/gktl",
+      "//kernel/lib/sampler:request",
+    ]
 
     if (mm_numa || mm_numa_emulation) {
       sources += [
