@@ -55,5 +55,10 @@
  {"id": "review-not-variant", "expect": ["cpp-code-review", "kernel-design"], "query": "review 一下 kernel/object/channel_dispatcher.cpp，看看还有没有别的问题"},
  {"id": "review-not-receive", "expect": ["cpp-code-review", "kernel-design"], "query": "我刚按意见改完 resource_dispatcher.cpp，帮我 review 一下改得对不对"},
  {"id": "debug-not-variant", "expect": ["systematic-debugging"], "query": "channel 读偶发一直返回 ShouldWait，之前 port 上也出过类似的现象，帮我查清楚原因"},
- {"id": "debug-not-receive", "expect": ["systematic-debugging"], "query": "评审说这里可能有竞态，压测也确实偶发挂死，帮我定位根因"}
+ {"id": "debug-not-receive", "expect": ["systematic-debugging"], "query": "评审说这里可能有竞态，压测也确实偶发挂死，帮我定位根因"},
+ {"id": "design-deep-module", "expect": ["codebase-design", "kernel-design"], "query": "tools/ours/test 这几个模块接口太浅、互相知道得太多，帮我想想接缝该放哪、怎么改成深模块"},
+ {"id": "crtp-register", "expect": ["crtp-auto-registration"], "query": "想让每个 host 工具的子命令类型在静态初始化时用 CRTP 自动注册到单例表里，不用手动登记，怎么写？"},
+ {"id": "incremental-large", "expect": ["incremental-implementation"], "query": "这个改动要动十几个文件，一次做完太大了，帮我拆成小步逐步实现"},
+ {"id": "delivery-tree", "expect": ["recursive-delivery-tree"], "query": "你当总控，把这三个模块的功能分给多个 agent 并行实现，每个做完都要独立验收"},
+ {"id": "skill-create", "expect": ["skill-creator"], "query": "把我们发布镜像的流程做成一个新的 skill，并测一下它的描述能不能正确触发"}
 ]

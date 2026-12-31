@@ -67,6 +67,23 @@ class PreCommit(unittest.TestCase):
         self.git("add", *paths)
         return self.git("commit", "-m", "x", check=False, env=env)
 
+    def test_a_catalogue_that_misses_a_command_is_refused_until_it_names_it(self):
+        for rel in ("tools/ours/check/agents.py", ".agents/evals/skill_triggers.json"):
+            self.write(rel, (REPO / rel).read_text())
+        for skill in (REPO / ".agents/skills").rglob("SKILL.md"):
+            self.write(str(skill.relative_to(REPO)), skill.read_text())
+        catalogue = (REPO / ".agents/TOOLS.md").read_text()
+        self.write(".agents/TOOLS.md", catalogue)
+        self.git("add", "-A")
+        self.git("commit", "-q", "--no-verify", "-m", "the catalogues")  # old skills break today's layout rules
+        self.write(".agents/TOOLS.md", catalogue.replace("./ours tasks", "tasks"))
+        result = self.commit(".agents/TOOLS.md")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("does not name `./ours tasks`", result.stderr)
+        self.write(".agents/TOOLS.md", catalogue + "\nOne more line.\n")
+        result = self.commit(".agents/TOOLS.md")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_clean_work_is_committed(self):
         self.write("a.cpp", GOOD)
         self.write("docs/notes.md", "# Notes\n\nText.\n")
