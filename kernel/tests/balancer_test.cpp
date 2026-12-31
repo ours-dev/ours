@@ -46,8 +46,9 @@ namespace {
         return 0;
     }
 
-    auto spawn_with(CpuMask const &affinity) -> Thread * {
-        auto *const thread = Thread::spawn("balancer", spin, nullptr, task::DEFAULT_PRIORITY);
+    auto spawn_with(CpuMask const &affinity, usize const priority = task::DEFAULT_PRIORITY)
+        -> Thread * {
+        auto *const thread = Thread::spawn("balancer", spin, nullptr, priority);
         if (thread != nullptr) {
             thread->set_cpu_affinity_hard(affinity);
         }
@@ -478,6 +479,51 @@ namespace {
             }
         }
         return peer;
+    }
+
+    KTEST(Balancer, TwoHeavyThreadsDoNotShareACpuBesideOneOfLightThreads) {
+        ActiveCpus const cpus;
+        auto const crowded = cpus.last();
+        auto const other = active_peer(crowded, false);
+        if (other == INVALID_CPU_NUM) {
+            KTEST_SKIP("it takes two active CPUs of one node");
+        }
+
+        // Two light threads held to |other| keep it busy. The two loads differ by more than one
+        // heavy thread, and |other| is short of the mean by less than one.
+        Spinners lights;
+        ASSERT_TRUE(lights.add(other) && lights.add(other), "two light threads");
+        Thread *heavy[2]{};
+        auto spawned = true;
+        for (auto *&thread: heavy) {
+            thread = spawn_with(CpuMask::of(crowded), task::HIGHEST_PRIORITY);
+            spawned &= thread != nullptr && thread->resume() == Status::Ok;
+        }
+        auto either = CpuMask::of(crowded);
+        either.set(other);
+        for (auto *const thread: heavy) {
+            if (thread != nullptr) {
+                thread->set_cpu_affinity_hard(either);
+            }
+        }
+
+        auto _ = Thread::Current::sleep_for(WINDOW, task::Interruptible::No);
+        CpuNum at[2] = {INVALID_CPU_NUM, INVALID_CPU_NUM};
+        for (usize i = 0; i < 2; ++i) {
+            if (heavy[i] != nullptr) {
+                at[i] = task::SchedulerTestAccess::placement(*heavy[i]).cpu;
+            }
+        }
+
+        STOP.store(true, std::memory_order_release);
+        auto joined = true;
+        for (auto *const thread: heavy) {
+            joined &= finish(thread);
+        }
+
+        ASSERT_TRUE(spawned, "two heavy threads");
+        EXPECT_NE(at[0], at[1], "each heavy thread has a CPU of its own");
+        EXPECT_TRUE(joined, "all finish");
     }
 
     /// The highest active CPU with an active one of its node, not the lowest, and one of another
