@@ -52,6 +52,7 @@ namespace ours::task {
 namespace {
     GKTL_COUNTER(SCHEDULE_IDLE_PAST, "schedule.idle_past");
     GKTL_COUNTER(SCHEDULE_PREEMPT_PAST, "schedule.preempt_past");
+    GKTL_COUNTER(SCHEDULE_CONTEXT_SWITCHES, "schedule.context_switches");
     GKTL_COUNTER(SCHEDULE_KEPT, "schedule.kept");
     GKTL_COUNTER(SCHEDULE_YIELD_PAST, "schedule.yield_past");
     GKTL_COUNTER(SCHEDULE_STEAL_LOOKS, "schedule.steal_looks");
@@ -830,7 +831,7 @@ auto Scheduler::reschedule_common(Thread *curr, Mode mode) -> void {
     }
 
     curr->scheduler_state().record_context_switch(is_blocking);
-    m_num_switches += 1;
+    SCHEDULE_CONTEXT_SWITCHES.add(1);
 
     guard.unguard();
 
@@ -979,6 +980,10 @@ auto Scheduler::deactivate() -> void {
         finish_migration(thread, moved_to);
     }
     Impl::reschedule_mask(moved_to);
+}
+
+auto Scheduler::num_switches(CpuNum const cpu) -> u64 {
+    return static_cast<u64>(SCHEDULE_CONTEXT_SWITCHES.get(cpu));
 }
 
 auto Scheduler::Impl::num_kept(CpuNum const cpu) -> u64 {
