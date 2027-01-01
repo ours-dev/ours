@@ -35,7 +35,10 @@ ternaries and `#pragma once`.
 
 - New constants and variables with static storage are `SCREAMING_SNAKE_CASE`, as
   the checked-in `.clang-tidy` requires. Legacy `kCamelCase` constants and `g_`
-  globals are not a template to copy.
+  globals are not a template to copy. One exception: the options a `Guard` is
+  written with (`IrqSave`, `NoIrqSave`) are values named like the enumerators
+  they stand for. Pass one as an argument, `Guard guard{lock, IrqSave}`; the
+  type, for a `lockdep_policy` overload, is `lockdep::OptionTag<IrqSave>`.
 
 - A bitmask of caller-supplied flags is named `*Options` (`UnmapOptions`,
   `EnqueueOptions`) and its parameter `options`; never `*Control`.
@@ -137,6 +140,13 @@ check them.
    (`value_type`, `iterator`). The one exception is an adapter that must satisfy
    the standard `Allocator` requirement, see
    `kernel/lib/ktl/include/ktl/allocator.hpp`.
+
+- Let the compiler deduce a template's arguments where it can:
+  `Guard guard{lock, IrqSave}`, not
+  `Guard<sync::SpinLock, IrqSave> guard{lock}`. Write them out where deduction
+  is easily ambiguous or picks another type than the one meant. A preference,
+  not a requirement (the user's call of 2027-01-01): a declaration with nothing
+  to deduce from, such as a member or an alias, names its type.
 
 ## Enums and flags
 

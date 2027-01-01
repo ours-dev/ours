@@ -280,7 +280,7 @@ Destroys every CPU's copy and releases the reservation.
 ## ours::mm::CpuLocal::Pinned
 
 ```cpp
-template <typename T, typename Option>
+template <typename T, auto Option>
 class CpuLocal::Pinned final
 ```
 

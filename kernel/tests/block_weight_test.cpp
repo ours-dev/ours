@@ -130,7 +130,7 @@ namespace {
                 auto _ = task::WaitQueueTestAccess::enqueue_locked(sleeper.queue, curr);
                 return ChainLockTransaction::Done{};
             };
-            ChainLockTransaction::until_done(lockdep::IrqSaveAndPreemptDisable{}, fall_asleep);
+            ChainLockTransaction::until_done(lockdep::IrqSaveAndPreemptDisable, fall_asleep);
 
             sleeper.asleep.store(true, std::memory_order_release);
             auto const leave_by = time::SteadyClock::now() + HELD_AT_MOST;

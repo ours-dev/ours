@@ -12,7 +12,7 @@ class ChainLockTransaction: public concurrent::ChainLockTransaction<ChainLockTra
 The kernel's chain lock transaction: the active one of each CPU, and what of the
 CPU's state an operation holds while it runs.
 
-A state saver is named by the tag a Guard of the same lock would be written
+A state saver is named by the option a Guard of the same lock would be written
 with:
 
 - lockdep::IrqSave: interrupts off.

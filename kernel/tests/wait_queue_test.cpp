@@ -581,7 +581,7 @@ namespace {
             task::AutoPreemptDisabler const no_preemption;
 
             auto _ = kconcurrent::ChainLockTransaction::until_done(
-                ours::sync::NoIrqSave{}, [&park] { return queue_current(park.queue); });
+                ours::sync::NoIrqSave, [&park] { return queue_current(park.queue); });
             park.queued.store(true, std::memory_order_release);
 
             auto const &pi_lock = current->get_pi_lock().lock();

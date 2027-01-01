@@ -143,7 +143,7 @@ struct RwLockPolicy {
 };
 
 LOCK_DEP_TRAITS(RwLock, lockdep::ValidationOptions::None)
-auto lockdep_policy(RwLock *, lockdep::NoOption *) -> RwLockPolicy;
+auto lockdep_policy(RwLock *, lockdep::OptionTag<lockdep::NoOption> *) -> RwLockPolicy;
 
 } // namespace ours::sync
 

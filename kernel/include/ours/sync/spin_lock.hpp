@@ -130,9 +130,9 @@ namespace spinlock {
         auto note_lock_dropped() -> void;
     } // namespace priv
 
-    /// Option tag for taking a SpinLock when interrupts are already disabled.
-    struct NoIrqSave final {};
-    constexpr auto NO_IRQ_SAVE = NoIrqSave{};
+    /// Option for taking a SpinLock when interrupts are already disabled.
+    struct NoIrqSaveTag final {};
+    inline constexpr NoIrqSaveTag NoIrqSave{};
 
     template <Option Options>
     constexpr auto spin_lock_traits_options() -> lockdep::ValidationOptions {
@@ -253,36 +253,34 @@ namespace spinlock {
     };
 
     template <Option Options>
-    auto lockdep_policy(SpinLock<Options> *, NoIrqSave *) -> NoIrqSavePolicy<SpinLock<Options>>;
+    auto lockdep_policy(SpinLock<Options> *, NoIrqSaveTag *) -> NoIrqSavePolicy<SpinLock<Options>>;
 
     template <Option Options>
-    auto lockdep_policy(SpinLock<Options> *, lockdep::IrqSave *)
+    auto lockdep_policy(SpinLock<Options> *, lockdep::OptionTag<lockdep::IrqSave> *)
         -> IrqSavePolicy<SpinLock<Options>>;
 
     template <Option Options>
-    auto lockdep_policy(SpinLock<Options> *, lockdep::PreemptDisable *)
+    auto lockdep_policy(SpinLock<Options> *, lockdep::OptionTag<lockdep::PreemptDisable> *)
         -> PreemptDisablePolicy<SpinLock<Options>>;
 
     template <Option Options>
-    auto lockdep_policy(SpinLock<Options> *, lockdep::IrqSaveAndPreemptDisable *)
+    auto lockdep_policy(SpinLock<Options> *,
+                        lockdep::OptionTag<lockdep::IrqSaveAndPreemptDisable> *)
         -> IrqSaveAndPreemptDisablePolicy<SpinLock<Options>>;
 
-    /// Makes `Guard guard{lock}` on any SpinLock a compile error (see lockdep::OptionRequired):
-    /// acquire() touches neither interrupts nor preemption, so an option-less Guard would hold the
-    /// lock with both enabled. Write `Guard<SpinLock, IrqSave>` (every spin lock held with
-    /// interrupts off), or `Guard<SpinLock, IrqSaveAndPreemptDisable>` where the scope reaches
-    /// reschedule_common() or wakes a thread, so the reschedule a wake asks for waits until the
-    /// lock is dropped.
+    /// Makes `Guard guard{lock}` on any SpinLock a compile error (see lockdep::OptionRequired).
     ///
-    /// DEFAULT_OPTIONS is not honoured as a default: preemption alone is wrong for locks also taken
-    /// from interrupt context, and a thread's PreemptionState does not exist yet for the locks the
-    /// boot takes first.
+    /// Behavior: acquire() touches neither interrupts nor preemption, so a Guard without an option
+    /// would hold the lock with both enabled. `Guard guard{lock, IrqSave}` is for every spin lock,
+    /// and `Guard guard{lock, IrqSaveAndPreemptDisable}` for a scope that reaches
+    /// reschedule_common() or wakes a thread, so that the reschedule waits until the lock is
+    /// dropped. DEFAULT_OPTIONS is no default here: preemption alone is wrong for a lock taken from
+    /// interrupt context, and the locks the boot takes first come before any PreemptionState.
     template <Option Options>
     auto lockdep_option_required(SpinLock<Options> *) -> void;
 
 } // namespace spinlock
 
-using spinlock::NO_IRQ_SAVE;
 using spinlock::NoIrqSave;
 
 using SpinLock = spinlock::SpinLock<spinlock::DEFAULT_OPTIONS>;

@@ -474,7 +474,7 @@ scheduling.
 ## ours::task::RunQueueGuard
 
 ```cpp
-template <typename Option>
+template <auto Option>
 class RunQueueGuard
 ```
 

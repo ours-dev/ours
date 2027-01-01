@@ -16,7 +16,7 @@ struct Scheduler::Impl {
     /// Runs |f| under the lock of the run queue |thread| is on.
     ///
     /// Behavior: |f| gets the guard. Retries while |thread| is between two run queues.
-    template <typename Option = sync::NoIrqSave, typename F>
+    template <auto Option = sync::NoIrqSave, typename F>
     static auto with_thread_rq(Thread &thread, F f) -> void;
 
     TA_REQUIRES(self.get_lock())
@@ -45,7 +45,7 @@ inline auto Scheduler::Impl::schedule_of(Scheduler &self, Discipline const disci
     return *schedule;
 }
 
-template <typename Option, typename F>
+template <auto Option, typename F>
 auto Scheduler::Impl::with_thread_rq(Thread &thread, F f) -> void {
     auto &state = thread.scheduler_state();
     for (;;) {

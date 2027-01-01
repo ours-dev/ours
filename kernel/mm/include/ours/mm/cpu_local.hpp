@@ -110,7 +110,7 @@ class CpuLocal {
 
     class ScopedInstall;
 
-    template <typename T, typename Option>
+    template <typename T, auto Option>
     class Pinned;
 
     /// The two below take a CPU_LOCAL variable and reach this CPU's copy. %gs holds `offset(cpu)`,
@@ -272,7 +272,7 @@ class CpuLocal {
     /// What a Pinned holds for the option |Option|, as `Type`. Specialised
     /// after Pinned, once per option; left undefined otherwise, so an option
     /// with no saver fails to compile instead of saving nothing.
-    template <typename Option>
+    template <auto Option>
     struct PinnedSaver;
 
     static Mapper *MAPPER;
@@ -492,7 +492,7 @@ auto CpuLocal::allocate(usize n, usize align) -> PerCpu<T> {
 /// reads it on, such as the current thread pointer, needs only one instruction, CpuLocal::read(),
 /// which is what Current<T>::get() does for a T that fits in a register. Pinning is for a copy the
 /// caller goes on using.
-template <typename T, typename Option>
+template <typename T, auto Option>
 class CpuLocal::Pinned final {
   public:
     /// The calling CPU's copy of a CPU_LOCAL variable.

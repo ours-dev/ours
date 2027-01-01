@@ -157,7 +157,7 @@ auto DpcQueue::keep_serving(CpuNum const cpu) -> void {
 /// |from|'s lock, then this queue's. Nothing else holds two queue locks at
 /// once, so the order cannot meet its reverse.
 auto DpcQueue::take_over(DpcQueue &from) -> void {
-    ScopedGuard guard{IRQ_SAVE_AND_PREEMPT_DISABLE, from.m_lock, m_lock};
+    ScopedGuard guard{IrqSaveAndPreemptDisable, from.m_lock, m_lock};
     from.m_lock.assert_held();
     m_lock.assert_held();
     DEBUG_ASSERT(from.m_running == nullptr, "Dpcs taken over from a queue still served");

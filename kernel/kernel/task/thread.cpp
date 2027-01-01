@@ -238,7 +238,7 @@ auto Thread::suspend_or_kill(SuspendOrKillOp op) -> Status {
     // wait for the queue: it lets the lock go and says so, and the transaction
     // tries again, under the same token, from what the thread is doing by then.
     using Transaction = kconcurrent::ChainLockTransaction;
-    Transaction::until_done(lockdep::IrqSaveAndPreemptDisable{}, [&]() -> Transaction::Result<> {
+    Transaction::until_done(lockdep::IrqSaveAndPreemptDisable, [&]() -> Transaction::Result<> {
         if (!try_suspend_or_kill(op)) {
             return Transaction::Action::Backoff;
         }
@@ -720,7 +720,7 @@ auto Thread::Current::sleep_etc(time::Deadline const &deadline, Interruptible in
                     }
                     return Transaction::Done{};
                 };
-                Transaction::until_done(ours::sync::NoIrqSave{}, attempt);
+                Transaction::until_done(ours::sync::NoIrqSave, attempt);
                 return Timer::HandlerResult::Handled;
             });
 

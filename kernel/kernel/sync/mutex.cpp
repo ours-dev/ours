@@ -506,7 +506,7 @@ auto Mutex::release_slowpath(Thread *current_thread, State old_mutex_state) -> v
         }
         return Transaction::Done{};
     };
-    Transaction::until_done(lockdep::IrqSaveAndPreemptDisable{}, attempt);
+    Transaction::until_done(lockdep::IrqSaveAndPreemptDisable, attempt);
 }
 
 auto Mutex::is_locked() const -> bool {

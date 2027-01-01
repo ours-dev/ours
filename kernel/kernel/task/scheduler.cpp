@@ -127,7 +127,7 @@ struct Scheduler::Local {
         }
     }
 
-    template <typename Option = IrqSave, typename F>
+    template <auto Option = IrqSave, typename F>
     static auto with_target_rq(Thread *thread, CpuNum const first, F f) -> CpuNum {
         for (auto cpu = first;; cpu = select_cpu_for(*thread, UnparkOptions::None)) {
             auto &self = of(cpu);

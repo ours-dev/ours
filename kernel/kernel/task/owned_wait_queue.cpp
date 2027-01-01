@@ -242,7 +242,7 @@ auto OwnedWaitQueue::wake_threads(usize const max_wake, INotifyRequeueHook &hook
            "a wake that assigns the owner wakes one thread");
 
     return Transaction::until_done(
-        lockdep::IrqSaveAndPreemptDisable{},
+        lockdep::IrqSaveAndPreemptDisable,
         [&]() TA_NO_THREAD_SAFETY_ANALYSIS -> Transaction::Result<usize> {
             ChainGuard const queue_guard{node_lock(*this)};
             auto threads = lock_for_wake_operation_locked<Thread::UnparkList>(max_wake, hook);
@@ -322,7 +322,7 @@ auto OwnedWaitQueue::disown_all_queues(Thread *thread) -> void {
         return true;
     };
 
-    while (Transaction::until_done(lockdep::IrqSaveAndPreemptDisable{}, disown_one)) {
+    while (Transaction::until_done(lockdep::IrqSaveAndPreemptDisable, disown_one)) {
     }
 }
 
@@ -386,7 +386,7 @@ auto OwnedWaitQueue::override_thread_base_profile(Thread *thread, BaseProfile co
         }
         return Transaction::Done{};
     };
-    Transaction::until_done(lockdep::IrqSaveAndPreemptDisable{}, attempt);
+    Transaction::until_done(lockdep::IrqSaveAndPreemptDisable, attempt);
     PI_BASE_PROFILE_OVERRIDED.add(1);
 }
 
@@ -403,7 +403,7 @@ auto OwnedWaitQueue::assign_owner(Thread *new_owner) -> Status {
     verify_owned();
 
     return Transaction::until_done(
-        lockdep::IrqSaveAndPreemptDisable{},
+        lockdep::IrqSaveAndPreemptDisable,
         [&]() TA_NO_THREAD_SAFETY_ANALYSIS -> Transaction::Result<Status> {
             ChainGuard const queue_guard{node_lock(*this)};
             if (m_owner == new_owner) {

@@ -141,14 +141,14 @@ inherits a lock it cannot prove it holds.
 ## ours::sync::ChainGuardPolicy
 
 ```cpp
-template <typename Tag>
+template <auto Option>
 struct ChainGuardPolicy
 ```
 
 The policy of a Guard on a chain lock: a transaction of the one lock, for as
-long as the Guard holds it. |Tag| names what of the CPU's state it saves, as for
-a SpinLock. A thread that reschedules holding such a Guard takes the transaction
-with it.
+long as the Guard holds it. |Option| names what of the CPU's state it saves, as
+for a SpinLock. A thread that reschedules holding such a Guard takes the
+transaction with it.
 
 Such a Guard does not nest: a second lock is taken in a transaction of the
 caller's own (kconcurrent::ChainLockTransaction::until_done()).
@@ -156,7 +156,8 @@ caller's own (kconcurrent::ChainLockTransaction::until_done()).
 ## ours::sync::lockdep_policy
 
 ```cpp
-auto lockdep_policy(ChainSpinLock *, lockdep::IrqSave *) -> ChainGuardPolicy<lockdep::IrqSave>;
+auto lockdep_policy(ChainSpinLock *, lockdep::OptionTag<lockdep::IrqSave> *)
+    -> ChainGuardPolicy<lockdep::IrqSave>;
 ```
 
 The two ways a thread's PI lock is held: with interrupts off, and with

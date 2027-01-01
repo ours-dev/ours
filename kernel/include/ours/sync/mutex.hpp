@@ -181,7 +181,7 @@ struct MutexPolicy {
 };
 
 LOCK_DEP_TRAITS(Mutex, lockdep::ValidationOptions::None)
-auto lockdep_policy(Mutex *, lockdep::NoOption *) -> MutexPolicy;
+auto lockdep_policy(Mutex *, lockdep::OptionTag<lockdep::NoOption> *) -> MutexPolicy;
 LOCK_DEP_TRAITS(CriticalMutex, lockdep::ValidationOptions::None)
 
 FORCE_INLINE

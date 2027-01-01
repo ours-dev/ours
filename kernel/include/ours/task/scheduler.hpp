@@ -33,7 +33,7 @@ class SchedDomain;
 } // namespace sched_domain
 
 namespace ours::task {
-template <typename Option = IrqSave>
+template <auto Option = IrqSave>
 class RunQueueGuard;
 
 /// The root of one CPU's scheduling.
@@ -338,7 +338,7 @@ class Scheduler {
     friend class DeadlineScheduler;
     friend class ISchedule::Puller;
     friend class Thread::Current;
-    template <typename>
+    template <auto>
     friend class RunQueueGuard;
     friend struct SchedulerTestAccess;
 
@@ -519,7 +519,7 @@ inline auto Scheduler::of(CpuNum cpu) -> Scheduler & {
 
 /// Scoped run-queue lock holder that advances the CPU clock and charges the running thread on
 /// entry so every operation under the lock observes a single instant.
-template <typename Option>
+template <auto Option>
 class TA_SCOPED_CAPABILITY RunQueueGuard {
   public:
     TA_NO_THREAD_SAFETY_ANALYSIS

@@ -535,7 +535,7 @@ namespace {
             release(node_lock(fixture, 0));
             return Transaction::Done{};
         };
-        Transaction::until_done(lockdep::IrqSave{}, attempt);
+        Transaction::until_done(lockdep::IrqSave, attempt);
     }
 
     /// One walk the other way round at its start: Q0, then T0, then the chain
@@ -568,7 +568,7 @@ namespace {
             release(node_lock(fixture, 1));
             return Transaction::Done{};
         };
-        Transaction::until_done(lockdep::IrqSave{}, attempt);
+        Transaction::until_done(lockdep::IrqSave, attempt);
     }
 
     struct WorkerArg {
@@ -756,7 +756,7 @@ namespace {
             release(start);
             return held;
         };
-        return Transaction::until_done(lockdep::IrqSave{}, attempt);
+        return Transaction::until_done(lockdep::IrqSave, attempt);
     }
 
     /// The same for the edge from queue |q| to its owner, thread |t|. The
@@ -796,7 +796,7 @@ namespace {
             release(queue_lock);
             return held;
         };
-        return Transaction::until_done(lockdep::IrqSave{}, attempt);
+        return Transaction::until_done(lockdep::IrqSave, attempt);
     }
 
     struct Step {
@@ -1064,7 +1064,7 @@ namespace {
             release(last_queue_lock);
             return Transaction::Done{};
         };
-        Transaction::until_done(lockdep::IrqSave{}, take_runner);
+        Transaction::until_done(lockdep::IrqSave, take_runner);
 
         auto const want = worked_out(*fixture, edges);
         auto const &profile = OwnedWaitQueueTestAccess::profile_of(*thread);
@@ -1082,7 +1082,7 @@ namespace {
             release(last_queue_lock);
             return Transaction::Done{};
         };
-        Transaction::until_done(lockdep::IrqSave{}, let_runner_go);
+        Transaction::until_done(lockdep::IrqSave, let_runner_go);
         EXPECT_TRUE(profile.inherited.inherited_weight == Weight{},
                     "the runner gives it back when the queue is let go");
         EXPECT_TRUE(profile.effective.weight == profile.base.weight, "and runs at its own again");
@@ -1898,7 +1898,7 @@ namespace {
             }
             return Transaction::Done{};
         };
-        Transaction::until_done(lockdep::IrqSaveAndPreemptDisable{}, attempt);
+        Transaction::until_done(lockdep::IrqSaveAndPreemptDisable, attempt);
         race.finished.fetch_add(1, std::memory_order_release);
         return 0;
     }

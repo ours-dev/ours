@@ -281,6 +281,6 @@ auto WaitQueueBase::handle_timeout(time::Timer *timer, Thread *thread) -> void {
         }
         return Transaction::Done{};
     };
-    Transaction::until_done(ours::sync::NoIrqSave{}, attempt);
+    Transaction::until_done(ours::sync::NoIrqSave, attempt);
 }
 } // namespace ours::task

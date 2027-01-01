@@ -122,19 +122,19 @@ class TA_CAPABILITY("ChainSpinLock") ChainSpinLock {
 using ChainGuard = kconcurrent::ChainLockGuard<ChainSpinLock>;
 
 /// The policy of a Guard on a chain lock: a transaction of the one lock, for as long as the Guard
-/// holds it. |Tag| names what of the CPU's state it saves, as for a SpinLock. A thread that
+/// holds it. |Option| names what of the CPU's state it saves, as for a SpinLock. A thread that
 /// reschedules holding such a Guard takes the transaction with it.
 ///
 /// Such a Guard does not nest: a second lock is taken in a transaction of the caller's own
 /// (kconcurrent::ChainLockTransaction::until_done()).
-template <typename Tag>
+template <auto Option>
 struct ChainGuardPolicy {
     using Transaction = kconcurrent::ChainLockTransaction;
 
     struct State {
         /// Declared first, so that the state is saved before the transaction is the active one and
         /// restored after it no longer is.
-        std::optional<Transaction::StateSaver<Tag>> saver;
+        std::optional<Transaction::StateSaver<Option>> saver;
         std::optional<Transaction> transaction;
     };
 
@@ -163,9 +163,10 @@ struct ChainGuardPolicy {
 
 /// The two ways a thread's PI lock is held: with interrupts off, and with preemption off as well
 /// where the scope reaches reschedule_common() or wakes a thread.
-auto lockdep_policy(ChainSpinLock *, lockdep::IrqSave *) -> ChainGuardPolicy<lockdep::IrqSave>;
+auto lockdep_policy(ChainSpinLock *, lockdep::OptionTag<lockdep::IrqSave> *)
+    -> ChainGuardPolicy<lockdep::IrqSave>;
 
-auto lockdep_policy(ChainSpinLock *, lockdep::IrqSaveAndPreemptDisable *)
+auto lockdep_policy(ChainSpinLock *, lockdep::OptionTag<lockdep::IrqSaveAndPreemptDisable> *)
     -> ChainGuardPolicy<lockdep::IrqSaveAndPreemptDisable>;
 
 /// Makes `Guard guard{lock}` a compile error, as for a SpinLock: the Guard must name how the lock

@@ -66,8 +66,8 @@ struct LocalLockIrqSavePolicy {
 };
 
 LOCK_DEP_TRAITS(LocalLock, lockdep::ValidationOptions::None)
-auto lockdep_policy(LocalLock *, lockdep::NoOption *) -> LocalLockPolicy;
-auto lockdep_policy(LocalLock *, lockdep::IrqSave *) -> LocalLockIrqSavePolicy;
+auto lockdep_policy(LocalLock *, lockdep::OptionTag<lockdep::NoOption> *) -> LocalLockPolicy;
+auto lockdep_policy(LocalLock *, lockdep::OptionTag<lockdep::IrqSave> *) -> LocalLockIrqSavePolicy;
 } // namespace ours::sync
 
 #endif // #ifndef OURS_SYNC_LOCAL_LOCK_HPP

@@ -121,8 +121,12 @@ CheckOptions:
   # Template constexpr variables may use CamelCase with a trailing V,
   # e.g. IsRegionIteratorV. clang-tidy has no separate template-variable
   # category, so exempt only this naming form from the constexpr rule.
+  #
+  # The options a Guard is written with (`Guard guard{lock, IrqSave}`) are
+  # values, each the only one of its type, and are named as the enumerators
+  # they stand for.
   - key: readability-identifier-naming.ConstexprVariableIgnoredRegexp
-    value: ^[A-Z][A-Za-z0-9]*V$
+    value: ^([A-Z][A-Za-z0-9]*V|NoOption|NoIrqSave|IrqSave|PreemptDisable|IrqSaveAndPreemptDisable)$
 
   - key: portability-restrict-system-includes.Includes
     value: "*,ours/*"

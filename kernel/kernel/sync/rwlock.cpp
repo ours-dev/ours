@@ -229,7 +229,7 @@ auto RwLock::serve_waiters(WaitMode const released) -> void {
         m_waiters.wake_threads_locked(ustl::move(*threads), hook, option);
         return Transaction::Done{};
     };
-    Transaction::until_done(lockdep::IrqSaveAndPreemptDisable{}, attempt);
+    Transaction::until_done(lockdep::IrqSaveAndPreemptDisable, attempt);
 }
 
 auto RwLock::assert_held() const -> void {
