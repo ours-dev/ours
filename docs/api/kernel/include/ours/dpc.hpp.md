@@ -35,6 +35,130 @@ auto arg() const -> T *;
 The context handed to the constructor, typed at the use site so `Dpc` stays one
 type and `DpcRunner` keeps a single intrusive list.
 
+## ours::Dpc::state
+
+```cpp
+[[nodiscard]]
+auto state() const -> State;
+```
+
+Where the Dpc is between two runs.
+
+**Behavior**
+
+takes no lock, so any answer but Idle may be old by the time it is read. Idle
+stands until the next enqueue(), and everything the callback did is visible to
+who reads it.
+
+## ours::DpcQueue
+
+```cpp
+class DpcQueue
+```
+
+One tier of one CPU: a queue of Dpcs and the worker thread that runs them.
+
+## ours::DpcQueue::prepare
+
+```cpp
+[[nodiscard]]
+auto prepare(char const *name) -> Status;
+```
+
+Makes sure that start() has a thread to start.
+
+**Returns**
+
+- Ok: it has
+- NoResource: there is no memory for one
+
+## ours::DpcQueue::start
+
+```cpp
+auto start(CpuNum cpu) -> void;
+```
+
+Starts the prepared thread as the worker, pinned to |cpu|.
+
+**Preconditions**
+
+- prepare() answered Ok since the last start(), and the queue has no worker
+- |cpu| is online
+
+## ours::DpcQueue::ask_to_stop
+
+```cpp
+auto ask_to_stop() -> void;
+```
+
+Asks the worker to leave before its next Dpc; join() or keep_serving() follows.
+
+## ours::DpcQueue::join
+
+```cpp
+[[nodiscard]]
+auto join(time::Deadline deadline) -> Status;
+```
+
+Waits until the worker asked to stop is gone.
+
+**Returns**
+
+- Ok: the queue has no worker, and a Dpc on it waits for the next
+- TimeOut: it was still in a Dpc at |deadline|
+
+## ours::DpcQueue::keep_serving
+
+```cpp
+auto keep_serving(CpuNum cpu) -> void;
+```
+
+Undoes ask_to_stop() and join(): the queue is served again on |cpu|.
+
+**Behavior**
+
+a worker that has not read the request stays. One that has is waited for, with
+only its exit before it, and the prepared thread takes its place.
+
+**Preconditions**
+
+- prepare() answered Ok since the last start()
+
+## ours::DpcQueue::take_over
+
+```cpp
+auto take_over(DpcQueue &from) -> void;
+```
+
+Moves every Dpc on |from|, which has no worker, to the end of this queue.
+
+## ours::DpcQueue::cancel
+
+```cpp
+[[nodiscard]]
+static auto cancel(Dpc &dpc, Canceller *canceller) -> Status;
+```
+
+The queue's half of DpcRunner::cancel() and cancel_sync().
+
+**Behavior**
+
+a |canceller| that is not null is registered if the callback is running.
+
+**Returns**
+
+- Ok: |dpc| was queued and is Idle
+- NotFound: it was Idle
+- BadState: its callback is running, and |canceller| is told when that has ended
+
+## ours::DpcQueue::release
+
+```cpp
+static auto release(Dpc &dpc) -> void;
+```
+
+DpcRunner::release().
+
 ## ours::DpcRunner
 
 ```cpp
@@ -55,14 +179,34 @@ Builds |cpu|'s runner. Storage only -- no threads are spawned, so this is safe
 for a CPU that has not been started yet, and must run for every possible CPU
 before anything can enqueue.
 
+## ours::DpcRunner::prepare_workers
+
+```cpp
+[[nodiscard]]
+static auto prepare_workers(CpuNum cpu) -> Status;
+```
+
+Makes sure that start_workers() has a thread for every `Level` of |cpu|, online
+or not.
+
+**Returns**
+
+- Ok: it has.
+- NoResource: there is no memory for one.
+
 ## ours::DpcRunner::start_workers
 
 ```cpp
 static auto start_workers(CpuNum cpu) -> void;
 ```
 
-Starts |cpu|'s worker threads, one per `Level`. Separate from init() because a
-spawned thread pinned to a CPU cannot be placed until that CPU is online.
+Starts |cpu|'s worker threads, one per `Level`.
+
+**Preconditions**
+
+- |cpu| is online, and has no workers.
+- prepare_workers() or stop_workers() for |cpu| answered Ok since they last
+  started.
 
 ## ours::DpcRunner::stop_workers
 
@@ -71,22 +215,21 @@ spawned thread pinned to a CPU cannot be placed until that CPU is online.
 static auto stop_workers(CpuNum cpu, time::Deadline deadline) -> Status;
 ```
 
-Stops |cpu|'s worker threads, as taking the CPU offline needs.
+Stops |cpu|'s worker threads, as taking the CPU offline needs, or leaves all of
+them serving.
 
 **Behavior**
 
-Each worker leaves at its next Dpc boundary, the Normal one before the others,
-and a Dpc not yet started stays queued, as does every one enqueued on |cpu|
-until start_workers(). The workers are not joined: an exit queues the Dpc that
-frees the thread on |cpu|'s Normal queue, so each is freed once that queue is
-served again.
+Each worker leaves at its next Dpc boundary, and a Dpc not yet started stays
+queued, as does every one enqueued on |cpu| until start_workers().
 
 **Returns**
 
-- Ok: every worker is Dead, so none is queued on |cpu| again.
-- TimeOut: one did not leave by |deadline|; a later call waits for the rest.
-- BadState: a worker was stopped already, or |cpu| has none; the rest are still
-  waited for.
+- Ok: the workers are gone, and start_workers() has the threads it needs.
+- TimeOut: one was still in a Dpc at |deadline|; every level is served as
+  before.
+- NoResource: no memory to start them again later; nothing was stopped.
+- BadState: |cpu| has no workers.
 
 **Preconditions**
 
@@ -98,11 +241,18 @@ served again.
 static auto take_over_from(CpuNum cpu) -> void;
 ```
 
-Moves every Dpc queued on |cpu|, whose workers are stopped, onto the calling
-CPU's queue of the same level, since |cpu| is going offline. Each Dpc's owner
-becomes this CPU, so cancel() finds it here; a Dpc a thread queued as it exited
-on |cpu| may run here. The caller serialises this with start_workers() for
-|cpu|.
+Moves every Dpc queued on |cpu|, which is going offline, onto the calling CPU's
+queue of the same level.
+
+**Behavior**
+
+cancel() finds each one where it is. A thread that exited on |cpu| may be freed
+here.
+
+**Preconditions**
+
+- |cpu|'s workers are stopped, and start_workers() for it does not run at the
+  same time.
 
 ## ours::DpcRunner::enqueue
 
@@ -124,12 +274,55 @@ Queues `dpc` on the calling CPU's `level` worker.
 static auto cancel(Dpc &dpc) -> Status;
 ```
 
-Removes `dpc` before it runs, if still possible.
+Takes |dpc| off its queue, unless it is already running.
 
-Returns `Ok` if it was queued and has now been unlinked, `NotFound` if it was
-already `Idle` (nothing to cancel), or `BadState` if it is `Running` right now
--- the caller must synchronize with completion some other way in that case.
+**Returns**
 
-The caller must not race this against a concurrent `enqueue()` of the same
-`dpc`; like `enqueue()` itself, pairing these calls correctly for one `Dpc` is
-the caller's responsibility, not something the queue locks arbitrate.
+- Ok: it was queued, and will not run.
+- NotFound: it was Idle.
+- BadState: its callback is running, and may still use what it was given.
+
+**Preconditions**
+
+- Nobody enqueues |dpc| at the same time; take_over_from() may move it.
+
+## ours::DpcRunner::cancel_sync
+
+```cpp
+static auto cancel_sync(Dpc &dpc) -> Status;
+```
+
+Takes |dpc| off its queue, or waits until its callback has returned.
+
+**Behavior**
+
+either way |dpc| is Idle and its callback not running, so both may be freed. A
+callback that called release() is not waited for.
+
+**Returns**
+
+- Ok: it was queued, and will not run.
+- NotFound: it was Idle, or it ran to its end meanwhile.
+
+**Preconditions**
+
+- The caller may sleep, holds nothing the callback waits for, and is not the
+  callback.
+- Nobody enqueues |dpc| at the same time; take_over_from() may move it.
+
+## ours::DpcRunner::release
+
+```cpp
+static auto release(Dpc &dpc) -> void;
+```
+
+Ends the run of |dpc| before its callback returns, from that callback.
+
+**Behavior**
+
+from here on |dpc| is Idle: the callback may free it or enqueue it again, and
+neither the worker nor cancel_sync() waits for what is left of the callback.
+
+**Preconditions**
+
+- |dpc| is the one whose callback calls this, once.

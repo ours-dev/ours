@@ -243,6 +243,11 @@ auto Scheduler::trampoline_handoff() -> void {
     auto &self = current();
     self.m_canary.verify<Self>();
 
+    // Completing the switch may wake a thread that should run before this one. As the scope ends,
+    // with interrupts on, that request is taken; a thread resumed in reschedule_common() has its
+    // caller's scope to do it.
+    AutoPreemptDisabler const no_preemption;
+
     // Complete the switch before interrupts are enabled: the outgoing thread keeps on_cpu set
     // until complete_context_switch(), and an earlier interrupt could wake it and deadlock waiting.
     Self::complete_context_switch();
@@ -741,10 +746,17 @@ auto Scheduler::complete_context_switch() -> void {
     Self &self = current();
 
     auto *const prev_thread = std::exchange(self.m_prev_thread, nullptr);
+    // Read while on_cpu() keeps |prev_thread| here: once that is cleared, a live thread may run on
+    // another CPU, exit and be freed. A Dead one stays until it is let go of below.
+    auto const has_exited = prev_thread->is_state_dead();
 
     // Clear on_cpu before taking any lock so remote CPUs spinning in wait_until_off_cpu() make
     // forward progress without deadlock.
     prev_thread->scheduler_state().m_on_cpu.store(false, std::memory_order_release);
+
+    if (has_exited) [[unlikely]] {
+        prev_thread->let_go_after_exit();
+    }
 
     if (!self.m_migrating_threads.empty()) [[unlikely]] {
         self.drain_migrations();

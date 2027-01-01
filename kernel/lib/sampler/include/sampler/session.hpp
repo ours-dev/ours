@@ -160,7 +160,7 @@ class Session final {
     /// between: start(), stop() and release() take the CPU hotplug lock
     /// first, which the CPU's change of state holds throughout.
     static auto on_cpu_offline() -> void;
-    static auto on_cpu_online() -> void;
+    static auto on_cpu_online() -> ours::Status;
 
   private:
     using Timers = ours::mm::CpuLocal::PerCpu<ours::time::Timer>;

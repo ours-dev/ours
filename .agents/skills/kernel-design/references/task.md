@@ -324,8 +324,15 @@
 
 Kernel threads keep Zircon's shape: `Thread::spawn()` returns a raw
 `Thread *`, and exactly one party frees a thread -- the thread itself when
-Detached, through a Dpc pinned to its CPU after its final switch, or its one
-joiner (`Flags::Joined`). The design is `.agents/tasks/thread-join/DESIGN.md`.
+Detached, through the Dpc it carries, or its one joiner (`Flags::Joined`). The
+design is `.agents/tasks/thread-join/DESIGN.md`.
+
+An exiting thread hands nothing over itself: it is still on its stack. The
+switch away from it does (`Thread::let_go_after_exit()`), once `on_cpu()` is
+clear: it signals the joiner, or queues the thread's own Dpc (2026-12-31,
+`.agents/tasks/archive/2612/thread-exit-handoff/DESIGN.md`). So `join()` needs
+no Dpc worker, and the workers themselves are joined. A Dpc whose callback
+frees it or enqueues it again calls `DpcRunner::release()` first.
 
 Tried and abandoned, the user's call of 2026-10-10
 (`.agents/tasks/thread-handle/DESIGN.md`): a move-only `JoinHandle` from
@@ -551,6 +558,11 @@ The user's call, 2026-10-12; the design is in
   `is_cpu_allowed()`: none may be left to wake there, and one that does
   fails selection's assertion. The Dpc workers are stopped first for that
   reason; there is no "inactive but running" window to allow them in.
+- A change of state is done whole or not at all. A stop that times out leaves
+  all of the CPU's workers serving, and each level keeps a thread ready so that
+  starting it again cannot fail. An online hook answers a `Status`: at the
+  first that fails, those before it are undone and the CPU stays Offline
+  (2026-12-31).
 - The boot CPU, which owns jiffies and takes every device interrupt, never
   goes offline.
 - Subsystems take part through CPU hotplug hooks registered in their own

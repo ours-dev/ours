@@ -29,12 +29,15 @@
 #include <ours/cpu.hpp>
 #include <ours/lockdep.hpp>
 #include <ours/mm/alloc_flags.hpp>
+#include <ours/mm/priv/alloc_failure.hpp>
 #include <ours/sync/event.hpp>
 #include <ours/task/thread.hpp>
 #include <ours/time/clock.hpp>
 
 #include <atomic>
+#include <string_view>
 
+#include <gktl/counter.hpp>
 #include <heap/new.hpp>
 #include <ktest/ktest.hpp>
 #include <logz4/log.hpp>
@@ -360,6 +363,69 @@ namespace {
                   width, duration_cast<Milliseconds>(elapsed).count(), bad);
         EXPECT_TRUE(bad == 0, "every stressed join reaps its thread with its return code");
     }
+
+    /// What the counter |name| stands at, over every CPU.
+    auto total_of(std::string_view const name) -> isize {
+        for (auto const &descriptor: gktl::Counter::descriptors()) {
+            if (name == descriptor.name) {
+                return gktl::Counter{&descriptor}.sum_across_all_cpus();
+            }
+        }
+        ADD_FAILURE("there is no counter {}", name);
+        return 0;
+    }
+
+    auto made_so_far() -> isize {
+        return total_of("thread.spawn");
+    }
+
+    auto destroyed_so_far() -> isize {
+        return total_of("thread.destroy");
+    }
+
+    auto return_at_once(void *) -> i32 {
+        return 0;
+    }
+
+    KTEST(ThreadJoin, EveryThreadIsDestroyedOnce) {
+        constexpr auto NUM_THREADS = isize{32};
+        auto const made = made_so_far();
+        auto const destroyed = destroyed_so_far();
+
+        for (auto i = isize{0}; i < NUM_THREADS; ++i) {
+            auto *const thread =
+                Thread::spawn("join-test/once", return_at_once, nullptr, task::DEFAULT_PRIORITY);
+            ASSERT_NONNULL(thread, "spawn a thread");
+            auto const detached = i % 2 == 0;
+            if (detached) {
+                EXPECT_OK(thread->detach());
+            }
+            auto _ = thread->resume();
+            if (!detached) {
+                EXPECT_OK(thread->join(nullptr, deadline_after(LOST_AFTER)));
+            }
+        }
+        EXPECT_TRUE(poll_until([&] { return destroyed_so_far() - destroyed >= NUM_THREADS; }),
+                    "every thread is destroyed");
+        EXPECT_EQ(destroyed_so_far() - destroyed, made_so_far() - made, "and once");
+    }
+
+#if MM_TEST_ALLOC_FAILURE
+    KTEST(ThreadJoin, ASpawnThatFailsLeavesNoThread) {
+        auto const made = made_so_far();
+        auto const destroyed = destroyed_so_far();
+        {
+            // The thread itself is the first object, its stack's are after it.
+            mm::test::AllocationFailure const failure{mm::test::AllocationSite::Object, 1};
+            EXPECT_TRUE(Thread::spawn("join-test/fails", return_at_once, nullptr,
+                                      task::DEFAULT_PRIORITY) == nullptr,
+                        "there is no memory for its stack");
+            EXPECT_TRUE(failure.triggered(), "which is what failed");
+        }
+        EXPECT_EQ(made_so_far() - made, 1, "a thread was made");
+        EXPECT_EQ(destroyed_so_far() - destroyed, 1, "and destroyed");
+    }
+#endif
 
     KTEST(ThreadJoin, JoinAndDetachFollowTheirContract) {
         check_join_after_exit();

@@ -67,7 +67,7 @@ level's CPU hotplug hook (ipi_service.cpp).
 ## ours::IpiService::open_mailbox
 
 ```cpp
-static auto open_mailbox() -> void;
+static auto open_mailbox() -> Status;
 ```
 
 The CPU is back: its mailbox takes requests again. On the CPU coming back,

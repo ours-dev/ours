@@ -62,6 +62,8 @@ restarts the CPU through come_back(). An unclaimed transition is withdrawn at
 - Status::BadState: the CPU is still booting or another transition is in flight.
 - Status::TimeOut: the transition was not claimed before |deadline| and was
   withdrawn.
+- any other, for Running: what the online hook that failed answered; the CPU has
+  halted again, Offline.
 
 ## ours::task::IdlePowerThread::has_pending_transition
 
@@ -120,8 +122,8 @@ Resumes an offline CPU on its idle stack and re-enters the idle loop.
 
 **Behavior**
 
-runs online hooks in reverse order unless transition() withdrew the start, in
-which case the CPU halts offline again without taking locks.
+runs the online hooks, and halts offline again if one fails. Halts at once,
+without taking a lock, if transition() withdrew the start.
 
 **Preconditions**
 

@@ -210,8 +210,10 @@ namespace {
 } // namespace
 
 #ifdef CONFIG_CPU_HOTPLUG
-CPU_HOTPLUG_HOOK(KernelRoot, ::ours::CpuHotplugLevel::AddressSpace, nullptr,
-                 &leave_trampoline_tables)
+CPU_HOTPLUG_HOOK(KernelRoot, ::ours::CpuHotplugLevel::AddressSpace, nullptr, [] {
+    leave_trampoline_tables();
+    return Status::Ok;
+})
 
 /// `wbinvd` first: a CPU held in INIT, or powered down on a machine that
 /// does so, takes its dirty cache lines with it.

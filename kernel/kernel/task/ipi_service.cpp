@@ -257,11 +257,12 @@ auto IpiService::close_mailbox() -> void {
     }
 }
 
-auto IpiService::open_mailbox() -> void {
+auto IpiService::open_mailbox() -> Status {
     DEBUG_ASSERT(arch::irqs_disabled());
     auto &mailbox = CurrentMailbox::get();
     Guard<sync::SpinLock, IrqSave> guard{mailbox.lock};
     mailbox.closed = false;
+    return Status::Ok;
 }
 
 CPU_HOTPLUG_HOOK(IpiMailbox, ::ours::CpuHotplugLevel::Ipi, &IpiService::close_mailbox,

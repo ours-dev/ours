@@ -268,18 +268,25 @@ auto IdlePowerThread::transition(State const target, time::Deadline const deadli
         }
     }
 
-    auto const waited = m_transitioned.wait(deadline);
-    if (waited != Status::TimeOut) {
-        return waited;
+    auto answer = m_transitioned.wait(deadline);
+    if (answer == Status::TimeOut) {
+        // The CPU and the caller race at |deadline|: one CAS decides whether the CPU claimed the
+        // transition or the caller withdrew it.
+        auto withdrawn = asked;
+        if (m_states.compare_exchange_strong(withdrawn, states, std::memory_order_acq_rel,
+                                             std::memory_order_acquire)) {
+            return Status::TimeOut;
+        }
+        answer = m_transitioned.wait(time::Deadline::infinite());
     }
-    // The CPU and the caller race at |deadline|: one CAS decides whether the CPU claimed the
-    // transition or the caller withdrew it.
-    auto withdrawn = asked;
-    if (m_states.compare_exchange_strong(withdrawn, states, std::memory_order_acq_rel,
-                                         std::memory_order_acquire)) {
-        return Status::TimeOut;
+    if (answer != Status::Ok) {
+        // A hook failed as the CPU came back, and the CPU is on its way to halting. The next start
+        // resets it, which must not catch it with a lock held.
+        while (!has_halted()) {
+            arch::spin_hint();
+        }
     }
-    return m_transitioned.wait(time::Deadline::infinite());
+    return answer;
 }
 
 auto IdlePowerThread::go_offline_and_halt() -> void {
@@ -306,7 +313,12 @@ auto IdlePowerThread::come_back() -> void {
     if (!claim({.current = State::Offline, .target = State::Running}, State::Booting)) {
         arch_cpu_halt_offline(m_halted);
     }
-    run_online_hooks();
+    if (auto const status = run_online_hooks(); status != Status::Ok) {
+        m_states.store({.current = State::Offline, .target = State::Offline},
+                       std::memory_order_release);
+        m_transitioned.signal(status);
+        arch_cpu_halt_offline(m_halted);
+    }
     Cpu::set_state(Cpu::State::Online, true);
     Scheduler::reactivate();
     m_states.store({.current = State::Running, .target = State::Running},

@@ -10,6 +10,7 @@
 #include <ours/chrono.hpp>
 #include <ours/compiler.hpp>
 #include <ours/cpu_mask.hpp>
+#include <ours/dpc.hpp>
 #include <ours/mm/alloc_state.hpp>
 #include <ours/mm/cpu_local.hpp>
 #include <ours/mm/object_cache.hpp>
@@ -83,13 +84,12 @@ namespace task {
             m_retcode = retcode;
         }
 
-        /// Signalled once, with Ok, after the thread has switched out for the last time: by a Dpc
-        /// that Thread::Current::exit() queues for a joinable thread, which runs on the exiting
-        /// thread's CPU only once that thread is off it. Until then the thread is running on its
-        /// stack even if it is already Dead, so this, not the state, tells a joiner it may free the
-        /// thread. Manual-reset: a join that comes after the signal returns at once. A wait queue
-        /// woken under the thread's own PI lock would nest two PI locks with nothing to order them
-        /// (design option B in .agents/tasks/thread-join/DESIGN.md).
+        /// Signalled once, with Ok, by the switch away from a joinable thread for the last time.
+        ///
+        /// Behavior: until then the thread is running on its stack even if it is already Dead, so
+        /// this, not the state, tells a joiner it may free the thread. Manual-reset: a join that
+        /// comes after the signal returns at once. Not signalled by exit() itself, which holds the
+        /// thread's PI lock, and nothing orders a joiner's inside it.
         FORCE_INLINE
         auto exited() -> sync::Event & {
             return m_exited;
@@ -426,6 +426,7 @@ namespace task {
 
       private:
         enum class Flags : u32 {
+            None = 0,
             Interruptible = 0_bit,
             SignalPending = 1_bit,
             Detached = 2_bit,
@@ -463,7 +464,7 @@ namespace task {
 
         Thread(KoId tid, char const *name, BaseProfile const &profile);
 
-        ~Thread() = default;
+        ~Thread();
 
         FORCE_INLINE
         auto scheduler_state() -> SchedulerState & {
@@ -550,6 +551,16 @@ namespace task {
 
         auto destroy() -> void;
 
+        /// Tells the joiner of a joinable thread, or queues a detached one to be destroyed.
+        ///
+        /// Behavior: nothing may touch the thread after it.
+        ///
+        /// Pre:
+        ///   - Called once, by the switch away from the exited thread, with on_cpu() cleared.
+        auto let_go_after_exit() -> void;
+
+        static auto reap(Dpc *dpc) -> void;
+
         auto erase_from_global_list() -> void;
 
         auto erase_from_global_list_locked() -> void;
@@ -625,6 +636,10 @@ namespace task {
         TaskState m_task_state;
         WaiterState m_waiter_state;
         mm::AllocState m_alloc_state;
+
+        /// Destroys the thread, if it is detached when it exits. Its own, not on the stack it
+        /// frees, so that the queue it waits in reads no memory the thread has given back.
+        Dpc m_reap_dpc{&Self::reap, this};
 
         /// The logz4::LogDomain scope this thread is in, or null: what every line it logs through
         /// the free functions is attributed to. Per thread, not per CPU, because a thread can sleep

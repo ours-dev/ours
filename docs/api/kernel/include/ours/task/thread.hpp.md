@@ -19,14 +19,15 @@ FORCE_INLINE
 auto exited() -> sync::Event &;
 ```
 
-Signalled once, with Ok, after the thread has switched out for the last time: by
-a Dpc that Thread::Current::exit() queues for a joinable thread, which runs on
-the exiting thread's CPU only once that thread is off it. Until then the thread
-is running on its stack even if it is already Dead, so this, not the state,
-tells a joiner it may free the thread. Manual-reset: a join that comes after the
-signal returns at once. A wait queue woken under the thread's own PI lock would
-nest two PI locks with nothing to order them (design option B in
-.agents/tasks/thread-join/DESIGN.md).
+Signalled once, with Ok, by the switch away from a joinable thread for the last
+time.
+
+**Behavior**
+
+until then the thread is running on its stack even if it is already Dead, so
+this, not the state, tells a joiner it may free the thread. Manual-reset: a join
+that comes after the signal returns at once. Not signalled by exit() itself,
+which holds the thread's PI lock, and nothing orders a joiner's inside it.
 
 ## ours::task::Thread::spawn
 

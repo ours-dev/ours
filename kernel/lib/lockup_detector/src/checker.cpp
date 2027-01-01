@@ -212,11 +212,12 @@ namespace {
         auto _ = ours::mm::CpuLocal::access(HEARTBEAT_TIMER).cancel();
     }
 
-    auto on_cpu_online() -> void {
+    auto on_cpu_online() -> ours::Status {
         if (THRESHOLD.load(std::memory_order_relaxed) != 0) {
             beat();
             arm_this_cpu();
         }
+        return ours::Status::Ok;
     }
 
     CPU_HOTPLUG_HOOK(LockupHeartbeat, ::ours::CpuHotplugLevel::Timers, &on_cpu_offline,
