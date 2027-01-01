@@ -332,6 +332,12 @@ auto Handle::make_counted(ustl::Arc<Dispatcher> dispatcher, Rights const rights,
     return reservation.build(ustl::move(dispatcher), rights, ustl::move(badge));
 }
 
+auto Handle::narrow(Rights const rights) -> void {
+    DEBUG_ASSERT(table_koid() == 0, "a handle is narrowed while a table lends it out");
+    DEBUG_ASSERT(has_rights(rights), "a handle is narrowed to rights it does not have");
+    m_rights = rights;
+}
+
 auto Handle::from_base_value(u32 const base_value) -> Self * {
     return HANDLE_ARENA.lookup(base_value);
 }

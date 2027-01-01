@@ -149,37 +149,31 @@ still needs its ack.
 
 NotFound if it is not bound to |port|; Cancelled once destroyed.
 
-## ours::object::InterruptDispatcher::RingSink
-
-```cpp
-struct RingSink
-```
-
-Opaque EventRing delivery target bound to this interrupt instead of a
-PortDispatcher. `deliver` and `unread` run under m_spinlock (L2), `deliver` in
-interrupt context too; `release` returns the ring's reserved async completion
-slot on unbind or destroy.
-
-`deliver` answers the position of the completion it queued, or nothing when the
-ring is gone; `unread` says whether the completion at a position is still on the
-queue.
-
 ## ours::object::InterruptDispatcher::bind_ring
 
 ```cpp
 [[nodiscard]]
-auto bind_ring(RingSink sink) -> Status;
+auto bind_ring(EventRingReservation slot, u64 key) -> Status;
 ```
 
-Binds the interrupt to an EventRing through |sink|, delivering interrupts via
-`sink.deliver` until `unbind_ring()` or `destroy()`.
+Binds the interrupt to the event ring |slot| is on, where each interrupt arrives
+as a completion with |key|.
+
+**Behavior**
+
+an interrupt pending already goes out at once. The slot stays set aside until
+unbind_ring() or destroy(): an interrupt is sent only once the last one's
+completion has been read (ack()), so one slot serves them all.
 
 **Returns**
 
-- `Status::Ok` on bind (delivering any already-pending interrupt immediately).
-- `Status::InvArgs` if `sink.deliver` is null.
-- `Status::Cancelled` if destroyed; `Status::BadState` if a waiter is parked;
-  `Status::AlreadyBound` if already bound to a port or ring.
+- Ok: bound.
+- Cancelled: destroyed. BadState: a thread waits on it. AlreadyBound: to a port
+  or a ring. The slot is given back.
+
+**Preconditions**
+
+- |slot| holds one.
 
 ## ours::object::InterruptDispatcher::unbind_ring
 

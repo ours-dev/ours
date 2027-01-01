@@ -1,8 +1,8 @@
-# Host specification tests for //kernel/lib/ecs_cap.
+# Host specification tests for //system/lib/ecs_cap.
 host_test("ecs_cap") {
   sources = [ "ecs_cap_test.cpp" ]
   deps = [
-    "//kernel/lib/ecs_cap:headers",
+    "//system/lib/ecs_cap:headers",
     "//vendor/googletest:gtest_main",
   ]
   visibility = [ "*" ]

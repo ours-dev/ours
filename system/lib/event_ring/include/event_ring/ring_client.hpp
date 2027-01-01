@@ -9,11 +9,11 @@
 #include <ours/types.hpp>
 
 #include <concepts>
-#include <expected>
 #include <type_traits>
 #include <utility>
 
 #include <event_ring/owned_ring.hpp>
+#include <ustl/result.hpp>
 
 namespace event_ring {
 template <typename M>
@@ -54,7 +54,7 @@ namespace detail {
     template <ours::InlinePayload T>
     [[nodiscard]]
     inline auto decode_typed_cqe(ours::CompletionEntry const &cqe) noexcept
-        -> std::expected<T, ours::RingErr> {
+        -> ustl::Result<T, ours::RingErr> {
         if constexpr (std::is_same_v<T, ours::HandleTransferDesc>) {
             return cqe.read_handle_transfer();
         } else if constexpr (std::is_same_v<T, ours::FrameSliceDesc>) {
@@ -108,12 +108,12 @@ class RingClient final {
     [[nodiscard]]
     auto call(ours::Uandle const target, typename Method::Request const &req,
               ours::Instant const deadline = ours::INSTANT_INFINITE) noexcept
-        -> std::expected<typename Method::Response, ours::Status> {
+        -> ustl::Result<typename Method::Response, ours::Status> {
         auto const corr = next_correlation();
         auto const sqe = detail::make_typed_send<typename Method::Request>(
             target, m_ring.handle(), Method::ORDINAL, corr, req);
         if (!m_ring.push_sq(sqe).has_value()) {
-            return std::unexpected(ours::Status::ShouldWait);
+            return ustl::err(ours::Status::ShouldWait);
         }
 
         u32 to_submit = 1u;
@@ -132,13 +132,13 @@ class RingClient final {
                 to_submit -= submitted;
             }
             if (st != ours::Status::Ok) {
-                return std::unexpected(st);
+                return ustl::err(st);
             }
 
             bool matched = false;
             auto failure = ours::Status::Ok;
-            std::expected<typename Method::Response, ours::RingErr> decoded =
-                std::unexpected(ours::RingErr::PayloadMismatch);
+            ustl::Result<typename Method::Response, ours::RingErr> decoded =
+                ustl::err(ours::RingErr::PayloadMismatch);
             auto const drained =
                 m_ring.drain_cq(m_ring.capacity(), [&](ours::CompletionEntry const &cqe) {
                     if (!matched && cqe.kind == ours::CompletionKind::RpcResponse &&
@@ -149,16 +149,16 @@ class RingClient final {
                     }
                 });
             if (!drained.has_value()) {
-                return std::unexpected(ours::Status::BadState);
+                return ustl::err(ours::Status::BadState);
             }
             if (matched) {
                 if (failure != ours::Status::Ok) {
-                    return std::unexpected(failure);
+                    return ustl::err(failure);
                 }
                 if (!decoded.has_value()) {
-                    return std::unexpected(ours::Status::BadState);
+                    return ustl::err(ours::Status::BadState);
                 }
-                return *decoded;
+                return ustl::ok(*decoded);
             }
         }
     }
@@ -233,13 +233,13 @@ class OwnedRingClient final {
     static auto
     create(ours::Uandle const vma_root,
            ours::EventRingCreateOptions const options = ours::EventRingCreateOptions::None) noexcept
-        -> std::expected<OwnedRingClient, ours::Status> {
+        -> ustl::Result<OwnedRingClient, ours::Status> {
         auto owned = OwnedEventRing::create(vma_root, options);
         if (!owned.has_value()) {
-            return std::unexpected(owned.error());
+            return ustl::err(owned.error());
         }
         auto const view = owned->view();
-        return OwnedRingClient{std::move(*owned), RingClient<ours::EventRingView>{view}};
+        return ustl::ok(OwnedRingClient{std::move(*owned), RingClient<ours::EventRingView>{view}});
     }
 
     [[nodiscard]]
@@ -256,7 +256,7 @@ class OwnedRingClient final {
     [[nodiscard]]
     auto call(ours::Uandle const target, typename Method::Request const &req,
               ours::Instant const deadline = ours::INSTANT_INFINITE) noexcept
-        -> std::expected<typename Method::Response, ours::Status> {
+        -> ustl::Result<typename Method::Response, ours::Status> {
         return m_client.call<Method>(target, req, deadline);
     }
 

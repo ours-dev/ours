@@ -6,15 +6,15 @@
 // waiter, a waker and a second waiter make, in the order that matters, on one thread.
 //
 // What a ring does with them is in event_ring_test.cpp.
+#include <ours/object/ring_waiters.hpp>
 #include <ours/status.hpp>
 #include <ours/time/clock.hpp>
 
-#include <event_ring_k/ring_waiters.hpp>
 #include <ktest/ktest.hpp>
 
 namespace ours {
 namespace {
-    using event_ring_k::RingWaiters;
+    using object::RingWaiters;
 
     /// Long enough for a park that is not woken to end by itself.
     auto shortly() -> time::Deadline {
@@ -28,8 +28,8 @@ namespace {
         EXPECT_OK(waiting.park(shortly()));
     }
 
-    // The second waiter is a sender that finds the queue full, or a thread of the next ring in the
-    // slot. The first has its wakeup still to come.
+    // The second waiter is a sender that finds the queue full. The first has its wakeup still to
+    // come.
     KTEST(RingWaiters, ALaterWaiterTakesNoWakeupBack) {
         RingWaiters waiters;
         auto const first = waiters.enter();

@@ -10,7 +10,6 @@
 
 #include <array>
 #include <atomic>
-#include <expected>
 #include <span>
 #include <type_traits>
 #include <utility>
@@ -18,6 +17,7 @@
 #include <cstddef>
 #include <cstring>
 
+#include <ustl/result.hpp>
 #include <ustl/util/enum_bits.hpp>
 
 namespace ours {
@@ -635,35 +635,35 @@ struct alignas(64) SubmissionEntry {
     /// Decodes an inline payload of type `T`.
     template <InlinePayload T>
     [[nodiscard]]
-    auto read_inline() const noexcept -> std::expected<T, RingErr> {
+    auto read_inline() const noexcept -> ustl::Result<T, RingErr> {
         if (mode != PayloadMode::Inline || inline_size != sizeof(T)) {
-            return std::unexpected(RingErr::PayloadMismatch);
+            return ustl::err(RingErr::PayloadMismatch);
         }
         T out{};
         std::memcpy(&out, payload.data(), sizeof(T));
-        return out;
+        return ustl::ok(out);
     }
 
     /// Decodes a `FrameSliceDesc` payload.
     [[nodiscard]]
-    auto read_frame_slice() const noexcept -> std::expected<FrameSliceDesc, RingErr> {
+    auto read_frame_slice() const noexcept -> ustl::Result<FrameSliceDesc, RingErr> {
         if (mode != PayloadMode::FrameSlice || inline_size != sizeof(FrameSliceDesc)) {
-            return std::unexpected(RingErr::PayloadMismatch);
+            return ustl::err(RingErr::PayloadMismatch);
         }
         FrameSliceDesc out{};
         std::memcpy(&out, payload.data(), sizeof(out));
-        return out;
+        return ustl::ok(out);
     }
 
     /// Decodes a `HandleTransferDesc` payload.
     [[nodiscard]]
-    auto read_handle_transfer() const noexcept -> std::expected<HandleTransferDesc, RingErr> {
+    auto read_handle_transfer() const noexcept -> ustl::Result<HandleTransferDesc, RingErr> {
         if (mode != PayloadMode::HandleTransfer || inline_size != sizeof(HandleTransferDesc)) {
-            return std::unexpected(RingErr::PayloadMismatch);
+            return ustl::err(RingErr::PayloadMismatch);
         }
         HandleTransferDesc out{};
         std::memcpy(&out, payload.data(), sizeof(out));
-        return out;
+        return ustl::ok(out);
     }
 };
 static_assert(sizeof(SubmissionEntry) == 64);
@@ -686,44 +686,44 @@ struct alignas(64) CompletionEntry {
     /// Decodes an inline payload of type `T`.
     template <InlinePayload T>
     [[nodiscard]]
-    auto read_inline() const noexcept -> std::expected<T, RingErr> {
+    auto read_inline() const noexcept -> ustl::Result<T, RingErr> {
         if (status != 0u) {
-            return std::unexpected(RingErr::CallFailed);
+            return ustl::err(RingErr::CallFailed);
         }
         if (mode != PayloadMode::Inline || inline_size != sizeof(T)) {
-            return std::unexpected(RingErr::PayloadMismatch);
+            return ustl::err(RingErr::PayloadMismatch);
         }
         T out{};
         std::memcpy(&out, payload.data(), sizeof(T));
-        return out;
+        return ustl::ok(out);
     }
 
     /// Decodes a `FrameSliceDesc` payload.
     [[nodiscard]]
-    auto read_frame_slice() const noexcept -> std::expected<FrameSliceDesc, RingErr> {
+    auto read_frame_slice() const noexcept -> ustl::Result<FrameSliceDesc, RingErr> {
         if (status != 0u) {
-            return std::unexpected(RingErr::CallFailed);
+            return ustl::err(RingErr::CallFailed);
         }
         if (mode != PayloadMode::FrameSlice || inline_size != sizeof(FrameSliceDesc)) {
-            return std::unexpected(RingErr::PayloadMismatch);
+            return ustl::err(RingErr::PayloadMismatch);
         }
         FrameSliceDesc out{};
         std::memcpy(&out, payload.data(), sizeof(out));
-        return out;
+        return ustl::ok(out);
     }
 
     /// Decodes a `HandleTransferDesc` payload.
     [[nodiscard]]
-    auto read_handle_transfer() const noexcept -> std::expected<HandleTransferDesc, RingErr> {
+    auto read_handle_transfer() const noexcept -> ustl::Result<HandleTransferDesc, RingErr> {
         if (status != 0u) {
-            return std::unexpected(RingErr::CallFailed);
+            return ustl::err(RingErr::CallFailed);
         }
         if (mode != PayloadMode::HandleTransfer || inline_size != sizeof(HandleTransferDesc)) {
-            return std::unexpected(RingErr::PayloadMismatch);
+            return ustl::err(RingErr::PayloadMismatch);
         }
         HandleTransferDesc out{};
         std::memcpy(&out, payload.data(), sizeof(out));
-        return out;
+        return ustl::ok(out);
     }
 };
 static_assert(sizeof(CompletionEntry) == 64);
@@ -759,17 +759,17 @@ class SpscRingView final {
 
     /// Returns the number of queued entries ready to consume without advancing `head`.
     [[nodiscard]]
-    auto available() const noexcept -> std::expected<u32, RingErr> {
+    auto available() const noexcept -> ustl::Result<u32, RingErr> {
         if (!valid_shape()) {
-            return std::unexpected(RingErr::CorruptedRing);
+            return ustl::err(RingErr::CorruptedRing);
         }
         auto const head = m_control.head.load(std::memory_order_relaxed);
         auto const tail = m_control.tail.load(std::memory_order_acquire);
         auto const count = tail - head;
         if (count > m_control.capacity) {
-            return std::unexpected(RingErr::CorruptedRing);
+            return ustl::err(RingErr::CorruptedRing);
         }
-        return count;
+        return ustl::ok(count);
     }
 
     /// Copies the entry at `head + offset` onto the caller's stack for TOCTOU-free inspection.
@@ -790,32 +790,32 @@ class SpscRingView final {
 
     /// Pushes |entry| into the ring if space is available.
     [[nodiscard]]
-    auto try_push(Entry const &entry) noexcept -> std::expected<void, RingErr> {
+    auto try_push(Entry const &entry) noexcept -> ustl::Result<void, RingErr> {
         if (!valid_shape()) {
-            return std::unexpected(RingErr::CorruptedRing);
+            return ustl::err(RingErr::CorruptedRing);
         }
         auto const head = m_control.head.load(std::memory_order_acquire);
         auto const tail = m_control.tail.load(std::memory_order_relaxed);
         auto const used = tail - head;
         if (used > m_control.capacity) {
-            return std::unexpected(RingErr::CorruptedRing);
+            return ustl::err(RingErr::CorruptedRing);
         }
         if (used == m_control.capacity) {
             m_control.dropped.fetch_add(1u, std::memory_order_relaxed);
-            return std::unexpected(RingErr::RingFull);
+            return ustl::err(RingErr::RingFull);
         }
         m_entries[tail & m_mask] = entry;
         m_control.tail.store(tail + 1u, std::memory_order_release);
-        return {};
+        return ustl::ok();
     }
 
     /// Drains up to |budget| entries, copying each onto the stack before invoking |consume|.
     template <typename Fn>
     [[nodiscard]]
-    auto drain(usize const budget, Fn &&consume) noexcept -> std::expected<usize, RingErr> {
+    auto drain(usize const budget, Fn &&consume) noexcept -> ustl::Result<usize, RingErr> {
         auto const avail = available();
         if (!avail.has_value()) {
-            return std::unexpected(avail.error());
+            return ustl::err(avail.error());
         }
         auto const take = *avail < budget ? static_cast<usize>(*avail) : budget;
         for (usize i = 0; i < take; ++i) {
@@ -823,7 +823,7 @@ class SpscRingView final {
             consume(local_copy);
         }
         advance_head(static_cast<u32>(take));
-        return take;
+        return ustl::ok(take);
     }
 
   private:
@@ -1019,14 +1019,14 @@ class EventRingView final {
 
     /// Enqueues a submission descriptor onto this ring's submission queue.
     [[nodiscard]]
-    auto push_sq(SubmissionEntry const &sqe) noexcept -> std::expected<void, RingErr> {
+    auto push_sq(SubmissionEntry const &sqe) noexcept -> ustl::Result<void, RingErr> {
         return m_view.sq_view().try_push(sqe);
     }
 
     /// Enqueues an `InterruptOp::Bind` targeting this ring.
     [[nodiscard]]
     auto bind_interrupt(Uandle const irq, u64 const key, u32 const line_options = 0,
-                        u32 const correlation_id = 0) noexcept -> std::expected<void, RingErr> {
+                        u32 const correlation_id = 0) noexcept -> ustl::Result<void, RingErr> {
         return push_sq(
             SubmissionEntry::make_interrupt_bind(irq, m_handle, key, line_options, correlation_id));
     }
@@ -1034,28 +1034,28 @@ class EventRingView final {
     /// Enqueues an `InterruptOp::Ack` for |irq|.
     [[nodiscard]]
     auto ack_interrupt(Uandle const irq, u32 const correlation_id = 0) noexcept
-        -> std::expected<void, RingErr> {
+        -> ustl::Result<void, RingErr> {
         return push_sq(SubmissionEntry::make_interrupt_ack(irq, correlation_id));
     }
 
     /// Enqueues an `InterruptOp::Unbind` for |irq|.
     [[nodiscard]]
     auto unbind_interrupt(Uandle const irq, u32 const correlation_id = 0) noexcept
-        -> std::expected<void, RingErr> {
+        -> ustl::Result<void, RingErr> {
         return push_sq(SubmissionEntry::make_interrupt_unbind(irq, correlation_id));
     }
 
     /// Enqueues an `InterruptOp::Trigger` for virtual |irq| with |timestamp|.
     [[nodiscard]]
     auto trigger_interrupt(Uandle const irq, u64 const timestamp,
-                           u32 const correlation_id = 0) noexcept -> std::expected<void, RingErr> {
+                           u32 const correlation_id = 0) noexcept -> ustl::Result<void, RingErr> {
         return push_sq(SubmissionEntry::make_interrupt_trigger(irq, timestamp, correlation_id));
     }
 
     /// Enqueues a `TimerOp::ArmAbsolute` targeting this ring.
     [[nodiscard]]
     auto arm_timer(Uandle const timer, u64 const key, Instant const deadline,
-                   u32 const correlation_id = 0) noexcept -> std::expected<void, RingErr> {
+                   u32 const correlation_id = 0) noexcept -> ustl::Result<void, RingErr> {
         return push_sq(
             SubmissionEntry::make_timer_arm(timer, m_handle, key, deadline, correlation_id));
     }
@@ -1063,21 +1063,21 @@ class EventRingView final {
     /// Enqueues a `TimerOp::Cancel` for |timer|.
     [[nodiscard]]
     auto cancel_timer(Uandle const timer, u32 const correlation_id = 0) noexcept
-        -> std::expected<void, RingErr> {
+        -> ustl::Result<void, RingErr> {
         return push_sq(SubmissionEntry::make_timer_cancel(timer, correlation_id));
     }
 
     /// Enqueues an `EndpointOp::AttachRing` attaching this ring to |endpoint|.
     [[nodiscard]]
     auto attach_endpoint(Uandle const endpoint, u32 const correlation_id = 0) noexcept
-        -> std::expected<void, RingErr> {
+        -> ustl::Result<void, RingErr> {
         return push_sq(SubmissionEntry::make_endpoint_attach(endpoint, m_handle, correlation_id));
     }
 
     /// Enqueues an `EndpointOp::DetachRing` detaching this ring from |endpoint|.
     [[nodiscard]]
     auto detach_endpoint(Uandle const endpoint, u32 const correlation_id = 0) noexcept
-        -> std::expected<void, RingErr> {
+        -> ustl::Result<void, RingErr> {
         return push_sq(SubmissionEntry::make_endpoint_detach(endpoint, m_handle, correlation_id));
     }
 
@@ -1085,7 +1085,7 @@ class EventRingView final {
     template <InlinePayload T>
     [[nodiscard]]
     auto send(Uandle const target, u64 const ordinal, u32 const correlation_id,
-              T const &value) noexcept -> std::expected<void, RingErr> {
+              T const &value) noexcept -> ustl::Result<void, RingErr> {
         return push_sq(
             SubmissionEntry::make_send(target, m_handle, ordinal, correlation_id, value));
     }
@@ -1094,7 +1094,7 @@ class EventRingView final {
     template <InlinePayload T>
     [[nodiscard]]
     auto send_one_way(Uandle const target, u64 const ordinal, u32 const correlation_id,
-                      T const &value) noexcept -> std::expected<void, RingErr> {
+                      T const &value) noexcept -> ustl::Result<void, RingErr> {
         return push_sq(SubmissionEntry::make_one_way(target, ordinal, correlation_id, value));
     }
 
@@ -1102,7 +1102,7 @@ class EventRingView final {
     template <InlinePayload T>
     [[nodiscard]]
     auto reply(CompletionEntry const &request, T const &value) noexcept
-        -> std::expected<void, RingErr> {
+        -> ustl::Result<void, RingErr> {
         return push_sq(SubmissionEntry::make_reply(request.reply, request.ordinal,
                                                    request.correlation_id, value));
     }
@@ -1146,21 +1146,21 @@ class EventRingView final {
     template <typename Sb, typename Ep>
     [[nodiscard]]
     auto submit(Sb const /*unused*/, Ep const /*unused*/, SubmissionEntry const &sqe) noexcept
-        -> std::expected<void, RingErr> {
+        -> ustl::Result<void, RingErr> {
         return push_sq(sqe);
     }
 
     /// Drains up to |budget| completion entries from this ring's completion queue.
     template <typename Fn>
     [[nodiscard]]
-    auto drain_cq(usize const budget, Fn &&consume) noexcept -> std::expected<usize, RingErr> {
+    auto drain_cq(usize const budget, Fn &&consume) noexcept -> ustl::Result<usize, RingErr> {
         return m_view.cq_view().drain(budget, std::forward<Fn>(consume));
     }
 
     /// Drains all currently ready completion entries from this ring's completion queue.
     template <typename Fn>
     [[nodiscard]]
-    auto drain_cq(Fn &&consume) noexcept -> std::expected<usize, RingErr> {
+    auto drain_cq(Fn &&consume) noexcept -> ustl::Result<usize, RingErr> {
         return drain_cq(m_view.capacity(), std::forward<Fn>(consume));
     }
 
@@ -1168,7 +1168,7 @@ class EventRingView final {
     template <typename Ep, typename Fn>
     [[nodiscard]]
     auto drain_completions(Ep const /*unused*/, usize const budget, Fn &&consume) noexcept
-        -> std::expected<usize, RingErr> {
+        -> ustl::Result<usize, RingErr> {
         return drain_cq(budget, std::forward<Fn>(consume));
     }
 

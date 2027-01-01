@@ -447,11 +447,9 @@ _kernel_tests = [
   },
   {
     name = "event_ring"
-    deps = [ "//kernel/lib/event_ring_k:headers" ]
   },
   {
     name = "ring_waiters"
-    deps = [ "//kernel/lib/event_ring_k:headers" ]
   },
   {
     name = "hotplug"
