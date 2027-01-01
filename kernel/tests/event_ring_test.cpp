@@ -1754,6 +1754,172 @@ namespace {
         EXPECT_EQ(1u, take_answers(server).count);
     }
 
+    KTEST(EventRing, CallsSentOverUndrainedAnswersAreAnsweredToo) {
+        CallPair pair;
+        ASSERT_OK(pair.open());
+        auto server = pair.server();
+        auto client = pair.client();
+
+        // The server takes every request the kernel let through and answers it.
+        auto const serve = [&]() -> u32 {
+            auto const requests = take_answers(server);
+            for (usize i = 0; i < requests.count; ++i) {
+                auto _ = server.push_sq(
+                    SubmissionEntry::make_reply(requests.at[i].reply, 1, 0, EchoResp{}));
+            }
+            return pair.enter_server();
+        };
+
+        // The client drains nothing between the two rounds, so the answers of the first still fill
+        // its queue when the calls of the second are made.
+        u32 taken = 0;
+        for (u32 round = 0; round < 2; ++round) {
+            for (u32 i = 0; i < EVENT_RING_CAPACITY - 1u; ++i) {
+                ASSERT_TRUE(pair.call(pair.send, taken + i + 1u));
+            }
+            auto const sent = pair.enter_client();
+            ASSERT_EQ(sent, serve());
+            taken += sent;
+        }
+
+        // However many calls the kernel took, each has an answer.
+        u32 answered = 0;
+        for (u32 pass = 0; pass < 4; ++pass) {
+            answered += static_cast<u32>(take_answers(client).count);
+            taken += pair.enter_client();
+            auto _ = serve();
+        }
+        EXPECT_EQ(taken, answered);
+    }
+
+    KTEST(EventRing, CallsSentOverUndrainedMessagesAreAnswered) {
+        constexpr u32 MESSAGES = 10;
+        CallPair pair;
+        ASSERT_OK(pair.open());
+        auto server = pair.server();
+        auto client = pair.client();
+
+        for (u32 i = 0; i < MESSAGES; ++i) {
+            ASSERT_OK(EventBroker::global().post_irq(*pair.tables.client, pair.client_cap, i, i));
+        }
+        for (u32 i = 0; i < EVENT_RING_CAPACITY; ++i) {
+            ASSERT_TRUE(pair.call(pair.send, i + 1u));
+        }
+        auto const taken = pair.enter_client();
+        auto const requests = take_answers(server);
+        ASSERT_EQ(taken, requests.count);
+        for (usize i = 0; i < requests.count; ++i) {
+            ASSERT_TRUE(
+                server.push_sq(SubmissionEntry::make_reply(requests.at[i].reply, 1, 0, EchoResp{}))
+                    .has_value());
+        }
+        ASSERT_EQ(taken, pair.enter_server());
+        EXPECT_EQ(MESSAGES + taken, take_answers(client).count);
+    }
+
+    KTEST(EventRing, ATimerArmedOverAFullQueueStillFires) {
+        auto &broker = EventBroker::global();
+        CallPair pair;
+        ASSERT_OK(pair.open());
+        auto client = pair.client();
+
+        KernelHandle<object::TimerDispatcher> timer;
+        Rights rights = Rights::None;
+        ASSERT_OK(object::TimerDispatcher::create(&timer, &rights));
+        auto handle = Handle::make_uncharged(timer.release(), rights);
+        ASSERT_TRUE(static_cast<bool>(handle));
+        auto const timer_cap = pair.tables.client->add(ustl::move(handle));
+
+        for (u32 i = 0; i < EVENT_RING_CAPACITY; ++i) {
+            ASSERT_OK(broker.post_irq(*pair.tables.client, pair.client_cap, i, i));
+        }
+        auto const from_now = [](Milliseconds const wait) {
+            return static_cast<Instant>(
+                (time::SteadyClock::now() + wait).time_since_epoch().count());
+        };
+        ASSERT_TRUE(client
+                        .push_sq(SubmissionEntry::make_timer_arm(timer_cap, client.handle(),
+                                                                 /*timer_badge=*/0x71ull,
+                                                                 from_now(Milliseconds(1))))
+                        .has_value());
+        EXPECT_EQ(0u, pair.enter_client());
+        // Past the deadline with the queue still full.
+        auto _ = Thread::Current::sleep_for(Milliseconds(5), task::Interruptible::No);
+        EXPECT_EQ(EVENT_RING_CAPACITY, take_answers(client).count);
+
+        u32 submitted = 0;
+        u32 cq_ready = 0;
+        EXPECT_OK(broker.enter_ring(pair.tables.client, pair.client_cap, 1,
+                                    EventRingEnterOptions::Wait, from_now(Milliseconds(500)),
+                                    &submitted, &cq_ready));
+        auto const fired = take_answers(client);
+        ASSERT_EQ(1u, fired.count);
+        EXPECT_EQ(CompletionKind::TimerExpired, fired.at[0].kind);
+        EXPECT_EQ(0x71ull, fired.at[0].sender_badge);
+    }
+
+    KTEST(EventRing, AnInterruptKeepsToOneSlotUntilItIsRead) {
+        CallPair pair;
+        ASSERT_OK(pair.open());
+        auto server = pair.server();
+        auto client = pair.client();
+
+        ours::Uandle irq_cap = ours::Uandle::Invalid;
+        ASSERT_OK(pair.tables.make_virtual_irq(CLIENT_DOMAIN, Rights::SameRights, &irq_cap));
+        ustl::Arc<InterruptDispatcher> irq;
+        ASSERT_OK(pair.tables.client->get_dispatcher(irq_cap, Rights::Signal, &irq));
+        ASSERT_TRUE(client
+                        .push_sq(SubmissionEntry::make_interrupt_bind(irq_cap, client.handle(),
+                                                                      /*vector_badge=*/0x19ull))
+                        .has_value());
+        ASSERT_EQ(1u, pair.enter_client());
+
+        // With the interrupt's, every slot that can be set aside is.
+        constexpr u32 CALLS = EVENT_RING_CAPACITY - 2u;
+        for (u32 i = 0; i < CALLS; ++i) {
+            ASSERT_TRUE(pair.call(pair.send, i + 1u));
+        }
+        ASSERT_EQ(CALLS, pair.enter_client());
+
+        // Acks sent without reading the completion must not let the interrupt take another slot.
+        ASSERT_OK(irq->trigger(100));
+        ASSERT_OK(irq->trigger(200));
+        EXPECT_EQ(Status::ShouldWait, irq->ack());
+        for (u32 i = 0; i < 2; ++i) {
+            ASSERT_TRUE(client.push_sq(SubmissionEntry::make_interrupt_ack(irq_cap)).has_value());
+            EXPECT_EQ(0u, pair.enter_client());
+            ASSERT_OK(irq->trigger(300));
+        }
+
+        auto const requests = take_answers(server);
+        ASSERT_EQ(CALLS, requests.count);
+        for (usize i = 0; i < requests.count; ++i) {
+            ASSERT_TRUE(
+                server.push_sq(SubmissionEntry::make_reply(requests.at[i].reply, 1, 0, EchoResp{}))
+                    .has_value());
+        }
+        ASSERT_EQ(CALLS, pair.enter_server());
+        auto const first = take_answers(client);
+        ASSERT_EQ(CALLS + 1u, first.count);
+        EXPECT_EQ(CompletionKind::IrqFired, first.at[0].kind);
+        EXPECT_EQ(100u, first.at[0].read_inline<u64>().value_or(0u));
+
+        // Once it is read the first ack is taken, and sends what arrived meanwhile; the second
+        // waits for that one to be read in turn.
+        EXPECT_EQ(1u, pair.enter_client());
+        auto const second = take_answers(client);
+        ASSERT_EQ(1u, second.count);
+        EXPECT_EQ(200u, second.at[0].read_inline<u64>().value_or(0u));
+        EXPECT_EQ(1u, pair.enter_client());
+        EXPECT_EQ(0u, take_answers(client).count);
+
+        // Nothing is owed any more, so the next one goes out at once.
+        ASSERT_OK(irq->trigger(400));
+        auto const third = take_answers(client);
+        ASSERT_EQ(1u, third.count);
+        EXPECT_EQ(400u, third.at[0].read_inline<u64>().value_or(0u));
+    }
+
     KTEST(EventRing, FailedChainRollsBackItsReplyHandlesWithoutDeadlock) {
         auto &broker = EventBroker::global();
         DomainTables tables;

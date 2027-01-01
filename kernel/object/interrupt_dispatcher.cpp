@@ -294,9 +294,12 @@ auto InterruptDispatcher::send_packet_locked() -> bool {
 auto InterruptDispatcher::deliver_ring_locked() -> bool {
     DEBUG_ASSERT(m_timestamp.is_some(), "a ring interrupt sent with no time recorded");
     auto const ts = *m_timestamp;
-    if (!m_ring_sink.deliver(m_ring_sink.context, m_ring_sink.ring_id, m_ring_sink.key, ts)) {
+    auto const position =
+        m_ring_sink.deliver(m_ring_sink.context, m_ring_sink.ring_id, m_ring_sink.key, ts);
+    if (position.is_none()) {
         return false;
     }
+    m_ring_position = position;
     m_timestamp.reset();
     return true;
 }
@@ -492,6 +495,7 @@ auto InterruptDispatcher::bind_ring(RingSink const sink) -> Status {
     }
 
     m_ring_sink = sink;
+    m_ring_position.reset();
     m_event.unsignal();
 
     if (m_state == State::Triggered) {
@@ -547,6 +551,12 @@ auto InterruptDispatcher::ack() -> Status {
         }
         if (m_state != State::NeedAck) {
             return Status::Ok;
+        }
+        // Folding into the unread completion, as a port does, would lose an interrupt: the
+        // program may have looked at it already and not yet published its head.
+        if (m_ring_sink.bound() && m_ring_position.is_some() &&
+            m_ring_sink.unread(m_ring_sink.context, m_ring_sink.ring_id, *m_ring_position)) {
+            return Status::ShouldWait;
         }
 
         // Interrupts arrived since the last packet: the next goes out at

@@ -349,6 +349,11 @@ static auto make_interrupt_ack(Uandle const irq_source, u32 const correlation_id
 
 Builds a submission acknowledging and re-arming |irq_source|.
 
+**Behavior**
+
+- It stays queued, with what follows it, until the interrupt's last completion
+  has been drained.
+
 ## ours::alignas::make_interrupt_unbind
 
 ```cpp

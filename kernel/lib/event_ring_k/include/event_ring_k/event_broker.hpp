@@ -47,7 +47,9 @@ namespace ours::event_ring_k {
 ///    (`object::InterruptDispatcher`, `object::TimerDispatcher`) and every call awaiting its answer
 ///    keeps one completion slot set aside on its `EventRing`
 ///    (`unreserved_free = total_free - reserved_async_slots`), so no interrupt, timer, or answer
-///    is dropped under 100% RPC saturation. A Send the kernel consumes ends in exactly one
+///    is dropped under 100% RPC saturation. A slot is set aside only out of those neither set
+///    aside already nor holding a completion the ring's owner has not read, and an operation that
+///    gets none stays on the submission queue. A Send the kernel consumes ends in exactly one
 ///    `RpcResponse` on its reply ring: the server's, or one whose `status` says why there is none.
 /// 4. **Unified Deadlines, HandleTransfer, and Chained Transactions**: `enter_ring` enforces
 ///    monotonic `Instant` deadlines across send backpressure and completion waits, while
@@ -250,10 +252,16 @@ class EventBroker final {
         Delivered = 0,
         Rejected = 1,
         Backpressured = 2,
-        /// A Send found no completion slot free on its reply ring. Only that ring's owner makes
-        /// one, by draining it, so the sender is not parked for it.
-        NoReplyCredit = 3,
+        /// A Send, a timer's arming, or an interrupt's binding found no slot to set aside on the
+        /// ring its completion goes to, or an interrupt's ack found its last completion unread.
+        /// Only that ring's owner helps, by draining it, so the submitter is not parked for it.
+        NoCompletionSlot = 3,
     };
+
+    [[nodiscard]]
+    static constexpr auto outcome_of(Status const status) noexcept -> RouteOutcome {
+        return status == Status::Ok ? RouteOutcome::Delivered : RouteOutcome::Rejected;
+    }
 
     [[nodiscard]]
     static constexpr auto pack_ring_id(RingId const id) noexcept -> u64 {
@@ -269,7 +277,9 @@ class EventBroker final {
     }
 
     [[nodiscard]]
-    static auto deliver_ring_irq(void *context, u64 ring_id, u64 key, Instant timestamp) -> bool;
+    static auto deliver_ring_irq(void *context, u64 ring_id, u64 key, Instant timestamp)
+        -> ustl::Option<u32>;
+    static auto ring_irq_unread(void *context, u64 ring_id, u32 position) -> bool;
     static auto release_ring_irq_credit(void *context, u64 ring_id) -> void;
     static auto deliver_ring_timer(void *context, u64 ring_id, u64 key, Instant now) -> void;
     static auto release_ring_timer_credit(void *context, u64 ring_id) -> void;
@@ -299,7 +309,8 @@ class EventBroker final {
     auto reserve_async_slot(RingId ring_id) noexcept -> bool;
 
     /// Sets aside up to |want| completion slots of |ring_id| for completions that come later,
-    /// and returns how many. One slot of a ring is never set aside.
+    /// and returns how many. A slot whose completion is unread is not given, and one slot of a
+    /// ring is never set aside.
     [[nodiscard]]
     auto reserve_async_slots(RingId ring_id, u32 want) noexcept -> u32;
     auto release_async_slots(RingId ring_id, u32 count = 1u) noexcept -> void;
@@ -353,6 +364,17 @@ class EventBroker final {
                             std::span<SubmissionEntry const> refused, u32 answered,
                             RingId *blocked_ring_out) noexcept -> bool;
 
+    /// Queues |cqe| on |ring_id| and returns its position: the count of completions queued there
+    /// before it, modulo 2^32.
+    [[nodiscard]]
+    auto place_cqe(RingId ring_id, CompletionEntry const &cqe, bool use_reserved_async,
+                   bool consume_reserved_async) noexcept -> std::expected<u32, Status>;
+
+    /// Whether the completion at |position| of |ring_id| is still on the queue, as far as the
+    /// ring's owner has published. False once the ring is gone.
+    [[nodiscard]]
+    auto cqe_unread(RingId ring_id, u32 position) const noexcept -> bool;
+
     [[nodiscard]]
     auto push_cqe_to_ring(RingId ring_id, CompletionEntry const &cqe,
                           bool use_reserved_async = false,
@@ -369,11 +391,13 @@ class EventBroker final {
     [[nodiscard]]
     auto route_interrupt_op(object::HandleTable &caller_table,
                             object::InterruptDispatcher &irq_disp, Rights held_rights,
-                            SubmissionEntry const &sqe) noexcept -> bool;
+                            SubmissionEntry const &sqe, RingId *blocked_ring_out) noexcept
+        -> RouteOutcome;
 
     [[nodiscard]]
     auto route_timer_op(object::HandleTable &caller_table, object::TimerDispatcher &timer_disp,
-                        Rights held_rights, SubmissionEntry const &sqe) noexcept -> bool;
+                        Rights held_rights, SubmissionEntry const &sqe,
+                        RingId *blocked_ring_out) noexcept -> RouteOutcome;
 
     [[nodiscard]]
     auto route_endpoint_op(object::HandleTable &caller_table, object::EndpointDispatcher &endpoint,
