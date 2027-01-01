@@ -66,7 +66,7 @@ class IpiService {
     /// The CPU is back: its mailbox takes requests again. On the CPU coming
     /// back, interrupts off, before it rejoins the online mask: the same
     /// hook's other half.
-    static auto open_mailbox() -> void;
+    static auto open_mailbox() -> Status;
 
     /// Stops every other online CPU for good (a suspended CPU halts with interrupts masked) and
     /// waits, briefly and without insisting, for them to say they have stopped. For the moment the

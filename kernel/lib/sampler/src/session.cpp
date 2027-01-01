@@ -540,13 +540,14 @@ auto Session::on_cpu_offline() -> void {
 /// CPU when it started; this one joins it with the same period, its first
 /// sample one period from now, as a start would have made it.
 TA_NO_THREAD_SAFETY_ANALYSIS
-auto Session::on_cpu_online() -> void {
+auto Session::on_cpu_online() -> ours::Status {
     auto *const session = ACTIVE.load(std::memory_order_acquire);
     if (session == nullptr || !TIMERS) {
-        return;
+        return ours::Status::Ok;
     }
     auto request = ArmRequest{&TIMERS, session, session->m_period};
     arm_this_cpu(&request);
+    return ours::Status::Ok;
 }
 
 CPU_HOTPLUG_HOOK(SamplerTimers, ::ours::CpuHotplugLevel::Timers, &Session::on_cpu_offline,

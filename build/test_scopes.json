@@ -269,6 +269,7 @@
       "name": "core",
       "paths": [
         "kernel/include/ours/cpu.hpp",
+        "kernel/include/ours/cpu_hotplug_hook.hpp",
         "kernel/include/ours/dpc.hpp",
         "kernel/kernel/cpu.cpp",
         "kernel/kernel/task/dpc.cpp",
@@ -280,7 +281,9 @@
         "Counter",
         "CpuLocal",
         "Dpc",
-        "SamplerClaim"
+        "Hotplug",
+        "SamplerClaim",
+        "ThreadJoin"
       ]
     },
     {

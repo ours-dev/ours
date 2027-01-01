@@ -331,11 +331,8 @@ namespace {
         TickDevice::Current::get().stop_for_offline();
     }
 
-    auto restart_tick_after_offline() -> void {
-        if (auto const status = TickDevice::Current::get().restart_after_offline();
-            status != Status::Ok) {
-            log::error("CPU[{}] came back without a tick: {}", Cpu::id(), to_string(status));
-        }
+    auto restart_tick_after_offline() -> Status {
+        return TickDevice::Current::get().restart_after_offline();
     }
 } // namespace
 

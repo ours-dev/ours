@@ -18,6 +18,8 @@
 #include <ustl/collections/intrusive/list.hpp>
 
 namespace ours {
+class DpcQueue;
+
 /// The tier a `Dpc` is submitted at. `DpcRunner` runs one worker per tier per CPU, each running a
 /// callback to completion before its next, so a higher tier only starts ahead of lower-tier work
 /// still waiting.
@@ -41,15 +43,14 @@ class Dpc final: public ustl::collections::intrusive::ListBaseHook<> {
     /// kernel has no global `operator new`.
     using Func = auto (*)(Self *) -> void;
 
-    enum class State {
-        /// Not queued anywhere; safe to destroy, move out of, or
-        /// re-enqueue.
+    enum class State : u8 {
+        /// Not queued, and its callback not running: safe to destroy or to enqueue again.
         Idle,
 
-        /// Linked into some `DpcRunner` queue, not yet running.
+        /// Linked into some queue, not yet running.
         Queued,
 
-        /// Popped off its queue and executing `Callback` right now.
+        /// Popped off its queue, its callback running.
         Running,
     };
 
@@ -66,34 +67,153 @@ class Dpc final: public ustl::collections::intrusive::ListBaseHook<> {
     }
 
     ~Dpc() {
-        DEBUG_ASSERT(State::Idle == m_state, "Dpc destroyed while still queued or running");
+        DEBUG_ASSERT(State::Idle == state(), "Dpc destroyed while still queued or running");
     }
 
     Dpc(Self const &) = delete;
     auto operator=(Self const &) -> Self & = delete;
 
+    /// Where the Dpc is between two runs.
+    ///
+    /// Behavior: takes no lock, so any answer but Idle may be old by the time it is read. Idle
+    /// stands until the next enqueue(), and everything the callback did is visible to who reads it.
     [[nodiscard]]
     auto state() const -> State {
-        return m_state;
+        return m_state.load(std::memory_order_acquire);
     }
 
   private:
-    friend class DpcRunner;
+    friend DpcQueue;
 
-    State m_state{State::Idle};
+    /// Written under the lock of the queue m_queue names. Setting Idle is the queue's last touch of
+    /// the Dpc, which its owner may free as soon as it reads that.
+    std::atomic<State> m_state{State::Idle};
 
-    /// Where this `Dpc` is linked, valid while `m_state` is not `Idle`; lets `DpcRunner::cancel()`
-    /// find the queue.
-    CpuNum m_owner_cpu{};
-    DpcPriority m_owner_priority{};
+    /// The queue it is on or was last on, null until it is first enqueued. Once set, it changes
+    /// only under that queue's lock, so it is read, that lock taken, and read again
+    /// (DpcQueue::with_queue_of()).
+    std::atomic<DpcQueue *> m_queue{nullptr};
 
     Func m_func;
     void *m_arg;
+};
 
-    FORCE_INLINE
-    auto invoke() -> void {
-        m_func(this);
+/// One tier of one CPU: a queue of Dpcs and the worker thread that runs them.
+class DpcQueue {
+    using Self = DpcQueue;
+
+  public:
+    /// Who waits in cancel_sync(), on its own stack.
+    class Canceller;
+
+    DpcQueue() = default;
+    USTL_NO_MOVEABLE_AND_COPYABLE(DpcQueue);
+
+    /// Makes sure that start() has a thread to start.
+    ///
+    /// Returns:
+    /// - Ok: it has
+    /// - NoResource: there is no memory for one
+    [[nodiscard]]
+    auto prepare(char const *name) -> Status;
+
+    /// Starts the prepared thread as the worker, pinned to |cpu|.
+    ///
+    /// Pre:
+    /// - prepare() answered Ok since the last start(), and the queue has no worker
+    /// - |cpu| is online
+    auto start(CpuNum cpu) -> void;
+
+    [[nodiscard]]
+    auto has_worker() const -> bool {
+        return m_thread != nullptr;
     }
+
+    /// Asks the worker to leave before its next Dpc; join() or keep_serving() follows.
+    auto ask_to_stop() -> void;
+
+    /// Waits until the worker asked to stop is gone.
+    ///
+    /// Returns:
+    /// - Ok: the queue has no worker, and a Dpc on it waits for the next
+    /// - TimeOut: it was still in a Dpc at |deadline|
+    [[nodiscard]]
+    auto join(time::Deadline deadline) -> Status;
+
+    /// Undoes ask_to_stop() and join(): the queue is served again on |cpu|.
+    ///
+    /// Behavior: a worker that has not read the request stays. One that has is waited for, with
+    /// only its exit before it, and the prepared thread takes its place.
+    ///
+    /// Pre:
+    /// - prepare() answered Ok since the last start()
+    auto keep_serving(CpuNum cpu) -> void;
+
+    /// Moves every Dpc on |from|, which has no worker, to the end of this queue.
+    auto take_over(DpcQueue &from) -> void;
+
+    auto enqueue(Dpc &dpc) -> void;
+
+    /// The queue's half of DpcRunner::cancel() and cancel_sync().
+    ///
+    /// Behavior: a |canceller| that is not null is registered if the callback is running.
+    ///
+    /// Returns:
+    /// - Ok: |dpc| was queued and is Idle
+    /// - NotFound: it was Idle
+    /// - BadState: its callback is running, and |canceller| is told when that has ended
+    [[nodiscard]]
+    static auto cancel(Dpc &dpc, Canceller *canceller) -> Status;
+
+    /// DpcRunner::release().
+    static auto release(Dpc &dpc) -> void;
+
+  private:
+    /// What the worker is doing about its queue.
+    enum class Worker : u8 {
+        /// Takes the next Dpc.
+        Serving,
+        /// Asked to leave, and has not read that yet: it can still be told to stay.
+        Stopping,
+        /// Has read it, and does nothing but exit.
+        Left,
+    };
+
+    /// Runs |operation| on the queue |dpc| is on or was last on, with its lock held.
+    template <typename Operation>
+    static auto with_queue_of(Dpc &dpc, Operation &&operation) -> Status;
+
+    auto run() -> i32;
+
+    /// Waits for a Dpc and makes it the running one, or answers null once asked to stop.
+    [[nodiscard]]
+    auto next() -> Dpc *;
+
+    /// The running Dpc is done with: Idle, and its cancellers told.
+    TA_REQUIRES(m_lock)
+    auto finish_running() -> void;
+
+    sync::Event m_event;
+
+    lockdep::Lock<sync::SpinLock> m_lock{lockdep::lock_class<struct DpcQueueLock>()};
+
+    ustl::collections::intrusive::List<Dpc> m_list TA_GUARDED(m_lock);
+
+    /// The Dpc whose callback the worker is in. Null again once the callback has returned or
+    /// released it, after which the worker does not touch it.
+    Dpc *m_running TA_GUARDED(m_lock) = nullptr;
+
+    /// Those who wait for m_running, and for nothing else: a callback may want a lock that a
+    /// canceller of an earlier Dpc holds.
+    ustl::collections::intrusive::List<Canceller> m_cancellers TA_GUARDED(m_lock);
+
+    Worker m_worker TA_GUARDED(m_lock) = Worker::Serving;
+
+    /// The worker, null when there is none, and the thread start() starts next, made before the
+    /// worker is stopped so that starting again cannot fail. Both belong to whoever starts and
+    /// stops the CPU's workers, one at a time.
+    task::Thread *m_thread = nullptr;
+    task::Thread *m_spare = nullptr;
 };
 
 /// Per-CPU home for `Dpc` worker threads: one `mm::CpuLocal` instance per CPU, one worker per
@@ -111,31 +231,46 @@ class DpcRunner {
     /// possible CPU before anything can enqueue.
     static auto init(CpuNum cpu) -> void;
 
-    /// Starts |cpu|'s worker threads, one per `Level`. Separate from init() because a spawned
-    /// thread pinned to a CPU cannot be placed until that CPU is online.
-    static auto start_workers(CpuNum cpu) -> void;
-
-    /// Stops |cpu|'s worker threads, as taking the CPU offline needs.
-    ///
-    /// Behavior: Each worker leaves at its next Dpc boundary, the Normal one before the others, and
-    /// a Dpc not yet started stays queued, as does every one enqueued on |cpu| until
-    /// start_workers(). The workers are not joined: an exit queues the Dpc that frees the thread on
-    /// |cpu|'s Normal queue, so each is freed once that queue is served again.
+    /// Makes sure that start_workers() has a thread for every `Level` of |cpu|, online or not.
     ///
     /// Returns:
-    ///   - Ok: every worker is Dead, so none is queued on |cpu| again.
-    ///   - TimeOut: one did not leave by |deadline|; a later call waits for the rest.
-    ///   - BadState: a worker was stopped already, or |cpu| has none; the rest are still waited for.
+    ///   - Ok: it has.
+    ///   - NoResource: there is no memory for one.
+    [[nodiscard]]
+    static auto prepare_workers(CpuNum cpu) -> Status;
+
+    /// Starts |cpu|'s worker threads, one per `Level`.
+    ///
+    /// Pre:
+    ///   - |cpu| is online, and has no workers.
+    ///   - prepare_workers() or stop_workers() for |cpu| answered Ok since they last started.
+    static auto start_workers(CpuNum cpu) -> void;
+
+    /// Stops |cpu|'s worker threads, as taking the CPU offline needs, or leaves all of them
+    /// serving.
+    ///
+    /// Behavior: Each worker leaves at its next Dpc boundary, and a Dpc not yet started stays
+    /// queued, as does every one enqueued on |cpu| until start_workers().
+    ///
+    /// Returns:
+    ///   - Ok: the workers are gone, and start_workers() has the threads it needs.
+    ///   - TimeOut: one was still in a Dpc at |deadline|; every level is served as before.
+    ///   - NoResource: no memory to start them again later; nothing was stopped.
+    ///   - BadState: |cpu| has no workers.
     ///
     /// Pre:
     ///   - No start_workers() or stop_workers() for |cpu| runs at the same time.
     [[nodiscard]]
     static auto stop_workers(CpuNum cpu, time::Deadline deadline) -> Status;
 
-    /// Moves every Dpc queued on |cpu|, whose workers are stopped, onto the calling CPU's queue of
-    /// the same level, since |cpu| is going offline. Each Dpc's owner becomes this CPU, so cancel()
-    /// finds it here; a Dpc a thread queued as it exited on |cpu| may run here. The caller
-    /// serialises this with start_workers() for |cpu|.
+    /// Moves every Dpc queued on |cpu|, which is going offline, onto the calling CPU's queue of the
+    /// same level.
+    ///
+    /// Behavior: cancel() finds each one where it is. A thread that exited on |cpu| may be freed
+    /// here.
+    ///
+    /// Pre:
+    ///   - |cpu|'s workers are stopped, and start_workers() for it does not run at the same time.
     static auto take_over_from(CpuNum cpu) -> void;
 
     /// Queues `dpc` on the calling CPU's `level` worker.
@@ -146,99 +281,43 @@ class DpcRunner {
     [[nodiscard]]
     static auto enqueue(Dpc &dpc, Level level) -> Status;
 
-    /// Removes `dpc` before it runs, if still possible.
+    /// Takes |dpc| off its queue, unless it is already running.
     ///
-    /// Returns `Ok` if it was queued and has now been unlinked,
-    /// `NotFound` if it was already `Idle` (nothing to cancel), or
-    /// `BadState` if it is `Running` right now -- the caller must
-    /// synchronize with completion some other way in that case.
+    /// Returns:
+    ///   - Ok: it was queued, and will not run.
+    ///   - NotFound: it was Idle.
+    ///   - BadState: its callback is running, and may still use what it was given.
     ///
-    /// The caller must not race this against a concurrent `enqueue()`
-    /// of the same `dpc`; like `enqueue()` itself, pairing these calls
-    /// correctly for one `Dpc` is the caller's responsibility, not
-    /// something the queue locks arbitrate.
+    /// Pre:
+    ///   - Nobody enqueues |dpc| at the same time; take_over_from() may move it.
     [[nodiscard]]
     static auto cancel(Dpc &dpc) -> Status;
 
+    /// Takes |dpc| off its queue, or waits until its callback has returned.
+    ///
+    /// Behavior: either way |dpc| is Idle and its callback not running, so both may be freed. A
+    /// callback that called release() is not waited for.
+    ///
+    /// Returns:
+    ///   - Ok: it was queued, and will not run.
+    ///   - NotFound: it was Idle, or it ran to its end meanwhile.
+    ///
+    /// Pre:
+    ///   - The caller may sleep, holds nothing the callback waits for, and is not the callback.
+    ///   - Nobody enqueues |dpc| at the same time; take_over_from() may move it.
+    static auto cancel_sync(Dpc &dpc) -> Status;
+
+    /// Ends the run of |dpc| before its callback returns, from that callback.
+    ///
+    /// Behavior: from here on |dpc| is Idle: the callback may free it or enqueue it again, and
+    /// neither the worker nor cancel_sync() waits for what is left of the callback.
+    ///
+    /// Pre:
+    ///   - |dpc| is the one whose callback calls this, once.
+    static auto release(Dpc &dpc) -> void;
+
   private:
-    /// The only code outside `Dpc` itself allowed to touch its bookkeeping fields; the nested
-    /// `Queue` reaches them through the shared enclosing scope.
-    static auto mark_queued(Dpc &dpc, CpuNum cpu, Level level) -> void {
-        dpc.m_state = Dpc::State::Queued;
-        dpc.m_owner_cpu = cpu;
-        dpc.m_owner_priority = level;
-    }
-
-    static auto mark_running(Dpc &dpc) -> void {
-        dpc.m_state = Dpc::State::Running;
-    }
-
-    static auto mark_idle(Dpc &dpc) -> void {
-        dpc.m_state = Dpc::State::Idle;
-    }
-
-    [[nodiscard]]
-    static auto state_of(Dpc const &dpc) -> Dpc::State {
-        return dpc.m_state;
-    }
-
-    [[nodiscard]]
-    static auto owner_cpu_of(Dpc const &dpc) -> CpuNum {
-        return dpc.m_owner_cpu;
-    }
-
-    [[nodiscard]]
-    static auto owner_level_of(Dpc const &dpc) -> Level {
-        return dpc.m_owner_priority;
-    }
-
-    /// One priority tier's worker: its own thread and queue. Self-contained: `start()` spawns and
-    /// pins the thread.
-    class Queue {
-      public:
-        /// Spawns the worker thread for this queue, pinned to `cpu`. The
-        /// queue must have no worker: none started yet, or stop() done.
-        [[nodiscard]]
-        auto start(char const *name, CpuNum cpu) -> Status;
-
-        /// Tells the worker to leave its loop and waits until it has; see
-        /// DpcRunner::stop_workers().
-        [[nodiscard]]
-        auto stop(time::Deadline deadline) -> Status;
-
-        /// Moves every Dpc on |from| to the end of this queue, owned by
-        /// |cpu| at |level|, and wakes this queue's worker if any moved.
-        auto take_over(Queue &from, CpuNum cpu, Level level) -> void;
-
-        auto enqueue(Dpc &dpc, CpuNum cpu, Level level) -> void;
-
-        [[nodiscard]]
-        auto cancel(Dpc &dpc) -> Status;
-
-      private:
-        auto do_work() -> i32;
-
-        sync::Event m_event;
-
-        /// Signalled by the worker as it leaves its loop, the last thing it
-        /// does to this queue. Unsignalled by start().
-        sync::Event m_stopped;
-
-        lockdep::Lock<sync::SpinLock> m_lock{lockdep::lock_class<struct DpcQueueLock>()};
-
-        /// The worker, or null when the queue has none. Written by start()
-        /// and stop(), which their callers serialise.
-        task::Thread *m_thread{};
-
-        /// stop() has asked the worker to leave. Read by the worker in the
-        /// same critical section that pops a Dpc, so a Dpc is either popped
-        /// and run by this worker or left for the next one.
-        bool m_stopping TA_GUARDED(m_lock) = false;
-
-        ustl::collections::intrusive::List<Dpc> m_list TA_GUARDED(m_lock);
-    };
-
-    Queue m_dpc_queues[static_cast<usize>(Level::Count)];
+    DpcQueue m_queues[static_cast<usize>(Level::Count)];
 };
 
 } // namespace ours

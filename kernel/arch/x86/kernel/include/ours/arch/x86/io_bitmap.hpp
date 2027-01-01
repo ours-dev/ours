@@ -65,9 +65,8 @@ class IoBitmap {
     /// show it: a switch clears its CPU's bit before load() reads the bitmap
     /// being left. When the address space can be freed does. A process holds
     /// its address space to the end, and lives until each of its threads has
-    /// gone through Thread::destroy(), a Dpc that runs on the thread's CPU
-    /// after its final switch, by which time load() there has let go of this
-    /// bitmap. A kernel test that attaches to an address space of its own
+    /// gone through Thread::destroy(), which follows the thread's final switch,
+    /// by which time load() on that CPU has let go of this bitmap. A kernel test that attaches to an address space of its own
     /// switches off it before it lets it go.
     ~IoBitmap();
 

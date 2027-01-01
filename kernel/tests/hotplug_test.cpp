@@ -39,10 +39,17 @@
 // go offline meanwhile. It goes, and does not lose the request as its idle thread
 // carries on into the loop.
 //
+// Hotplug.AStopThatTimesOutLeavesEveryWorkerServing: a Dpc that holds a worker past
+// the deadline keeps the CPU online, with a worker at each level.
+//
+// Hotplug.AHookThatFailsKeepsTheCpuOffline: a CPU whose hook fails on the way in goes
+// back to being offline, the hooks that had run undone, and can be started again.
+//
 // No thread pinned to the CPU sleeps while it goes offline: one that woke there
 // would fail selection's assertion, as the design says it must. One that stays
 // runnable is left in the CPU's queue, and runs on once the CPU is back.
 #include <ours/cpu.hpp>
+#include <ours/cpu_hotplug_hook.hpp>
 #include <ours/cpu_mask.hpp>
 #include <ours/dpc.hpp>
 #include <ours/ipi_service.hpp>
@@ -246,6 +253,8 @@ namespace {
             state.dpc_ran_on.load(std::memory_order_relaxed) == target;
         EXPECT_TRUE(dpc_ran, "a Dpc enqueued there runs there");
         if (dpc_ran) {
+            // Its callback may still be returning.
+            auto _ = DpcRunner::cancel_sync(*dpc);
             delete dpc;
         }
     }
@@ -673,6 +682,148 @@ namespace {
             EXPECT_TRUE(lockup_detector::heartbeat(target) > away,
                         "and has had a heartbeat by the time it is back");
         }
+    }
+
+    /// A Dpc that holds its worker until told to let go.
+    struct SlowDpc {
+        std::atomic<bool> entered{false};
+        std::atomic<bool> let_go{false};
+        Dpc dpc{&SlowDpc::run, this};
+
+        static auto run(Dpc *const dpc) -> void {
+            auto &self = *dpc->arg<SlowDpc>();
+            self.entered.store(true, std::memory_order_release);
+            while (!self.let_go.load(std::memory_order_acquire)) {
+                auto _ = Thread::Current::sleep_for(POLL_INTERVAL, task::Interruptible::No);
+            }
+        }
+    };
+
+    /// Enqueues |dpc| at |level|, on the CPU this thread is pinned to.
+    struct Enqueue {
+        Dpc *dpc;
+        DpcRunner::Level level;
+
+        static auto run(void *const arg) -> i32 {
+            auto const &self = *static_cast<Enqueue const *>(arg);
+            return DpcRunner::enqueue(*self.dpc, self.level) == Status::Ok ? 0 : 1;
+        }
+
+        static auto on(CpuNum const cpu, Dpc &dpc, DpcRunner::Level const level) -> void {
+            auto arg = Enqueue{&dpc, level};
+            ktest::ThreadGroup threads;
+            EXPECT_NONNULL(start(threads, "hotplug.test/enqueue", run, &arg, cpu));
+        }
+    };
+
+    KTEST(Hotplug, AStopThatTimesOutLeavesEveryWorkerServing) {
+#ifndef CONFIG_CPU_HOTPLUG
+        KTEST_SKIP("CPU hotplug is not built in");
+#endif
+        using Level = DpcRunner::Level;
+        constexpr Level LEVELS[] = {Level::Low, Level::Normal, Level::High};
+        auto const target = pick_target();
+        if (target == INVALID_CPU_NUM) {
+            KTEST_SKIP("no CPU but the boot CPU, nothing to take offline");
+        }
+
+        for (auto const held: LEVELS) {
+            static SlowDpc SLOW;
+            auto _ = DpcRunner::cancel_sync(SLOW.dpc);
+            SLOW.entered.store(false, std::memory_order_relaxed);
+            SLOW.let_go.store(false, std::memory_order_relaxed);
+            Enqueue::on(target, SLOW.dpc, held);
+            EXPECT_TRUE(poll_until([] { return SLOW.entered.load(std::memory_order_acquire); }),
+                        "a Dpc holds one of its workers");
+            EXPECT_TRUE(task::take_cpu_offline(target, deadline_after(WITHDRAW_AFTER)) ==
+                            Status::TimeOut,
+                        "which it does not leave in time");
+            EXPECT_TRUE(Cpu::is_online(target), "the CPU stays");
+            SLOW.let_go.store(true, std::memory_order_release);
+
+            for (auto const level: LEVELS) {
+                static std::atomic<u32> RUNS;
+                static Dpc PROBE{[](Dpc *) { RUNS.fetch_add(1, std::memory_order_release); }};
+                auto _ = DpcRunner::cancel_sync(PROBE);
+                RUNS.store(0, std::memory_order_relaxed);
+                Enqueue::on(target, PROBE, level);
+                ASSERT_TRUE(poll_until([] { return RUNS.load(std::memory_order_acquire) == 1; }),
+                            "a Dpc of level {} runs there, after one of level {} held up the stop",
+                            static_cast<u32>(level), static_cast<u32>(held));
+            }
+        }
+        EXPECT_OK(task::take_cpu_offline(target, deadline_after(LOST_AFTER)), "then it goes");
+        EXPECT_OK(task::bring_cpu_online(target), "and comes back");
+    }
+
+    /// The hook below: how often each half ran, and what the online half answers next.
+    struct FailingHook {
+        static inline std::atomic<u32> ONLINE{0};
+        static inline std::atomic<u32> OFFLINE{0};
+        static inline std::atomic<Status> ANSWER{Status::Ok};
+
+        static auto online() -> Status {
+            ONLINE.fetch_add(1, std::memory_order_relaxed);
+            return ANSWER.load(std::memory_order_relaxed);
+        }
+        static auto offline() -> void {
+            OFFLINE.fetch_add(1, std::memory_order_relaxed);
+        }
+    };
+    /// Above it is only the mailbox, below it the tick: one level that has not come up when it
+    /// fails, and one that has.
+    CPU_HOTPLUG_HOOK(TestFails, ::ours::CpuHotplugLevel::Timers, &FailingHook::offline,
+                     &FailingHook::online)
+    /// One that comes up before every other.
+    struct FirstHook {
+        static inline std::atomic<i32> UP{1};
+    };
+    CPU_HOTPLUG_HOOK(
+        TestFirst, ::ours::CpuHotplugLevel::AddressSpace,
+        [] { FirstHook::UP.fetch_sub(1, std::memory_order_relaxed); },
+        [] {
+            FirstHook::UP.fetch_add(1, std::memory_order_relaxed);
+            return Status::Ok;
+        })
+
+    KTEST(Hotplug, AHookThatFailsKeepsTheCpuOffline) {
+#ifndef CONFIG_CPU_HOTPLUG
+        KTEST_SKIP("CPU hotplug is not built in");
+#endif
+        auto const target = pick_target();
+        if (target == INVALID_CPU_NUM) {
+            KTEST_SKIP("no CPU but the boot CPU, nothing to take offline");
+        }
+
+        ASSERT_OK(task::take_cpu_offline(target, deadline_after(LOST_AFTER)));
+        BackOnline const back_online{target};
+        EXPECT_EQ(FirstHook::UP.load(std::memory_order_relaxed), 0);
+        // TimeOut too: it is the hook's answer here, not a start that was withdrawn.
+        for (auto const answer: {Status::NoResource, Status::TimeOut}) {
+            auto const online = FailingHook::ONLINE.load(std::memory_order_relaxed);
+            auto const offline = FailingHook::OFFLINE.load(std::memory_order_relaxed);
+            FailingHook::ANSWER.store(answer, std::memory_order_relaxed);
+            auto const status = task::bring_cpu_online(target);
+            FailingHook::ANSWER.store(Status::Ok, std::memory_order_relaxed);
+
+            EXPECT_TRUE(status == answer, "the caller gets what the hook answered");
+            auto &idler = IdlePowerThread::Current::get(target);
+            EXPECT_TRUE(!Cpu::is_online(target) &&
+                            !task::Scheduler::peek_active_mask().test(target) &&
+                            idler.state() == IdlePowerThread::State::Offline && idler.has_halted(),
+                        "and the CPU is offline, and halted");
+            EXPECT_EQ(FailingHook::ONLINE.load(std::memory_order_relaxed), online + 1);
+            EXPECT_EQ(FailingHook::OFFLINE.load(std::memory_order_relaxed), offline,
+                      "the hook that failed is not undone");
+            EXPECT_EQ(FirstHook::UP.load(std::memory_order_relaxed), 0, "the one before it is");
+        }
+
+        ASSERT_OK(task::bring_cpu_online(target), "it comes back when nothing fails");
+        EXPECT_EQ(FirstHook::UP.load(std::memory_order_relaxed), 1);
+        auto state = ustl::Box<State>::adopt(new (mm::ALLOC_KERNEL) State());
+        ASSERT_TRUE(state != nullptr, "allocate the test's state");
+        state->target = target;
+        check_runs_there(*state);
     }
 
     /// Keeps the calling thread on the boot CPU for as long as it lives.

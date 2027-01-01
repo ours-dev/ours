@@ -94,7 +94,13 @@ Thread::Thread(KoId tid, char const *name, BaseProfile const &profile)
     , m_owned_wait_queues()
     , m_spawned_hook()
     , m_migrating_hook()
-    , m_unpark_hook() {}
+    , m_unpark_hook() {
+    THREAD_SPAWN_COUNT.add(1);
+}
+
+Thread::~Thread() {
+    THREAD_DESTROY_COUNT.add(1);
+}
 
 auto Thread::create_first(KoId tid, char const *name, BaseProfile const &profile, Self *self)
     -> void {
@@ -166,8 +172,6 @@ auto Thread::spawn_etc(KoId tid, char const *name, StartRoutine entry, void *arg
     // DRANGER!
     // Don't move it. It's inside implementation may be associated with a thread waking event.
     Scheduler::on_thread_init(self, profile, target_cpu);
-
-    THREAD_SPAWN_COUNT.add(1);
     return Status::Ok;
 }
 
@@ -187,7 +191,7 @@ auto Thread::spawn(char const *name, StartRoutine entry, void *arg, BaseProfile 
 
     auto const status = Self::spawn_etc(tid, name, entry, arg, profile, 0, self);
     if (Status::Ok != status) {
-        THREAD_CACHE.deallocate(self);
+        THREAD_CACHE.put(self);
         return 0;
     }
 
@@ -513,10 +517,35 @@ auto Thread::destroy() -> void {
     DEBUG_ASSERT(!m_scheduler_state.on_cpu(), "thread {} is freed on its own stack", name());
     this->~Self();
     if (!nofree) {
-        THREAD_CACHE.put(this);
+        THREAD_CACHE.deallocate(this);
     }
+}
 
-    THREAD_DESTROY_COUNT.add(1);
+auto Thread::let_go_after_exit() -> void {
+    DEBUG_ASSERT(is_state_dead() && !m_scheduler_state.on_cpu());
+
+    auto flags = Flags::None;
+    {
+        Guard<sync::ChainSpinLock, lockdep::IrqSave> guard{get_pi_lock()};
+        flags = m_flags;
+    }
+    if (!(flags & Flags::Detached)) {
+        // The last touch: its joiner may free it as soon as it reads this.
+        m_task_state.exited().signal(Status::Ok);
+        return;
+    }
+    if (!(flags & Flags::NoFree)) {
+        [[maybe_unused]]
+        auto const status = DpcRunner::enqueue(m_reap_dpc, DpcRunner::Level::Normal);
+        DEBUG_ASSERT(Status::Ok == status);
+    }
+}
+
+auto Thread::reap(Dpc *const dpc) -> void {
+    auto *const thread = dpc->arg<Self>();
+    // The Dpc goes with the thread.
+    DpcRunner::release(*dpc);
+    thread->destroy();
 }
 
 auto Thread::trampoline() -> void {
@@ -904,23 +933,6 @@ auto Thread::Current::exit(i32 retcode) -> void {
     arch::AutoInterruptDisabler irq_guard;
     AutoPreemptDisabler preempt_guard;
 
-    // How the descriptor ends. The three are exclusive, which is why this is
-    // one value and not two flags, and are decided under the PI lock below.
-    enum class Ending : u8 {
-        // Detached and NoFree: a CPU's idle thread, whose descriptor is not
-        // from ThreadCache. It switches away for good; nothing frees it.
-        Kept,
-        // Detached: off the global list now; the Dpc below frees it once it
-        // is off its stack.
-        SelfFreed,
-        // Not detached: stays on SPAWNED_THREADS as a zombie, whether or not
-        // a join() has claimed it yet. The Dpc below tells its reaper --
-        // join(), or detach() after the fact -- that it is off its stack, and
-        // the reaper unlinks and frees it.
-        Zombie,
-    };
-
-    auto ending = Ending::Zombie;
     {
         // Ends with this block: no lock goes into the scheduler. The disablers above keep
         // interrupts and preemption off from here to the switch.
@@ -928,71 +940,18 @@ auto Thread::Current::exit(i32 retcode) -> void {
             current_thread->get_pi_lock()};
         current_thread->set_state_dead();
         current_thread->m_task_state.set_retcode(retcode);
-
-        auto const flags = current_thread->m_flags;
-        if (!!(flags & Flags::Detached)) {
+        // A joinable thread stays on the list until it is joined.
+        if (!!(current_thread->m_flags & Flags::Detached)) {
             current_thread->erase_from_global_list();
-            ending = Ending::SelfFreed;
-            if (!!(flags & Flags::NoFree)) {
-                ending = Ending::Kept;
-            }
         }
-        // A Zombie gets no free Dpc: its reaper frees it. The reaper needs to
-        // know when that is safe, and Dead is too early: this thread runs on
-        // its stack until the reschedule below. The Dpc queued below tells
-        // it, from after the switch.
-        //
-        // The Zombie path panicked while join() was missing, and before that
-        // looped `while (!try_wake_joiners(Status::Ok)) arch::halt();` --
-        // interrupts off, this PI lock held, on a function that always
-        // returned false. Waking the joiners here, under this lock, would take
-        // each joiner's PI lock inside this one, and nothing orders two PI
-        // locks without a chain-lock backoff
-        // (.agents/tasks/thread-join/DESIGN.md, option B).
     }
 
+    // Who waits for this thread, or frees it, is told by the switch away from it
+    // (let_go_after_exit()): until then it runs on its stack, Dead or not.
+    //
     // Nothing wakes a Dead thread, so nobody waits for this one to be off its CPU with a lock
     // held: what follows may take any lock it needs.
-    if (ending == Ending::Kept) {
-        Scheduler::park_thread(current_thread);
-        unreachable();
-    }
-
-    // Captureless lambdas, so they convert to plain function pointers and
-    // nothing is allocated on the way into the Dpc -- see the note on
-    // Dpc::Func. The thread travels as the Dpc's arg.
     //
-    // Either Dpc runs after this thread's final switch, never before: its
-    // worker is pinned to this CPU (DpcRunner::start_workers()), and this
-    // thread keeps preemption off from here until the reschedule below. Both
-    // are also the last code to see the Dpc, which lives on the stack they
-    // let go of: DpcRunner is done with a Dpc before it invokes it.
-    //
-    // A SelfFreed thread is freed. A Zombie tells its reaper that it is off
-    // its stack, and is freed by the reaper.
-    auto func = Dpc::Func{[](Dpc *dpc) -> void { dpc->arg<Thread>()->destroy(); }};
-    if (ending == Ending::Zombie) {
-        func = [](Dpc *dpc) -> void {
-            auto *const thread = dpc->arg<Thread>();
-            {
-                // Off its stack only once the switch away from |thread| is
-                // complete (Scheduler::complete_context_switch()). The pinning
-                // above already orders this after that, so this is the check
-                // that it did, not a wait.
-                Guard<sync::ChainSpinLock, lockdep::IrqSave> guard{thread->get_pi_lock()};
-                DEBUG_ASSERT(thread->state() == State::Dead);
-                DEBUG_ASSERT(!thread->scheduler_state().on_cpu());
-            }
-            // The last touch of |thread| from here: once signalled, its
-            // reaper may free it, this Dpc's storage with it.
-            thread->m_task_state.exited().signal(Status::Ok);
-        };
-    }
-    Dpc dpc{func, current_thread};
-    [[maybe_unused]]
-    auto const status = DpcRunner::enqueue(dpc, DpcRunner::Level::Normal);
-    DEBUG_ASSERT(Status::Ok == status);
-
     // Not through Thread::Current::reschedule(), which would only note a request here and return:
     // preemption is off.
     Scheduler::park_thread(current_thread);

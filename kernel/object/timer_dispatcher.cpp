@@ -131,6 +131,9 @@ auto TimerDispatcher::on_timer_expired(Self *const self, time::Timer *const /*ti
 
 auto TimerDispatcher::on_signal_dpc(Dpc *const dpc) -> void {
     auto &self = *dpc->arg<Self>();
+    // Before the reference is taken: from there on the timer may queue the Dpc again, and with the
+    // last reference the Dpc goes.
+    DpcRunner::release(*dpc);
     // Declared before the guard: dropping it may destroy the object, its lock included.
     ustl::Arc<Self> ref;
     {

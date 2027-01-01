@@ -4,6 +4,7 @@
 #define OURS_CPU_HOTPLUG_HOOK_HPP 1
 
 #include <ours/compiler.hpp>
+#include <ours/status.hpp>
 #include <ours/types.hpp>
 
 namespace ours {
@@ -36,11 +37,16 @@ enum class CpuHotplugLevel : u8 {
 /// CPU_HOTPLUG_HOOK() in its own file, and the CPU hotplug path walks them
 /// all (task::run_offline_hooks(), task::run_online_hooks()), knowing none
 /// of them by name.
+///
+/// Going offline cannot fail. An |online| that answers anything but Ok keeps
+/// the CPU offline: it has left its own part as |offline| does, and the hooks
+/// that ran before it have their |offline| run.
 struct CpuHotplugHook {
-    using Fn = auto (*)() -> void;
+    using Offline = auto (*)() -> void;
+    using Online = auto (*)() -> Status;
     CpuHotplugLevel level;
-    Fn offline;
-    Fn online;
+    Offline offline;
+    Online online;
     char const *name;
 };
 } // namespace ours
