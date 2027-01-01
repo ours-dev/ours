@@ -88,3 +88,4 @@ Written by `./ours ticket`; do not edit.
 | T-0082 | Medium | open | 2027-01-15 | - | kernel/task | Count CPU time in user mode and in kernel mode per CPU (cpu.user_ns, cpu.kernel_ns) for the monitor's classic tab |
 | T-0083 | Medium | open | 2027-01-15 | - | kernel/task | Count thread wake-ups and the wait from wake-up to first run (schedule.wakes, schedule.wake_ns) |
 | T-0084 | Medium | open | 2027-01-15 | - | kernel/arch/x86/mm | Split the page fault count into minor and major (mem.page_faults.minor, mem.page_faults.major) |
+| T-0085 | Medium | open | 2027-01-15 | - | system/lib/block-server | Count block requests, bytes and busy time (block.read_ops, block.write_ops, block.read_bytes, block.write_bytes, block.io_ns) |
