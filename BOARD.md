@@ -75,3 +75,4 @@ Written by `./ours ticket`; do not edit.
 | T-0069 | High | open | 2027-01-03 | - | kernel/lib/ktest | [Refactor 03/14] Add RAII thread/environment guards, cross-thread failure accounting, and per-run KTEST_F lifetimes |
 | T-0070 | High | open | 2027-01-03 | - | kernel/kernel/task | [Refactor 04/14] Move thread exit handoff off dying stack, restore Dpc::State::Running/cancel_sync, and make hotplug transactional |
 | T-0071 | High | open | 2027-01-03 | - | kernel/kernel/task | [Refactor 05/14] Split per-CPU reschedule pending from PreemptionState and encapsulate WaitQueue batch wakeups |
+| T-0072 | High | open | 2027-01-03 | - | kernel/kernel/task | [Refactor 06/14] Retire BOOT_THREAD onto guarded Idle/0 stack, decouple Thread from object, and wire PI exit teardown |
