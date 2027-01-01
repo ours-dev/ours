@@ -170,8 +170,7 @@ A Dead thread is not woken.
 
 **Preconditions**
 
-- |curr| is the caller, and has written itself Parked, Sleeping, Suspend or
-  Dead.
+- |curr| is the caller, and has written itself Parked, Suspended or Dead.
 - Interrupts and preemption are off.
 - |curr| holds no chain lock and is in no transaction.
 

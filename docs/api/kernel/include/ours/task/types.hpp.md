@@ -23,3 +23,13 @@ user stack sampled before it returns to user space. They are orders the kernel
 gives one of its own threads, checked when the thread parks and on its way back
 to user space, and no program sees them; they are not ours::Signals, the ABI
 type of object signals that observers wait on through a handle.
+
+## ours::task::ThreadSlot
+
+```cpp
+enum class ThreadSlot : u8
+```
+
+The places every thread has for a pointer of a layer above, which alone knows
+what it points to. A type kept in one names it as its `THREAD_SLOT`
+(Thread::slot()).

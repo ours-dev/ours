@@ -113,6 +113,10 @@ _kernel_tests = [
     name = "sampler_claim"
   },
   {
+    name = "sampler_idle"
+    deps = [ "//kernel/lib/sampler" ]
+  },
+  {
     name = "sched_checker"
     deps = [
       "//kernel/lib/sched_checker",
@@ -130,6 +134,9 @@ _kernel_tests = [
   },
   {
     name = "thread_join"
+  },
+  {
+    name = "thread_life"
   },
   {
     name = "timer_object"

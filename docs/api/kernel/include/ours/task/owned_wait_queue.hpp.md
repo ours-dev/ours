@@ -29,6 +29,18 @@ struct INotifyRequeueHook
 Asked under the queue's spin lock, so none of the three may allocate: Function
 keeps each target inline and refuses at compile time one larger than 24 bytes.
 
+## ours::task::OwnedWaitQueue::disown_all_queues
+
+```cpp
+static auto disown_all_queues(Thread *thread) -> void;
+```
+
+Takes every queue |thread| owns away from it.
+
+**Behavior**
+
+a queue given to it meanwhile is taken too; one that is Dying is given none.
+
 ## ours::task::OwnedWaitQueue::assign_owner
 
 ```cpp
@@ -39,8 +51,11 @@ Makes |new_owner| the owner of this queue, or takes the owner away when it is
 null, and carries the queue's weight from the old owner's chain to the new
 one's.
 
-Status::BadState, and nothing changed, when |new_owner| waits on this queue,
-directly or down a chain: the queue's weight would go round for ever.
+**Returns**
+
+- Ok: |new_owner| owns the queue.
+- BadState: nothing changed: |new_owner| waits on this queue, directly or down a
+  chain, or is past its exit (Thread::State::Dying).
 
 ## ours::task::OwnedWaitQueue::assign_owner_locked
 
@@ -77,12 +92,19 @@ auto park_and_assign_owner(Thread *const curr, Thread *new_owner, time::Deadline
 ```
 
 Parks |curr|, the running thread, on this queue and makes |new_owner| the
-queue's owner as one step: the edge from |curr| to the queue and the one from
-the queue to its owner are written with every lock they change held, and the
-weight they add travels down the chain from the owner. A |new_owner| that waits,
-down a chain, on |curr| would close a loop, so the queue is left without an
-owner instead; so for a |new_owner| that is |curr|. The park itself never fails
-for it.
+queue's owner as one step.
+
+**Behavior**
+
+the edge from |curr| to the queue and the one from the queue to its owner are
+written with every lock they change held, and the weight they add travels down
+the chain from the owner. A |new_owner| that waits, down a chain, on |curr|
+would close a loop, so the queue is left without an owner instead; so for one
+that is |curr| or is past its exit. The park itself never fails for it.
+
+**Returns**
+
+- what ended the wait: the status of the wake, the timeout or the signal.
 
 ## ours::task::OwnedWaitQueue::OwnerReplacement
 

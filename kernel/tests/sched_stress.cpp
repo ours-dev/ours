@@ -310,7 +310,7 @@ namespace {
         auto _ = target.thread->suspend();
         auto _ = Thread::Current::sleep_for(Microseconds((draw >> 8) % MAX_SLEEP_US),
                                             task::Interruptible::No);
-        if (target.thread->is_state_suspend()) {
+        if (target.thread->is_state_suspended()) {
             state.stopped.fetch_add(1, std::memory_order_relaxed);
         }
         auto _ = target.thread->resume();
@@ -443,7 +443,7 @@ namespace {
                 auto _ = thread->suspend();
                 auto _ =
                     Thread::Current::sleep_for(Microseconds(MAX_SLEEP_US), task::Interruptible::No);
-                suspended = thread->is_state_suspend();
+                suspended = thread->is_state_suspended();
             }
             auto _ = thread->kill();
         }

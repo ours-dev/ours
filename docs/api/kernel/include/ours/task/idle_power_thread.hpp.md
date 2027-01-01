@@ -34,11 +34,18 @@ Constructs and spawns the idle power thread for |cpunum|.
 auto run() -> void;
 ```
 
-Marks the booted CPU Running and enters its idle loop.
+Turns interrupts and preemption on, marks the booted CPU Running and enters its
+idle loop.
 
 **Behavior**
 
-a CPU returning from Offline enters through come_back() instead.
+the threads queued on this CPU meanwhile run first. A CPU returning from Offline
+enters through come_back() instead.
+
+**Preconditions**
+
+- Called on this CPU by its idle thread, at the top of its stack, with
+  interrupts off.
 
 ## ours::task::IdlePowerThread::transition
 

@@ -14,6 +14,8 @@
 #include <ours/task/scheduler.hpp>
 #include <ours/task/thread.hpp>
 
+#include <string_view>
+
 #include <arch/auto_interrupt_disabler.hpp>
 #include <kernel/kernel/task/scheduler_impl.hpp>
 
@@ -119,6 +121,18 @@ struct SchedulerTestAccess {
         auto &timeslice = thread.scheduler_state().m_timeslice;
         timeslice.m_base = static_cast<u32>(slice.raw());
         timeslice.m_extension |= Timeslice::TIMESLICE_CUSTOM_BIT;
+    }
+
+    /// How many threads on the global list are called |name|.
+    static auto num_spawned(std::string_view const name) -> usize {
+        auto found = usize{0};
+        Guard<sync::SpinLock, lockdep::IrqSave> const guard{Thread::SPAWNED_THREADS_LOCK};
+        for (auto const &thread: Thread::SPAWNED_THREADS) {
+            if (std::string_view{thread.name()} == name) {
+                ++found;
+            }
+        }
+        return found;
     }
 
     struct Standing {

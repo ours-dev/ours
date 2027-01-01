@@ -14,10 +14,9 @@
 
 namespace ours::task {
 template <typename Upstream, typename Downstream>
-concept PropagatingStream = requires {
+concept PropagatingStream =
     (std::is_same_v<Upstream, Thread> && std::is_same_v<Downstream, OwnedWaitQueue>) ||
-        (std::is_same_v<Upstream, OwnedWaitQueue> && std::is_same_v<Downstream, Thread>);
-};
+    (std::is_same_v<Upstream, OwnedWaitQueue> && std::is_same_v<Downstream, Thread>);
 
 class OwnedWaitQueue final: public WaitQueueBase {
     using Base = WaitQueueBase;
@@ -69,6 +68,9 @@ class OwnedWaitQueue final: public WaitQueueBase {
 
     static auto default_wake_hook() -> INotifyRequeueHook &;
 
+    /// Takes every queue |thread| owns away from it.
+    ///
+    /// Behavior: a queue given to it meanwhile is taken too; one that is Dying is given none.
     static auto disown_all_queues(Thread *thread) -> void;
 
     static auto override_thread_base_profile(Thread *thread, BaseProfile const &profile) -> void;
@@ -77,13 +79,13 @@ class OwnedWaitQueue final: public WaitQueueBase {
 
     ~OwnedWaitQueue();
 
-    /// Makes |new_owner| the owner of this queue, or takes the owner away when
-    /// it is null, and carries the queue's weight from the old owner's chain
-    /// to the new one's.
+    /// Makes |new_owner| the owner of this queue, or takes the owner away when it is null, and
+    /// carries the queue's weight from the old owner's chain to the new one's.
     ///
-    /// Status::BadState, and nothing changed, when |new_owner| waits on this
-    /// queue, directly or down a chain: the queue's weight would go round for
-    /// ever.
+    /// Returns:
+    ///   - Ok: |new_owner| owns the queue.
+    ///   - BadState: nothing changed: |new_owner| waits on this queue, directly or down a chain, or
+    ///     is past its exit (Thread::State::Dying).
     auto assign_owner(Thread *new_owner) -> Status;
 
     /// Makes |new_owner| the owner of this queue, which has none, under a queue lock the caller
@@ -104,11 +106,16 @@ class OwnedWaitQueue final: public WaitQueueBase {
     TA_REQUIRES(get_lock()) auto assign_owner_locked(Thread *new_owner) -> bool;
 
     /// Parks |curr|, the running thread, on this queue and makes |new_owner| the queue's owner as
-    /// one step: the edge from |curr| to the queue and the one from the queue to its owner are
+    /// one step.
+    ///
+    /// Behavior: the edge from |curr| to the queue and the one from the queue to its owner are
     /// written with every lock they change held, and the weight they add travels down the chain
     /// from the owner. A |new_owner| that waits, down a chain, on |curr| would close a loop, so the
-    /// queue is left without an owner instead; so for a |new_owner| that is |curr|. The park itself
-    /// never fails for it.
+    /// queue is left without an owner instead; so for one that is |curr| or is past its exit. The
+    /// park itself never fails for it.
+    ///
+    /// Returns:
+    ///   - what ended the wait: the status of the wake, the timeout or the signal.
     auto park_and_assign_owner(Thread *const curr, Thread *new_owner, time::Deadline const &,
                                Interruptible) -> Status;
 
@@ -118,7 +125,7 @@ class OwnedWaitQueue final: public WaitQueueBase {
     /// writes under.
     struct OwnerReplacement {
         /// The owner the queue gets: the one asked for, or null when that one
-        /// would have closed a loop or is the thread that parks.
+        /// would have closed a loop, is the thread that parks or has exited.
         Thread *new_owner;
 
         /// Where releasing the old owner's chain stops: the node at which it
@@ -264,15 +271,24 @@ class OwnedWaitQueue final: public WaitQueueBase {
                                    InheritedProfile const *lost, PropagateTag<Op>,
                                    void const *cycle_at) -> void;
 
-    /// What lock_for_owner_replacement() does with a new owner that waits, down
-    /// a chain, on this queue or on the thread that parks.
-    enum class LoopingOwner {
+    /// What lock_for_owner_replacement() does with a new owner that cannot own this queue: it
+    /// waits, down a chain, on the queue or on the thread that parks, or it is Dying or Dead.
+    enum class UnfitOwner {
         /// Leaves the queue without an owner: a park goes on all the same.
         NoOwner,
 
-        /// Answers Cycle, having changed and taken nothing: assign_owner()
+        /// Answers Unfit, having changed and taken nothing: assign_owner()
         /// reports it.
         Refuse,
+    };
+
+    /// Why lock_for_owner_replacement() holds nothing.
+    enum class ReplacementError {
+        /// An older walk holds a lock on the way: the caller lets go and backs off.
+        Backoff,
+
+        /// The new owner cannot own the queue, under UnfitOwner::Refuse.
+        Unfit,
     };
 
     /// Takes, in the transaction that holds this queue's lock, every lock a
@@ -283,12 +299,11 @@ class OwnedWaitQueue final: public WaitQueueBase {
     /// queue, whose PI lock the caller holds in the same transaction; null for
     /// a change of owner alone.
     ///
-    /// The error is Backoff, with nothing taken here still held, or Cycle,
-    /// only under LoopingOwner::Refuse.
+    /// After an error, nothing taken here is still held.
     TA_NO_THREAD_SAFETY_ANALYSIS
     auto lock_for_owner_replacement(Thread *new_owner, Thread const *blocking_thread,
-                                    LoopingOwner looping)
-        -> ustl::Result<OwnerReplacement, sync::ChainSpinLock::Result>;
+                                    UnfitOwner unfit)
+        -> ustl::Result<OwnerReplacement, ReplacementError>;
 
     /// The old owner's half of a replacement: removes the edge to it, carries
     /// the loss down its chain, and lets go of what lock_for_owner_replacement()

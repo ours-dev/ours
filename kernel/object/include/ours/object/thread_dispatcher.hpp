@@ -7,7 +7,7 @@
 #include <ours/object/exceptionate.hpp>
 #include <ours/object/handle.hpp>
 #include <ours/syscall.hpp>
-#include <ours/task/types.hpp>
+#include <ours/task/user_thread_callbacks.hpp>
 
 #include <gktl/canary.hpp>
 #include <ktl/name.hpp>
@@ -18,11 +18,6 @@ namespace ours {
 enum class ExceptionType : u32;
 enum class PolicyCode : u32;
 } // namespace ours
-
-namespace ours::task {
-struct ExceptionContext;
-enum class ExceptionOutcome : u8;
-} // namespace ours::task
 
 namespace ours::object {
 /// Rights a freshly created thread handle carries.
@@ -97,14 +92,19 @@ class ThreadDispatcher: public ThreadDispatcherBase {
     /// has passed.
     auto start(TaskState const &state, bool first_thread) -> Status;
 
-    /// The kernel thread this object will run as, made now and bound to the
-    /// process's address space. Called by ProcessDispatcher::attach_thread()
-    /// with the process's lock held, after the process's state was checked
-    /// and before anything else about the start is done, so that a failure
-    /// here -- out of memory for the stack -- leaves the process, the thread
-    /// and the list exactly as they were. BadState when this is not Initial.
+    /// Makes the kernel thread this object will run as.
     ///
-    /// Takes this thread's own lock, the order attach_thread() uses.
+    /// Behavior: called by ProcessDispatcher::attach_thread() once the process's state is checked and
+    /// before anything else about the start is done, so that a failure here leaves the process, the
+    /// thread and the list as they were. Takes this thread's own lock after the process's.
+    ///
+    /// Returns:
+    ///   - Ok: activate() may follow.
+    ///   - BadState: this thread has been started.
+    ///   - OutOfMem: there is no memory for the thread or its stack.
+    ///
+    /// Pre:
+    ///   - The process's lock is held.
     auto create_kernel_thread() -> Status;
 
     /// One more hold on this thread: the suspend count goes up, and the step
@@ -122,17 +122,18 @@ class ThreadDispatcher: public ThreadDispatcherBase {
     /// token's on_zero_handles(), once per suspend() that answered Ok.
     auto resume() -> void;
 
-    /// Makes this thread Running, to start at |entry|: saves the entry and whether it starts its
-    /// process (|starts_process|), binds the kernel thread to this object and lets it run, or, when
-    /// suspends are already held on it, suspends it, so that it stops before its first instruction.
-    /// The count is read here, under the lock that also moves the thread out of Initial, so a
-    /// suspend lands either before (and is seen here) or after (and finds the thread Running). The
-    /// entry is written where the thread leaves Initial, so no check that can still refuse the
-    /// start comes after it.
+    /// Makes this thread Running, to start at |entry| as the one that starts its process or not
+    /// (|starts_process|).
     ///
-    /// Called by ProcessDispatcher::attach_thread() with the process's lock held, after
-    /// create_kernel_thread(); takes this thread's own lock.
-    auto activate(TaskState const &entry, bool starts_process) -> Status;
+    /// Behavior: attaches the kernel thread to this object and to the process's address space, and
+    /// starts it; with suspends held on it, it stops before its first instruction. They are counted
+    /// under the lock that moves the thread out of Initial, so a suspend is either seen here or
+    /// finds the thread Running. Takes this thread's own lock after the process's.
+    ///
+    /// Pre:
+    ///   - create_kernel_thread() answered Ok, under the hold of the process's lock that lasts
+    ///     until this returns.
+    auto activate(TaskState const &entry, bool starts_process) -> void;
 
     /// Tells this thread to die: a thread that has started moves to Dying and
     /// its kernel thread gets the Kill signal, which it acts on at its next
@@ -202,15 +203,41 @@ class ThreadDispatcher: public ThreadDispatcherBase {
     };
     USTL_ENABLE_INNER_ENUM_BITMASK(Flags);
 
-    friend class task::Thread;
     friend class Dispatcher;
+
+    /// What the kernel thread calls, passed on to its dispatcher. A member, not a base: a
+    /// dispatcher has no vtable.
+    class KernelThreadCallbacks final: public task::UserThreadCallbacks {
+      public:
+        KernelThreadCallbacks() = default;
+
+        /// Takes the kernel thread's reference to |thread|, whose member this is; on_destroy()
+        /// gives it back.
+        auto bind(ThreadDispatcher &thread) -> void;
+
+        [[nodiscard]]
+        auto thread() -> ThreadDispatcher * {
+            return m_thread.as_ptr_mut();
+        }
+
+        auto on_suspend() -> void override;
+        auto on_resume() -> void override;
+        [[nodiscard]]
+        auto on_user_exception(task::ExceptionContext const &context)
+            -> task::ExceptionOutcome override;
+        auto on_exit() -> void override;
+        auto on_destroy() -> void override;
+
+      private:
+        ustl::Arc<ThreadDispatcher> m_thread;
+    };
 
     static auto trampoline(Self *) -> i32;
 
     ThreadDispatcher(ustl::Arc<ProcessDispatcher> process, char const *name);
     ~ThreadDispatcher();
 
-    auto on_exit() -> Status;
+    auto on_exit() -> void;
 
     /// This thread raised |context| in ring 3, and this decides what becomes
     /// of it: the thread's own exception channel, then its process's, each
@@ -284,11 +311,11 @@ class ThreadDispatcher: public ThreadDispatcherBase {
     /// Suspended, and ThreadSuspended in ThreadRunning's place. A thread
     /// already Dying is left as it is: it is racing its own end, and is not
     /// coming back.
-    auto on_suspend() -> Status;
+    auto on_suspend() -> void;
 
     /// The kernel thread runs again after a suspend: Running, and
     /// ThreadRunning back. Left alone when Dying, as on_suspend().
-    auto on_resume() -> Status;
+    auto on_resume() -> void;
 
     /// Whether the thread is leaving or gone, which the exception path reads
     /// as "killed". Suspended is not leaving: a suspend stops the thread, it
@@ -311,6 +338,8 @@ class ThreadDispatcher: public ThreadDispatcherBase {
     /// exited (mark_dead()), because the task::Thread is destroyed after its
     /// exit while this object may live on in handles.
     task::Thread *m_kernel_thread TA_GUARDED(get_lock());
+    /// Bound by activate(), before the kernel thread runs, and its alone from then on.
+    KernelThreadCallbacks m_callbacks;
 
     ustl::Arc<ProcessDispatcher> m_process;
 

@@ -164,7 +164,7 @@ class Scheduler {
     /// A Dead thread is not woken.
     ///
     /// Pre:
-    ///   - |curr| is the caller, and has written itself Parked, Sleeping, Suspend or Dead.
+    ///   - |curr| is the caller, and has written itself Parked, Suspended or Dead.
     ///   - Interrupts and preemption are off.
     ///   - |curr| holds no chain lock and is in no transaction.
     static auto park_thread(Thread *curr) -> void;
@@ -338,6 +338,7 @@ class Scheduler {
     friend class DeadlineScheduler;
     friend class ISchedule::Puller;
     friend class Thread::Current;
+    friend class IdlePowerThread;
     template <typename>
     friend class RunQueueGuard;
     friend struct SchedulerTestAccess;
