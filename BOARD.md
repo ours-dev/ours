@@ -95,3 +95,4 @@ Written by `./ours ticket`; do not edit.
 | T-0089 | Medium | open | 2027-01-14 | - | kernel/tests | The build with allocation failures on does not compile, and two of its tests fail |
 | T-0090 | Medium | done | 2027-01-14 | agents/claude/kernel-refactor | kernel-sync | the count of spin locks held is read from a CPU the thread has left |
 | T-0091 | Low | claimed | 2027-03-02 | agents/claude/guard-option-values | system/lib/lockdep | Guard options are values: Guard guard{lock, IrqSave} |
+| T-0092 | Low | open | 2027-03-02 | - | kernel | Guards that protect nothing or repeat the enclosing one |
