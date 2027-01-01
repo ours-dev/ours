@@ -211,13 +211,13 @@ class PmNode {
     auto alloc_frames(AllocRequest const &request, AdmissionPass pass)
         -> ustl::Result<PmFrame *, BlockFailure>;
 
-    /// The node's layer of mm::free_frames(): returns a block of this node's to the zone it came
-    /// from. The frame names both, and its head the block's order. Returns what the zone's
-    /// free_frames() does: whether this release brought the zone back to admitting a frame at its
-    /// Low watermark. The pipeline checks the frame (prepare_free()) before this call, and wakes
-    /// one waiter after it when this returns true.
-    [[nodiscard]]
-    auto free_frames(PmFrame &frame) -> bool;
+    /// Returns a block to the zone it came from, as the node's layer of mm::free_frames().
+    ///
+    /// Behavior: |frame| heads the block, and names the zone and the order.
+    ///
+    /// Pre:
+    ///   - the block is this node's, and the pipeline has checked the frame (prepare_free()).
+    auto free_frames(PmFrame &frame) -> void;
 
     /// Whether this node's zone of |type| could serve an allocation of |order| from its free lists
     /// right now; false when the node has no such zone. A snapshot, like PmZone::contains(), which
@@ -281,22 +281,66 @@ class PmNode {
         return m_page_queues;
     }
 
-    /// Marks |zone|, one of this node's, as short: an allocation found it below its floor and wants
-    /// it reclaimed. True when this is the first mark since take_reclaim_target() last took the
-    /// node's record, and the caller then wakes whatever takes it; false when an earlier mark is
-    /// still waiting, whose wake has gone out or goes out when the reclaimer starts or the last
-    /// Pause ends. The node only records and wakes nothing itself, so it does not depend on the
-    /// reclaimer above it (the pipeline's observe_pressure() is the caller and signals the event
-    /// the reclaimer registered with set_reclaim_signal()).
+    /// Marks |zone|, which an allocation found below its floor, as short.
+    ///
+    /// Behavior: the node records the mark and wakes nobody, so that it does not depend on the
+    /// reclaimer above it. The pipeline's observe_pressure() signals the event the reclaimer
+    /// registered (set_reclaim_signal()).
+    ///
+    /// Returns:
+    ///   - true: the first mark since take_short_zones(); the caller wakes whatever takes it.
+    ///   - false: an earlier mark waits, and its wake has gone out, or goes out when the reclaimer
+    ///     starts or the last Pause ends.
+    ///
+    /// Pre:
+    ///   - |zone| is one of this node's.
     [[nodiscard]]
     auto mark_short(PmZone const &zone) -> bool;
 
-    /// Takes the node's record of short zones, and answers how many frames
-    /// the marked ones are short of High, read now: zero when nothing was
-    /// marked or the marked zones have recovered since. The take clears the
-    /// record, so each mark is answered once.
+    /// The zones a node has on record as short.
+    class ShortZones final {
+      public:
+        ShortZones() = default;
+
+        [[nodiscard]]
+        auto empty() const -> bool {
+            return m_bits == 0;
+        }
+
+        [[nodiscard]]
+        auto contains(ZoneType const type) const -> bool {
+            return (m_bits & bit_of(type)) != 0;
+        }
+
+      private:
+        friend class PmNode;
+
+        explicit ShortZones(u32 const bits) : m_bits(bits) {}
+
+        [[nodiscard]]
+        static constexpr auto bit_of(ZoneType const type) -> u32 {
+            static_assert(NR_ZONES_PER_NODE <= 32, "a bit for each zone type in a u32");
+            return u32{1} << std::to_underlying(type);
+        }
+
+        u32 m_bits = 0;
+    };
+
+    /// Takes the node's record of short zones, and leaves it empty: each mark
+    /// is taken once.
     [[nodiscard]]
-    auto take_reclaim_target() -> usize;
+    auto take_short_zones() -> ShortZones;
+
+    /// Gives |marked|, zones of this node, the free frames that the CPUs' caches hold of them.
+    ///
+    /// Behavior: for the requests that cannot block, which are not served from another CPU's cache.
+    ///
+    /// Returns:
+    ///   - how many frames the zones are still short of High: what there is to reclaim.
+    ///
+    /// Pre:
+    ///   - interrupts are on, and the caller holds no spin lock.
+    auto drain_short_zones(ShortZones marked) -> usize;
 
     /// TA_RETURN_CAPABILITY ties the accessor to the member for the thread-safety analysis, so
     /// `TA_GUARDED(get_lock())` on the masks below and a `Guard<sync::SpinLock, IrqSave>

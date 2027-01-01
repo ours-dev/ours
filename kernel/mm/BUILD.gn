@@ -5,6 +5,7 @@ if (toolchain_environment == "kernel") {
   source_set("mm") {
     sources = [
       "frame_buddy.cpp",
+      "frame_waiters.cpp",
       "cpu_local.cpp",
       "early_mem.cpp",
       "init_pmm.cpp",

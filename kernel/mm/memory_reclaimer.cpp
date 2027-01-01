@@ -37,8 +37,13 @@ auto MemoryReclaimer::start() -> Status {
     auto const status = thread->resume();
     if (status != Status::Ok) {
         m_started.store(false, std::memory_order_release);
+        return status;
     }
-    return status;
+    // A zone marked short before the PMM knew the event woke nobody, so the
+    // thread takes the records once by itself.
+    set_reclaim_signal(m_signal);
+    m_signal.signal();
+    return Status::Ok;
 }
 
 auto MemoryReclaimer::request(usize const frames) -> void {
@@ -66,12 +71,12 @@ MemoryReclaimer::Pause::~Pause() {
     }
 }
 
-auto MemoryReclaimer::take_node_target(PmNode &node) -> usize {
+auto MemoryReclaimer::take_short_zones(PmNode &node) -> PmNode::ShortZones {
     Guard<sync::SpinLock, IrqSave> guard{m_take_lock};
     if (paused()) {
-        return 0;
+        return {};
     }
-    return node.take_reclaim_target();
+    return node.take_short_zones();
 }
 
 auto MemoryReclaimer::take() -> usize {
@@ -114,7 +119,12 @@ auto MemoryReclaimer::walk(usize const frames, NodeMask const &nodes) -> usize {
 
 auto MemoryReclaimer::reclaim_node_requests() -> void {
     for_each_node(NodeState::Memory, [this](PmNode &node) {
-        auto const wanted = take_node_target(node);
+        auto const marked = take_short_zones(node);
+        if (marked.empty()) {
+            return;
+        }
+        // After the take, so that whatever a mark missed in a cache is given back for it.
+        auto const wanted = node.drain_short_zones(marked);
         if (wanted == 0) {
             return;
         }
@@ -139,7 +149,7 @@ auto MemoryReclaimer::run() -> i32 {
             auto const freed = reclaim(wanted);
             log::info("mm: gave back {} of {} frames that were asked", freed, wanted);
         }
-        // Each node's take asks whether a Pause lives (take_node_target()). A
+        // Each node's take asks whether a Pause lives (take_short_zones()). A
         // mark it leaves keeps the record non-empty with its wake spent, so
         // the last Pause to end signals again, and this takes it then.
         reclaim_node_requests();

@@ -13,6 +13,7 @@
 
 #include <array>
 #include <atomic>
+#include <type_traits>
 #include <utility>
 
 #include <gktl/canary.hpp>
@@ -24,6 +25,12 @@
 #include <ustl/views/span.hpp>
 
 namespace ours::mm {
+/// The free blocks of one zone that one CPU keeps at hand, by order, the last
+/// freed first. Reached by its CPU alone, with interrupts off; only
+/// cached_frames() may be read from elsewhere.
+///
+/// The frames in it are free, and part of the zone's stock: they say so by
+/// Role::PmmCache. They are not in the buddy's count.
 template <usize NumOrders>
 class alignas(PageFrame::ALIGNMENT) FramePcpuCache final {
   public:
@@ -33,42 +40,33 @@ class alignas(PageFrame::ALIGNMENT) FramePcpuCache final {
     auto push_front(usize const order, PmFrame &frame) -> void {
         DEBUG_ASSERT(order < NumOrders, "order {} exceeds per-CPU frame cache limit", order);
         auto &bucket = m_buckets[order];
+        frame.enter_cache(FrameCacheKey{});
         bucket.list.push_front(frame);
         bucket.count += 1;
         auto const next = m_cached_frames.load(std::memory_order_relaxed) + (usize{1} << order);
         m_cached_frames.store(next, std::memory_order_relaxed);
     }
 
+    /// The block freed last, the one most likely still in this CPU's caches.
     [[nodiscard]]
     auto pop_front(usize const order) -> ustl::Option<PmFrame &> {
         DEBUG_ASSERT(order < NumOrders, "order {} exceeds per-CPU frame cache limit", order);
-        auto &bucket = m_buckets[order];
-        if (bucket.list.empty()) {
+        auto const front = m_buckets[order].list.front();
+        if (!front) {
             return ustl::NONE;
         }
-        auto &frame = *bucket.list.begin();
-        frame.unlink();
-        bucket.count -= 1;
-        auto const next = m_cached_frames.load(std::memory_order_relaxed) - (usize{1} << order);
-        m_cached_frames.store(next, std::memory_order_relaxed);
-        return ustl::Option<PmFrame &>{frame};
+        return take(order, front.value());
     }
 
+    /// The block that has been here longest.
     [[nodiscard]]
     auto pop_back(usize const order) -> ustl::Option<PmFrame &> {
         DEBUG_ASSERT(order < NumOrders, "order {} exceeds per-CPU frame cache limit", order);
-        auto &bucket = m_buckets[order];
-        if (bucket.list.empty()) {
+        auto &list = m_buckets[order].list;
+        if (list.empty()) {
             return ustl::NONE;
         }
-        auto it = bucket.list.end();
-        --it;
-        auto &frame = *it;
-        frame.unlink();
-        bucket.count -= 1;
-        auto const next = m_cached_frames.load(std::memory_order_relaxed) - (usize{1} << order);
-        m_cached_frames.store(next, std::memory_order_relaxed);
-        return ustl::Option<PmFrame &>{frame};
+        return take(order, *--list.end());
     }
 
     [[nodiscard]]
@@ -85,6 +83,15 @@ class alignas(PageFrame::ALIGNMENT) FramePcpuCache final {
   private:
     USTL_NO_MOVEABLE_AND_COPYABLE(FramePcpuCache);
 
+    auto take(usize const order, PmFrame &frame) -> ustl::Option<PmFrame &> {
+        frame.unlink();
+        frame.leave_cache(FrameCacheKey{});
+        m_buckets[order].count -= 1;
+        auto const next = m_cached_frames.load(std::memory_order_relaxed) - (usize{1} << order);
+        m_cached_frames.store(next, std::memory_order_relaxed);
+        return ustl::some_ref(frame);
+    }
+
     struct Bucket final {
         PmFrame::List list;
         usize count = 0;
@@ -96,6 +103,11 @@ class alignas(PageFrame::ALIGNMENT) FramePcpuCache final {
 
 /// `PmZone` describes a memory zone with a specific responsibility and
 /// serves as the core component of the page frame allocator.
+///
+/// Its stock is its free frames: those its buddy holds, and those in a cache
+/// on each CPU. num_free_frames() counts the first alone, in one load. So a
+/// zone that admits a request by that count admits it, and one that does not
+/// may still serve it from its caches (alloc_cached()).
 class PmZone {
     using Self = PmZone;
 
@@ -207,24 +219,32 @@ class PmZone {
     [[nodiscard]]
     auto alloc_frames(usize order) -> ustl::Option<PmFrame &>;
 
-    /// The zone's layer of mm::free_frames(): puts a block this zone owns back into its stock under
-    /// the zone lock; the order its head records says how much. Returns whether this release is the
-    /// one that brought the zone back to admitting, in the Low pass, a single frame for a request
-    /// that allows up to Normal: of several releases racing each other and allocations, exactly the
-    /// one that took the count over that line says so. A caller below the allocation pipeline, such
-    /// as a test giving back what it took from the zone directly, may ignore it.
+    /// alloc_frames() for a request the zone does not admit by its buddy's count
+    /// (admits(), whose arguments these are), when it does by its whole stock.
+    ///
+    /// Behavior: takes a block of |order| from this CPU's cache. Without one, the caches go back to
+    /// the buddy and the zone is asked again: every CPU's when |can_block|, and this CPU's alone
+    /// when not. None when the zone is short with its caches counted, or others took the frames.
+    ///
+    /// Pre:
+    ///   - with |can_block|, interrupts are on and the caller holds no spin lock: it waits for the
+    ///     other CPUs to give their caches back.
     [[nodiscard]]
-    auto free_frames(PmFrame &frame) -> bool;
+    auto alloc_cached(usize order, AdmissionPass pass, bool can_block, ZoneType highest)
+        -> ustl::Option<PmFrame &>;
 
-    /// Takes the frames [|start|, |end|) of this zone that were never a
-    /// block -- memory the boot handoff gives the allocator, memory the
-    /// kernel gives up after boot -- into its stock, as the largest aligned
-    /// blocks they make. The range lies within the zone's span. Returns how
-    /// many of those blocks brought the zone back to admitting a frame at
-    /// Low, each as free_frames() would: allocations between two blocks can
-    /// take the zone back below, so one range can cross more than once.
-    [[nodiscard]]
-    auto adopt(Pfn start, Pfn end) -> usize;
+    /// The zone's layer of mm::free_frames(): puts a block this zone owns back into its stock; the
+    /// order its head records says how much.
+    auto free_frames(PmFrame &frame) -> void;
+
+    /// Takes the frames [|start|, |end|) into the zone's stock, as the largest aligned blocks.
+    ///
+    /// Behavior: for frames that were never a block: memory the boot handoff gives the allocator,
+    /// and memory the kernel gives up after boot.
+    ///
+    /// Pre:
+    ///   - the range lies within the zone's span.
+    auto adopt(Pfn start, Pfn end) -> void;
 
     /// Works out how many frames the machine holds back from allocation and gives every zone its
     /// share of it as three watermarks, then every zone's reserve against the zones above it on its
@@ -240,10 +260,16 @@ class PmZone {
     static auto init_all_pcpu_caches() -> Status;
 
     /// Returns all frames held in the calling CPU's per-CPU cache for this
-    /// zone back to the buddy allocator. Returns whether the release crossed
-    /// normal_low_floor().
-    [[nodiscard]]
-    auto drain_local_pcpu() -> bool;
+    /// zone back to the buddy allocator.
+    auto drain_local_pcpu() -> void;
+
+    /// Returns to the buddy what every CPU's cache holds of this zone.
+    ///
+    /// Behavior: interrupts the CPUs that hold any, and waits for them.
+    ///
+    /// Pre:
+    ///   - interrupts are on, and the caller holds no spin lock.
+    auto drain_every_pcpu() -> void;
 
     /// Drains the calling CPU's per-CPU frame caches across every zone (used
     /// on CPU offline so an offline CPU never strands cached frames).
@@ -320,11 +346,15 @@ class PmZone {
         return m_free_frames;
     }
 
-    /// Maximum frames one CPU's per-CPU cache can hold in this zone (including
-    /// one transient block pushed before tail drain). Used by pressure checks
-    /// to bound the slack between buddy-only counts and total free frames.
-    static constexpr usize MAX_PCPU_FRAMES_PER_CPU =
-        PCPU_ORDER0_HIGH * NUM_PCPU_ORDERS + (usize{1} << MAX_PCPU_CACHE_ORDER);
+    /// The most frames one CPU's cache holds of this zone: pressure checks
+    /// bound by it how far the buddy's count is below the whole stock.
+    static constexpr auto max_pcpu_frames() -> usize {
+        usize frames = 0;
+        for (usize order = 0; order < NUM_PCPU_ORDERS; ++order) {
+            frames += pcpu_high_blocks(order) << order;
+        }
+        return frames;
+    }
 
     /// Whether per-CPU frame caches have been initialized for this zone.
     [[nodiscard]]
@@ -332,11 +362,12 @@ class PmZone {
         return m_pcpu_ready.load(std::memory_order_acquire);
     }
 
-    /// Lock-free sum of frames currently parked in all CPUs' per-CPU caches for
-    /// this zone. Only called when free memory is near a pressure boundary or
-    /// queried by the watchdog / diagnostics.
+    /// How many frames of this zone the CPUs' caches hold, read without a lock.
+    ///
+    /// Behavior: it reads a line of every CPU's, so it is asked only when the buddy's count alone
+    /// does not decide, or by the watchdog and diagnostics.
     [[nodiscard]]
-    auto num_pcpu_cached_frames() -> usize;
+    auto num_pcpu_cached_frames() const -> usize;
 
     /// How many frames the buddy owns in this zone: everything present except what the boot
     /// allocator took before the buddy existed. Computed, not stored: it is read once at setup,
@@ -440,8 +471,7 @@ class PmZone {
     FORCE_INLINE
     auto admits(usize const order, AdmissionPass const pass, bool const can_block,
                 ZoneType const highest) const -> bool {
-        auto const floor = m_watermarks.floor(pass, can_block);
-        return mm::admits(num_free_frames(), order, floor + lowmem_reserve(highest));
+        return mm::admits(num_free_frames(), order, floor_of(pass, can_block, highest));
     }
 
     /// The frames of this zone held back from a request whose highest
@@ -555,10 +585,33 @@ class PmZone {
 
     auto init_pcpu_cache() -> Status;
 
-    /// Releases every cached block in |pcpu| back into m_buddy under an
-    /// already-held m_lock. Returns the total number of frames returned.
+    /// The frames a request with these properties has to leave in the zone.
+    [[nodiscard]]
+    FORCE_INLINE
+    auto floor_of(AdmissionPass const pass, bool const can_block, ZoneType const highest) const
+        -> usize {
+        return m_watermarks.floor(pass, can_block) + lowmem_reserve(highest);
+    }
+
+    /// Runs |move|, which changes what the buddy holds, under the zone lock.
+    ///
+    /// Behavior: when the zone admits a single ordinary frame at Low after |move| and did not
+    /// before it, a waiter is woken (FrameWaiters::relieve()), once the lock is let go. Every
+    /// change of the buddy goes through here, so no return can leave a waiter asleep.
+    template <typename Move>
+    auto with_stock(Move &&move) -> std::invoke_result_t<Move>;
+
+    /// A block of 2^|order| frames out of the buddy, counted.
     TA_REQUIRES(m_lock)
-    auto drain_pcpu_locked(PcpuCache &pcpu) -> usize;
+    auto take_locked(usize order) -> ustl::Option<PmFrame &>;
+
+    /// The block |frame| heads, of 2^|order| frames, into the buddy, counted.
+    TA_REQUIRES(m_lock)
+    auto give_locked(PmFrame &frame, usize order) -> void;
+
+    /// Every block in |pcpu| into the buddy.
+    TA_REQUIRES(m_lock)
+    auto drain_locked(PcpuCache &pcpu) -> void;
 
     /// The zone's free lists. The buddy has no lock of its own and this zone is the only thing that
     /// reaches it: a second lock down there would serialise the same accesses twice and give the

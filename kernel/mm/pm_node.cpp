@@ -1,13 +1,16 @@
 #include <ours/assert.hpp>
+#include <ours/cpu.hpp>
 #include <ours/mm/early_mem.hpp>
 #include <ours/mm/memmap.hpp>
 #include <ours/mm/physmap.hpp>
 #include <ours/mm/pm_node.hpp>
 #include <ours/mm/pm_zone.hpp>
 #include <ours/panic.hpp>
+#include <ours/sync/spin_lock.hpp>
 
 #include <algorithm>
 
+#include <arch/auto_interrupt_disabler.hpp>
 #include <logz4/log.hpp>
 #include <numa/topology.hpp>
 #include <ustl/function/bind.hpp>
@@ -51,18 +54,43 @@ PmNode::PmNode(NodeId nid)
     , m_page_queues()
     , m_short_zones(0) {}
 
+namespace {
+    /// Whether an allocation made here may wait for the other CPUs, as Gaf::CanBlock says it may. A
+    /// CPU alone has none to wait for: the boot allocates with interrupts off until there are more.
+    [[maybe_unused]]
+    auto may_block_here() -> bool {
+        if (Cpu::num_online_cpus() == 1) {
+            return true;
+        }
+        if (arch::irqs_disabled()) {
+            return false;
+        }
+        // The count is this CPU's: off, so that it is read where the caller runs.
+        arch::AutoInterruptDisabler const pinned;
+        return sync::SpinLock::num_held_cpu() == 0;
+    }
+} // namespace
+
 auto PmNode::alloc_frames(AllocRequest const &request, AdmissionPass const pass)
     -> ustl::Result<PmFrame *, BlockFailure> {
     m_canary.verify<Self>();
     DEBUG_ASSERT(request.home_node() == m_id, "node {} was handed a request whose home is node {}",
                  m_id, request.home_node());
 
+    DEBUG_ASSERT(!request.may_block() || may_block_here(),
+                 "an allocation with Gaf::CanBlock where the caller cannot block");
+
     ustl::Option<PmZone const &> depleted_zone;
     for (auto &zone: m_zone_list.candidates(request)) {
-        // Taking the block would leave the zone below the pass's floor: short
-        // for this request. Passed over, and the first such zone named in the
-        // failure, should the walk fail.
+        // Taking the block would leave the zone's buddy below the pass's floor.
+        // Short for this request, unless the zone's caches make it up: passed
+        // over, and the first such zone named in the failure, should the walk
+        // fail.
         if (!zone.admits(request.order(), pass, request.may_block(), request.highest_zone())) {
+            if (auto const cached = zone.alloc_cached(request.order(), pass, request.may_block(),
+                                                      request.highest_zone())) {
+                return ustl::ok(&cached.value());
+            }
             if (!depleted_zone) {
                 depleted_zone = ustl::some_ref(zone);
             }
@@ -83,7 +111,7 @@ auto PmNode::alloc_frames(AllocRequest const &request, AdmissionPass const pass)
     return ustl::err(BlockFailure{.depleted_zone = depleted_zone});
 }
 
-auto PmNode::free_frames(PmFrame &frame) -> bool {
+auto PmNode::free_frames(PmFrame &frame) -> void {
     m_canary.verify<Self>();
     DEBUG_ASSERT(frame.nid() == m_id, "frame {:#x} of node {} was returned to node {}",
                  frame_to_phys(&frame), frame.nid(), m_id);
@@ -91,16 +119,8 @@ auto PmNode::free_frames(PmFrame &frame) -> bool {
     auto *const zone = m_zone_list.local_zone(frame.zone());
     DEBUG_ASSERT(zone, "frame {:#x} is in no zone", frame_to_phys(&frame));
 
-    return zone->free_frames(frame);
+    zone->free_frames(frame);
 }
-
-namespace {
-    /// |type|'s bit in a node's record of short zones.
-    constexpr auto short_zone_bit(ZoneType const type) -> u32 {
-        static_assert(NR_ZONES_PER_NODE <= 32, "the record holds one bit per zone type in a u32");
-        return u32{1} << std::to_underlying(type);
-    }
-} // namespace
 
 auto PmNode::mark_short(PmZone const &zone) -> bool {
     m_canary.verify<Self>();
@@ -110,25 +130,26 @@ auto PmNode::mark_short(PmZone const &zone) -> bool {
     // The bits carry no other data with them (the take reads the zones' counts afresh), so the
     // order only has to keep each read-modify-write whole, which any order does. acq_rel is the
     // order the record has in the reclaimer.
-    return m_short_zones.fetch_or(short_zone_bit(zone.zone_type()), std::memory_order_acq_rel) == 0;
+    return m_short_zones.fetch_or(ShortZones::bit_of(zone.zone_type()),
+                                  std::memory_order_acq_rel) == 0;
 }
 
-auto PmNode::take_reclaim_target() -> usize {
+auto PmNode::take_short_zones() -> ShortZones {
     m_canary.verify<Self>();
 
-    auto const marked = m_short_zones.exchange(0, std::memory_order_acq_rel);
-    if (marked == 0) {
-        return 0;
-    }
+    return ShortZones{m_short_zones.exchange(0, std::memory_order_acq_rel)};
+}
 
-    // Each marked zone is read again: the mark says an allocation found it
-    // short, not how short it is now.
+auto PmNode::drain_short_zones(ShortZones const marked) -> usize {
+    m_canary.verify<Self>();
+
     usize wanted = 0;
-    m_zone_list.for_each_local_zone([marked, &wanted](PmZone const &zone) {
-        if ((marked & short_zone_bit(zone.zone_type())) == 0) {
-            return;
+    m_zone_list.for_each_local_zone([marked, &wanted](PmZone &zone) {
+        if (marked.contains(zone.zone_type())) {
+            zone.drain_every_pcpu();
+            // Read now: the mark says an allocation found the zone short, not how short it is.
+            wanted += zone.shortfall_to_high();
         }
-        wanted += zone.shortfall_to_high();
     });
     return wanted;
 }

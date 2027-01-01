@@ -258,6 +258,15 @@ auto ref_mut(CpuNum cpunum) -> T &;
 
 `cpunum`'s copy.
 
+## ours::mm::CpuLocal::PerCpu::ref
+
+```cpp
+FORCE_INLINE
+auto ref(CpuNum cpunum) const -> T const &;
+```
+
+`cpunum`'s copy, to read.
+
 ## ours::mm::CpuLocal::PerCpu::with_current
 
 ```cpp

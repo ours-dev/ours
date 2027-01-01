@@ -676,7 +676,7 @@ namespace {
                 if (block) {
                     // Back into the zone it came from, below the pipeline:
                     // no waiter to wake.
-                    auto _ = state.zone.free_frames(block.value());
+                    state.zone.free_frames(block.value());
                 }
                 if (count > 1 || state.zone.num_free_frames() > 1) {
                     return 1;
@@ -1039,18 +1039,25 @@ namespace {
         auto operator=(ZoneTrial const &) -> ZoneTrial & = delete;
 
         /// Takes frames out of the zone through the zone itself, which has no
-        /// floor, until its free count is |target|. Larger blocks first while
+        /// floor, until its buddy holds |target|. Larger blocks first while
         /// they fit, so that a zone of a hundred thousand frames is drained in
         /// a few hundred calls. Whether the count reached |target|.
+        ///
+        /// The CPUs' caches are emptied too, or they would make up for what the
+        /// buddy lacks. Twice, because the way down to the zone's floor fills
+        /// this CPU's again; below the floor nothing is cached.
         auto drain_to(usize const target) -> bool {
-            for (usize order = MAX_FRAME_ORDER + 1; order > 0; --order) {
-                auto const size = usize{1} << (order - 1);
-                while (m_zone.num_free_frames() >= target + size) {
-                    auto block = m_zone.alloc_frames(order - 1);
-                    if (!block) {
-                        break;
+            for (auto pass = 0; pass < 2; ++pass) {
+                m_zone.drain_every_pcpu();
+                for (usize order = MAX_FRAME_ORDER + 1; order > 0; --order) {
+                    auto const size = usize{1} << (order - 1);
+                    while (m_zone.num_free_frames() >= target + size) {
+                        auto block = m_zone.alloc_frames(order - 1);
+                        if (!block) {
+                            break;
+                        }
+                        m_held.push_back(block.value());
                     }
-                    m_held.push_back(block.value());
                 }
             }
             return m_zone.num_free_frames() == target;
@@ -1499,28 +1506,27 @@ namespace {
         auto &reclaimer = mm::MemoryReclaimer::get();
 
         // While a Pause lives, the thread's take leaves a marked record as it
-        // is: a second mark is still not the first. The zone sits above High,
-        // so the take's answer is 0 either way; the record is what tells.
+        // is: a second mark is still not the first.
         auto marked = false;
-        auto refused = usize{1};
+        auto refused = false;
         auto kept = false;
         {
             mm::MemoryReclaimer::Pause const no_reclaim{reclaimer};
-            auto _ = target->take_reclaim_target();
+            auto _ = target->take_short_zones();
             marked = target->mark_short(zone);
-            refused = reclaimer.take_node_target(*target);
+            refused = reclaimer.take_short_zones(*target).empty();
             kept = !target->mark_short(zone);
-            auto _ = target->take_reclaim_target();
+            auto _ = target->take_short_zones();
         }
 
         // Without one, the take clears it. The thread may take it first,
         // woken as the Pause ended; either way the next mark is the first.
         auto const marked_again = target->mark_short(zone);
-        auto _ = reclaimer.take_node_target(*target);
+        auto _ = reclaimer.take_short_zones(*target);
         auto const taken = target->mark_short(zone);
-        auto _ = target->take_reclaim_target();
+        auto _ = target->take_short_zones();
 
-        EXPECT_TRUE(marked && refused == 0 && kept,
+        EXPECT_TRUE(marked && refused && kept,
                     "while a Pause lives the take leaves a node's record alone");
         EXPECT_TRUE(marked_again && taken, "without a Pause the take clears it");
     }
@@ -1539,26 +1545,26 @@ namespace {
         // that the first mark below is the first; nothing allocates on this
         // node meanwhile, so nothing else marks it.
         ZoneTrial trial{zone};
-        auto _ = target->take_reclaim_target();
+        auto _ = target->take_short_zones();
 
         // Above High: the mark is kept, and asks for nothing.
         auto const above = zone.num_free_frames() >= high;
         auto const first = target->mark_short(zone);
         auto const second = target->mark_short(zone);
-        auto const nothing = target->take_reclaim_target();
+        auto const nothing = target->drain_short_zones(target->take_short_zones());
 
         // At Low: the distance to High, once.
         auto const at_low = trial.drain_to(low);
         auto const again = target->mark_short(zone);
-        auto const wanted = target->take_reclaim_target();
-        auto const taken = target->take_reclaim_target();
+        auto const wanted = target->drain_short_zones(target->take_short_zones());
+        auto const taken = target->take_short_zones().empty();
 
         EXPECT_TRUE(above && first && !second,
                     "the first mark says it is the first; a second before the take does not");
         EXPECT_TRUE(nothing == 0, "a marked zone at or above High asks for nothing");
         EXPECT_TRUE(at_low && again, "after a take the next mark is the first again");
         EXPECT_TRUE(wanted == high - low, "a marked zone at Low asks for the distance to High");
-        EXPECT_TRUE(taken == 0, "the take clears the record");
+        EXPECT_TRUE(taken, "the take clears the record");
     }
 
     KTEST(PmNode, AShortageFoundWhilePausedIsKept) {
@@ -1579,7 +1585,7 @@ namespace {
         }
 
         ZoneTrial trial{zone};
-        auto _ = target->take_reclaim_target();
+        auto _ = target->take_short_zones();
 
         // At Low the first pass finds the zone short and the second serves the
         // request: the allocation records the shortage on its way out.
@@ -1589,7 +1595,7 @@ namespace {
 
         // A mark already there answers that it is not the first.
         auto const kept = !target->mark_short(zone);
-        auto _ = target->take_reclaim_target();
+        auto _ = target->take_short_zones();
 
         EXPECT_TRUE(at_low && served && kept,
                     "a shortage found while the reclaimer is paused is kept on its node");
@@ -1670,6 +1676,273 @@ namespace {
         EXPECT_TRUE(admitted, "and still admits a request that allows nothing above it");
         EXPECT_TRUE(walked_from_low,
                     "the node's walk serves such a request from the low zone, at the same line");
+    }
+
+    /// Keeps the calling thread on the CPUs the test names, until it ends.
+    class Placement final {
+      public:
+        Placement() : m_home(Cpu::id()) {
+            move_to(m_home);
+        }
+
+        Placement(Placement const &) = delete;
+        auto operator=(Placement const &) -> Placement & = delete;
+
+        ~Placement() {
+            task::Thread::Current::get()->set_cpu_affinity_hard(cpu_all_mask());
+        }
+
+        auto move_to(CpuNum const cpu) -> void {
+            task::Thread::Current::get()->set_cpu_affinity_hard(CpuMask::of(cpu));
+        }
+
+        [[nodiscard]]
+        auto home() const -> CpuNum {
+            return m_home;
+        }
+
+        /// An online CPU that is not home; home itself when there is none.
+        [[nodiscard]]
+        auto other() const -> CpuNum {
+            for (CpuNum cpu = 0; cpu < MAX_CPU; ++cpu) {
+                if (cpu != m_home && Cpu::is_online(cpu)) {
+                    return cpu;
+                }
+            }
+            return m_home;
+        }
+
+      private:
+        CpuNum m_home;
+    };
+
+    /// How many frames park_at() leaves in a CPU's cache: fewer than it holds
+    /// before it gives a batch back.
+    constexpr usize PARKED = 32;
+
+    /// Leaves |zone| with exactly |target| frames in its buddy, and PARKED more in |cpu|'s cache.
+    ///
+    /// A CPU caches what it frees only while the zone is above its floor, and drains its cache as
+    /// the test drains the zone. So the frames are taken first, and freed while a block held back
+    /// for it has the zone above its floor for a moment.
+    auto park_at(ZoneTrial &trial, PmZone &zone, usize const target, Placement &placement,
+                 CpuNum const cpu) -> bool {
+        auto const gap = zone.normal_low_floor() - std::min(zone.normal_low_floor(), target);
+        auto const order = std::max<usize>(PmZone::MAX_PCPU_CACHE_ORDER + 1, ustl::bit_width(gap));
+        if (order > MAX_FRAME_ORDER) {
+            return false;
+        }
+        auto lift = zone.alloc_frames(order);
+        PmFrame::List small;
+        for (usize i = 0; i < PARKED; ++i) {
+            if (auto frame = zone.alloc_frames(0)) {
+                small.push_back(frame.value());
+            }
+        }
+        auto const drained = trial.drain_to(target);
+
+        if (lift) {
+            zone.free_frames(lift.value());
+        }
+        placement.move_to(cpu);
+        small.clear_and_dispose(
+            [&zone](PmFrame *const frame) noexcept { zone.free_frames(*frame); });
+        placement.move_to(placement.home());
+        lift = zone.alloc_frames(order);
+        if (lift) {
+            trial.keep(lift.value());
+        }
+        return drained && lift && zone.num_free_frames() == target &&
+               zone.num_pcpu_cached_frames() >= PARKED;
+    }
+
+    /// The lowest zone of a node that has others above it, with room over its
+    /// floor: the last memory any allocation asks for. Null when there is none.
+    auto low_zone() -> PmZone * {
+        PmZone *low = nullptr;
+        PmZone::for_each([&low](PmZone &zone) {
+            constexpr usize ROOM = usize{2} << MAX_FRAME_ORDER;
+            if (!low && zone.lowmem_reserve(ZoneType::Normal) != 0 &&
+                zone.num_free_frames() > zone.normal_low_floor() + ROOM) {
+                low = &zone;
+            }
+        });
+        return low;
+    }
+
+    /// One frame out of |zone| alone in the Low pass, through its node's walk.
+    auto ask_at_low(PmZone &zone, mm::Gaf const flags) -> PmFrame * {
+        auto const nid = zone.which_node();
+        auto const request =
+            mm::AllocRequest::resolve(
+                flags | mm::Gaf::ThisNode, 0, NodeMask::of(nid),
+                mm::AllocRequest::Origin{.node = nid, .cpu = mm::CpuLocal::current_cpu()})
+                .with_zone_range(zone.zone_type(), zone.zone_type());
+        auto const walked = mm::find_node(nid)->alloc_frames(request, mm::AdmissionPass::Low);
+        if (!walked) {
+            return nullptr;
+        }
+        return *walked;
+    }
+
+    KTEST(PmNode, AnAllocationAtLowIsServedFromThisCpusCache) {
+        auto *const zone = low_zone();
+        if (!zone) {
+            KTEST_SKIP("no zone can be drained to its Low watermark");
+        }
+        Placement placement;
+        ZoneTrial trial{*zone};
+        ASSERT_TRUE(park_at(trial, *zone, zone->watermark(PmZone::Watermark::Low), placement,
+                            placement.home()),
+                    "the zone's buddy is at Low, and this CPU's cache holds frames");
+
+        auto *const frame = ask_at_low(*zone, mm::Gaf{});
+        EXPECT_NONNULL(frame, "a request that cannot block is served from this CPU's cache");
+        EXPECT_EQ(zone->num_free_frames(), zone->watermark(PmZone::Watermark::Low),
+                  "and the buddy is left alone");
+        if (frame) {
+            trial.keep(*frame);
+        }
+    }
+
+    KTEST(PmNode, AnAllocationAtLowIsServedFromAnotherCpusCache) {
+        auto *const zone = low_zone();
+        Placement placement;
+        if (!zone || placement.other() == placement.home()) {
+            KTEST_SKIP("needs two CPUs, and a zone that can be drained to its Low watermark");
+        }
+        ZoneTrial trial{*zone};
+        ASSERT_TRUE(park_at(trial, *zone, zone->watermark(PmZone::Watermark::Low), placement,
+                            placement.other()),
+                    "the zone's buddy is at Low, and another CPU's cache holds frames");
+
+        auto *const frame = ask_at_low(*zone, mm::ALLOC_KERNEL);
+        EXPECT_NONNULL(frame, "a request that may block has the other CPU's cache given back");
+        if (frame) {
+            trial.keep(*frame);
+        }
+    }
+
+    KTEST(PmNode, AShortZoneIsGivenWhatEveryCpuHoldsOfIt) {
+        auto *const zone = low_zone();
+        if (!zone) {
+            KTEST_SKIP("no zone can be drained to its Low watermark");
+        }
+        auto const low = zone->watermark(PmZone::Watermark::Low);
+        auto const high = zone->watermark(PmZone::Watermark::High);
+        Placement placement;
+        ZoneTrial trial{*zone};
+        ASSERT_TRUE(park_at(trial, *zone, low, placement, placement.other()),
+                    "the zone's buddy is at Low, and a CPU's cache holds frames");
+        auto const cached = zone->num_pcpu_cached_frames();
+
+        auto *const node = mm::find_node(zone->which_node());
+        auto _ = node->mark_short(*zone);
+        auto const wanted = node->drain_short_zones(node->take_short_zones());
+
+        EXPECT_EQ(zone->num_pcpu_cached_frames(), usize{0}, "no CPU holds any");
+        EXPECT_EQ(zone->num_free_frames(), low + cached, "the buddy has them all");
+        EXPECT_EQ(wanted, high - std::min(high, low + cached),
+                  "only what is missing beyond them is to be reclaimed");
+    }
+
+    KTEST(PmNode, AFrameInACpusCacheIsFreeAndCannotBePinned) {
+        auto *const zone = low_zone();
+        if (!zone) {
+            KTEST_SKIP("no zone stays above its floor");
+        }
+        // One CPU throughout, so that the frame freed last is the one allocated next.
+        Placement const placement;
+        auto taken = zone->alloc_frames(0);
+        ASSERT_TRUE(!!taken, "the zone has a frame");
+        auto &frame = taken.value();
+        EXPECT_FALSE(frame.is_free(), "an allocated frame is not free");
+
+        zone->free_frames(frame);
+        auto const role = frame.role();
+        auto const pinned = frame.pin();
+        taken = zone->alloc_frames(0);
+
+        EXPECT_TRUE(role == mm::page::Role::PmmCache, "a frame in a CPU's cache says so");
+        EXPECT_EQ(pinned, Status::BadState, "and is nobody's to pin");
+        ASSERT_TRUE(!!taken, "the cache serves the next allocation");
+        EXPECT_TRUE(&taken.value() == &frame, "with the frame freed last");
+        EXPECT_FALSE(frame.is_free(), "which is not free any more");
+        zone->free_frames(frame);
+    }
+
+    KTEST(PmNode, AWaitingRequestIsServedWhileCachesHoldTheMargin) {
+        auto *const target = remote_single_zone_node();
+        Placement placement;
+        if (!target || placement.other() == placement.home()) {
+            KTEST_SKIP("needs two CPUs, and a second node with memory in one zone");
+        }
+        auto const nid = target->nid();
+        auto &zone = *target->zone_list().fallback()[0];
+
+        // The gate armed by hand and open, as in
+        // WaitingRequestsStopAtLowAndReliefIsCountedOnce: nothing it will do
+        // ends a wait.
+        mm::MemoryWatchdog::Hold const no_watchdog{mm::MemoryWatchdog::get()};
+        ASSERT_TRUE(mm::set_free_memory_gate(0, ~usize{0}, 1, mm::WatchSignal::Disarm,
+                                             mm::DelayedAllocations::Wait),
+                    "the gate is armed by hand");
+        ZoneTrial trial{zone};
+        ASSERT_TRUE(park_at(trial, zone, zone.normal_low_floor(), placement, placement.other()),
+                    "the zone's buddy is at its floor, and another CPU's cache holds frames");
+
+        auto const result = mm::priv::alloc_frames(mm::ALLOC_USER_VMO, 0, nid, NodeMask::of(nid));
+        EXPECT_TRUE(!!result, "a waiting request is served, not put off with the gate open");
+        trial.keep(result);
+    }
+
+    KTEST(PmNode, EveryReturnOverLowWakesAWaiter) {
+        auto const *const relief = find_counter("pm.zone.relief");
+        auto *const zone = low_zone();
+        if (!relief) {
+            FAIL("the relief counter is linked in");
+        }
+        if (!zone) {
+            KTEST_SKIP("no zone can be drained to its floor");
+        }
+
+        // A level no free count reaches: every waiting request is put off, so
+        // a wait answers ShouldWait when it was woken, and TimeOut when not.
+        mm::MemoryWatchdog::Hold const no_watchdog{mm::MemoryWatchdog::get()};
+        auto const shut = mm::set_free_memory_gate(0, ~usize{0}, ~usize{0}, mm::WatchSignal::Disarm,
+                                                   mm::DelayedAllocations::Wait);
+        auto const wait = [] {
+            auto const deadline = time::Deadline::at(time::SteadyClock::now() + Milliseconds(20));
+            auto const result = mm::wait_for_frame_allocation(mm::ALLOC_USER_VMO, deadline,
+                                                              task::Interruptible::No);
+            return result ? Status::Ok : result.unwrap_err();
+        };
+
+        Placement placement;
+        gktl::Counter const reliefs{relief};
+        auto const check = [&](auto const &give_back) {
+            ZoneTrial trial{*zone};
+            ASSERT_TRUE(
+                park_at(trial, *zone, zone->normal_low_floor(), placement, placement.home()),
+                "the zone's buddy is at its floor, and this CPU's cache holds frames");
+            // The wakes the set-up left behind.
+            while (wait() == Status::ShouldWait) {
+            }
+            auto const counted = count_around(reliefs, [&] { give_back(trial); });
+            EXPECT_TRUE(zone->num_free_frames() > zone->normal_low_floor(), "the cache went back");
+            EXPECT_EQ(counted, 1, "the return over Low is counted once");
+            EXPECT_EQ(wait(), Status::ShouldWait, "and wakes a waiter");
+        };
+        check([](ZoneTrial &) { PmZone::drain_local_all_zones(); });
+        // More than the buddy holds: the cache goes back in case it makes one.
+        check([zone](ZoneTrial &trial) {
+            if (auto block = zone->alloc_frames(MAX_FRAME_ORDER)) {
+                trial.keep(block.value());
+            }
+        });
+        EXPECT_TRUE(shut, "the gate was shut");
+        auto _ = mm::set_free_memory_gate(0, ~usize{0}, 0, mm::WatchSignal::Disarm,
+                                          mm::DelayedAllocations::Wait);
     }
 
     KTEST(PmNode, AllocationsTakeTheHighestZoneFirst) {
