@@ -76,3 +76,4 @@ Written by `./ours ticket`; do not edit.
 | T-0070 | High | open | 2027-01-03 | - | kernel/kernel/task | [Refactor 04/14] Move thread exit handoff off dying stack, restore Dpc::State::Running/cancel_sync, and make hotplug transactional |
 | T-0071 | High | open | 2027-01-03 | - | kernel/kernel/task | [Refactor 05/14] Split per-CPU reschedule pending from PreemptionState and encapsulate WaitQueue batch wakeups |
 | T-0072 | High | open | 2027-01-03 | - | kernel/kernel/task | [Refactor 06/14] Retire BOOT_THREAD onto guarded Idle/0 stack, decouple Thread from object, and wire PI exit teardown |
+| T-0073 | High | open | 2027-01-03 | - | kernel/mm | [Refactor 07/14] Enforce VMO CachePolicy in VmMapping, split/trim partial unmap(), and stage map_vmo() via Publishing state |
