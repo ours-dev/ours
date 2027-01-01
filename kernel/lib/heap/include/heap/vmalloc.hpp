@@ -3,72 +3,75 @@
 #ifndef HEAP_VMALLOC_HPP
 #define HEAP_VMALLOC_HPP 1
 
-#include <ours/arch/aspace_layout.hpp>
+#include <span>
+
+#include <cstddef>
+
 #include <ours/mm/alloc_flags.hpp>
 #include <ours/types.hpp>
+#include <ustl/option.hpp>
+#include <ustl/rc.hpp>
+
+namespace ours::mm {
+class VmArea;
+} // namespace ours::mm
 
 namespace heap {
-using ours::VirtAddr;
 using ours::mm::Gaf;
 
-/// The window vmalloc hands addresses out of, as a pair of constants rather than something told to
-/// the allocator at run time: is_vmalloc_addr() is on the path of every `operator delete`, and a
-/// compile-time range makes it two instructions.
+/// A buffer contiguous in the kernel's address space only, its pages wherever the page allocator
+/// had them. For memory too large for `new`, which is contiguous in physical memory too.
 ///
-/// The range is half-open throughout, `[VMALLOC_BASE, VMALLOC_BASE + SIZE)`, and no constant names
-/// the last valid address: an inclusive end tested with `<`, as is_vmalloc_addr() tests, would
-/// leave the window's last byte outside it.
-inline constexpr auto VMALLOC_BASE = ours::ARCH_VMALLOC_VIRT_BASE;
-inline constexpr auto VMALLOC_SIZE = ours::ARCH_VMALLOC_SIZE;
+/// The page after the last one is never mapped, so running off the end is a fault at once. The
+/// memory goes back with the object, which takes sleeping locks, as vmalloc() does.
+class VmBuffer final {
+    using Self = VmBuffer;
 
-/// Whether |pointer| came from vmalloc(). It lets `operator delete` route a bare pointer: the two
-/// allocators return addresses from disjoint regions (kmalloc's from the physmap, vmalloc's from
-/// the window above), and with no header on either allocation and no size to consult, the address
-/// is the only thing to ask.
+  public:
+    VmBuffer(VmBuffer &&other) noexcept;
+    auto operator=(VmBuffer &&other) noexcept -> VmBuffer &;
+    VmBuffer(VmBuffer const &) = delete;
+    auto operator=(VmBuffer const &) -> VmBuffer & = delete;
+    ~VmBuffer();
+
+    /// The bytes asked for, the first of them at the start of a page.
+    [[nodiscard]]
+    auto bytes() const -> std::span<std::byte> {
+        return m_bytes;
+    }
+
+  private:
+    friend auto vmalloc(usize size, Gaf alloc_flags) -> ustl::Option<VmBuffer>;
+
+    VmBuffer(ustl::Arc<ours::mm::VmArea> area, std::span<std::byte> bytes);
+
+    auto reset() -> void;
+
+    /// The buffer's pages and the unmapped one after them. Null once moved from.
+    ustl::Arc<ours::mm::VmArea> m_area;
+    std::span<std::byte> m_bytes;
+};
+
+/// Reserves the address window the buffers are placed in.
 ///
-/// The subtraction form answers both ends at once and cannot wrap, the same shape
-/// ours::mm::is_kernel_address() uses.
-[[nodiscard]]
-FORCE_INLINE
-constexpr auto is_vmalloc_addr(void const *const pointer) -> bool {
-    return VirtAddr{reinterpret_cast<usize>(pointer)} - VMALLOC_BASE < VMALLOC_SIZE;
-}
-
-/// Brings the window's bookkeeping up. Must run after the kernel address
-/// space exists and before the first vmalloc(); //kernel/mm's init_heap()
-/// calls it, which is the point in init_vmm() named for exactly this.
+/// Pre:
+/// - it is called once, at boot, when the kernel's address space exists
 auto init_vmalloc() -> void;
 
-/// |size| bytes of virtually contiguous kernel memory, page aligned and
-/// rounded up to a whole number of pages.
+/// |size| bytes contiguous in the kernel's address space.
 ///
-/// Returns nullptr rather than a Status, matching kmalloc() beside it: every
-/// caller has to test the pointer anyway, and `operator new` has nowhere to
-/// put a status.
+/// Behavior: every page is there when it returns, so no access faults. Zeroed only if |alloc_flags|
+///   carries Gaf::Zero.
 ///
-/// The memory is NOT zeroed unless |alloc_flags| carries Gaf::Zero. Pass it when the
-/// contents matter; the pages come straight from the buddy allocator and hold
-/// whatever the last owner left.
+/// Returns:
+/// - the buffer
+/// - none when there is no memory or no room in the window, for a |size| of 0, and before
+///   init_vmalloc()
 ///
-/// May block: it takes a mutex and allocates frames, so it must not be called
-/// from an interrupt handler or with a spin lock held. This is a stricter
-/// contract than kmalloc()'s, and `operator new` inherits it above the size
-/// threshold -- see the note in new.cpp.
+/// Pre:
+/// - the caller may sleep, and |alloc_flags| says so with Gaf::CanBlock
 [[nodiscard]]
-auto vmalloc(usize size, Gaf alloc_flags) -> void *;
-
-/// Returns a pointer vmalloc() handed out. nullptr is accepted and ignored,
-/// as free() has always been allowed to be.
-auto vfree(void *pointer) -> void;
-
-/// How many ranges are currently handed out. The boot self-check compares it
-/// before and after a round of allocations to prove every mapping was retired.
-[[nodiscard]]
-auto vmalloc_live_ranges() -> usize;
-
-/// Runs a round of allocations and frees and reports the result to the log.
-/// Called once from init_heap(), immediately after init_vmalloc().
-auto vmalloc_self_test() -> void;
+auto vmalloc(usize size, Gaf alloc_flags) -> ustl::Option<VmBuffer>;
 
 } // namespace heap
 

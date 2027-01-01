@@ -16,7 +16,7 @@ template <typename T>
 struct HasDisposer<T, std::void_t<typename T::Disposer>>: std::true_type {};
 
 /// Default storage reclaim: a nested `T::Disposer` if present, otherwise
-/// plain `operator delete` (in the kernel this is `ktl::kfree`). The contract
+/// plain `operator delete` (in the kernel this is `heap::kfree`). The contract
 /// is reclaim-only: the payload destructor has already run when this is
 /// called, so a Disposer must never destroy the object itself.
 template <typename T>

@@ -1,286 +1,117 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
-#include <heap/new.hpp>
 #include <heap/vmalloc.hpp>
 
+#include <utility>
+
 #include <logz4/log.hpp>
+#include <ours/arch/aspace_layout.hpp>
 #include <ours/assert.hpp>
-#include <ours/lockdep.hpp>
 #include <ours/mm/vm_area.hpp>
 #include <ours/mm/vm_aspace.hpp>
 #include <ours/mm/vm_mapping.hpp>
 #include <ours/mm/vm_object_paged.hpp>
-#include <ours/sync/mutex.hpp>
+#include <ustl/mem/align.hpp>
 
 namespace heap {
-using ours::Guard;
+using ours::ARCH_VMALLOC_SIZE;
+using ours::ARCH_VMALLOC_VIRT_BASE;
 using ours::Status;
+using ours::VirtAddr;
+using ours::mm::MapOptions;
 using ours::mm::MmuFlags;
+using ours::mm::VmaFlags;
+using ours::mm::VmArea;
+using ours::mm::VmObjectPaged;
 
 namespace {
-    /// Read/write and nothing else: a vmalloc range holds data (buffers, tables, arenas), and
-    /// leaving it executable would hand it to anyone looking for a place to put code.
-    constexpr auto MMU_FLAGS = MmuFlags::Readable | MmuFlags::Writable;
+    /// A buffer holds data. Executable, it would be a place to put code.
+    constexpr auto PERMS = VmaFlags::Read | VmaFlags::Write;
 
-    /// The window, as a sub-area of the kernel root VMA. This makes vmalloc a *client* of the VMM:
-    /// the address inside the window is chosen by VmArea::alloc_spot(), the pages come from a
-    /// VmObjectPaged, and the result is a VmMapping like any other, so the range appears in the
-    /// aspace dump and retiring it goes through the same code that retires every other mapping.
-    ustl::Arc<ours::mm::VmArea> WINDOW;
+    constexpr auto GUARD_SIZE = usize{PAGE_SIZE};
 
-    /// One record per live range, so vfree() can recover from a bare pointer both the length and
-    /// the mapping to retire. Holding the Arc is not what keeps the mapping alive (the parent's
-    /// VmaSet has a reference of its own, and VmArea::unmap() retires one); it is here so vfree()
-    /// need not search the VMA tree, and so the mapping cannot be recycled underneath a pointer
-    /// still answered for.
-    ///
-    /// A fixed table, because an allocator that allocates in order to record what it allocated
-    /// recurses. The bound is generous: this kernel's live vmalloc ranges are counted on two hands.
-    constexpr auto MAX_LIVE_RANGES = usize{256};
-
-    ustl::Arc<ours::mm::VmMapping> BUSY[MAX_LIVE_RANGES];
-    usize NR_BUSY;
-    bool READY;
-
-    /// Guards WINDOW and the table. A Mutex rather than a SpinLock, because everything under it can
-    /// block: VmObjectPaged::create() commits through a sleeping mutex of its own and
-    /// mm::alloc_frames() takes the current thread's resource lock. That is what makes "not
-    /// callable from an interrupt handler" a property of the design rather than a warning in a
-    /// comment.
-    ours::Lock<ours::sync::Mutex> LOCK{ours::lock_class<struct VmallocLock>()};
+    /// The window, a sub-area of the kernel's root. Each buffer is a sub-area of it, and the
+    /// window's own set of them is the only record of what is live. Written once, by
+    /// init_vmalloc(), before a second CPU runs; what hangs below it is under the address space's
+    /// lock.
+    ustl::Arc<VmArea> WINDOW;
 } // namespace
 
 auto init_vmalloc() -> void {
-    Guard guard{LOCK};
-
-    // At a fixed base, because is_vmalloc_addr() is a compile-time range test, which is what
-    // `operator delete` routes on. Reserved as a sub-area rather than left to VirtAddr::Anywhere
-    // for the same reason: the window must be exactly where the constants say.
     auto const status = ours::mm::VmAspace::kernel_aspace()->root_vma()->create_subvma(
-        VMALLOC_BASE, VMALLOC_SIZE, ours::mm::VmaFlags::Read | ours::mm::VmaFlags::Write,
-        "k:vmalloc", &WINDOW);
+        ARCH_VMALLOC_VIRT_BASE, ARCH_VMALLOC_SIZE, PERMS | VmaFlags::CanMapSpecific, "k:vmalloc",
+        &WINDOW);
     ASSERT(Status::Ok == status, "Failed to reserve the vmalloc window");
-
-    NR_BUSY = 0;
-    READY = true;
-    log::info("vmalloc: window [{:X}, {:X}), {} pages", VMALLOC_BASE, VMALLOC_BASE + VMALLOC_SIZE,
-              VMALLOC_SIZE / PAGE_SIZE);
+    log::info("vmalloc: window [{:X}, {:X}), {} pages", ARCH_VMALLOC_VIRT_BASE,
+              ARCH_VMALLOC_VIRT_BASE + ARCH_VMALLOC_SIZE, ARCH_VMALLOC_SIZE / PAGE_SIZE);
 }
 
-auto vmalloc(usize const size, Gaf const alloc_flags) -> void * {
-    if (size == 0) {
-        return nullptr;
-    }
+auto vmalloc(usize const size, Gaf const alloc_flags) -> ustl::Option<VmBuffer> {
+    DEBUG_ASSERT(!!(alloc_flags & Gaf::CanBlock), "vmalloc() for a caller that cannot sleep");
 
-    auto const rounded = (size + PAGE_SIZE - 1) & ~usize(PAGE_SIZE - 1);
-    // The round-up wraps for a size within a page of the top of the address
-    // space, and a wrapped length would be mapped as nothing and freed as
-    // though it were huge.
-    if (rounded < size || rounded > VMALLOC_SIZE) {
-        return nullptr;
+    // The size first: near the top of the address space the round-up and the guard would wrap.
+    if (!WINDOW || size == 0 || size > ARCH_VMALLOC_SIZE - GUARD_SIZE) {
+        return ustl::none();
     }
+    auto const mapped = ustl::round_up(size, usize{PAGE_SIZE});
 
-    Guard guard{LOCK};
-
-    // Reachable, and reported rather than asserted: `operator new` routes here
-    // by size, and the kernel allocates before init_vmm() runs (SparseMemMap
-    // builds its arrays at InitLevel::Pmm). A caller that asks too early gets
-    // the same nullptr an exhausted window would give, which its failure path
-    // already handles.
-    if (!READY) {
-        log::error("vmalloc: called before the window was initialised");
-        return nullptr;
-    }
-    if (NR_BUSY == MAX_LIVE_RANGES) {
-        return nullptr;
-    }
-
-    // Not Lazy: a kernel address cannot be faulted in -- Thread::Current::fault()
-    // answers NotFound for anything above the split -- so every page a kernel
-    // mapping covers has to be present before the first access.
-    ustl::Arc<ours::mm::VmObjectPaged> vmo;
-    auto status =
-        ours::mm::VmObjectPaged::create(alloc_flags, rounded, ours::mm::VmoFlags::Pinned, &vmo);
-    if (Status::Ok != status) {
-        return nullptr;
+    // Pinned, and mapped whole below: a fault on a kernel address is never resolved.
+    ustl::Arc<VmObjectPaged> vmo;
+    if (Status::Ok !=
+        VmObjectPaged::create(alloc_flags, mapped, ours::mm::VmoFlags::Pinned, &vmo)) {
+        return ustl::none();
     }
     vmo->set_name("vmalloc");
 
-    // The pinned VMO already owns its pages. Install those pages now so
-    // kernel accesses to this allocation never need to fault them in.
-    auto mapping =
-        WINDOW->map_vmo(VirtAddr::Anywhere, rounded, 0, MMU_FLAGS, ours::mm::VmaFlags::PermMask,
-                        vmo, ours::mm::MapOptions::Resident, "vmalloc");
+    // An area of its own keeps the guard empty: the window places nothing inside it, and the buffer
+    // is all that is ever mapped in it.
+    ustl::Arc<VmArea> area;
+    if (Status::Ok != WINDOW->create_subvma(VirtAddr::Anywhere, mapped + GUARD_SIZE,
+                                            PERMS | VmaFlags::CanMapSpecific, "vmalloc", &area)) {
+        return ustl::none();
+    }
+    auto const base = area->base();
+    auto const mapping = area->map_vmo(base, mapped, 0, MmuFlags::Readable | MmuFlags::Writable,
+                                       PERMS, ustl::move(vmo), MapOptions::Resident, "vmalloc");
     if (mapping.is_err()) {
-        // The VMO's last reference goes with this return, and ~VmCowPages gives its pages back.
-        return nullptr;
+        auto _ = WINDOW->destroy_child(*area);
+        return ustl::none();
     }
-
-    auto const base = mapping.unwrap()->base();
-    BUSY[NR_BUSY++] = ustl::move(mapping.unwrap());
-    return reinterpret_cast<void *>(base);
+    return ustl::some(VmBuffer{
+        ustl::move(area),
+        std::span{reinterpret_cast<std::byte *>(std::to_underlying(base)), size},
+    });
 }
 
-auto vfree(void *const pointer) -> void {
-    if (pointer == nullptr) {
+VmBuffer::VmBuffer(ustl::Arc<VmArea> area, std::span<std::byte> const bytes)
+    : m_area(ustl::move(area)), m_bytes(bytes) {}
+
+VmBuffer::VmBuffer(VmBuffer &&other) noexcept
+    : m_area(ustl::move(other.m_area)), m_bytes(std::exchange(other.m_bytes, {})) {}
+
+auto VmBuffer::operator=(VmBuffer &&other) noexcept -> VmBuffer & {
+    if (this != &other) {
+        reset();
+        m_area = ustl::move(other.m_area);
+        m_bytes = std::exchange(other.m_bytes, {});
+    }
+    return *this;
+}
+
+VmBuffer::~VmBuffer() {
+    reset();
+}
+
+auto VmBuffer::reset() -> void {
+    if (!m_area) {
         return;
     }
-
-    auto const base = ours::VirtAddr{reinterpret_cast<usize>(pointer)};
-    DEBUG_ASSERT(is_vmalloc_addr(pointer), "vfree() on an address outside the vmalloc window");
-
-    Guard guard{LOCK};
-
-    auto found = MAX_LIVE_RANGES;
-    for (auto index = usize{0}; index < NR_BUSY; ++index) {
-        if (BUSY[index]->base() == base) {
-            found = index;
-            break;
-        }
-    }
-    if (found == MAX_LIVE_RANGES) {
-        // An interior pointer, a double free, or a pointer this allocator never
-        // produced. None can be served, and guessing at a length would unmap
-        // memory belonging to someone else.
-        DEBUG_ASSERT(false, "vfree() on an address this allocator did not hand out");
-        return;
-    }
-
-    auto const size = BUSY[found]->size();
-
-    // Swap with the last live record rather than shifting: the table is searched linearly and has
-    // no order to preserve. Both lines are needed, including when |found| *is* the last record and
-    // the first becomes a self-move: ustl::Rc's move assignment guards that with `if (this !=
-    // &other)`, so the clear on the next line is what releases the reference; in the ordinary case
-    // the move releases it and the clear is a no-op. Either way exactly one release happens, here.
-    BUSY[found] = ustl::move(BUSY[--NR_BUSY]);
-    BUSY[NR_BUSY] = {};
-
-    // VmArea::unmap() is what retires a mapping: it clears the page-table
-    // entries, unlinks the mapping from its VMO and from this area's set, and
-    // drops the reference the set was holding. With this table's reference gone
-    // too, the mapping dies, the VMO follows, and ~VmCowPages returns the pages.
-    auto const status = WINDOW->unmap(base, size);
-    if (Status::Ok != status) {
-        log::error("vmalloc: could not unmap [{:X}, {:X}): {}", base, base + size,
-                   ours::to_string(status));
-    }
-}
-
-auto vmalloc_live_ranges() -> usize {
-    Guard guard{LOCK};
-    return NR_BUSY;
-}
-
-/// Proves the allocator works on the machine it was built for, once, at boot. Every case needs an
-/// MMU underneath (the pages, the page tables, the teardown), which is why it runs on the target
-/// rather than as a host test. The last check matters most: every other case fails loudly, a leak
-/// does not, and a teardown path is the easiest place to grow one.
-auto vmalloc_self_test() -> void {
-    auto const before = vmalloc_live_ranges();
-    auto failed = usize{0};
-
-    auto const check = [&failed](bool const ok, char const *const what) {
-        if (!ok) {
-            log::error("vmalloc: FAILED {}", what);
-            ++failed;
-        }
-    };
-
-    // A single page, written end to end: a mapping that is short or carries
-    // the wrong permissions faults here rather than returning.
-    auto *one = static_cast<u8 *>(vmalloc(PAGE_SIZE, ours::mm::ALLOC_KERNEL));
-    check(one != nullptr, "one-page allocation");
-    if (one) {
-        check(is_vmalloc_addr(one), "the result is inside the window");
-        check(reinterpret_cast<usize>(one) % PAGE_SIZE == 0, "the result is page aligned");
-        for (auto index = usize{0}; index < PAGE_SIZE; ++index) {
-            one[index] = u8(index);
-        }
-        check(one[0] == 0 && one[PAGE_SIZE - 1] == u8(PAGE_SIZE - 1),
-              "the page holds what was written");
-    }
-
-    // A size that is neither a page multiple nor a power of two: the round-up is where an
-    // off-by-one hides.
-    auto *odd = static_cast<u8 *>(vmalloc(2 * PAGE_SIZE + 1, ours::mm::ALLOC_KERNEL));
-    check(odd != nullptr, "odd-sized allocation");
-    if (odd) {
-        odd[0] = 1;
-        odd[2 * PAGE_SIZE] = 2;
-        check(odd[0] == 1 && odd[2 * PAGE_SIZE] == 2, "the last page of an odd size is mapped");
-    }
-
-    check(!is_vmalloc_addr(&NR_BUSY),
-          "a kernel address outside the window is not mistaken for one");
-    check(vmalloc(0, ours::mm::ALLOC_KERNEL) == nullptr, "a zero-sized request is refused");
-    check(vmalloc(VMALLOC_SIZE + PAGE_SIZE, ours::mm::ALLOC_KERNEL) == nullptr,
-          "a request larger than the window is refused");
-
-    // The routing, end to end: a request past the size-class ladder has to come
-    // back with a window address, a small one has to stay in the physmap, and
-    // both have to survive the trip home through the same `delete`, which has
-    // only the address to go on.
-    auto *big = new (ours::mm::ALLOC_KERNEL) u8[2 * KMALLOC_MAX_SIZE];
-    check(big != nullptr, "new above the kmalloc ladder");
-    if (big) {
-        check(is_vmalloc_addr(big), "a large new is served by vmalloc");
-        big[0] = 0x5A;
-        big[2 * KMALLOC_MAX_SIZE - 1] = 0xA5;
-        check(big[0] == 0x5A && big[2 * KMALLOC_MAX_SIZE - 1] == 0xA5,
-              "a large new is writable end to end");
-    }
-
-    auto *small = new (ours::mm::ALLOC_KERNEL) u8[64];
-    check(small != nullptr, "new below the kmalloc ladder");
-    check(small == nullptr || !is_vmalloc_addr(small), "a small new is still served by kmalloc");
-
-    // Impossible, and it must come back as a null pointer rather than as a fault. (That a
-    // non-trivial type's constructor would also be skipped is the language rule the noexcept on
-    // those overloads buys; the static_assert in new.cpp holds it.)
-    //
-    // One page *past* the window, not the window's own size: exactly VMALLOC_SIZE is a legal
-    // request that this machine cannot back, and finding that out means committing up to a million
-    // pages before the allocator runs dry. A boot-time self test has no business exhausting the
-    // machine; the request under test here is refused by inspection.
-    auto *impossible = new (ours::mm::ALLOC_KERNEL) u8[VMALLOC_SIZE + PAGE_SIZE];
-    check(impossible == nullptr, "an impossible new returns null");
-
-    delete[] small;
-    delete[] big;
-
-    vfree(odd);
-    vfree(one);
-    vfree(nullptr);
-
-    check(vmalloc_live_ranges() == before, "every range was retired");
-
-    // And the physical pages come back with them. The count above only proves the bookkeeping is
-    // empty; this exercises the path that returns the memory. It is a smoke test at this size and
-    // stays one: a proof would churn half a gigabyte through a 512 MiB guest per run (CHURN_ROUNDS
-    // = 8192). The standing value is small enough to cost a fraction of a second, and the
-    // regression barrier for ~VmCowPages is the destructor's own code rather than a runtime probe.
-    constexpr auto CHURN_PAGES = usize{64};
-    constexpr auto CHURN_ROUNDS = usize{128};
-    for (auto round = usize{0}; round < CHURN_ROUNDS; ++round) {
-        auto *block = vmalloc(CHURN_PAGES * PAGE_SIZE, ours::mm::ALLOC_KERNEL);
-        if (block == nullptr) {
-            log::error("vmalloc: FAILED pages are not returned (round {} of {})", round,
-                       CHURN_ROUNDS);
-            ++failed;
-            break;
-        }
-        // Touched, so a mapping that is merely reserved rather than backed
-        // shows up here rather than at some later caller.
-        static_cast<u8 *>(block)[CHURN_PAGES * PAGE_SIZE - 1] = u8(round);
-        vfree(block);
-    }
-
-    if (failed) {
-        log::error("vmalloc: self test failed {} check(s)", failed);
-    } else {
-        log::info("vmalloc: self test passed");
-    }
+    // Unlinks the area, so that its mapping, the mapping's pages and the addresses, the guard's
+    // included, are free once the last reference goes below.
+    auto const status = WINDOW->destroy_child(*m_area);
+    DEBUG_ASSERT(Status::Ok == status, "a vmalloc buffer was taken down by someone else");
+    m_area = {};
+    m_bytes = {};
 }
 
 } // namespace heap

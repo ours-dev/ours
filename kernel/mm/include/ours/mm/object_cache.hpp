@@ -65,6 +65,12 @@ class MemCache final: public ustl::RefCounted<MemCache, ustl::sync::ThreadSafePo
     static auto create_boot(Self &self, char const *name, usize size, usize align, Options)
         -> Status;
 
+    /// One object of this cache, zeroed if |alloc_flags| says Gaf::Zero.
+    ///
+    /// Behavior: |nid| names the node it has to come from, under that node's
+    /// lock. MAX_NODES names none, and is what lets this CPU's own objects serve
+    /// it without a lock: a caller with no preference must not resolve the
+    /// node itself.
     [[nodiscard]]
     auto allocate(Gaf alloc_flags, NodeId nid = MAX_NODES) -> void *;
 
@@ -91,6 +97,10 @@ class MemCache final: public ustl::RefCounted<MemCache, ustl::sync::ThreadSafePo
     auto init_cache() -> Status;
 
     auto compute_layout() -> Status;
+
+    /// allocate() without the zeroing.
+    [[nodiscard]]
+    auto take_object(Gaf alloc_flags, NodeId nid) -> void *;
 
     auto allocate_local(Gaf alloc_flags, NodeId nid, CpuCache &cc) -> void *;
 

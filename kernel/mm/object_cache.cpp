@@ -21,6 +21,12 @@ namespace {
     GKTL_COUNTER(OBJECT_CACHE_ALLOCATE_SLOW_PATH, "mem.object_cache.allocate.slow_path");
     GKTL_COUNTER(OBJECT_CACHE_ALLOCATE_FAST_PATH, "mem.object_cache.allocate.fast_path");
 
+    // Where the slow path found its object, each under the node's lock: among the objects other
+    // CPUs gave back to this CPU's slab, in a partly used slab of the node, or in a new one.
+    GKTL_COUNTER(OBJECT_CACHE_ALLOCATE_HARVESTED, "mem.object_cache.allocate.harvested");
+    GKTL_COUNTER(OBJECT_CACHE_ALLOCATE_PARTIAL_SLAB, "mem.object_cache.allocate.partial_slab");
+    GKTL_COUNTER(OBJECT_CACHE_ALLOCATE_NEW_SLAB, "mem.object_cache.allocate.new_slab");
+
     MemCache *SELF_CACHE;
 
     MemCache *NODE_CACHE;
@@ -145,6 +151,7 @@ class MemCache::SlabHandle final {
         // Claim the fresh frame for the slab role: clears the payload and stamps
         // the tag in one step.
         frame->become<Body>();
+        OBJECT_CACHE_ALLOCATE_NEW_SLAB.add(1);
         if (auto const status = init(frame, owner, node_cache, size, next_offset);
             Status::Ok != status) {
             // Handed back still tagged Slab; only buddy's insert_frame() marks
@@ -374,6 +381,7 @@ auto MemCache::NodeCache::harvest_active(Slab *slab, void **out_head, u16 *out_c
 
     auto *const object = SlabHandle::pop_object(slab);
     DEBUG_ASSERT(object, "active slab reported free object but popped null");
+    OBJECT_CACHE_ALLOCATE_HARVESTED.add(1);
     SlabHandle::detach_freelist(slab, out_head, out_count);
     return object;
 }
@@ -400,6 +408,7 @@ auto MemCache::NodeCache::take_partial_detached(Slab **out_slab, void **out_head
 
     auto *const object = SlabHandle::pop_object(slab);
     DEBUG_ASSERT(object, "a slab off the partial list had nothing to give");
+    OBJECT_CACHE_ALLOCATE_PARTIAL_SLAB.add(1);
 
     if (!SlabHandle::has_object(slab)) {
         SlabHandle::set_state(slab, page::SlabState::Full);
@@ -429,6 +438,7 @@ auto MemCache::NodeCache::take_object_direct() -> void * {
 
     auto *const object = SlabHandle::pop_object(slab);
     DEBUG_ASSERT(object, "a slab on the partial list had nothing to give");
+    OBJECT_CACHE_ALLOCATE_PARTIAL_SLAB.add(1);
 
     if (!SlabHandle::has_object(slab)) {
         m_partials.pop_front();
@@ -959,7 +969,17 @@ auto MemCache::allocate_remote(Gaf alloc_flags, NodeId nid) -> void * {
     return object;
 }
 
-auto MemCache::allocate(Gaf alloc_flags, NodeId nid) -> void * {
+auto MemCache::allocate(Gaf const alloc_flags, NodeId const nid) -> void * {
+    // Gaf::Zero is the object's, not the slab's: a slab's pages are written over by the free list
+    // when it is made, and by every owner an object has had since.
+    auto *const object = take_object(alloc_flags & ~Gaf::Zero, nid);
+    if (!!(alloc_flags & Gaf::Zero) && object != nullptr) {
+        std::memset(object, 0, m_user_size);
+    }
+    return object;
+}
+
+auto MemCache::take_object(Gaf alloc_flags, NodeId nid) -> void * {
     // Fast path: default local-node allocation pops straight from this CPU's
     // detached freelist under IRQ-off without touching NodeCache::m_lock.
     if (nid >= MAX_NODES) [[likely]] {

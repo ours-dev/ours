@@ -41,6 +41,10 @@ USTL_ENABLE_ENUM_BITMASK(Gaf);
 /// request to wait under memory pressure.
 inline constexpr auto ALLOC_KERNEL = Gaf::CanBlock;
 
+/// The caller cannot block: it holds a spin lock, or runs with interrupts or
+/// preemption off.
+inline constexpr auto ALLOC_ATOMIC = Gaf{};
+
 /// Memory visible to a process is zeroed and fails rather than waits. It is
 /// allocated from a system call, which may block.
 inline constexpr auto ALLOC_USER = Gaf::CanBlock | Gaf::Zero;

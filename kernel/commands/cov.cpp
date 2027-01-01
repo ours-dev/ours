@@ -21,7 +21,7 @@
 #include <gktl/command.hpp>
 #include <gktl/options.hpp>
 #include <gktl/report.hpp>
-#include <heap/new.hpp>
+#include <heap/vmalloc.hpp>
 #include <logz4/log.hpp>
 #include <profdata/profdata.hpp>
 #include <ustl/fmt/format_to.hpp>
@@ -142,20 +142,18 @@ auto cov_dump() -> int {
         return 1;
     }
 
-    // u64 words: the profile's counters are, and the buffer must be aligned to
-    // profdata::RawProfile::ALIGNMENT.
-    auto const word_count = (profile.size_bytes() + sizeof(u64) - 1) / sizeof(u64);
-    auto *const words = new (ours::mm::ALLOC_KERNEL) u64[word_count]();
-    if (words == nullptr) {
+    // A few megabytes, which `new` may have no block for. Zeroed, since the profile's padding is
+    // printed with it; and a page's alignment is more than profdata::RawProfile::ALIGNMENT.
+    auto const buffer =
+        heap::vmalloc(profile.size_bytes(), ours::mm::ALLOC_KERNEL | ours::mm::Gaf::Zero);
+    if (buffer.is_none()) {
         reply("cov: no memory for a {}-byte profile", profile.size_bytes());
         return 1;
     }
 
-    std::span<std::byte> const dump{reinterpret_cast<std::byte *>(words), profile.size_bytes()};
+    auto const dump = buffer->bytes();
     profile.copy_live(profile.write_fixed(dump));
     print_profile(dump);
-
-    delete[] words;
     return 0;
 }
 

@@ -91,9 +91,9 @@ auto init_pmm(ustl::views::Span<Pfn> max_zone_pfn) -> void {
 /// The object caches and kmalloc, on top of the page allocator init_pmm() left running. Separate
 /// from init_pmm() because neither is the physical memory manager, and the ordering constraint
 /// stays visible: CpuLocal::init() has to have run before this, since every MemCache::init()
-/// reaches CpuLocal::allocate<CpuCache>(). Named for the cache rather than the heap because the VMM
-/// has a heap of its own, vmalloc (init_vmm.cpp's init_heap()), which comes later, once there is an
-/// address space to carve from.
+/// reaches CpuLocal::allocate<CpuCache>(). Named for the cache rather than the heap because vmalloc,
+/// the VMM's allocator (init_vmm.cpp's init_heap()), comes later, once there is an address space to
+/// carve from.
 INIT_CODE
 auto init_cache() -> void {
     // Enable each zone's per-CPU frame cache now that CpuLocal is live, before

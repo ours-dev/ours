@@ -93,9 +93,14 @@ This repo has three library tiers, not one flat "the STL":
 
 1. Raw heap allocation uses heap::kmalloc(size, Gaf[, NodeId]) and
    heap::kfree(ptr), declared in `kernel/lib/heap/include/heap/kmalloc.hpp`. The
-   allocator is backed by MemCache/ObjectCache. Requests larger than
-   KMALLOC_MAX_SIZE use heap::vmalloc/vfree; the kernel allocation-flag operator
-   new routes by size. Keep allocation requirements explicit through Gaf.
+   allocator is backed by MemCache/ObjectCache up to KMALLOC_MAX_CACHE_SIZE and
+   by whole blocks of the page allocator up to KMALLOC_MAX_SIZE, and takes no
+   sleeping lock at either size. `new` and heap::allocate_raw() (storage with an
+   alignment, for containers) are the same heap; above KMALLOC_MAX_SIZE they
+   answer null. A large buffer that need not be physically contiguous is asked
+   for by name, heap::vmalloc(), which may sleep and returns an owning VmBuffer.
+   Keep allocation requirements explicit through Gaf: ALLOC_ATOMIC where the
+   caller cannot block.
 
 1. Placement-new with an allocation-flag argument is the kernel object-
    allocation idiom: `new (alloc_flags) T(...)` or `new (alloc_flags) T[n]()`.

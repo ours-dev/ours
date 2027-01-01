@@ -13,10 +13,10 @@
 namespace ours {
 /// The most bytes one channel message may carry.
 ///
-/// 4 KiB, which is the largest single kmalloc: a message is copied into one
-/// kernel allocation before the channel's lock is taken, and that allocation
-/// does not go through vmalloc, whose 256 regions are shared by the whole
-/// system. Raising this later is compatible, lowering it would not be.
+/// 4 KiB, the kernel heap's largest size class: a message is copied into one
+/// kernel allocation before the channel's lock is taken, and up to this size a
+/// CPU serves that from its own cache. Raising this later is compatible,
+/// lowering it would not be.
 inline constexpr auto CHANNEL_MAX_MSG_BYTES = u32{4096};
 
 /// The most handles one channel message may carry.

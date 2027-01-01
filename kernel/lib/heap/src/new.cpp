@@ -1,62 +1,14 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
 #include <heap/new.hpp>
-#include <heap/vmalloc.hpp>
 
-#include <ours/mm/priv/alloc_failure.hpp>
+#include <cstddef>
 
 namespace {
-#if MM_TEST_ALLOC_FAILURE
-using ours::mm::test::AllocationFailure;
-using ours::mm::test::AllocationSite;
-#endif
-
-/// Where a request of |size| bytes comes from. Decided up front, by size, rather than by trying
-/// kmalloc and falling back to vmalloc: kmalloc answers nullptr above its ladder rather than
-/// failing for a reason worth retrying. The node hint reaches kmalloc only (see new.hpp).
-[[nodiscard]]
-auto allocate(usize const size, ours::mm::Gaf const alloc_flags) noexcept -> void * {
-#if MM_TEST_ALLOC_FAILURE
-    if (AllocationFailure::hit(AllocationSite::Heap)) {
-        return nullptr;
-    }
-#endif
-    if (size > heap::KMALLOC_MAX_SIZE) {
-        return heap::vmalloc(size, alloc_flags);
-    }
-    return heap::kmalloc(size, alloc_flags);
-}
-
-[[nodiscard]]
-auto allocate(usize const size, ours::mm::Gaf const alloc_flags, ours::NodeId const nid) noexcept
-    -> void * {
-#if MM_TEST_ALLOC_FAILURE
-    if (AllocationFailure::hit(AllocationSite::Heap)) {
-        return nullptr;
-    }
-#endif
-    if (size > heap::KMALLOC_MAX_SIZE) {
-        return heap::vmalloc(size, alloc_flags);
-    }
-    return heap::kmalloc(size, alloc_flags, nid);
-}
-
-/// The counterpart of allocate(), and the reason the vmalloc window is a fixed range: this runs on
-/// every deallocation the kernel performs.
-///
-/// The window test comes first, always: heap::kfree() resolves its pointer to an owning cache
-/// through the physmap, and in a KERNEL_DEBUG_LEVEL=0 image a non-physmap pointer does not trip an
-/// assert there (PhysMap::virt_to_phys() answers zero, phys_to_frame(0) is frame 0, and its body is
-/// read as a MemCache pointer).
-auto deallocate(void *const pointer) noexcept -> void {
-    if (pointer == nullptr) {
-        return;
-    }
-    if (heap::is_vmalloc_addr(pointer)) {
-        return heap::vfree(pointer);
-    }
-    return heap::kfree(pointer);
-}
+/// What kmalloc() promises for any size, and so what a `new` without an alignment gets.
+constexpr auto DEFAULT_ALIGNMENT = heap::KMALLOC_MIN_SIZE;
+static_assert(__STDCPP_DEFAULT_NEW_ALIGNMENT__ <= DEFAULT_ALIGNMENT,
+              "the compiler leaves out the alignment of a type the heap would under-align");
 } // namespace
 
 /// The property the whole nullptr-on-failure convention rests on. [expr.new] lets a new-expression
@@ -69,43 +21,81 @@ static_assert(noexcept(::operator new(usize{}, ours::mm::Gaf{})),
               "the kernel's placement new must be non-throwing");
 static_assert(noexcept(::operator new[](usize{}, ours::mm::Gaf{})),
               "the kernel's placement new[] must be non-throwing");
+static_assert(noexcept(::operator new(usize{}, std::align_val_t{}, ours::mm::Gaf{})),
+              "the kernel's aligned placement new must be non-throwing");
+static_assert(noexcept(::operator new[](usize{}, std::align_val_t{}, ours::mm::Gaf{})),
+              "the kernel's aligned placement new[] must be non-throwing");
 
 auto operator new(usize const size, ours::mm::Gaf const alloc_flags) noexcept -> void * {
-    return allocate(size, alloc_flags);
+    return heap::allocate_raw(size, DEFAULT_ALIGNMENT, alloc_flags);
 }
 
 auto operator new[](usize const size, ours::mm::Gaf const alloc_flags) noexcept -> void * {
-    return allocate(size, alloc_flags);
+    return heap::allocate_raw(size, DEFAULT_ALIGNMENT, alloc_flags);
 }
 
 auto operator new(usize const size, ours::mm::Gaf const alloc_flags,
                   ours::NodeId const nid) noexcept -> void * {
-    return allocate(size, alloc_flags, nid);
+    return heap::allocate_raw(size, DEFAULT_ALIGNMENT, alloc_flags, nid);
 }
 
 auto operator new[](usize const size, ours::mm::Gaf const alloc_flags,
                     ours::NodeId const nid) noexcept -> void * {
-    return allocate(size, alloc_flags, nid);
+    return heap::allocate_raw(size, DEFAULT_ALIGNMENT, alloc_flags, nid);
+}
+
+auto operator new(usize const size, std::align_val_t const align,
+                  ours::mm::Gaf const alloc_flags) noexcept -> void * {
+    return heap::allocate_raw(size, static_cast<usize>(align), alloc_flags);
+}
+
+auto operator new[](usize const size, std::align_val_t const align,
+                    ours::mm::Gaf const alloc_flags) noexcept -> void * {
+    return heap::allocate_raw(size, static_cast<usize>(align), alloc_flags);
+}
+
+auto operator new(usize const size, std::align_val_t const align, ours::mm::Gaf const alloc_flags,
+                  ours::NodeId const nid) noexcept -> void * {
+    return heap::allocate_raw(size, static_cast<usize>(align), alloc_flags, nid);
+}
+
+auto operator new[](usize const size, std::align_val_t const align, ours::mm::Gaf const alloc_flags,
+                    ours::NodeId const nid) noexcept -> void * {
+    return heap::allocate_raw(size, static_cast<usize>(align), alloc_flags, nid);
 }
 
 auto operator delete(void *const ptr) noexcept -> void {
-    return deallocate(ptr);
+    heap::deallocate_raw(ptr);
 }
 
 auto operator delete[](void *const ptr) noexcept -> void {
-    return deallocate(ptr);
+    heap::deallocate_raw(ptr);
 }
 
-/// The sized forms, which exist because the compiler emits calls to them: clang predefines
-/// __cpp_sized_deallocation at -std=c++2c and the build does not pass -fno-sized-deallocation, so
-/// every deleting destructor in the image references operator delete(void*, size_t). The size is
-/// ignored rather than used to route: it describes the object, not the allocation, and neither
-/// allocator needs it back. Forwarding keeps one routing decision rather than two that can
-/// disagree.
+/// The sized and aligned forms, which exist because the compiler emits calls to them: clang
+/// predefines __cpp_sized_deallocation at -std=c++2c, so every deleting destructor in the image
+/// references operator delete(void*, size_t). Size and alignment are ignored: they describe the
+/// object, and the block the pointer leads to records what was allocated.
 auto operator delete(void *const ptr, usize) noexcept -> void {
-    return deallocate(ptr);
+    heap::deallocate_raw(ptr);
 }
 
 auto operator delete[](void *const ptr, usize) noexcept -> void {
-    return deallocate(ptr);
+    heap::deallocate_raw(ptr);
+}
+
+auto operator delete(void *const ptr, std::align_val_t) noexcept -> void {
+    heap::deallocate_raw(ptr);
+}
+
+auto operator delete[](void *const ptr, std::align_val_t) noexcept -> void {
+    heap::deallocate_raw(ptr);
+}
+
+auto operator delete(void *const ptr, usize, std::align_val_t) noexcept -> void {
+    heap::deallocate_raw(ptr);
+}
+
+auto operator delete[](void *const ptr, usize, std::align_val_t) noexcept -> void {
+    heap::deallocate_raw(ptr);
 }

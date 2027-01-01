@@ -3,35 +3,38 @@
 #include <ours/mm/priv/sparse_memmap.hpp>
 #include <ours/panic.hpp>
 
-#include <new>
+#include <memory>
 #include <utility>
 
-#include <heap/new.hpp>
+#include <heap/kmalloc.hpp>
 #include <logz4/log.hpp>
 
 namespace ours::mm::priv {
 namespace {
-    /// Allocates and value-constructs |count| objects of type |T|, routing to
-    /// the kernel heap once up and to EarlyMem during early bring-up.
+    /// Allocates and value-constructs |count| objects of type |T|, from the
+    /// kernel heap once that is up and from EarlyMem during early bring-up.
     ///
-    /// Value-constructing in place on the EarlyMem path both zeroes storage and
-    /// formally starts the lifetime of non-implicit-lifetime elements such as
-    /// PmFrame (which embeds an AutoUnlink intrusive list hook).
+    /// Storage first and the elements in it after, on both paths: `new T[count]`
+    /// may put a count in front, which would take a section's frames, exactly a
+    /// block of the page allocator, to the next order. Value-constructing zeroes
+    /// them and starts the lifetime of those that are not implicit-lifetime,
+    /// such as PmFrame, which embeds an AutoUnlink list hook.
     template <typename T>
     [[nodiscard]]
     auto allocate_array(usize const count, NodeId const nid) -> T * {
-        if (heap_enabled()) {
-            return new (ALLOC_KERNEL | Gaf::Zero, nid) T[count]();
-        }
-
+        auto const from_heap = heap_enabled();
         auto *const storage =
-            EarlyMem::allocate<T>(count, PAGE_SIZE, nid, bootmem::MemoryType::KernelData);
+            from_heap
+                ? static_cast<T *>(
+                      heap::allocate_raw(count * sizeof(T), PAGE_SIZE, ALLOC_KERNEL, nid))
+                : EarlyMem::allocate<T>(count, PAGE_SIZE, nid, bootmem::MemoryType::KernelData);
         if (!storage) {
+            if (from_heap) {
+                return nullptr;
+            }
             panic("Failed to allocate sparse memmap storage");
         }
-        for (usize i = 0; i < count; ++i) {
-            new (&storage[i]) T();
-        }
+        std::uninitialized_value_construct_n(storage, count);
         return storage;
     }
 } // namespace

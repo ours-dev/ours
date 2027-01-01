@@ -13,23 +13,11 @@ namespace ktl {
 /// be used from kernel code at all: their default resource is the hosted
 /// `new`/`delete` one, which does not exist here.
 ///
-/// It allocates through the kernel's `operator new(size, alloc_flags)` and frees
-/// through `operator delete`, the same kmalloc-or-vmalloc routing every other
-/// kernel allocation gets. A request above heap::KMALLOC_MAX_SIZE therefore
-/// inherits vmalloc's contract: it may block, so a container that can grow
-/// that large must not do so from an interrupt handler or with a spin lock
-/// held.
-///
-/// Alignment is the one place this is not a drop-in. Neither heap takes an
-/// alignment argument and both only promise their natural alignment, so a
-/// request for more than that is refused rather than quietly satisfied with
-/// a under-aligned block.
+/// It is heap::allocate_raw() and heap::deallocate_raw(), with one set of
+/// allocation flags for every request: any power-of-two alignment, no sleeping
+/// lock, and OutOfMemory above heap::KMALLOC_MAX_SIZE.
 class KernelMemoryResource final: public ustl::collections::MemoryResource {
   public:
-    /// What `kmalloc` guarantees without being asked; anything stricter has
-    /// to go through a different allocator.
-    static constexpr std::size_t MAX_ALIGNMENT = alignof(std::max_align_t);
-
     explicit KernelMemoryResource(ours::mm::Gaf alloc_flags) noexcept
         : m_alloc_flags(alloc_flags) {}
 

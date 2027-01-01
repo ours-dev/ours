@@ -7,51 +7,58 @@
 
 #include <new>
 
-/// The kernel's `new`, and the one place the choice between the two allocators is made.
+// The kernel's `new` and `delete`: heap::allocate_raw() and heap::deallocate_raw(), spelled the way
+// the language wants them. A buffer too large for them is heap::vmalloc()'s, by that name.
+//
+// Every allocation function here is noexcept, and that is load-bearing: without it the language
+// lets the compiler assume it never returns null, so `new (alloc_flags) T(...)` would run T's
+// constructor on address zero and the caller's `if (!p)` would never be reached.
+
+/// Storage from heap::allocate_raw() for a new-expression.
 ///
-/// `new (alloc_flags) T` serves any size: at or below heap::KMALLOC_MAX_SIZE from a kmalloc size
-/// class, above it from vmalloc's window. Callers do not choose: where the boundary sits is a
-/// property of the size-class ladder, not of the object being allocated.
+/// Behavior: physically contiguous at every size, and no sleeping lock on the way, so it may be
+///   used with a spin lock held or from an interrupt handler, with ALLOC_ATOMIC.
 ///
-/// `noexcept` is load-bearing: without it the language lets the compiler assume the allocation
-/// function never returns null, so `new (alloc_flags) T(...)` would run T's constructor on address
-/// zero and the caller's `if (!p)` would never be reached. With it, a new-expression whose
-/// allocation returns null evaluates to null without constructing anything.
-///
-/// Alignment: kmalloc answers alignof(usize), vmalloc answers a whole page. There is no
-/// `std::align_val_t` overload, so an over-aligned type allocated through these forms is
-/// under-aligned on the kmalloc side (docs/repairs/260908/heap.md).
-///
-/// Above the threshold these inherit vmalloc's calling contract: they may block, so they must not
-/// be used from an interrupt handler or with a spin lock held.
+/// Returns:
+/// - the storage
+/// - null when there is none, or for more than heap::KMALLOC_MAX_SIZE; the new-expression is then
+///   null too, and nothing was constructed
 [[nodiscard]]
 auto operator new(usize size, ours::mm::Gaf alloc_flags) noexcept -> void *;
 
 [[nodiscard]]
 auto operator new[](usize size, ours::mm::Gaf alloc_flags) noexcept -> void *;
 
-/// The node-affine forms. Only kmalloc honours the node hint; a request large
-/// enough to reach vmalloc is served from wherever the buddy allocator has
-/// room, because a virtually contiguous range is stitched from scattered
-/// frames and pinning all of them to one node would be a much stronger
-/// promise than the caller asked for.
+/// The node-affine forms: |nid| is where the search for memory starts, as for mm::alloc_frames().
 [[nodiscard]]
 auto operator new(usize size, ours::mm::Gaf alloc_flags, ours::NodeId nid) noexcept -> void *;
 
 [[nodiscard]]
 auto operator new[](usize size, ours::mm::Gaf alloc_flags, ours::NodeId nid) noexcept -> void *;
 
-/// Deallocation routes on the address, not the size. The two allocators return addresses from
-/// disjoint regions (kmalloc's out of the physmap, vmalloc's out of its own window), so a range
-/// test answers the question in two instructions; there is no header on either allocation, and the
-/// size, where the compiler supplies one at all, describes the object rather than the allocation.
+/// The forms the compiler picks for a type aligned to more than __STDCPP_DEFAULT_NEW_ALIGNMENT__.
 ///
-/// Every overload the compiler can emit is defined here, including the sized and array forms, all
-/// forwarding to the same routing function: a missing one does not produce a link error
-/// (//kernel/lib/libc carries weak no-op stubs for the ones libc++ references) but a silent leak.
-///
-/// The deallocation functions carry noexcept because the standard gives them that specification;
-/// libc++'s <new> insists on it when a kernel header lands in a hosted build (the unit tests).
+/// Behavior: without them it would drop the alignment and use the ones above, without a word.
+[[nodiscard]]
+auto operator new(usize size, std::align_val_t align, ours::mm::Gaf alloc_flags) noexcept -> void *;
+
+[[nodiscard]]
+auto operator new[](usize size, std::align_val_t align, ours::mm::Gaf alloc_flags) noexcept
+    -> void *;
+
+[[nodiscard]]
+auto operator new(usize size, std::align_val_t align, ours::mm::Gaf alloc_flags,
+                  ours::NodeId nid) noexcept -> void *;
+
+[[nodiscard]]
+auto operator new[](usize size, std::align_val_t align, ours::mm::Gaf alloc_flags,
+                    ours::NodeId nid) noexcept -> void *;
+
+// Every overload of `delete` the compiler can emit is declared. A missing one is not a link error,
+// since //kernel/lib/libc carries weak no-op stubs for those libc++ references, but a silent leak.
+
+/// Gives back what any `new` above returned, whichever overload the compiler picked: the block the
+/// pointer leads to knows what was allocated.
 auto operator delete(void *ptr) noexcept -> void;
 
 auto operator delete[](void *ptr) noexcept -> void;
@@ -59,5 +66,13 @@ auto operator delete[](void *ptr) noexcept -> void;
 auto operator delete(void *ptr, usize size) noexcept -> void;
 
 auto operator delete[](void *ptr, usize size) noexcept -> void;
+
+auto operator delete(void *ptr, std::align_val_t align) noexcept -> void;
+
+auto operator delete[](void *ptr, std::align_val_t align) noexcept -> void;
+
+auto operator delete(void *ptr, usize size, std::align_val_t align) noexcept -> void;
+
+auto operator delete[](void *ptr, usize size, std::align_val_t align) noexcept -> void;
 
 #endif // #ifndef HEAP_NEW_HPP

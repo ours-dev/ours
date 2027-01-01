@@ -18,7 +18,7 @@ namespace ustl {
 /// when the box is — destructor first, then storage reclaim. Reclaim goes
 /// through the same contract as `RefCounted`: a nested `T::Disposer` if the
 /// type defines one, otherwise `operator delete` (in the kernel this is
-/// `ktl::kfree`). Types served from an object cache therefore work under
+/// `heap::kfree`). Types served from an object cache therefore work under
 /// `Box` exactly as under `Rc` — define the `Disposer` and hand the storage
 /// over with `from_raw`.
 ///

@@ -423,9 +423,9 @@ auto ArchVmAspace::protect(VirtAddr va, usize n, MmuFlags mmuf, TlbShootdownBatc
 ///    reading and writing F, which now belongs to someone else.
 ///
 ///    While only this CPU is online -- the boot, before the APs start, when
-///    the vmalloc self-test and reserve() unmap with interrupts off -- the
-///    local invalidation is the whole shootdown, and sync_exec(), which
-///    asserts interrupts are on, is not called.
+///    reserve() unmaps with interrupts off -- the local invalidation is the
+///    whole shootdown, and sync_exec(), which asserts interrupts are on, is
+///    not called.
 ///
 /// When it is done, which the callers rely on:
 ///
