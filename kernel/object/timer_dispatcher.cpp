@@ -32,6 +32,7 @@ auto TimerDispatcher::arm_ring(time::Deadline const deadline, RingSink const sin
 
     Guard op_guard{m_op_lock};
     auto _ = m_timer.cancel();
+    raise_owed_signal();
 
     RingSink old_sink{};
     bool closed = false;
@@ -39,7 +40,7 @@ auto TimerDispatcher::arm_ring(time::Deadline const deadline, RingSink const sin
         Guard<sync::SpinLock, IrqSaveAndPreemptDisable> const guard{m_state_lock};
         old_sink = m_sink;
         m_sink = {};
-        closed = m_closed;
+        closed = !!(m_flags & Flags::Closed);
     }
     if (old_sink.release != nullptr) {
         old_sink.release(old_sink.context, old_sink.ring_id);
@@ -60,6 +61,7 @@ auto TimerDispatcher::arm_ring(time::Deadline const deadline, RingSink const sin
 auto TimerDispatcher::cancel() -> void {
     Guard op_guard{m_op_lock};
     auto _ = m_timer.cancel();
+    raise_owed_signal();
 
     RingSink old_sink{};
     {
@@ -77,7 +79,8 @@ auto TimerDispatcher::on_zero_handles() -> void {
     Guard op_guard{m_op_lock};
     {
         Guard<sync::SpinLock, IrqSaveAndPreemptDisable> const guard{m_state_lock};
-        m_closed = true;
+        m_flags |= Flags::Closed;
+        m_flags &= ~Flags::SignalOwed;
     }
     auto _ = m_timer.cancel();
 
@@ -98,20 +101,54 @@ auto TimerDispatcher::on_timer_expired(Self *const self, time::Timer *const /*ti
         return time::Timer::HandlerResult::Handled;
     }
     RingSink sink{};
-    bool closed = false;
+    bool queue_dpc = false;
     {
         Guard<sync::SpinLock, IrqSaveAndPreemptDisable> const guard{self->m_state_lock};
         sink = self->m_sink;
         self->m_sink = {};
-        closed = self->m_closed;
-    }
-    if (!closed) {
-        self->update_state(Signals::None, Signals::Signaled);
+        if (!(self->m_flags & Flags::Closed)) {
+            if (!self->m_signal_dpc_ref) {
+                // Empty when the destructor is running and waits for this handler in cancel():
+                // nobody is left to signal.
+                self->m_signal_dpc_ref = ustl::Arc<Self>::try_adopt(self);
+                queue_dpc = static_cast<bool>(self->m_signal_dpc_ref);
+            }
+            if (self->m_signal_dpc_ref) {
+                self->m_flags |= Flags::SignalOwed;
+            }
+        }
     }
     if (sink.deliver != nullptr) {
         auto const now = static_cast<Instant>(time::SteadyClock::now().time_since_epoch().count());
         sink.deliver(sink.context, sink.ring_id, sink.key, now);
     }
+    if (queue_dpc) {
+        // High, because the Normal worker also frees the threads that exit.
+        auto _ = DpcRunner::enqueue(self->m_signal_dpc, DpcRunner::Level::High);
+    }
     return time::Timer::HandlerResult::Handled;
+}
+
+auto TimerDispatcher::on_signal_dpc(Dpc *const dpc) -> void {
+    auto &self = *dpc->arg<Self>();
+    // Declared before the guard: dropping it may destroy the object, its lock included.
+    ustl::Arc<Self> ref;
+    {
+        Guard<sync::SpinLock, IrqSaveAndPreemptDisable> const guard{self.m_state_lock};
+        ref = ustl::move(self.m_signal_dpc_ref);
+    }
+    Guard op_guard{self.m_op_lock};
+    self.raise_owed_signal();
+}
+
+auto TimerDispatcher::raise_owed_signal() -> void {
+    {
+        Guard<sync::SpinLock, IrqSaveAndPreemptDisable> const guard{m_state_lock};
+        if (!(m_flags & Flags::SignalOwed)) {
+            return;
+        }
+        m_flags &= ~Flags::SignalOwed;
+    }
+    update_state(Signals::None, Signals::Signaled);
 }
 } // namespace ours::object

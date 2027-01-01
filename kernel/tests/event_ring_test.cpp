@@ -1507,6 +1507,10 @@ namespace {
                                     wait_limit, &submitted, &cq_ready));
         EXPECT_EQ(1u, submitted);
         EXPECT_EQ(1u, cq_ready);
+        // The signal follows the completion, from a Dpc.
+        for (u32 tries = 0; !(timer_ref->signals() & Signals::Signaled) && tries < 1000; ++tries) {
+            auto _ = Thread::Current::sleep_for(Milliseconds(1), task::Interruptible::No);
+        }
         EXPECT_NE(Signals::None, timer_ref->signals() & Signals::Signaled);
 
         u64 timer_badge_seen = 0;

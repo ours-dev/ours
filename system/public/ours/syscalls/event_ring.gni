@@ -177,7 +177,9 @@ ours_syscalls_event_ring = [
       "Allocates a disarmed monotonic Timer object and writes a handle carrying",
       "Basic|Read|Write|Destroy rights into |out|. The timer can be armed or",
       "cancelled via TimerOp::{ArmAbsolute, Cancel} EventRing submission",
-      "descriptors and asserts Signals::Signaled upon expiration.",
+      "descriptors and asserts Signals::Signaled upon expiration, shortly",
+      "after its TimerExpired completion: a program that has the completion",
+      "may not see the signal yet.",
     ]
     args = [
       {

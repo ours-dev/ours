@@ -122,6 +122,9 @@ _kernel_tests = [
     name = "thread_join"
   },
   {
+    name = "timer_object"
+  },
+  {
     name = "tlb_shootdown"
   },
   {
