@@ -73,3 +73,4 @@ Written by `./ours ticket`; do not edit.
 | T-0067 | High | open | 2027-01-03 | - | kernel/lib/heap | [Refactor 01/14] Separate operator new/kmalloc from sleeping vmalloc and restore MemCache lockless fast path |
 | T-0068 | High | open | 2027-01-03 | - | system/lib/ustl | [Refactor 02/14] Give ustl::Vec and ktl::Allocator raw-storage RAII element lifetimes and Gaf-aware fallible growth |
 | T-0069 | High | open | 2027-01-03 | - | kernel/lib/ktest | [Refactor 03/14] Add RAII thread/environment guards, cross-thread failure accounting, and per-run KTEST_F lifetimes |
+| T-0070 | High | open | 2027-01-03 | - | kernel/kernel/task | [Refactor 04/14] Move thread exit handoff off dying stack, restore Dpc::State::Running/cancel_sync, and make hotplug transactional |
