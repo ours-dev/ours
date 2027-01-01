@@ -96,7 +96,7 @@ Written by `./ours ticket`; do not edit.
 | T-0090 | Medium | done | 2027-01-14 | agents/claude/kernel-refactor | kernel-sync | the count of spin locks held is read from a CPU the thread has left |
 | T-0091 | Low | done | 2027-03-02 | agents/claude/guard-option-values | system/lib/lockdep | Guard options are values: Guard guard{lock, IrqSave} |
 | T-0092 | Low | done | 2027-03-02 | agents/claude/guard-option-values | kernel | Guards that protect nothing or repeat the enclosing one |
-| T-0093 | Low | claimed | 2027-03-02 | agents/claude/guard-option-values | kernel | One Guard for every lock: RunQueueGuard and ZoneGuard go |
+| T-0093 | Low | done | 2027-03-02 | agents/claude/guard-option-values | kernel | One Guard for every lock: RunQueueGuard and ZoneGuard go |
 | T-0094 | Low | claimed | 2027-03-02 | agents/claude/guard-option-values | system/lib/lockdep | lockdep holds a lock that declares no policy with an unsafe default |
 | T-0095 | Low | claimed | 2027-03-02 | agents/claude/guard-option-values | system/lib/lockdep | A lock's class is named by a value, not by a call |
 | T-0096 | Low | claimed | 2027-03-02 | agents/claude/guard-option-values | kernel/task | A PI lock guard repeats the state its caller has saved already |
