@@ -59,6 +59,14 @@ struct OwnedWaitQueueTestAccess {
         return OwnedWaitQueue::park(curr, deadline, attempt);
     }
 
+    /// Whether `thread` waits in a queue, and the queue's owner has what it passes on.
+    static auto has_parked(Thread &thread) -> bool {
+        // A parking thread holds this lock from before it reads as parked
+        // until the owner has its weight.
+        Guard<sync::ChainSpinLock, lockdep::IrqSave> const guard{thread.get_pi_lock()};
+        return thread.is_state_parked();
+    }
+
     template <typename Node>
     static auto lock_refusing_cycles(Node *start) {
         return OwnedWaitQueue::lock_pi_chain_common<OwnedWaitQueue::LockingBehavior::RefuseCycle>(

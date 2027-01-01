@@ -4,14 +4,14 @@
 // The stand-in runner's definitions: the shared state the host suite's cases
 // reset between themselves, the reporter that captures failures, and the two
 // ktest::internal seams the booted runner defines in runner.cpp -- the
-// calling thread, a fixed token here because the host runs one thread, and
-// the framework-error channel, which counts instead of logging. The active
-// test itself is the shared header's, the same object the booted runner
-// publishes.
+// calling thread, and the framework-error channel, which counts instead of
+// logging. The active test itself is the shared header's, the same object the
+// booted runner publishes.
 #include "host_shim.hpp"
 
 #include <ktest/run_stage.hpp>
 
+#include <mutex>
 #include <string_view>
 
 #include <cstdlib>
@@ -26,6 +26,9 @@ auto vpanic(std::string_view) -> void {
 } // namespace ours
 
 auto NoteFailures::report(hsien::Failure const &failure) -> void {
+    // A test's own threads report beside it, as they may to the kernel's log.
+    static std::mutex LOCK;
+    std::scoped_lock const guard{LOCK};
     FAILURES.push_back(std::string{failure.test_name} + ": " + failure.message);
 }
 
@@ -37,9 +40,8 @@ NoteFailures REPORTER;
 namespace ktest::internal {
 
 auto current_thread() -> void const * {
-    // One thread: any fixed address names it.
-    static char const THE_THREAD{};
-    return &THE_THREAD;
+    thread_local char const THIS_THREAD{};
+    return &THIS_THREAD;
 }
 
 auto framework_error(char const *what) -> void {
@@ -50,12 +52,9 @@ auto framework_error(char const *what) -> void {
 } // namespace ktest::internal
 
 auto run_record(hsien::TestRecord const &record) -> RunOutcome {
-    {
-        ktest::internal::ActiveTest::Publish const published(ktest::internal::ACTIVE_TEST);
-        static_cast<void>(record.run(REPORTER));
-    }
-    auto outcome = RunOutcome{};
-    outcome.failures = ktest::internal::ACTIVE_TEST.checks();
-    outcome.skipped = ktest::internal::ACTIVE_TEST.skipped();
-    return outcome;
+    auto const &test = ktest::internal::ACTIVE_TEST;
+    ktest::internal::ActiveTest::Publish const published(ktest::internal::ACTIVE_TEST, record.name,
+                                                         REPORTER);
+    static_cast<void>(record.run(REPORTER));
+    return {.failures = test.failed_checks(), .skipped = test.skipped()};
 }

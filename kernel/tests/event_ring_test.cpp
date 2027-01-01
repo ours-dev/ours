@@ -37,6 +37,7 @@
 #include <event_ring_k/event_broker.hpp>
 #include <heap/new.hpp>
 #include <ktest/ktest.hpp>
+#include <ktest/thread_group.hpp>
 #include <ustl/option.hpp>
 
 namespace ours {
@@ -802,8 +803,11 @@ namespace {
 
         // 1. Spawn a server thread blocking in enter_ring(EventRingEnterOptions::Wait) on an empty CQ.
         WaiterArgs wake_case{.table = tables.server, .ring_cap = server_cap};
+        WaiterArgs cancel_case{.table = tables.server, .ring_cap = server_cap};
+        // Closing the ring cancels every wait on it.
+        ktest::ThreadGroup threads{[&] { auto _ = tables.server->close(server_cap); }};
         auto *const t1 =
-            Thread::spawn("er-wait-wake", &ring_waiter_thread, &wake_case, task::DEFAULT_PRIORITY);
+            threads.spawn("er-wait-wake", &ring_waiter_thread, &wake_case, task::DEFAULT_PRIORITY);
         ASSERT_NONNULL(t1);
         auto _ = t1->resume();
         ASSERT_OK(wake_case.about_to_enter.wait());
@@ -823,15 +827,14 @@ namespace {
         EXPECT_EQ(1u, submitted);
 
         i32 retcode = 0;
-        ASSERT_OK(t1->join(&retcode, time::Deadline::at(time::SteadyClock::now() + Seconds(3))));
+        ASSERT_OK(threads.join(t1, &retcode, Seconds(3)));
         EXPECT_EQ(Status::Ok, wake_case.status.load(std::memory_order_acquire));
         EXPECT_EQ(1u, wake_case.cq_ready.load(std::memory_order_relaxed));
         ASSERT_TRUE(server_ep.drain_cq(16, [](CompletionEntry const &) {}).has_value());
 
         // 2. Spawn a second waiter on an empty CQ, then close the last handle to server_cap and
         // confirm the parked thread wakes cleanly with Status::Cancelled!
-        WaiterArgs cancel_case{.table = tables.server, .ring_cap = server_cap};
-        auto *const t2 = Thread::spawn("er-wait-cancel", &ring_waiter_thread, &cancel_case,
+        auto *const t2 = threads.spawn("er-wait-cancel", &ring_waiter_thread, &cancel_case,
                                        task::DEFAULT_PRIORITY);
         ASSERT_NONNULL(t2);
         auto _ = t2->resume();
@@ -839,7 +842,7 @@ namespace {
         auto _ = Thread::Current::sleep_for(Milliseconds(5), task::Interruptible::No);
 
         ASSERT_TRUE(static_cast<bool>(tables.server->close(server_cap)));
-        ASSERT_OK(t2->join(&retcode, time::Deadline::at(time::SteadyClock::now() + Seconds(3))));
+        ASSERT_OK(threads.join(t2, &retcode, Seconds(3)));
         EXPECT_EQ(Status::Cancelled, cancel_case.status.load(std::memory_order_acquire));
     }
 
@@ -1419,8 +1422,10 @@ namespace {
 
         // Spawn a sender thread blocked in WaitSend waiting for server CQ room.
         WaitSendArgs ws{.table = tables.client, .ring_cap = client_cap};
+        // It waits for room in the server's ring, and goes on waiting while that is open.
+        ktest::ThreadGroup threads{[&] { auto _ = tables.server->close(server_cap); }};
         auto *const sender =
-            Thread::spawn("er-wait-send", &ring_wait_send_thread, &ws, task::DEFAULT_PRIORITY);
+            threads.spawn("er-wait-send", &ring_wait_send_thread, &ws, task::DEFAULT_PRIORITY);
         ASSERT_NONNULL(sender);
         auto _ = sender->resume();
         ASSERT_OK(ws.started.wait());
@@ -1448,8 +1453,7 @@ namespace {
                                     &submitted, &cq_ready));
 
         i32 retcode = 0;
-        ASSERT_OK(
-            sender->join(&retcode, time::Deadline::at(time::SteadyClock::now() + Seconds(3))));
+        ASSERT_OK(threads.join(sender, &retcode, Seconds(3)));
         EXPECT_EQ(Status::Ok, ws.status.load(std::memory_order_acquire));
         EXPECT_EQ(1u, ws.submitted.load(std::memory_order_relaxed));
         EXPECT_EQ(16u, client_page->sq_ctrl.head.load(std::memory_order_acquire));

@@ -14,17 +14,19 @@
 
 namespace ktest::internal {
 
-/// Runs one hook -- a suite's or an environment's SetUp or TearDown -- the way
-/// a test runs, minus the test: a published active test and a context the
-/// hook's assertions record into, no RUN or OK line, and nothing added to the
-/// summary. True when nothing in the hook failed.
+/// Runs one hook -- a suite's or an environment's SetUp or TearDown -- as a test of its own.
+///
+/// Behavior: the hook's assertions record into an active test published for it. It prints no RUN
+/// or OK line and adds nothing to the summary.
+///
+/// Returns:
+/// - true: nothing in the hook failed
 template <typename Step>
 auto run_hook(char const *const name, Step &&step, ::hsien::Reporter &reporter) -> bool {
-    ActiveTest::Publish const published(ACTIVE_TEST);
+    ActiveTest::Publish const published(ACTIVE_TEST, name, reporter);
     auto context = ::hsien::Context{name, reporter};
-    BindScope const scope(context);
     step(context);
-    return context.failure_count() == 0;
+    return ACTIVE_TEST.failed_checks() == 0;
 }
 
 } // namespace ktest::internal

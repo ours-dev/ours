@@ -22,6 +22,8 @@
 #include <arch/spin_hint.hpp>
 #include <heap/new.hpp>
 #include <ktest/ktest.hpp>
+#include <ktest/thread_group.hpp>
+#include <ustl/box.hpp>
 
 namespace ours {
 namespace {
@@ -154,14 +156,15 @@ namespace {
         std::atomic<u32> seq{0};
         OrderSlot normal_slot{.counter = &seq};
         OrderSlot deadline_slot{.counter = &seq};
+        ktest::ThreadGroup threads;
 
         auto *const heavy_normal =
-            Thread::spawn("dl/heavy-norm", record_turn, &normal_slot,
+            threads.spawn("dl/heavy-norm", record_turn, &normal_slot,
                           BaseProfile{static_cast<i32>(task::HIGHEST_PRIORITY)});
         DeadlineParams const dl_params{to_sched_duration(Milliseconds(2)),
                                        to_sched_duration(Milliseconds(20))};
         auto *const deadline_worker =
-            Thread::spawn("dl/worker", record_turn, &deadline_slot, BaseProfile{dl_params});
+            threads.spawn("dl/worker", record_turn, &deadline_slot, BaseProfile{dl_params});
         ASSERT_TRUE(heavy_normal != nullptr && deadline_worker != nullptr, "spawned workers");
 
         heavy_normal->set_cpu_affinity_hard(CpuMask::of(here));
@@ -176,15 +179,12 @@ namespace {
                         "mixed Normal + Deadline accounting matches while both are queued");
         }
 
-        auto const join_dl = time::Deadline::at(time::SteadyClock::now() + TIMEOUT);
-        EXPECT_EQ(deadline_worker->join(nullptr, join_dl), Status::Ok, "deadline worker joined");
-        EXPECT_EQ(heavy_normal->join(nullptr, join_dl), Status::Ok, "normal worker joined");
+        threads.finish();
 
         EXPECT_EQ(deadline_slot.turn.load(std::memory_order_acquire), 1u,
                   "Deadline thread runs ahead of HIGHEST_PRIORITY Normal");
         EXPECT_EQ(normal_slot.turn.load(std::memory_order_acquire), 2u,
                   "Normal thread runs after Deadline finishes");
-        self->set_cpu_affinity_hard(cpu_all_mask());
     }
 
     KTEST(DeadlineSched, ExecutesQueuedThreadsInEarliestDeadlineOrder) {
@@ -196,17 +196,18 @@ namespace {
         OrderSlot slow_slot{.counter = &seq};
         OrderSlot mid_slot{.counter = &seq};
         OrderSlot fast_slot{.counter = &seq};
+        ktest::ThreadGroup threads;
 
         auto *const slow =
-            Thread::spawn("dl/edf-60", record_turn, &slow_slot,
+            threads.spawn("dl/edf-60", record_turn, &slow_slot,
                           BaseProfile{DeadlineParams{to_sched_duration(Milliseconds(2)),
                                                      to_sched_duration(Milliseconds(60))}});
         auto *const mid =
-            Thread::spawn("dl/edf-30", record_turn, &mid_slot,
+            threads.spawn("dl/edf-30", record_turn, &mid_slot,
                           BaseProfile{DeadlineParams{to_sched_duration(Milliseconds(2)),
                                                      to_sched_duration(Milliseconds(30))}});
         auto *const fast =
-            Thread::spawn("dl/edf-10", record_turn, &fast_slot,
+            threads.spawn("dl/edf-10", record_turn, &fast_slot,
                           BaseProfile{DeadlineParams{to_sched_duration(Milliseconds(2)),
                                                      to_sched_duration(Milliseconds(10))}});
         ASSERT_TRUE(slow != nullptr && mid != nullptr && fast != nullptr, "spawned EDF trio");
@@ -223,10 +224,7 @@ namespace {
             _ = fast->resume();
         }
 
-        auto const join_dl = time::Deadline::at(time::SteadyClock::now() + TIMEOUT);
-        EXPECT_EQ(fast->join(nullptr, join_dl), Status::Ok, "fast joined");
-        EXPECT_EQ(mid->join(nullptr, join_dl), Status::Ok, "mid joined");
-        EXPECT_EQ(slow->join(nullptr, join_dl), Status::Ok, "slow joined");
+        threads.finish();
 
         EXPECT_EQ(fast_slot.turn.load(std::memory_order_acquire), 1u,
                   "earliest finish_time runs first");
@@ -234,7 +232,6 @@ namespace {
                   "middle finish_time runs second");
         EXPECT_EQ(slow_slot.turn.load(std::memory_order_acquire), 3u,
                   "latest finish_time runs third");
-        self->set_cpu_affinity_hard(cpu_all_mask());
     }
 
     KTEST(DeadlineSched, EarlierDeadlineWakeupPreemptsRunningDeadlineThread) {
@@ -246,9 +243,14 @@ namespace {
         auto *const self = Thread::Current::get();
         self->set_cpu_affinity_hard(CpuMask::of(here));
 
+        std::atomic<u32> seq{0};
+        OrderSlot later_slot{.counter = &seq};
+        OrderSlot urgent_slot{.counter = &seq};
         SpinState long_spin{};
+        ktest::ThreadGroup threads{[&] { long_spin.stop.store(true, std::memory_order_release); }};
+
         auto *const runner =
-            Thread::spawn("dl/long-runner", spin_until_stopped, &long_spin,
+            threads.spawn("dl/long-runner", spin_until_stopped, &long_spin,
                           BaseProfile{DeadlineParams{to_sched_duration(Milliseconds(40)),
                                                      to_sched_duration(Milliseconds(120))}});
         ASSERT_NONNULL(runner, "spawned long runner");
@@ -266,10 +268,8 @@ namespace {
         EXPECT_TRUE(delta.is_some() && *delta <= to_sched_duration(Milliseconds(40)),
                     "remote CPU arms preemption event within remaining deadline slice");
 
-        std::atomic<u32> seq{0};
-        OrderSlot later_slot{.counter = &seq};
         auto *const later =
-            Thread::spawn("dl/later-wake", record_turn, &later_slot,
+            threads.spawn("dl/later-wake", record_turn, &later_slot,
                           BaseProfile{DeadlineParams{to_sched_duration(Milliseconds(2)),
                                                      to_sched_duration(Milliseconds(240))}});
         ASSERT_NONNULL(later, "spawned later-deadline thread");
@@ -279,9 +279,8 @@ namespace {
         EXPECT_EQ(later_slot.turn.load(std::memory_order_acquire), 0u,
                   "later finish_time does not preempt running earlier-deadline slice");
 
-        OrderSlot urgent_slot{.counter = &seq};
         auto *const urgent =
-            Thread::spawn("dl/urgent-wake", record_turn, &urgent_slot,
+            threads.spawn("dl/urgent-wake", record_turn, &urgent_slot,
                           BaseProfile{DeadlineParams{to_sched_duration(Milliseconds(2)),
                                                      to_sched_duration(Milliseconds(8))}});
         ASSERT_NONNULL(urgent, "spawned urgent thread");
@@ -298,14 +297,9 @@ namespace {
         EXPECT_EQ(urgent_slot.turn.load(std::memory_order_acquire), 1u,
                   "earlier finish_time preempts 40 ms slice immediately");
 
-        long_spin.stop.store(true, std::memory_order_release);
-        auto const join_dl = time::Deadline::at(time::SteadyClock::now() + TIMEOUT);
-        EXPECT_EQ(runner->join(nullptr, join_dl), Status::Ok, "long runner joined");
-        EXPECT_EQ(urgent->join(nullptr, join_dl), Status::Ok, "urgent thread joined");
-        EXPECT_EQ(later->join(nullptr, join_dl), Status::Ok, "later thread joined");
+        threads.finish();
         EXPECT_EQ(later_slot.turn.load(std::memory_order_acquire), 2u,
                   "later-deadline thread ran after runner yielded CPU");
-        self->set_cpu_affinity_hard(cpu_all_mask());
     }
 
     KTEST(DeadlineSched, SliceExhaustionRollsPeriodForwardAndSharesCpuByCapacity) {
@@ -319,12 +313,17 @@ namespace {
 
         SpinState heavy_spin{};
         SpinState light_spin{};
+        ktest::ThreadGroup threads{[&] {
+            heavy_spin.stop.store(true, std::memory_order_release);
+            light_spin.stop.store(true, std::memory_order_release);
+        }};
+
         auto *const heavy =
-            Thread::spawn("dl/rollover-4ms", spin_until_stopped, &heavy_spin,
+            threads.spawn("dl/rollover-4ms", spin_until_stopped, &heavy_spin,
                           BaseProfile{DeadlineParams{to_sched_duration(Milliseconds(4)),
                                                      to_sched_duration(Milliseconds(12))}});
         auto *const light =
-            Thread::spawn("dl/rollover-2ms", spin_until_stopped, &light_spin,
+            threads.spawn("dl/rollover-2ms", spin_until_stopped, &light_spin,
                           BaseProfile{DeadlineParams{to_sched_duration(Milliseconds(2)),
                                                      to_sched_duration(Milliseconds(12))}});
         ASSERT_TRUE(heavy != nullptr && light != nullptr, "spawned rollover pair");
@@ -346,21 +345,17 @@ namespace {
 
         _ = Thread::Current::sleep_for(Milliseconds(80), task::Interruptible::No);
 
-        heavy_spin.stop.store(true, std::memory_order_release);
-        light_spin.stop.store(true, std::memory_order_release);
-        auto const join_dl = time::Deadline::at(time::SteadyClock::now() + TIMEOUT);
-        EXPECT_EQ(heavy->join(nullptr, join_dl), Status::Ok, "heavy joined");
-        EXPECT_EQ(light->join(nullptr, join_dl), Status::Ok, "light joined");
-
+        // Both are still there: a joined thread is gone, and its account with it.
         auto const heavy_exec = SchedulerTestAccess::exec_runtime(*heavy);
         auto const light_exec = SchedulerTestAccess::exec_runtime(*light);
+        threads.finish();
+
         EXPECT_GT(heavy_exec.raw(), to_sched_duration(Milliseconds(20)).raw(),
                   "4ms/12ms thread accumulated multi-period runtime");
         EXPECT_GT(light_exec.raw(), to_sched_duration(Milliseconds(10)).raw(),
                   "2ms/12ms thread accumulated multi-period runtime");
         EXPECT_GT(heavy_exec.raw(), light_exec.raw(),
                   "larger capacity reservation received more CPU time over shared periods");
-        self->set_cpu_affinity_hard(cpu_all_mask());
     }
 
     KTEST(DeadlineSched, CbsWakeupPreservesSpentSliceAcrossShortSleepAndResetsAfterPeriod) {
@@ -368,15 +363,15 @@ namespace {
         auto const target = pick_test_cpu(here);
 
         CbsWakeProbe probe{.capacity = to_sched_duration(Milliseconds(10))};
-        auto *const worker = Thread::spawn(
+        ktest::ThreadGroup threads;
+        auto *const worker = threads.spawn(
             "dl/cbs-wake", cbs_wake_routine, &probe,
             BaseProfile{DeadlineParams{probe.capacity, to_sched_duration(Milliseconds(80))}});
         ASSERT_NONNULL(worker, "spawned CBS wake worker");
         worker->set_cpu_affinity_hard(CpuMask::of(target));
         auto _ = worker->resume();
 
-        auto const join_dl = time::Deadline::at(time::SteadyClock::now() + TIMEOUT);
-        EXPECT_EQ(worker->join(nullptr, join_dl), Status::Ok, "worker joined");
+        threads.finish();
 
         EXPECT_EQ(probe.after_short_sleep_finish, probe.initial_finish,
                   "short sleep before CBS virtual time retains active period finish_time");
@@ -394,15 +389,16 @@ namespace {
         auto *const self = Thread::Current::get();
         self->set_cpu_affinity_hard(CpuMask::of(here));
 
-        auto *const state = new (mm::ALLOC_KERNEL) YieldCase{};
-        ASSERT_NONNULL(state, "allocated yield state");
+        auto state = ustl::Box<YieldCase>::adopt(new (mm::ALLOC_KERNEL) YieldCase{});
+        ASSERT_TRUE(state != nullptr, "allocated yield state");
+        ktest::ThreadGroup threads;
 
         auto const rel_dl = to_sched_duration(Milliseconds(40));
         DeadlineParams const pair_params{to_sched_duration(Milliseconds(10)), rel_dl};
-        auto *const leader =
-            Thread::spawn("dl/yield-leader", yield_leader_routine, state, BaseProfile{pair_params});
-        auto *const peer =
-            Thread::spawn("dl/yield-peer", yield_peer_routine, state, BaseProfile{pair_params});
+        auto *const leader = threads.spawn("dl/yield-leader", yield_leader_routine,
+                                           state.as_ptr_mut(), BaseProfile{pair_params});
+        auto *const peer = threads.spawn("dl/yield-peer", yield_peer_routine, state.as_ptr_mut(),
+                                         BaseProfile{pair_params});
         ASSERT_TRUE(leader != nullptr && peer != nullptr, "spawned yield pair");
 
         leader->set_cpu_affinity_hard(CpuMask::of(here));
@@ -414,9 +410,7 @@ namespace {
             _ = peer->resume();
         }
 
-        auto const join_dl = time::Deadline::at(time::SteadyClock::now() + TIMEOUT);
-        EXPECT_EQ(peer->join(nullptr, join_dl), Status::Ok, "peer joined");
-        EXPECT_EQ(leader->join(nullptr, join_dl), Status::Ok, "leader joined");
+        threads.finish();
 
         EXPECT_EQ(state->peer_ran_at.load(std::memory_order_acquire), 1u,
                   "yield() pushes leader's deadline past peer so peer runs first");
@@ -424,9 +418,6 @@ namespace {
         EXPECT_LE((state->finish_after_burst - state->clock_after_burst).raw(),
                   (rel_dl * i64{2}).raw(),
                   "32 consecutive yields advance finish_time by at most one future period");
-
-        delete state;
-        self->set_cpu_affinity_hard(cpu_all_mask());
     }
 } // namespace
 } // namespace ours

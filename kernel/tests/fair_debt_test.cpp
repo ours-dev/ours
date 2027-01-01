@@ -44,6 +44,7 @@
 #include <atomic>
 #include <type_traits>
 
+#include "owned_wait_queue_test_access.hpp"
 #include "scheduler_test_access.hpp"
 #include "turn_log.hpp"
 #include <arch/spin_hint.hpp>
@@ -433,7 +434,7 @@ namespace {
             return ustl::NONE;
         }
         if (!ask_for_the_mutex_of(c, owner) ||
-            !poll_until([&c] { return c.waiter->is_state_parked(); })) {
+            !poll_until([&c] { return task::OwnedWaitQueueTestAccess::has_parked(*c.waiter); })) {
             return ustl::NONE;
         }
         auto const before = c.turns.mark();

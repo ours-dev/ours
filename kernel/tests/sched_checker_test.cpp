@@ -27,6 +27,7 @@
 
 #include <heap/new.hpp>
 #include <ktest/ktest.hpp>
+#include <ktest/scoped_knob.hpp>
 #include <logz4/log.hpp>
 #include <sched_checker/checker.hpp>
 
@@ -61,29 +62,6 @@ namespace {
         }
         return true;
     }
-
-    /// The knob's value for as long as it lives.
-    class Stealing {
-      public:
-        explicit Stealing(bool const on) : m_before(StealPolicy::get(task::Knob::Enabled)) {
-            m_took = StealPolicy::set(task::Knob::Enabled, on ? 1 : 0);
-        }
-        Stealing(Stealing const &) = delete;
-        auto operator=(Stealing const &) -> Stealing & = delete;
-        ~Stealing() {
-            // The value saved was one the knob held, so it takes it.
-            auto _ = StealPolicy::set(task::Knob::Enabled, m_before);
-        }
-
-        [[nodiscard]]
-        auto took() const -> bool {
-            return m_took;
-        }
-
-      private:
-        usize m_before;
-        bool m_took = false;
-    };
 
     /// The checker on for as long as it lives.
     class Checking {
@@ -192,7 +170,7 @@ namespace {
         if (!has_three_cpus()) {
             KTEST_SKIP("needs a third CPU");
         }
-        Stealing const off{false};
+        ktest::ScopedKnob const off{task::Knob::Enabled, 0};
         ASSERT_TRUE(off.took(), "stealing off");
         Crowd const crowd{2};
         ASSERT_EQ(crowd.size(), 2U);
@@ -228,7 +206,7 @@ namespace {
             KTEST_SKIP("needs the idle CPU on another node than the crowded one");
         }
         constexpr u64 SUSPECTS = 5;
-        Stealing const on{true};
+        ktest::ScopedKnob const on{task::Knob::Enabled, 1};
         ASSERT_TRUE(on.took(), "stealing on");
         Crowd const crowd{2};
         ASSERT_EQ(crowd.size(), 2U);
@@ -253,7 +231,7 @@ namespace {
         if (!has_three_cpus()) {
             KTEST_SKIP("needs a third CPU");
         }
-        Stealing const on{true};
+        ktest::ScopedKnob const on{task::Knob::Enabled, 1};
         ASSERT_TRUE(on.took(), "stealing on");
         Crowd const crowd{Crowd::MAX_SIZE};
         ASSERT_EQ(crowd.size(), Crowd::MAX_SIZE);
@@ -275,7 +253,7 @@ namespace {
         if (!has_three_cpus()) {
             KTEST_SKIP("needs a third CPU");
         }
-        Stealing const off{false};
+        ktest::ScopedKnob const off{task::Knob::Enabled, 0};
         ASSERT_TRUE(off.took(), "stealing off");
         Crowd const crowd{2};
         ASSERT_EQ(crowd.size(), 2U);

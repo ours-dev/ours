@@ -34,9 +34,28 @@ KTEST(Semaphore, WakesEachWaiter) {
 A test is a `void()` body; the suite is a naming prefix with no state of its
 own. `EXPECT_*` records a failed check and continues, `ASSERT_*` records it and
 returns from the current function, `ADD_FAILURE`/`FAIL` record unconditionally,
-and `KTEST_SKIP("reason")` marks a test this machine cannot exercise. Assertions
-run on the test thread only; a worker thread publishes its result for the test
-thread to assert on.
+and `KTEST_SKIP("reason")` marks a test this machine cannot exercise. Every thread
+of a test may check, on any CPU, and each failed check is the test's; an
+`ASSERT_*` returns from the worker's own function only. Skipping is the test
+thread's alone.
+
+A test that starts threads makes them in a `ktest::ThreadGroup`, which ends and
+joins every one of them on whichever line the test returns. Declare it after
+all the state its threads use, and give it the callback that makes them end:
+
+```cpp
+std::atomic<bool> stop{false};
+ktest::ThreadGroup threads{[&] { stop.store(true); }};
+auto *const worker = threads.spawn("spinner", spin_until, &stop, task::DEFAULT_PRIORITY);
+ASSERT_NONNULL(worker);
+auto _ = worker->resume();
+ASSERT_TRUE(something);  // returning here stops and joins the worker
+```
+
+A test may pin itself and need not undo it: around each test the runner keeps
+the test thread's affinities and base profile, and the scheduler's knobs
+(`ktest::TestEnvironmentGuard`). `ktest::ScopedKnob` sets a knob for less than a
+whole test.
 
 A test must return with interrupts as it found them and no spin lock of its
 own: the runner fails one that does not. An `ASSERT_*` under a lock is how one
@@ -46,15 +65,15 @@ A suite whose tests share state declares a fixture instead, and each test takes
 `KTEST_F`:
 
 ```cpp
-class MyFixture : public ktest::Fixture {
+class MyFixture : public ktest::Fixture<MyFixture> {
   public:
     usize ready{};
 
-    void SetUp() override {
+    void SetUp() {
         ready = 3;
     }
 
-    void TearDown() override {
+    void TearDown() {
         // undo SetUp; runs even after a failed check
     }
 };
@@ -67,8 +86,9 @@ KTEST_F(MyFixture, ReadsWhatSetUpWrote) {
 The body is a member of a class derived from the fixture, so it reads the
 fixture's members through `this`; the fixture must be default constructible and
 its members the bodies touch are `protected:` or public, as in GoogleTest. The
-object is built in the macro's own static storage — a fresh one per test, SetUp
-before the body, TearDown after it however the body ended. `KTEST_SUITE_SETUP(MyFixture)`
+object is built in static storage of its own for each run of the test, a
+`repeat` pass included, and destroyed after it: constructor, SetUp, body,
+TearDown however the body ended, destructor. `KTEST_SUITE_SETUP(MyFixture)`
 and `KTEST_SUITE_TEARDOWN(MyFixture)` run once around all of the suite's tests,
 and `ktest::Environment` stages registered through `ktest::add_environment` run
 once around the whole run; both print nothing unless they fail. The details and

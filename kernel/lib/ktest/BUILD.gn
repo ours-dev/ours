@@ -28,6 +28,28 @@ cpp_interface("headers") {
   visibility = [ "*" ]
 }
 
+# What a test of the kernel's threads and scheduler needs beside the macros,
+# over the kernel's own headers, which the host tests cannot load.
+if (toolchain_environment == "kernel") {
+  cpp_interface("kernel_headers") {
+    public = [
+      "include/ktest/scoped_knob.hpp",
+      "include/ktest/test_environment_guard.hpp",
+      "include/ktest/thread_group.hpp",
+    ]
+    public_deps = [
+      ":headers",
+      "//kernel/lib/heap:headers",
+      "//kernel/lib/ktl:headers",
+      "//kernel/lib/sched_domain:headers",
+      "//kernel/mm:headers",
+      "//kernel/object:headers",
+      "//system/lib/ustl:headers",
+    ]
+    visibility = [ "*" ]
+  }
+}
+
 # The environment walk, over hsien's registry. No kernel dependency, so the
 # host tests link the same definition the runner walks.
 source_set("environment") {
@@ -53,8 +75,15 @@ source_set("command_line") {
 # tests, which is what keeps the command out of production kernels.
 source_set("ktest") {
   testonly = true
-  sources = [ "src/runner.cpp" ]
-  public_deps = [ ":headers" ]
+  sources = [
+    "src/runner.cpp",
+    "src/test_environment_guard.cpp",
+    "src/thread_group.cpp",
+  ]
+  public_deps = [
+    ":headers",
+    ":kernel_headers",
+  ]
   deps = [
     # <ours/task/thread.hpp>, which the runner reads the current thread from,
     # reaches the handoff seam through mm's header surface and the sampler

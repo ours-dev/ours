@@ -162,7 +162,7 @@ namespace {
         yielders[1].state = state;
 
         // Off the two CPUs that may wedge. The thread moves at its next
-        // reschedule, which the sleep is. Left pinned if the test fails.
+        // reschedule, which the sleep is.
         Thread::Current::get()->set_cpu_affinity_hard(CpuMask::of(test_cpu));
         auto _ = Thread::Current::sleep_for(POLL_INTERVAL, task::Interruptible::No);
 
@@ -170,10 +170,15 @@ namespace {
         for (usize i = 0; i < 2; ++i) {
             state->targets[i] =
                 start_on(victim_cpu, "override-stress/yield", yield_routine, &yielders[i]);
-            ASSERT_NONNULL(state->targets[i], "spawn yielder {}", i);
         }
-        auto *const driver = start_on(driver_cpu, "override-stress/driver", driver_routine, state);
-        ASSERT_NONNULL(driver, "spawn the driver");
+        auto *const driver =
+            state->targets[0] != nullptr && state->targets[1] != nullptr
+                ? start_on(driver_cpu, "override-stress/driver", driver_routine, state)
+                : nullptr;
+        if (driver == nullptr) {
+            state->stop.store(true, std::memory_order_release);
+            FAIL("spawn the yielders and the driver; leaking the state");
+        }
 
         auto last_overrides = usize{0};
         auto last_moved = started;
@@ -213,7 +218,6 @@ namespace {
         auto const done = state->overrides.load(std::memory_order_relaxed);
         delete[] yielders;
         delete state;
-        Thread::Current::get()->set_cpu_affinity_hard(cpu_all_mask());
 
         EXPECT_EQ(done, OVERRIDES, "every change was made");
         EXPECT_TRUE(first > 0 && second > 0, "both yielders ran, so the changes met reschedules");

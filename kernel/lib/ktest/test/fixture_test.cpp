@@ -34,6 +34,7 @@
 #include <source_location>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <type_traits>
 #include <vector>
 
@@ -228,6 +229,49 @@ KTEST_F(TwoFailuresFixture, BodyAndTearDownFail) {
     KTEST_RECORD_MESSAGE("the body failed");
 }
 
+/// A test whose threads check too.
+class WorkersFixture: public ktest::Fixture<WorkersFixture> {};
+
+constexpr usize WORKERS = 4;
+constexpr usize CHECKS_PER_WORKER = 250;
+
+KTEST_F(WorkersFixture, EveryWorkerFails) {
+    std::array<std::thread, WORKERS> workers;
+    for (auto &worker: workers) {
+        worker = std::thread{[] {
+            for (auto i = usize{0}; i < CHECKS_PER_WORKER; ++i) {
+                KTEST_EXPECT_TRUE(false, "a check on a worker thread");
+            }
+        }};
+    }
+    for (auto &worker: workers) {
+        worker.join();
+    }
+}
+
+/// Counts its own objects.
+class CountedFixture: public ktest::Fixture<CountedFixture> {
+  public:
+    static inline usize CONSTRUCTED = 0;
+    static inline usize DESTROYED = 0;
+
+    usize runs_seen{};
+
+    CountedFixture() {
+        CONSTRUCTED += 1;
+    }
+    CountedFixture(CountedFixture const &) = delete;
+    auto operator=(CountedFixture const &) -> CountedFixture & = delete;
+    ~CountedFixture() {
+        DESTROYED += 1;
+    }
+};
+
+KTEST_F(CountedFixture, IsNew) {
+    this->runs_seen += 1;
+    KTEST_EXPECT_TRUE(this->runs_seen == 1, "nothing is left of an earlier run");
+}
+
 // --- the suite the suite-hook cases drive ---
 
 usize HOOKED_SUITE_SETUPS = 0;
@@ -262,6 +306,7 @@ KTEST_F(HookedFixture, Second) {
 
 // --- the cases ---
 
+// NOLINTBEGIN(modernize-use-trailing-return-type): TEST expands to a definition without a trailing return type.
 TEST(KtestFixtureMacro, ExpansionShape) {
     // The expansion's pieces, checked the only way a host can: by name.
     static_assert(std::is_base_of_v<LifecycleFixture, LifecycleFixture_Orderly_Test>,
@@ -372,6 +417,26 @@ TEST(KtestFixtureLifecycle, EachTestGetsAFreshFixture) {
     EXPECT_EQ(first.failures, usize{0});
     auto const second = run_record(LifecycleFixture_GetsAFreshFixture_Test::record);
     EXPECT_EQ(second.failures, usize{0});
+}
+
+TEST(KtestFixtureLifecycle, EveryRunConstructsAndDestroysItsFixture) {
+    FAILURES.clear();
+    auto const constructed = CountedFixture::CONSTRUCTED;
+    auto const destroyed = CountedFixture::DESTROYED;
+    for (auto run = usize{1}; run <= 3; ++run) {
+        EXPECT_EQ(run_record(CountedFixture_IsNew_Test::record).failures, usize{0});
+        EXPECT_EQ(CountedFixture::CONSTRUCTED, constructed + run);
+        EXPECT_EQ(CountedFixture::DESTROYED, destroyed + run);
+    }
+}
+
+TEST(KtestWorkers, EveryFailedCheckOfAWorkerIsTheTests) {
+    FAILURES.clear();
+    FRAMEWORK_ERRORS = 0;
+    auto const outcome = run_record(WorkersFixture_EveryWorkerFails_Test::record);
+    EXPECT_EQ(outcome.failures, WORKERS * CHECKS_PER_WORKER);
+    EXPECT_EQ(FAILURES.size(), WORKERS * CHECKS_PER_WORKER);
+    EXPECT_EQ(FRAMEWORK_ERRORS, usize{0});
 }
 
 TEST(KtestFixtureLifecycle, SetUpOnlyFixtureKeepsTheDefaultTearDown) {
@@ -698,5 +763,6 @@ TEST(KtestEnvironment, FailedTearDownIsReportedAndTheUnwindContinues) {
               std::string::npos);
     FRAMEWORK_ERRORS = framework_errors_before;
 }
+// NOLINTEND(modernize-use-trailing-return-type)
 
 } // namespace

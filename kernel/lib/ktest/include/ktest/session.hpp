@@ -35,7 +35,9 @@ struct AtomicContext {
     bool irqs_disabled{};
 };
 
-/// |Services| provides `info`, `error`, `now`, `microseconds_since` and `atomic_context`.
+/// |Services| provides `info`, `error`, `now`, `microseconds_since`, `atomic_context`, and
+/// `preserve_environment`, whose result puts back, when it is destroyed, what a test may have
+/// changed of the machine it runs on.
 /// The thread check stays an ordinary function: assertion macros expand in
 /// every test translation unit, and a template parameter there would pull
 /// the kernel thread type into those files.
@@ -234,7 +236,8 @@ class Run {
             }
             m_services.info("ktest: DEATH {}", record.name);
             {
-                internal::ActiveTest::Publish const published(internal::ACTIVE_TEST);
+                internal::ActiveTest::Publish const published(internal::ACTIVE_TEST, record.name,
+                                                              m_reporter);
                 static_cast<void>(record.run(m_reporter));
             }
             m_services.error("ktest: FAILED {} (a death test must panic; it returned)",
@@ -292,21 +295,20 @@ class Run {
             return;
         }
 
-        auto failures = usize{};
-        auto elapsed_us = u64{};
+        // Destroyed last, after the verdict: putting a pinned thread back can switch away, which a
+        // test that kept a spin lock has made a panic.
+        [[maybe_unused]]
+        auto const environment = m_services.preserve_environment();
         auto const before = m_services.atomic_context();
-        {
-            internal::ActiveTest::Publish const published(internal::ACTIVE_TEST);
-            auto const started = m_services.now();
-            failures = record.run(reporter);
-            elapsed_us = m_services.microseconds_since(started);
-        }
-        auto const after = m_services.atomic_context();
-        // The results outlive the publish, until the next test is published.
+        internal::ActiveTest::Publish const published(internal::ACTIVE_TEST, record.name, reporter);
         auto const &test = internal::ACTIVE_TEST;
-        auto checks = test.checks();
-        auto const skipped = test.skipped();
-        auto const *const reason = test.skip_reason();
+
+        auto const started = m_services.now();
+        // A body may also check through the runtime's own Context.
+        auto failures = record.run(reporter);
+        auto const elapsed_us = m_services.microseconds_since(started);
+        failures += test.failed_checks();
+        auto const after = m_services.atomic_context();
 
         // Compared with what the test started with, so that a lock an earlier test kept is not
         // charged to every test after it. It counts as one more failed check.
@@ -319,19 +321,17 @@ class Run {
                 after.spin_locks_held, std::string_view{after.irqs_disabled ? "off" : "on"},
                 before.spin_locks_held, std::string_view{before.irqs_disabled ? "off" : "on"});
             failures += 1;
-            checks += 1;
         }
 
         auto const failed = failures != 0;
         if (failed) {
-            m_services.error("ktest: FAILED {} ({} of {} checks failed)", record.name, failures,
-                             checks);
-        } else if (skipped) {
-            m_services.info("ktest: SKIP {}: {}", record.name, reason);
+            m_services.error("ktest: FAILED {} (failed checks: {})", record.name, failures);
+        } else if (test.skipped()) {
+            m_services.info("ktest: SKIP {}: {}", record.name, test.skip_reason());
         } else {
             m_services.info("ktest: OK {} ({} us)", record.name, elapsed_us);
         }
-        m_summary.record(failed, skipped);
+        m_summary.record(failed, test.skipped());
     }
 
     auto append_decimal(usize &length, usize const value) -> void {

@@ -22,6 +22,7 @@
 
 #include <heap/new.hpp>
 #include <ktest/ktest.hpp>
+#include <ktest/scoped_knob.hpp>
 
 namespace ours {
 namespace {
@@ -60,30 +61,6 @@ namespace {
         ~StayAway() {
             Thread::Current::get()->set_cpu_affinity_hard(cpu_all_mask());
         }
-    };
-
-    /// Turns stealing off while it lives, so that the idle tester CPU leaves a thread it may run
-    /// where it waits.
-    class StealingOff {
-      public:
-        StealingOff() : m_before(StealPolicy::get(task::Knob::Enabled)) {
-            m_took = StealPolicy::set(task::Knob::Enabled, 0);
-        }
-        StealingOff(StealingOff const &) = delete;
-        auto operator=(StealingOff const &) -> StealingOff & = delete;
-        ~StealingOff() {
-            // The value saved was one the knob held, so it takes it.
-            auto _ = StealPolicy::set(task::Knob::Enabled, m_before);
-        }
-
-        [[nodiscard]]
-        auto took() const -> bool {
-            return m_took;
-        }
-
-      private:
-        usize m_before;
-        bool m_took = false;
     };
 
     /// What the thread on WATCHED_CPU shares with the test.
@@ -262,7 +239,8 @@ namespace {
         if (!has_a_second_cpu()) {
             KTEST_SKIP("needs a second CPU");
         }
-        StealingOff const quiet;
+        // So that the idle tester CPU leaves a thread it may run where it waits.
+        ktest::ScopedKnob const quiet{task::Knob::Enabled, 0};
         ASSERT_TRUE(quiet.took(), "stealing off");
         StayAway const away;
         auto &scheduler = Scheduler::of(WATCHED_CPU);

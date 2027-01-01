@@ -19,6 +19,8 @@
 #include <string_view>
 #include <utility>
 
+#include <cstddef>
+
 #include <gktl/types.hpp>
 #include <hsien/test.hpp>
 
@@ -40,8 +42,8 @@ namespace ktest {
 /// constructible; its members the bodies touch are `protected:` or public,
 ///
 /// The base is CRTP, not polymorphic: the stages resolve statically to the
-/// derived class's SetUp/TearDown, and the test's instance is one static
-/// object per record, never deleted through the base — so there is no virtual
+/// derived class's SetUp/TearDown, and the test's instance is built and
+/// destroyed as its own type, never through the base — so there is no virtual
 /// table and no virtual destructor to pay for. Shadowing one stage and not
 /// the other is fine; shadowing neither keeps the no-op defaults.
 template <typename Derived>
@@ -272,29 +274,26 @@ namespace internal {
         bool m_valid{true};
     };
 
-    /// The lifecycle one `KTEST_F` adapter runs: construct the test's object
-    /// at the static storage the macro reserved, SetUp, the body when SetUp
-    /// left nothing broken, TearDown, destroy. Every failure — in SetUp, the
-    /// body or TearDown — lands in |context|, so the runner's verdict covers
-    /// the whole lifecycle and reads like a plain test's. The trailing
-    /// |args| are the construction arguments: none for a `KTEST_F`, whose
-    /// object only aggregates a default-constructible fixture, and the
-    /// instantiation's table value for the parameterized macros, whose object
-    /// derives from the suite's KTEST_VALUE_PARAM base beside the fixture.
-    template <typename Test, typename Body, typename... Args>
-    auto run_fixture(::hsien::Context &context, void *const storage, Body &&body, Args &&...args)
-        -> void {
-        BindScope const scope(context);
-        auto *const test =
-            std::construct_at(static_cast<Test *>(storage), std::forward<Args>(args)...);
-        auto const failures_before_setup = context.failure_count();
-        test->SetUp();
-        auto const setup_broke =
-            ACTIVE_TEST.skipped() || context.failure_count() != failures_before_setup;
-        if (!setup_broke) {
-            body(*test);
+    /// Where the one object of |Test| that exists at a time is built: a test
+    /// runs to its end before the next starts, and static storage keeps the
+    /// object off the kernel stack its body shares.
+    template <typename Test>
+    alignas(Test) inline constinit std::byte FIXTURE_STORAGE[sizeof(Test)]{};
+
+    /// Runs a test with an object of its own, built for this run from `args`.
+    ///
+    /// Behavior: construct, SetUp, the body if SetUp left nothing broken, TearDown, destroy.
+    /// `args` is the instantiation's table value for the parameterized macros, and nothing for a
+    /// `KTEST_F`.
+    template <typename Test, typename... Args>
+    auto run_fixture(Args &&...args) -> void {
+        auto *const test = std::construct_at(reinterpret_cast<Test *>(FIXTURE_STORAGE<Test>),
+                                             std::forward<Args>(args)...);
+        test->run_set_up();
+        if (!ACTIVE_TEST.skipped() && ACTIVE_TEST.failed_checks() == 0) {
+            test->ktest_body();
         }
-        test->TearDown();
+        test->run_tear_down();
         std::destroy_at(test);
     }
 
@@ -304,43 +303,24 @@ namespace internal {
 
 /// Defines one test of a fixture, named `Fixture.Name`. The body that follows
 /// is a member function of `Fixture_Name_Test`, a class the macro derives from
-/// the fixture; `this` is a fixture instance whose set_up() ran before the
-/// body and whose tear_down() runs after it, however the body ended.
+/// the fixture; `this` is a fixture instance whose SetUp() ran before the body
+/// and whose TearDown() runs after it, however the body ended.
 ///
-/// The instance is the static test object the macro defines beside the
-/// record: one object per record, constant-initialized when the fixture is
-/// constexpr-constructible and otherwise initialized in the image's
-/// constructor pass — either way before any test runs, and never allocated.
-/// Its members keep whatever the body wrote for as long as the image runs, so
-/// a `repeat` pass re-runs the body on the state the last pass left; a test
-/// that needs fresh state resets it in the body, or takes a fixture whose
-/// set_up does.
+/// The instance is built for each run and destroyed after it, so a `repeat`
+/// pass starts from a new one, like every other test.
 ///
 /// The record goes to `.hsien.tests` like a `KTEST`'s, so the runner reports
-/// the test exactly like a plain one. The stages run through the CRTP base's
-/// run_set_up()/run_tear_down(), which resolve to the fixture's SetUp()/
-/// TearDown() at compile time — no virtual table, no virtual destructor, and
-/// the static instance is never deleted through the base.
-///
-/// The class and its body are file-scope with external linkage, as in
-/// symbol at link time, where two plain `KTEST`s reach the runner's duplicate
-/// check. Both are an authoring bug; the name is the test's identity.
+/// the test exactly like a plain one. Two tests of one name in one file do not
+/// compile; in two files they meet as one symbol at link time, where two plain
+/// `KTEST`s reach the runner's duplicate check. Both are an authoring bug; the
+/// name is the test's identity.
 #define KTEST_F(fixture_class, name_token)                                                         \
     class fixture_class##_##name_token##_Test final: public fixture_class {                        \
       public:                                                                                      \
         void ktest_body();                                                                         \
-        static auto invoke(::hsien::Context &context) -> void {                                    \
-            ::ktest::internal::BindScope const scope(context);                                     \
-            auto const failures_before = context.failure_count();                                  \
-            instance.run_set_up();                                                                 \
-            auto const setup_broke = ::ktest::internal::ACTIVE_TEST.skipped() ||                   \
-                                     context.failure_count() != failures_before;                   \
-            if (!setup_broke) {                                                                    \
-                instance.ktest_body();                                                             \
-            }                                                                                      \
-            instance.run_tear_down();                                                              \
+        static auto invoke(::hsien::Context &) -> void {                                           \
+            ::ktest::internal::run_fixture<fixture_class##_##name_token##_Test>();                 \
         }                                                                                          \
-        static fixture_class##_##name_token##_Test instance;                                       \
         KTEST_RECORD_SECTION(".hsien.tests")                                                       \
         FORCE_USED static inline ::hsien::TestRecord const record = {                              \
             .name = #fixture_class "." #name_token,                                                \
@@ -348,14 +328,13 @@ namespace internal {
             .location = ::std::source_location::current(),                                         \
         };                                                                                         \
     };                                                                                             \
-    fixture_class##_##name_token##_Test fixture_class##_##name_token##_Test::instance{};           \
     void fixture_class##_##name_token##_Test::ktest_body()
 
 /// Defines the function that runs once before the run's first `KTEST_F` of
 /// |fixture_class|, whatever selection ran; the matching
 /// `KTEST_SUITE_TEARDOWN` runs once after its last. The body is a plain
 /// function — the suite has no per-test state to hang `this` on — and its
-/// assertions frame into the hook's own context, so a failure there is
+/// assertions record against the hook's own name, so a failure there is
 /// reported by name and leaves the suite's tests out. Naming a type that is
 /// not a complete fixture is a compile error, which is what keeps the hook
 /// and its `KTEST_F`s on one suite.
@@ -364,8 +343,7 @@ namespace internal {
     class fixture_class##_SuiteSetUp {                                                             \
       public:                                                                                      \
         static void body();                                                                        \
-        static auto invoke(::hsien::Context &context) -> void {                                    \
-            ::ktest::internal::BindScope const scope(context);                                     \
+        static auto invoke(::hsien::Context &) -> void {                                           \
             body();                                                                                \
         }                                                                                          \
         KTEST_RECORD_SECTION(".ktest.suite_hooks")                                                 \
@@ -387,8 +365,7 @@ namespace internal {
     class fixture_class##_SuiteTearDown {                                                          \
       public:                                                                                      \
         static void body();                                                                        \
-        static auto invoke(::hsien::Context &context) -> void {                                    \
-            ::ktest::internal::BindScope const scope(context);                                     \
+        static auto invoke(::hsien::Context &) -> void {                                           \
             body();                                                                                \
         }                                                                                          \
         KTEST_RECORD_SECTION(".ktest.suite_hooks")                                                 \

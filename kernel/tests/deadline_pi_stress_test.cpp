@@ -21,6 +21,8 @@
 #include <arch/spin_hint.hpp>
 #include <heap/new.hpp>
 #include <ktest/ktest.hpp>
+#include <ktest/thread_group.hpp>
+#include <ustl/box.hpp>
 
 namespace ours {
 namespace {
@@ -48,6 +50,8 @@ namespace {
     struct WorkerCtx {
         StressArena *arena = nullptr;
         usize id = 0;
+        /// Whether the worker carried nobody's weight once it had let go of its last lock.
+        bool ended_clean = false;
     };
 
     auto profile_for(usize const step) -> BaseProfile {
@@ -69,7 +73,7 @@ namespace {
     // without lock-order cycles while another CPU overrides base profiles across Normal/Deadline.
     TA_NO_THREAD_SAFETY_ANALYSIS
     auto stress_worker_routine(void *const arg) -> i32 {
-        auto const &ctx = *static_cast<WorkerCtx const *>(arg);
+        auto &ctx = *static_cast<WorkerCtx *>(arg);
         auto &arena = *ctx.arena;
         usize iter = ctx.id;
         while (!arena.stop.load(std::memory_order_acquire)) {
@@ -87,6 +91,10 @@ namespace {
             arena.acquisitions.fetch_add(1, std::memory_order_relaxed);
             ++iter;
         }
+        auto const &inherited =
+            OwnedWaitQueueTestAccess::profile_of(*Thread::Current::get()).inherited;
+        ctx.ended_clean = inherited.inherited_weight == task::Weight{0} &&
+                          inherited.uncapped_utilization == task::Utilization{0};
         return 0;
     }
 
@@ -107,39 +115,37 @@ namespace {
         if (Cpu::num_online_cpus() < 2) {
             KTEST_SKIP("needs two online CPUs to run the Normal driver beside Deadline workers");
         }
-        auto *const arena = new (mm::ALLOC_KERNEL) StressArena{};
-        ASSERT_NONNULL(arena, "allocated stress arena");
+        auto arena = ustl::Box<StressArena>::adopt(new (mm::ALLOC_KERNEL) StressArena{});
+        ASSERT_TRUE(arena != nullptr, "allocated stress arena");
 
         std::array<WorkerCtx, NUM_WORKERS> contexts{};
+        ktest::ThreadGroup workers{[&] { arena->stop.store(true, std::memory_order_release); }};
         for (usize i = 0; i < NUM_WORKERS; ++i) {
-            contexts[i] = {.arena = arena, .id = i};
+            contexts[i] = {.arena = arena.as_ptr_mut(), .id = i};
             arena->workers[i] =
-                Thread::spawn("dlpi/stress-w", stress_worker_routine, &contexts[i], profile_for(i));
+                workers.spawn("dlpi/stress-w", stress_worker_routine, &contexts[i], profile_for(i));
             ASSERT_NONNULL(arena->workers[i], "spawned stress worker");
         }
         for (usize i = 0; i < NUM_WORKERS; ++i) {
             auto _ = arena->workers[i]->resume();
         }
 
+        // Apart from the workers, which it goes on changing until it is done.
+        ktest::ThreadGroup drivers;
         auto *const driver =
-            Thread::spawn("dlpi/stress-drv", override_driver_routine, arena,
+            drivers.spawn("dlpi/stress-drv", override_driver_routine, arena.as_ptr_mut(),
                           BaseProfile{static_cast<i32>(task::DEFAULT_PRIORITY + 4)});
         ASSERT_NONNULL(driver, "spawned override driver");
         auto _ = driver->resume();
 
-        auto const join_dl = time::Deadline::at(time::SteadyClock::now() + TIMEOUT);
-        EXPECT_EQ(driver->join(nullptr, join_dl), Status::Ok,
+        EXPECT_EQ(drivers.join(driver, nullptr, TIMEOUT), Status::Ok,
                   "override driver completed all live Normal <-> Deadline transitions");
         EXPECT_EQ(arena->overrides.load(std::memory_order_acquire), OVERRIDE_ITERS,
                   "all profile overrides executed");
 
-        arena->stop.store(true, std::memory_order_release);
-        for (usize i = 0; i < NUM_WORKERS; ++i) {
-            EXPECT_EQ(arena->workers[i]->join(nullptr, join_dl), Status::Ok,
-                      "stress worker joined cleanly");
-            auto const &inh = OwnedWaitQueueTestAccess::profile_of(*arena->workers[i]).inherited;
-            EXPECT_TRUE(inh.inherited_weight == task::Weight{0} &&
-                            inh.uncapped_utilization == task::Utilization{0},
+        workers.finish();
+        for (auto const &context: contexts) {
+            EXPECT_TRUE(context.ended_clean,
                         "worker holds zero residual inherited profile on exit");
         }
         EXPECT_GT(arena->acquisitions.load(std::memory_order_relaxed), 0u,
@@ -149,8 +155,6 @@ namespace {
             EXPECT_TRUE(SchedulerTestAccess::accounting_matches(cpu),
                         "per-CPU Fair and Deadline accounting matches after stress");
         });
-
-        delete arena;
     }
 } // namespace
 } // namespace ours

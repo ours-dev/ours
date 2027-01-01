@@ -153,7 +153,7 @@ class JudgeRun(unittest.TestCase):
 
     def test_failed_test(self):
         lines = self.run_lines("ktest: SUMMARY ran=1 passed=0 failed=1 skipped=0",
-                               error("ktest: FAILED Ktest.AssertionsPass (1 of 2 checks failed)"))
+                               error("ktest: FAILED Ktest.AssertionsPass (failed checks: 1)"))
         self.assertFalse(quiet(judge_ktest_run, "ktest all", lines, 1))
 
     def test_fewer_ran_than_listed(self):

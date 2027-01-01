@@ -17,6 +17,7 @@
 #include "scheduler_test_access.hpp"
 #include <arch/spin_hint.hpp>
 #include <ktest/ktest.hpp>
+#include <ktest/thread_group.hpp>
 
 namespace ours {
 namespace {
@@ -72,10 +73,11 @@ namespace {
         FIRST_TURN.store(0, std::memory_order_relaxed);
         NAMED_TURN.store(0, std::memory_order_relaxed);
 
+        ktest::ThreadGroup threads;
         auto *const first =
-            Thread::spawn("isched/first", record_first, nullptr, task::DEFAULT_PRIORITY);
+            threads.spawn("isched/first", record_first, nullptr, task::DEFAULT_PRIORITY);
         auto *const named =
-            Thread::spawn("isched/named", record_named, nullptr, task::DEFAULT_PRIORITY);
+            threads.spawn("isched/named", record_named, nullptr, task::DEFAULT_PRIORITY);
         ASSERT_TRUE(first != nullptr && named != nullptr, "spawned test threads");
 
         first->set_cpu_affinity_hard(CpuMask::of(here));
@@ -96,9 +98,7 @@ namespace {
                         "Save/Restore + profile_changed preserves FairScheduler nomination");
         }
 
-        auto const join_deadline = time::Deadline::at(time::SteadyClock::now() + LOST_AFTER);
-        EXPECT_EQ(first->join(nullptr, join_deadline), Status::Ok, "first finishes");
-        EXPECT_EQ(named->join(nullptr, join_deadline), Status::Ok, "named finishes");
+        threads.finish();
         EXPECT_EQ(NAMED_TURN.load(std::memory_order_acquire), 1u,
                   "nominated thread still wins the upcoming pick after reweight");
         EXPECT_EQ(FIRST_TURN.load(std::memory_order_acquire), 2u, "other waiter runs second");
@@ -107,7 +107,7 @@ namespace {
         // local pick runs: detach_thread -> dequeue_thread(None) must clear FairScheduler's
         // m_nominated slot.
         auto *const migrant =
-            Thread::spawn("isched/migrant", record_named, nullptr, task::DEFAULT_PRIORITY);
+            threads.spawn("isched/migrant", record_named, nullptr, task::DEFAULT_PRIORITY);
         ASSERT_NONNULL(migrant, "spawned migrant");
         migrant->set_cpu_affinity_hard(CpuMask::of(here));
         {
@@ -119,8 +119,7 @@ namespace {
             EXPECT_TRUE(SchedulerTestAccess::fair_nominee(here) == nullptr,
                         "detaching nominated thread clears FairScheduler nomination");
         }
-        EXPECT_EQ(migrant->join(nullptr, join_deadline), Status::Ok, "migrant finishes on peer");
-        self->set_cpu_affinity_hard(cpu_all_mask());
+        threads.finish();
     }
 
     KTEST(ISchedule, NextEventIsNoneWhenIdleAndMatchesSliceWhenRunning) {
@@ -147,8 +146,9 @@ namespace {
 
         STOP_SPINNER.store(false, std::memory_order_relaxed);
         SPINNER_RUNNING.store(false, std::memory_order_relaxed);
+        ktest::ThreadGroup threads{[] { STOP_SPINNER.store(true, std::memory_order_release); }};
         auto *const worker =
-            Thread::spawn("isched/slice", spin_worker, nullptr, task::DEFAULT_PRIORITY);
+            threads.spawn("isched/slice", spin_worker, nullptr, task::DEFAULT_PRIORITY);
         ASSERT_NONNULL(worker, "spawned worker");
         SchedulerTestAccess::set_slice(*worker, SchedulerTestAccess::LONG_SLICE);
         worker->set_cpu_affinity_hard(CpuMask::of(remote));
@@ -162,10 +162,7 @@ namespace {
         ASSERT_TRUE(SPINNER_RUNNING.load(std::memory_order_acquire), "worker runs on remote CPU");
 
         auto const active_horizon = SchedulerTestAccess::fair_next_event_delta(remote);
-        STOP_SPINNER.store(true, std::memory_order_release);
-        EXPECT_EQ(worker->join(nullptr, time::Deadline::at(time::SteadyClock::now() + LOST_AFTER)),
-                  Status::Ok, "worker joins");
-        self->set_cpu_affinity_hard(cpu_all_mask());
+        threads.finish();
 
         ASSERT_TRUE(active_horizon.is_some(), "running Fair thread reports a next_event deadline");
         EXPECT_TRUE(*active_horizon > task::SchedDuration{0} &&

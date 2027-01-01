@@ -21,6 +21,8 @@
 #include <arch/spin_hint.hpp>
 #include <heap/new.hpp>
 #include <ktest/ktest.hpp>
+#include <ktest/scoped_knob.hpp>
+#include <ktest/thread_group.hpp>
 #include <sched_domain/sched_domain.hpp>
 
 namespace ours {
@@ -33,7 +35,6 @@ namespace {
     using task::Thread;
     using task::to_sched_duration;
 
-    constexpr auto TIMEOUT = Seconds(8);
     constexpr usize MAX_WORKERS = 8;
 
     struct BalanceWorker {
@@ -93,6 +94,7 @@ namespace {
         std::atomic<bool> stop{false};
         std::array<BalanceWorker, 3> state{};
         std::array<Thread *, 3> threads{};
+        ktest::ThreadGroup group{[&stop] { stop.store(true, std::memory_order_release); }};
         DeadlineParams const params{to_sched_duration(Milliseconds(2)),
                                     to_sched_duration(Milliseconds(10))};
 
@@ -104,7 +106,7 @@ namespace {
         for (usize i = 0; i < num_peers; ++i) {
             state[i].stop = &stop;
             threads[i] =
-                Thread::spawn("dlbal/spread", record_cpus_routine, &state[i], BaseProfile{params});
+                group.spawn("dlbal/spread", record_cpus_routine, &state[i], BaseProfile{params});
             ASSERT_NONNULL(threads[i], "spawned spread worker");
             threads[i]->set_cpu_affinity_hard(allowed);
             auto _ = threads[i]->resume();
@@ -123,13 +125,8 @@ namespace {
             },
             Milliseconds(200));
 
-        stop.store(true, std::memory_order_release);
-        auto const join_dl = time::Deadline::at(time::SteadyClock::now() + TIMEOUT);
-        for (usize i = 0; i < num_peers; ++i) {
-            EXPECT_EQ(threads[i]->join(nullptr, join_dl), Status::Ok, "spread worker joined");
-        }
+        group.finish();
         EXPECT_TRUE(all_running, "Deadline threads spread across all allowed active peer CPUs");
-        self->set_cpu_affinity_hard(cpu_all_mask());
     }
 
     KTEST(DeadlineBalance, IdlePeerPullsWaitingDeadlineThreadWhenAffinityWidens) {
@@ -161,6 +158,7 @@ namespace {
         std::atomic<bool> stop{false};
         std::array<BalanceWorker, MAX_WORKERS> workers{};
         std::array<Thread *, MAX_WORKERS> threads{};
+        ktest::ThreadGroup group{[&stop] { stop.store(true, std::memory_order_release); }};
         // Long capacity (60 ms / 100 ms) so the running thread on |busy| holds |busy| while the
         // remaining threads sit queued in |busy|'s DeadlineScheduler waiting tree.
         DeadlineParams const params{to_sched_duration(Milliseconds(60)),
@@ -169,7 +167,7 @@ namespace {
         for (usize i = 0; i < needed; ++i) {
             workers[i].stop = &stop;
             threads[i] =
-                Thread::spawn("dlbal/widen", record_cpus_routine, &workers[i], BaseProfile{params});
+                group.spawn("dlbal/widen", record_cpus_routine, &workers[i], BaseProfile{params});
             ASSERT_NONNULL(threads[i], "spawned pinned deadline worker");
             threads[i]->set_cpu_affinity_hard(CpuMask::of(busy));
             _ = threads[i]->resume();
@@ -200,17 +198,12 @@ namespace {
             },
             Milliseconds(40));
 
-        stop.store(true, std::memory_order_release);
-        auto const join_dl = time::Deadline::at(time::SteadyClock::now() + TIMEOUT);
-        for (usize i = 0; i < needed; ++i) {
-            EXPECT_EQ(threads[i]->join(nullptr, join_dl), Status::Ok, "worker joined");
-        }
+        group.finish();
         EXPECT_TRUE(pulled_to_idle,
                     "idle peer CPU woke and pulled waiting Deadline thread within 40 ms");
         EXPECT_TRUE(SchedulerTestAccess::accounting_matches(busy) &&
                         SchedulerTestAccess::accounting_matches(idle),
                     "accounting clean on both victim and thief CPUs");
-        self->set_cpu_affinity_hard(cpu_all_mask());
     }
 
     KTEST(DeadlineBalance, UnparkOnBusyCpuKicksIdlePeerToPullMovableDeadlineWaiter) {
@@ -248,13 +241,13 @@ namespace {
         // Temporarily require 3 runnable threads on |busy| before stealing so we can stage one
         // running pinned thread + one off-stack movable queued thread on |busy| while |idle| stays
         // halted, then trigger the steal solely via a third pinned unpark on |busy|.
-        auto const knob = task::min_runnable_knob(is_numa);
-        auto const saved_min = StealPolicy::get(knob);
-        ASSERT_TRUE(StealPolicy::set(knob, 3), "set min_runnable to 3");
+        ktest::ScopedKnob const three{task::min_runnable_knob(is_numa), 3};
+        ASSERT_TRUE(three.took(), "set min_runnable to 3");
 
         std::atomic<bool> stop{false};
         std::array<BalanceWorker, 3> workers{};
         std::array<Thread *, 3> threads{};
+        ktest::ThreadGroup group{[&stop] { stop.store(true, std::memory_order_release); }};
         auto pair_mask = CpuMask::of(busy);
         pair_mask.set(idle);
 
@@ -262,8 +255,8 @@ namespace {
         DeadlineParams const running_dl{to_sched_duration(Milliseconds(60)),
                                         to_sched_duration(Milliseconds(80))};
         workers[0].stop = &stop;
-        threads[0] = Thread::spawn("dlbal/pinned-run", record_cpus_routine, &workers[0],
-                                   BaseProfile{running_dl});
+        threads[0] = group.spawn("dlbal/pinned-run", record_cpus_routine, &workers[0],
+                                 BaseProfile{running_dl});
         ASSERT_NONNULL(threads[0], "spawned pinned runner");
         threads[0]->set_cpu_affinity_hard(CpuMask::of(busy));
         auto _ = threads[0]->resume();
@@ -277,8 +270,8 @@ namespace {
         DeadlineParams const movable_dl{to_sched_duration(Milliseconds(60)),
                                         to_sched_duration(Milliseconds(200))};
         workers[1].stop = &stop;
-        threads[1] = Thread::spawn("dlbal/queued-mov", record_cpus_routine, &workers[1],
-                                   BaseProfile{movable_dl});
+        threads[1] = group.spawn("dlbal/queued-mov", record_cpus_routine, &workers[1],
+                                 BaseProfile{movable_dl});
         ASSERT_NONNULL(threads[1], "spawned movable queued worker");
         threads[1]->set_cpu_affinity_hard(CpuMask::of(busy));
         _ = threads[1]->resume();
@@ -290,8 +283,8 @@ namespace {
         DeadlineParams const trigger_dl{to_sched_duration(Milliseconds(60)),
                                         to_sched_duration(Milliseconds(150))};
         workers[2].stop = &stop;
-        threads[2] = Thread::spawn("dlbal/pinned-trig", record_cpus_routine, &workers[2],
-                                   BaseProfile{trigger_dl});
+        threads[2] = group.spawn("dlbal/pinned-trig", record_cpus_routine, &workers[2],
+                                 BaseProfile{trigger_dl});
         ASSERT_NONNULL(threads[2], "spawned trigger worker");
         threads[2]->set_cpu_affinity_hard(CpuMask::of(busy));
         _ = threads[2]->resume();
@@ -303,15 +296,9 @@ namespace {
             },
             Milliseconds(40));
 
-        stop.store(true, std::memory_order_release);
-        auto const join_dl = time::Deadline::at(time::SteadyClock::now() + TIMEOUT);
-        for (usize i = 0; i < 3; ++i) {
-            EXPECT_EQ(threads[i]->join(nullptr, join_dl), Status::Ok, "worker joined");
-        }
-        EXPECT_TRUE(StealPolicy::set(knob, saved_min), "restored min_runnable");
+        group.finish();
         EXPECT_TRUE(pulled_to_idle,
                     "on_thread_unpark kicked idle peer to pull off-stack movable Deadline waiter");
-        self->set_cpu_affinity_hard(cpu_all_mask());
     }
 
     KTEST(DeadlineBalance, BusyCpuPullsQueuedDeadlineThreadsDuringPeriodicBalance) {
@@ -332,9 +319,8 @@ namespace {
         auto *const self = Thread::Current::get();
         self->set_cpu_affinity_hard(CpuMask::of(here));
 
-        auto const saved_period = StealPolicy::get(task::Knob::BalancePeriodMs);
-        ASSERT_TRUE(StealPolicy::set(task::Knob::BalancePeriodMs, 10),
-                    "fast periodic balance interval");
+        ktest::ScopedKnob const fast{task::Knob::BalancePeriodMs, 10};
+        ASSERT_TRUE(fast.took(), "fast periodic balance interval");
 
         std::atomic<bool> stop{false};
         // Short 2 ms slices so both busy CPUs hit preemption boundaries every 2 ms and run
@@ -344,22 +330,23 @@ namespace {
 
         BalanceWorker held_crowded{.stop = &stop};
         BalanceWorker held_quiet{.stop = &stop};
-        auto *const t_crowded = Thread::spawn("dlbal/held-crowd", record_cpus_routine,
-                                              &held_crowded, BaseProfile{slice_dl});
-        auto *const t_quiet = Thread::spawn("dlbal/held-quiet", record_cpus_routine, &held_quiet,
+        std::array<BalanceWorker, 3> extras{};
+        ktest::ThreadGroup group{[&stop] { stop.store(true, std::memory_order_release); }};
+        auto *const t_crowded = group.spawn("dlbal/held-crowd", record_cpus_routine, &held_crowded,
                                             BaseProfile{slice_dl});
+        auto *const t_quiet = group.spawn("dlbal/held-quiet", record_cpus_routine, &held_quiet,
+                                          BaseProfile{slice_dl});
         ASSERT_TRUE(t_crowded != nullptr && t_quiet != nullptr, "spawned base spinners");
         t_crowded->set_cpu_affinity_hard(CpuMask::of(crowded));
         t_quiet->set_cpu_affinity_hard(CpuMask::of(quiet));
         auto _ = t_crowded->resume();
         _ = t_quiet->resume();
 
-        std::array<BalanceWorker, 3> extras{};
         std::array<Thread *, 3> extra_threads{};
         for (usize i = 0; i < 3; ++i) {
             extras[i].stop = &stop;
-            extra_threads[i] = Thread::spawn("dlbal/extra", record_cpus_routine, &extras[i],
-                                             BaseProfile{slice_dl});
+            extra_threads[i] =
+                group.spawn("dlbal/extra", record_cpus_routine, &extras[i], BaseProfile{slice_dl});
             ASSERT_NONNULL(extra_threads[i], "spawned extra deadline worker");
             extra_threads[i]->set_cpu_affinity_hard(CpuMask::of(crowded));
             _ = extra_threads[i]->resume();
@@ -383,18 +370,9 @@ namespace {
             },
             Milliseconds(300));
 
-        stop.store(true, std::memory_order_release);
-        auto const join_dl = time::Deadline::at(time::SteadyClock::now() + TIMEOUT);
-        EXPECT_EQ(t_crowded->join(nullptr, join_dl), Status::Ok, "crowded base joined");
-        EXPECT_EQ(t_quiet->join(nullptr, join_dl), Status::Ok, "quiet base joined");
-        for (usize i = 0; i < 3; ++i) {
-            EXPECT_EQ(extra_threads[i]->join(nullptr, join_dl), Status::Ok, "extra joined");
-        }
-        EXPECT_TRUE(StealPolicy::set(task::Knob::BalancePeriodMs, saved_period),
-                    "restored balance period");
+        group.finish();
         EXPECT_TRUE(pulled_periodic,
                     "busy CPU with lower deadline utilization pulled queued Deadline thread");
-        self->set_cpu_affinity_hard(cpu_all_mask());
     }
 } // namespace
 } // namespace ours

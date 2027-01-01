@@ -49,7 +49,9 @@
 #include <kernel/kernel/irq/line.hpp>
 #include <kernel/kernel/irq/line_access.hpp>
 #include <ktest/ktest.hpp>
+#include <ktest/thread_group.hpp>
 #include <logz4/log.hpp>
+#include <ustl/box.hpp>
 #include <ustl/views/span.hpp>
 
 namespace ours {
@@ -217,22 +219,16 @@ namespace {
         return line;
     }
 
-    auto spawn_pinned(char const *const name, Thread::StartRoutine const routine, void *const arg,
-                      CpuNum const cpu) -> Thread * {
-        auto *const thread = Thread::spawn(name, routine, arg, task::DEFAULT_PRIORITY);
+    auto spawn_pinned(auto &threads, char const *const name, Thread::StartRoutine const routine,
+                      void *const arg, CpuNum const cpu) -> Thread * {
+        auto *const thread = threads.spawn(name, routine, arg, task::DEFAULT_PRIORITY);
         if (thread == nullptr) {
             return nullptr;
         }
         thread->set_cpu_affinity_hard(CpuMask::of(cpu));
-        // A thread that does not start is found by its join, which times out.
+        // A thread that does not start is found by its join.
         auto _ = thread->resume();
         return thread;
-    }
-
-    auto join_within(Thread *const thread) -> bool {
-        return thread != nullptr &&
-               thread->join(nullptr, time::Deadline::at(time::SteadyClock::now() + LOST_AFTER)) ==
-                   Status::Ok;
     }
 
     auto check_tells_every_action() -> void {
@@ -450,33 +446,29 @@ namespace {
     /// its CPU with interrupts off until the revoke is announced, so a test
     /// thread sharing that CPU could not announce it.
     auto check_barrier(CpuNum const dispatch_cpu) -> void {
-        auto *const line = own_line();
-        if (line == nullptr) {
-            FAIL("make the line");
-        }
+        auto line = ustl::Box<irq::Line>::adopt(own_line());
+        ASSERT_TRUE(line != nullptr, "make the line");
         Hold hold;
         Owner owner(irq::RegistrationOptions::None, &owner_cancel);
         owner.hold = &hold;
         auto const attached = line->attach(owner.action) == Status::Ok;
         auto const marked = line->mark_dying();
 
-        Dispatch dispatch{line};
-        auto *const thread =
-            spawn_pinned("irqrevoke.test/dispatch", dispatch_routine, &dispatch, dispatch_cpu);
+        Dispatch dispatch{line.as_ptr_mut()};
+        ktest::ThreadGroup threads{[&] { hold.revoking.store(true, std::memory_order_release); }};
+        auto *const thread = spawn_pinned(threads, "irqrevoke.test/dispatch", dispatch_routine,
+                                          &dispatch, dispatch_cpu);
         auto const give_up = time::SteadyClock::now() + LOST_AFTER;
         while (!hold.entered.load(std::memory_order_acquire) &&
                time::SteadyClock::now() < give_up) {
             auto _ = Thread::Current::sleep_for(Milliseconds(1), task::Interruptible::No);
         }
         auto const in_flight = hold.entered.load(std::memory_order_acquire);
-        EXPECT_TRUE(attached && marked == Status::Ok && in_flight,
-                    "a handler of the line is in flight on another CPU");
-        if (!attached || marked != Status::Ok || !in_flight) {
-            hold.revoking.store(true, std::memory_order_release);
-            if (join_within(thread)) {
-                auto _ = line->detach(owner.action); // Clean-up; the check above is the result.
-                delete line;
-            }
+        auto const ready = thread != nullptr && attached && marked == Status::Ok && in_flight;
+        EXPECT_TRUE(ready, "a handler of the line is in flight on another CPU");
+        if (!ready) {
+            threads.finish();
+            auto _ = line->detach(owner.action); // Clean-up; the check above is the result.
             return;
         }
 
@@ -489,11 +481,7 @@ namespace {
                     "revoke() returns only after the handler has, which was still running");
         EXPECT_TRUE(owner.handler_returned_in_hook.load() && owner.told.load() == 1,
                     "and the hook is told after it");
-        auto const ended = join_within(thread);
-        EXPECT_TRUE(ended, "the dispatching thread ends");
-        if (ended) {
-            delete line;
-        }
+        threads.finish();
     }
 
     /// One round at a time: the test builds the owner and says go, the remover
@@ -593,10 +581,11 @@ namespace {
         RACE.owner_won.store(0, std::memory_order_relaxed);
         RACE.remover_won.store(0, std::memory_order_relaxed);
 
+        ktest::ThreadGroup threads{[] { RACE.stop.store(true, std::memory_order_release); }};
         auto *const remover =
-            spawn_pinned("irqrevoke.test/revoke", remover_routine, nullptr, remover_cpu);
+            spawn_pinned(threads, "irqrevoke.test/revoke", remover_routine, nullptr, remover_cpu);
         auto *const detacher =
-            spawn_pinned("irqrevoke.test/detach", detacher_routine, nullptr, detacher_cpu);
+            spawn_pinned(threads, "irqrevoke.test/detach", detacher_routine, nullptr, detacher_cpu);
         auto ran = remover != nullptr && detacher != nullptr;
         for (u32 round = 1; ran && round <= RACE_ROUNDS; ++round) {
             auto *const owner =
@@ -636,12 +625,11 @@ namespace {
             table->unmark_dying(RACE.virq);
             delete owner;
         }
-        RACE.stop.store(true, std::memory_order_release);
-        auto const joined = join_within(remover) && join_within(detacher);
+        threads.finish();
 
         log::info("irqrevoke: {} rounds, the owner's detach won {}, the revoke won {}", RACE_ROUNDS,
                   RACE.owner_won.load(), RACE.remover_won.load());
-        EXPECT_TRUE(ran && joined, "every round ran and both threads ended");
+        EXPECT_TRUE(ran, "every round ran");
         EXPECT_EQ(RACE.violations.load(), u32{0},
                   "a detach never answered before the revoke was done with the owner");
         EXPECT_EQ(RACE.owner_won.load() + RACE.remover_won.load(), RACE_ROUNDS,
@@ -676,7 +664,6 @@ namespace {
         self->set_cpu_affinity_hard(CpuMask::of(first));
         auto _ = Thread::Current::sleep_for(Milliseconds(1), task::Interruptible::No);
         if (Cpu::id() != first) {
-            self->set_cpu_affinity_hard(cpu_possible_mask());
             FAIL("the test thread did not move to CPU {}", first);
         }
         check_barrier(second);

@@ -26,6 +26,10 @@ _kernel_tests = [
     use_default_deps = false
   },
   {
+    # Over the kernel's threads and scheduler, unlike the other smokes.
+    name = "ktest_guards"
+  },
+  {
     name = "ktest_param"
     use_default_deps = false
   },

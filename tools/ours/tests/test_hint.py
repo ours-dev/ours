@@ -29,7 +29,7 @@ class Hint(unittest.TestCase):
         log = serial("ktest: RUN Steal.Idle",
                      "ktest: FAIL Steal.Idle ../../kernel/sched/test/steal_test.cpp:88: a == b",
                      "ktest: FAIL Steal.Idle ../../kernel/sched/test/steal_test.cpp:92: c",
-                     "ktest: FAILED Steal.Idle (2 of 3 checks failed)")
+                     "ktest: FAILED Steal.Idle (failed checks: 2)")
         self.assertEqual(hint.kernel_tests(ROOT, OUT, log),
                          ["./ours debug --type 'ktest sel=Steal.Idle' --break steal_test.cpp:88"])
 
