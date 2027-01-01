@@ -227,10 +227,10 @@ namespace {
         VmAspace::kernel_aspace()->root_vma()->dump();
     }
 
-    /// Placeholder for vmalloc: the VMM's own allocator, virtually contiguous and physically
-    /// scattered, so it cannot be built before the address space it carves from. Not the kernel
-    /// object heap, which is mm::init_cache() several init levels earlier. init_vmm_preheap() above
-    /// is the part that runs before this.
+    /// vmalloc, the VMM's own allocator: virtually contiguous and physically scattered, so it
+    /// cannot be built before the address space it carves from. Not the kernel object heap, which
+    /// is mm::init_cache() several init levels earlier. init_vmm_preheap() above is the part that
+    /// runs before this.
     INIT_CODE
     auto init_heap() -> void {
         // The window is not in PHYS_VMOS above: everything in that table is a range something else
@@ -238,10 +238,6 @@ namespace {
         // vmalloc creates the sub-VMA itself so the area it maps into is the area it holds. It runs
         // after init_vmm_preheap() because there is no root VMA to carve from before that.
         heap::init_vmalloc();
-
-        // Immediately, and in both images: the allocator has no other caller yet, and a boot that
-        // reaches userspace is not evidence that it works. Three allocations at boot.
-        heap::vmalloc_self_test();
     }
 } // namespace
 

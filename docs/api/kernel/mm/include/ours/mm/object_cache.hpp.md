@@ -26,6 +26,21 @@ struct Disposer
 Storage reclaim for MemCache instances: returns the storage to the self-cache
 (`SELF_CACHE->free`) after `~MemCache()` runs.
 
+## ours::mm::MemCache::allocate
+
+```cpp
+[[nodiscard]]
+auto allocate(Gaf alloc_flags, NodeId nid = MAX_NODES) -> void *;
+```
+
+One object of this cache, zeroed if |alloc_flags| says Gaf::Zero.
+
+**Behavior**
+
+|nid| names the node it has to come from, under that node's lock. MAX_NODES
+names none, and is what lets this CPU's own objects serve it without a lock: a
+caller with no preference must not resolve the node itself.
+
 ## ours::mm::ObjectCache
 
 ```cpp

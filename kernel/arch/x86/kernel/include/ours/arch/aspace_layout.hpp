@@ -32,7 +32,7 @@ inline constexpr auto ARCH_CPU_LOCAL_SIZE = usize{0x4000000UL};      // 64 MiB
 inline constexpr auto KERNEL_LOAD_BASE =
     VirtAddr{KERNEL_ASPACE_BASE + ARCH_PHYSMAP_SIZE + 0x40000000UL}; // 1 GiB
 
-/// The window mm::vmalloc() carves virtually-contiguous kernel allocations from. Backed page by
+/// The window heap::vmalloc() carves virtually-contiguous kernel allocations from. Backed page by
 /// page from wherever the buddy allocator has room, so unlike the physmap there is no relationship
 /// between an address in here and a physical one: PhysMap::virt_to_phys() answers Invalid for it.
 ///
@@ -43,9 +43,8 @@ inline constexpr auto KERNEL_LOAD_BASE =
 /// gap to the lowest-address first-fit allocations that already live there (the local APIC, the
 /// HPET, the IDT and GDT, every kernel stack).
 ///
-/// Being a *fixed* range makes mm::is_vmalloc_addr() a subtraction rather than a tree walk, which
-/// lets `operator delete` tell a vmalloc pointer from a kmalloc one: ktl::kfree() resolves its
-/// pointer through the physmap and cannot be asked about an address outside it.
+/// A range of its own keeps the buffers and their guard pages out of the way of those first-fit
+/// allocations, and tells a reader of a fault report what the address was.
 inline constexpr auto ARCH_VMALLOC_VIRT_BASE =
     VirtAddr{KERNEL_ASPACE_BASE + 0x1000000000UL};              // 64 GiB
 inline constexpr auto ARCH_VMALLOC_SIZE = usize{0x100000000UL}; // 4 GiB

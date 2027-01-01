@@ -306,6 +306,15 @@ The kernel still tears down sealed mappings during address-space destruction.
   page-table mapping only as the fallback, with a `max_distance` guard so either
   layout can grow.
 
+## The kernel heap (T-0067, 2026-12-31)
+
+`new`, `heap::kmalloc()` and `heap::allocate_raw()` are one heap, in the physmap
+at every size: size classes up to a page, whole blocks of the page allocator up
+to its largest order, null above. None of it takes a sleeping lock. vmalloc is
+another thing, asked for by name, and returns an owner (`heap::VmBuffer`). Never
+route from the first to the second by size: the caller could not see that its
+`new` may sleep.
+
 ## Naming
 
 The object allocator is "cache": `MemCache`, `ObjectCache`,

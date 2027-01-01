@@ -12,11 +12,12 @@
 
 namespace ours::object {
 // The bytes and the handle slots are vectors, whose allocator is `new`, and
-// `new` goes to vmalloc above KMALLOC_MAX_SIZE. The limits keep both under it;
-// an array of objects with destructors carries a one-word count in front.
-static_assert(CHANNEL_MAX_MSG_BYTES <= heap::KMALLOC_MAX_SIZE);
+// above the largest size class `new` takes a block of pages for each message.
+// The limits keep both within the size classes, which the CPU's own cache
+// serves; an array of objects with destructors carries a one-word count in front.
+static_assert(CHANNEL_MAX_MSG_BYTES <= heap::KMALLOC_MAX_CACHE_SIZE);
 static_assert(CHANNEL_MAX_MSG_HANDLES * sizeof(ustl::Box<Handle>) + sizeof(usize) <=
-              heap::KMALLOC_MAX_SIZE);
+              heap::KMALLOC_MAX_CACHE_SIZE);
 
 MessagePacket::MessagePacket(ktl::Vec<u8> data, ktl::Vec<ustl::Box<Handle>> handles)
     : m_data(ustl::move(data)), m_handles(ustl::move(handles)), m_queue_hook() {}

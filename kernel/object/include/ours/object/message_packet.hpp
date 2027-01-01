@@ -29,8 +29,8 @@ namespace ours::object {
 /// it when the packet goes. The packet holds its handles in an array it owns.
 ///
 /// Header, bytes and handle array are separate allocations, the bytes at most CHANNEL_MAX_MSG_BYTES
-/// and the handles at most CHANNEL_MAX_MSG_HANDLES, sizes at which `new` serves each from kmalloc
-/// (message_packet.cpp asserts it), so nothing here depends on vmalloc.
+/// and the handles at most CHANNEL_MAX_MSG_HANDLES, sizes at which `new` serves each from a size
+/// class (message_packet.cpp asserts it) rather than from a block of pages of its own.
 class MessagePacket final {
     using Self = MessagePacket;
 

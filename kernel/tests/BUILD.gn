@@ -54,6 +54,9 @@ _kernel_tests = [
     name = "handle_revoke"
   },
   {
+    name = "heap"
+  },
+  {
     name = "idle"
   },
   {

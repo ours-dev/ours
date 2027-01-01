@@ -37,11 +37,10 @@ namespace page {
     /// with no mm-side owner (the kernel image, the boot image) is None and
     /// Reserved.
     ///
-    /// Only the roles something writes are here. Io, Lru, Heap and Folio went
-    /// because nothing ever became them: LRU membership is a page queue, as
-    /// for any Vmm page; kmalloc pages are Slab and vmalloc pages Vmm; and a
-    /// compound page is the m_compound stamp, which every allocated block
-    /// above order 0 carries, whatever its role, so it cannot be a role.
+    /// Only the roles something writes are here. LRU membership is a page
+    /// queue, as for any Vmm page; a page of a vmalloc buffer is a Vmm page
+    /// too; and a compound page is the m_compound stamp, which every allocated
+    /// block above order 0 carries, whatever its role, so it cannot be a role.
     enum class Role : u32 {
         /// Allocated, with no owner yet: what the buddy hands out and what
         /// init() leaves, so also a reserved boot frame other than a page
@@ -59,6 +58,11 @@ namespace page {
         /// write it.
         Pmm,
         Slab,
+
+        /// A block kmalloc() gave out whole, for a request above its size
+        /// classes. kfree() tells it from a Slab by this; its size is the
+        /// head's order.
+        Heap,
 
         /// A hardware page-table page. It belongs to whichever ArchVmAspace
         /// built it, is walked by the CPU rather than read by the kernel, and
@@ -258,6 +262,12 @@ namespace page {
 
         /// Current lifecycle state; fits in the existing tail padding.
         SlabState state;
+    };
+
+    /// A block of the kernel heap has nothing to record beyond its role and its
+    /// order, both in the status word.
+    struct HeapBody {
+        constexpr static auto ROLE = Role::Heap;
     };
 
 } // namespace page

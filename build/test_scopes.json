@@ -52,6 +52,7 @@
       "name": "mm",
       "paths": [
         "kernel/arch/x86/mm/",
+        "kernel/lib/heap/",
         "kernel/lib/numa/",
         "kernel/mm/"
       ],
@@ -59,6 +60,7 @@
         "ActivityCounter",
         "Bti",
         "BtiStress",
+        "Heap",
         "KernelStack",
         "LargePage",
         "MemoryPressure",

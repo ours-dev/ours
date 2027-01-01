@@ -1,17 +1,14 @@
-# The kernel heap: every general-purpose allocation the kernel makes, and the
-# `operator new` / `operator delete` pair that routes between them.
+# The kernel heap: every general-purpose allocation the kernel makes.
 #
-# Two allocators, because they answer different questions. kmalloc serves the
-# small objects the kernel is mostly made of, out of power-of-two size classes
-# backed by physically contiguous slabs in the physmap. vmalloc serves the few
-# large ones, out of a dedicated address window backed page by page from
-# wherever the buddy allocator has room -- virtually contiguous, physically
-# scattered.
+# Two allocators, and the caller says which. kmalloc, which `new` and
+# heap::allocate_raw() are spellings of, is memory contiguous in the physmap:
+# power-of-two size classes backed by slabs, and above those whole blocks of the
+# page allocator. It takes no sleeping lock at any size, so it serves interrupt
+# handlers and code under a spin lock as well.
 #
-# They live in one library rather than two because `operator new` has to
-# choose between them by size and `operator delete` has to route back by
-# address; keeping the choice next to both implementations is what makes that
-# decision reviewable in one place.
+# vmalloc is for a large buffer that only has to be contiguous to the kernel's
+# own eyes: a dedicated address window backed page by page from wherever the
+# page allocator has room. It sleeps, and nothing reaches it but a call by name.
 cpp_interface("headers") {
   public = [
     "include/heap/kmalloc.hpp",

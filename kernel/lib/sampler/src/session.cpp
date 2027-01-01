@@ -134,9 +134,8 @@ namespace {
             return entries;
         }
 
-        // About 32 bytes an FDE and a few thousand FDEs, which is past the
-        // largest kmalloc size class; the allocator routes it to vmalloc,
-        // which rounds to a page and no further.
+        // About 32 bytes an FDE and a few thousand FDEs: a block of pages, far
+        // under heap::KMALLOC_MAX_SIZE.
         if (entries.reserve(count).is_err()) {
             log::warn("sampler: no memory for the unwind index; samples will not unwind");
             return entries;
