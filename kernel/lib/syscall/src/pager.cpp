@@ -2,6 +2,7 @@
 /// Copyright (c) 2026 ours Developers
 #include <syscall/handlers.hpp>
 
+#include "publish.hpp"
 #include <ours/object/handle.hpp>
 #include <ours/object/handle_table.hpp>
 #include <ours/object/pager_dispatcher.hpp>
@@ -18,27 +19,6 @@ using object::PortDispatcher;
 using object::ProcessDispatcher;
 using object::VmoDispatcher;
 
-namespace {
-    /// The handle, then the value out to the caller, and only then the handle
-    /// into the table, as vmo_create publishes (design 4.1): a failure at any
-    /// step leaves nothing the program could have seen.
-    auto publish(KernelHandle<object::Dispatcher> dispatcher, Rights const rights,
-                 user_copy::UserOutPtr<ours::Uandle> const out) -> Status {
-        // Counts against this process's handle quota: make() is what refuses
-        // past it.
-        auto handle = object::Handle::make(ustl::move(dispatcher), rights);
-        if (!handle) {
-            return Status::NoResource;
-        }
-        auto &table = ProcessDispatcher::current()->handle_table();
-        if (auto const status = out.copy_to_user(table.value_of(*handle)); status != Status::Ok) {
-            return status;
-        }
-        auto _ = table.add(ustl::move(handle));
-        return Status::Ok;
-    }
-} // namespace
-
 /// A new pager, and a handle to it. The pager checks |options|.
 auto pager_create(u32 const options, user_copy::UserOutPtr<ours::Uandle> const out) -> Status {
     KernelHandle<PagerDispatcher> pager;
@@ -46,7 +26,7 @@ auto pager_create(u32 const options, user_copy::UserOutPtr<ours::Uandle> const o
     if (auto const status = PagerDispatcher::create(options, pager, rights); status != Status::Ok) {
         return status;
     }
-    return publish(KernelHandle<object::Dispatcher>(ustl::move(pager)), rights, out);
+    return publish(ustl::move(pager), rights, out);
 }
 
 /// Both handles first, in argument order, so that a bad handle outranks every
@@ -75,7 +55,7 @@ auto pager_create_vmo(ours::Uandle const pager, VmoOptions const options, ours::
         status != Status::Ok) {
         return status;
     }
-    return publish(KernelHandle<object::Dispatcher>(ustl::move(vmo)), rights, out);
+    return publish(ustl::move(vmo), rights, out);
 }
 
 /// The three handles first, in argument order (design 4.5). The pager needs

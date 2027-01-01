@@ -2,6 +2,7 @@
 /// Copyright (c) 2026 ours Developers
 #include <syscall/handlers.hpp>
 
+#include "publish.hpp"
 #include <event_ring_k/cap_uandle.hpp>
 #include <event_ring_k/event_broker.hpp>
 #include <ours/object/handle_table.hpp>
@@ -39,15 +40,8 @@ auto uandle_close(ours::Uandle const handle) -> Status {
     return Status::Ok;
 }
 
-/// The checks and the copy are the table's (HandleTable::duplicate(), under its lock); this handler
-/// does the out-parameter in the order of design 4.1: the new handle's value is worked out and
-/// written to the program first, and the handle goes into the table only after that write has
-/// worked. A write that faults drops the duplicate here, after every lock, and nothing was ever
-/// visible.
-///
-/// The other order (add the handle, then copy its value out) would leave a handle in the table
-/// whose value the program never learned whenever the copy faults, and taking it back out would not
-/// undo that: from the moment it went in, any thread of the process could have found and used it.
+/// The checks and the copy are the table's (HandleTable::duplicate(), under its lock). A duplicate
+/// that cannot be published dies after every lock.
 auto uandle_duplicate(ours::Uandle const handle, Rights const rights,
                       user_copy::UserOutPtr<ours::Uandle> const out) -> Status {
     if (event_ring_k::is_reply_uandle(handle)) {
@@ -60,10 +54,6 @@ auto uandle_duplicate(ours::Uandle const handle, Rights const rights,
     if (auto const status = table.duplicate(handle, rights, &duplicate); status != Status::Ok) {
         return status;
     }
-    if (auto const status = out.copy_to_user(table.value_of(*duplicate)); status != Status::Ok) {
-        return status;
-    }
-    auto _ = table.add(ustl::move(duplicate));
-    return Status::Ok;
+    return publish(ustl::move(duplicate), out);
 }
 } // namespace ours::syscall

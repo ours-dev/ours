@@ -2,6 +2,7 @@
 /// Copyright (c) 2026 ours Developers
 #include <syscall/handlers.hpp>
 
+#include "publish.hpp"
 #include <ours/object/handle.hpp>
 #include <ours/object/handle_table.hpp>
 #include <ours/object/port_dispatcher.hpp>
@@ -21,19 +22,7 @@ auto port_create(PortCreateOptions const options, user_copy::UserOutPtr<ours::Ua
     if (auto const status = PortDispatcher::create(options, &port, &rights); status != Status::Ok) {
         return status;
     }
-    auto handle = object::Handle::make(KernelHandle<object::Dispatcher>(ustl::move(port)), rights);
-    if (!handle) {
-        return Status::NoResource;
-    }
-
-    // The value goes out before the handle goes in, as channel_create does
-    // (design 4.1): a fault here leaves no handle behind.
-    auto &table = ProcessDispatcher::current()->handle_table();
-    if (auto const status = out.copy_to_user(table.value_of(*handle)); status != Status::Ok) {
-        return status;
-    }
-    auto _ = table.add(ustl::move(handle));
-    return Status::Ok;
+    return publish(ustl::move(port), rights, out);
 }
 
 /// The handle first, then the packet: a bad handle outranks a bad pointer

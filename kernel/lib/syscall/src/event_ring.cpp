@@ -2,6 +2,7 @@
 /// Copyright (c) 2026 ours Developers
 #include <syscall/handlers.hpp>
 
+#include "publish.hpp"
 #include <event_ring_k/event_broker.hpp>
 #include <ours/event_ring.hpp>
 #include <ours/object/endpoint_dispatcher.hpp>
@@ -49,17 +50,7 @@ auto endpoint_create(EndpointCreateOptions const options,
         status != Status::Ok) {
         return status;
     }
-    auto handle =
-        object::Handle::make(KernelHandle<object::Dispatcher>(ustl::move(endpoint)), rights);
-    if (!handle) {
-        return Status::NoResource;
-    }
-    auto &table = process->handle_table();
-    if (auto const status = out.copy_to_user(table.value_of(*handle)); status != Status::Ok) {
-        return status;
-    }
-    auto _ = table.add(ustl::move(handle));
-    return Status::Ok;
+    return publish(ustl::move(endpoint), rights, out);
 }
 
 /// Allocates a disarmed monotonic `TimerDispatcher` and writes its `Uandle` into |out|.
@@ -78,16 +69,7 @@ auto timer_create(TimerCreateOptions const options, user_copy::UserOutPtr<ours::
     if (auto const status = TimerDispatcher::create(&timer, &rights); status != Status::Ok) {
         return status;
     }
-    auto handle = object::Handle::make(KernelHandle<object::Dispatcher>(ustl::move(timer)), rights);
-    if (!handle) {
-        return Status::NoResource;
-    }
-    auto &table = process->handle_table();
-    if (auto const status = out.copy_to_user(table.value_of(*handle)); status != Status::Ok) {
-        return status;
-    }
-    auto _ = table.add(ustl::move(handle));
-    return Status::Ok;
+    return publish(ustl::move(timer), rights, out);
 }
 
 /// Allocates a pinned physically contiguous shared-memory EventRing (`16..256` entries) and
@@ -117,28 +99,8 @@ auto event_ring_create(EventRingCreateOptions const options,
         return st;
     }
 
-    auto ring_handle =
-        object::Handle::make(KernelHandle<object::Dispatcher>(ustl::move(ring)), ring_rights);
-    if (!ring_handle) {
-        return Status::NoResource;
-    }
-    auto vmo_handle =
-        object::Handle::make(KernelHandle<object::Dispatcher>(ustl::move(vmo)), vmo_rights);
-    if (!vmo_handle) {
-        return Status::NoResource;
-    }
-
-    auto &table = process->handle_table();
-    if (auto const st = ring_out.copy_to_user(table.value_of(*ring_handle)); st != Status::Ok) {
-        return st;
-    }
-    if (auto const st = vmo_out.copy_to_user(table.value_of(*vmo_handle)); st != Status::Ok) {
-        return st;
-    }
-
-    auto _ = table.add(ustl::move(ring_handle));
-    auto _ = table.add(ustl::move(vmo_handle));
-    return Status::Ok;
+    return publish_pair({.object = ustl::move(ring), .rights = ring_rights, .out = ring_out},
+                        {.object = ustl::move(vmo), .rights = vmo_rights, .out = vmo_out});
 }
 
 /// Derives a narrower or one-way badged `Uandle` from |src_handle| (`BadHandle > AccessDenied >
@@ -155,12 +117,7 @@ auto uandle_mint(ours::Uandle const src_handle, Rights const rights_mask, u64 co
         status != Status::Ok) {
         return status;
     }
-    if (auto const status = out_handle.copy_to_user(table.value_of(*minted));
-        status != Status::Ok) {
-        return status;
-    }
-    auto _ = table.add(ustl::move(minted));
-    return Status::Ok;
+    return publish(ustl::move(minted), out_handle);
 }
 
 /// Revokes the badge on |target_handle| and optionally posts a `BadgeRevoked` completion onto

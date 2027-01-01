@@ -4,6 +4,7 @@
 
 #include <utility>
 
+#include "publish.hpp"
 #include "resource.hpp"
 #include <ours/irq/mod.hpp>
 #include <ours/object/handle.hpp>
@@ -58,20 +59,7 @@ auto interrupt_create(ours::Uandle const resource, u32 const line, InterruptOpti
             return status;
         }
     }
-    auto handle =
-        object::Handle::make(KernelHandle<object::Dispatcher>(ustl::move(interrupt)), rights);
-    if (!handle) {
-        return Status::NoResource;
-    }
-
-    // The value goes out before the handle goes in, as port_create does: a
-    // fault here leaves no handle behind, and the object goes with it.
-    auto &table = ProcessDispatcher::current()->handle_table();
-    if (auto const status = out.copy_to_user(table.value_of(*handle)); status != Status::Ok) {
-        return status;
-    }
-    auto _ = table.add(ustl::move(handle));
-    return Status::Ok;
+    return publish(ustl::move(interrupt), rights, out);
 }
 
 /// Resolves the line's number: the kernel's own number (its virq) for the line made for hardware

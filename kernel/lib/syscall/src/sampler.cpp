@@ -2,6 +2,7 @@
 /// Copyright (c) 2026 ours Developers
 #include <syscall/handlers.hpp>
 
+#include "publish.hpp"
 #include "resource.hpp"
 #include <ours/object/handle.hpp>
 #include <ours/object/handle_table.hpp>
@@ -41,21 +42,7 @@ auto sampler_create(ours::Uandle const resource, u64 const options,
         status != Status::Ok) {
         return status;
     }
-    auto handle =
-        object::Handle::make(KernelHandle<object::Dispatcher>(ustl::move(sampler)), rights);
-    if (!handle) {
-        return Status::NoResource;
-    }
-
-    // The value goes out before the handle goes in, as port_create does: a
-    // fault here leaves no handle behind, and the session goes with the
-    // object, released by its destructor.
-    auto &table = ProcessDispatcher::current()->handle_table();
-    if (auto const status = out.copy_to_user(table.value_of(*handle)); status != Status::Ok) {
-        return status;
-    }
-    auto _ = table.add(ustl::move(handle));
-    return Status::Ok;
+    return publish(ustl::move(sampler), rights, out);
 }
 
 auto sampler_start(ours::Uandle const handle) -> Status {

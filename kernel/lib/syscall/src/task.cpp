@@ -2,6 +2,7 @@
 
 #include <algorithm>
 
+#include "publish.hpp"
 #include <ours/object/handle.hpp>
 #include <ours/object/handle_table.hpp>
 #include <ours/object/job_dispatcher.hpp>
@@ -16,9 +17,7 @@ namespace ours::syscall {
 /// A new Initial thread of |process|, and a handle to it.
 ///
 /// In order: the process with ManageThread, the name cut to what fits, then the
-/// dispatcher and its handle, published as every handle is (design 4.1): the
-/// value goes to the caller first, the handle into the table last, so a bad
-/// out-pointer leaves nothing behind. Only the dispatcher is made -- the kernel
+/// dispatcher and its handle (publish()). Only the dispatcher is made -- the kernel
 /// thread comes with process_start -- so a thread whose handle is closed
 /// unstarted is simply destroyed.
 ///
@@ -52,16 +51,7 @@ auto thread_create(ours::Uandle const process, user_copy::UserInPtr<char const> 
         return status;
     }
 
-    auto handle = object::Handle::make(object::KernelHandle<object::Dispatcher>(ustl::move(thread)),
-                                       object::RIGHTS_DEFAULT_THREAD);
-    if (!handle) {
-        return Status::NoResource;
-    }
-    if (auto const status = out.copy_to_user(table.value_of(*handle)); status != Status::Ok) {
-        return status;
-    }
-    auto _ = table.add(ustl::move(handle));
-    return Status::Ok;
+    return publish(ustl::move(thread), object::RIGHTS_DEFAULT_THREAD, out);
 }
 
 /// Starts |thread|, a later thread of a running process, at |entry| with
@@ -98,8 +88,7 @@ auto thread_exit() -> void {
 /// NotSupported, which says more than the BadType any other object gets.
 /// Then what SuspendTokenDispatcher::create() finds: NotSupported for the
 /// calling thread itself, BadState for a thread that is dying or dead. The
-/// token is published as every handle is (design 4.1): its value goes to the
-/// caller first, the handle into the table last. A token that dies on the
+/// token is published as every handle is (publish()). One that dies on the
 /// way -- no handle to be had, or a bad out-pointer -- resumes the thread as
 /// it goes, so a failed call leaves no hold behind.
 auto task_suspend(ours::Uandle const task, user_copy::UserOutPtr<ours::Uandle> const token)
@@ -122,16 +111,7 @@ auto task_suspend(ours::Uandle const task, user_copy::UserOutPtr<ours::Uandle> c
         return status;
     }
 
-    auto handle = object::Handle::make(object::KernelHandle<object::Dispatcher>(ustl::move(held)),
-                                       object::RIGHTS_DEFAULT_SUSPEND_TOKEN);
-    if (!handle) {
-        return Status::NoResource;
-    }
-    if (auto const status = token.copy_to_user(table.value_of(*handle)); status != Status::Ok) {
-        return status;
-    }
-    auto _ = table.add(ustl::move(handle));
-    return Status::Ok;
+    return publish(ustl::move(held), object::RIGHTS_DEFAULT_SUSPEND_TOKEN, token);
 }
 
 /// Ends the process |task| names, with TASK_RETCODE_SYSCALL_KILL.

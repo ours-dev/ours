@@ -2,6 +2,7 @@
 /// Copyright (c) 2026 ours Developers
 #include <syscall/handlers.hpp>
 
+#include "publish.hpp"
 #include <ours/channel.hpp>
 #include <ours/object/channel_dispatcher.hpp>
 #include <ours/object/handle.hpp>
@@ -31,29 +32,8 @@ auto channel_create(ChannelCreateOptions const options,
         return status;
     }
 
-    auto handle0 = object::Handle::make(KernelHandle<object::Dispatcher>(ustl::move(end0)), rights);
-    if (!handle0) {
-        return Status::NoResource;
-    }
-    auto handle1 = object::Handle::make(KernelHandle<object::Dispatcher>(ustl::move(end1)), rights);
-    if (!handle1) {
-        return Status::NoResource;
-    }
-
-    // Both values go out to the caller before either handle goes into the table (design 4.1). A
-    // value is a pure function of the handle and the table, so it is known before the handle is
-    // installed; if either copy fails, both handles die here and nothing was ever visible.
-    auto &table = ProcessDispatcher::current()->handle_table();
-    if (auto const status = out0.copy_to_user(table.value_of(*handle0)); status != Status::Ok) {
-        return status;
-    }
-    if (auto const status = out1.copy_to_user(table.value_of(*handle1)); status != Status::Ok) {
-        return status;
-    }
-
-    auto _ = table.add(ustl::move(handle0));
-    auto _ = table.add(ustl::move(handle1));
-    return Status::Ok;
+    return publish_pair({.object = ustl::move(end0), .rights = rights, .out = out0},
+                        {.object = ustl::move(end1), .rights = rights, .out = out1});
 }
 
 auto channel_write(ours::Uandle const channel, ChannelWriteOptions const options,
