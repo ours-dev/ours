@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <span>
 
+#include "publish.hpp"
 #include "resource.hpp"
 #include <ours/object/bti_dispatcher.hpp>
 #include <ours/object/handle.hpp>
@@ -27,26 +28,6 @@ using object::VmoDispatcher;
 namespace {
     /// How many addresses are copied out at a time, from the stack.
     constexpr usize ADDR_CHUNK = 32;
-
-    /// |object|'s handle is made, its value goes out to the caller, and only then does the handle
-    /// go into the table (vmo_create's order, design 4.1), so that a failure at any step leaves
-    /// nothing the program could have seen.
-    template <typename T>
-    auto publish(KernelHandle<T> object, Rights const rights,
-                 user_copy::UserOutPtr<ours::Uandle> const out) -> Status {
-        auto handle =
-            object::Handle::make(KernelHandle<object::Dispatcher>(ustl::move(object)), rights);
-        if (!handle) {
-            return Status::NoResource;
-        }
-
-        auto &table = ProcessDispatcher::current()->handle_table();
-        if (auto const status = out.copy_to_user(table.value_of(*handle)); status != Status::Ok) {
-            return status;
-        }
-        auto _ = table.add(ustl::move(handle));
-        return Status::Ok;
-    }
 } // namespace
 
 /// The resource first: BadHandle, BadType and OutOfRange come before anything about |type|. The

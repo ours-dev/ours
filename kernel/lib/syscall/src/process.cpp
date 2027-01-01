@@ -4,6 +4,7 @@
 
 #include <algorithm>
 
+#include "publish.hpp"
 #include <ours/object/handle.hpp>
 #include <ours/object/handle_table.hpp>
 #include <ours/object/job_dispatcher.hpp>
@@ -32,11 +33,9 @@ auto process_exit(i64 const retcode) -> void {
 ///
 /// In order: the job with ManageProcess, the name cut to what fits, the process
 /// and its root VMA made together -- one is no use without the other -- then
-/// both handles published as channel_create publishes its two (design 4.1):
-/// both values go out to the caller before either handle goes into the table,
-/// so a bad out-pointer leaves nothing behind. If it fails there, the handles
-/// die here, the process loses its last holder, and on_zero_handles() takes it
-/// from Initial to Dead: nothing is left to clean up by hand.
+/// both handles published (publish_pair()). If that fails, the process loses its
+/// last holder, and on_zero_handles() takes it from Initial to Dead: nothing is
+/// left to clean up by hand.
 ///
 /// The vDSO is not mapped here. Whoever starts the process maps it through
 /// vma_map; the kernel only records the range once that mapping is made.
@@ -73,29 +72,9 @@ auto process_create(ours::Uandle const job, user_copy::UserInPtr<char const> con
         return status;
     }
 
-    auto process_handle = object::Handle::make(
-        object::KernelHandle<object::Dispatcher>(ustl::move(process)), process_rights);
-    if (!process_handle) {
-        return Status::NoResource;
-    }
-    auto root_vma_handle = object::Handle::make(
-        object::KernelHandle<object::Dispatcher>(ustl::move(root_vma)), root_vma_rights);
-    if (!root_vma_handle) {
-        return Status::NoResource;
-    }
-
-    if (auto const status = process_out.copy_to_user(table.value_of(*process_handle));
-        status != Status::Ok) {
-        return status;
-    }
-    if (auto const status = root_vma_out.copy_to_user(table.value_of(*root_vma_handle));
-        status != Status::Ok) {
-        return status;
-    }
-
-    auto _ = table.add(ustl::move(process_handle));
-    auto _ = table.add(ustl::move(root_vma_handle));
-    return Status::Ok;
+    return publish_pair(
+        {.object = ustl::move(process), .rights = process_rights, .out = process_out},
+        {.object = ustl::move(root_vma), .rights = root_vma_rights, .out = root_vma_out});
 }
 
 /// Starts |process| with |thread| as its first thread, running at |entry| with

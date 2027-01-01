@@ -4,6 +4,7 @@
 
 #include <span>
 
+#include "publish.hpp"
 #include <ktl/vec.hpp>
 #include <ours/object/exception_dispatcher.hpp>
 #include <ours/object/job_dispatcher.hpp>
@@ -245,17 +246,7 @@ auto object_get_child(ours::Uandle const handle, KoId const koid, Rights const r
         return Status::BadType;
     }
 
-    auto made = object::Handle::make(ustl::move(child), granted);
-    if (!made) {
-        return Status::NoResource;
-    }
-    // The value goes out before the handle goes in, as port_create does: a
-    // fault here leaves no handle behind.
-    if (auto const status = out.copy_to_user(table.value_of(*made)); status != Status::Ok) {
-        return status;
-    }
-    auto _ = table.add(ustl::move(made));
-    return Status::Ok;
+    return publish(object::Handle::make(ustl::move(child), granted), out);
 }
 
 /// The property decides the object type, so it is looked at first, as in

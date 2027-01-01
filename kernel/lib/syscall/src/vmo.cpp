@@ -2,6 +2,7 @@
 /// Copyright (c) 2026 ours Developers
 #include <syscall/handlers.hpp>
 
+#include "publish.hpp"
 #include "resource.hpp"
 #include <ours/object/handle.hpp>
 #include <ours/object/handle_table.hpp>
@@ -16,10 +17,7 @@ using object::KernelHandle;
 using object::ProcessDispatcher;
 using object::VmoDispatcher;
 
-/// The VMO, its handle, the value out to the caller, and only then the handle into the table
-/// (channel_create's order, design 4.1), so that a failure at any step leaves nothing the program
-/// could have seen. Everything about the options and the size is the object's
-/// (VmoDispatcher::create_user()).
+/// Everything about the options and the size is the object's (VmoDispatcher::create_user()).
 auto vmo_create(u64 const size, VmoOptions const options,
                 user_copy::UserOutPtr<ours::Uandle> const out) -> Status {
     KernelHandle<VmoDispatcher> vmo;
@@ -29,22 +27,10 @@ auto vmo_create(u64 const size, VmoOptions const options,
         return status;
     }
 
-    // Counts against this process's handle quota: make() is what refuses past
-    // it, as it does for channel_create.
-    auto handle = object::Handle::make(KernelHandle<object::Dispatcher>(ustl::move(vmo)), rights);
-    if (!handle) {
-        return Status::NoResource;
-    }
-
-    auto &table = ProcessDispatcher::current()->handle_table();
-    if (auto const status = out.copy_to_user(table.value_of(*handle)); status != Status::Ok) {
-        return status;
-    }
-    auto _ = table.add(ustl::move(handle));
-    return Status::Ok;
+    return publish(ustl::move(vmo), rights, out);
 }
 
-/// A window onto physical memory, published as vmo_create does.
+/// A window onto physical memory.
 ///
 /// The resource first: BadHandle, BadType, OutOfRange and AccessDenied come
 /// ahead of every argument error (design 4.5), and AccessDenied is the answer
@@ -66,17 +52,7 @@ auto vmo_create_physical(ours::Uandle const resource, PhysAddr const paddr, usiz
         return status;
     }
 
-    auto handle = object::Handle::make(KernelHandle<object::Dispatcher>(ustl::move(vmo)), rights);
-    if (!handle) {
-        return Status::NoResource;
-    }
-
-    auto &table = ProcessDispatcher::current()->handle_table();
-    if (auto const status = out.copy_to_user(table.value_of(*handle)); status != Status::Ok) {
-        return status;
-    }
-    auto _ = table.add(ustl::move(handle));
-    return Status::Ok;
+    return publish(ustl::move(vmo), rights, out);
 }
 
 /// The handle, then the VMO. Resolving the handle first puts BadHandle > BadType > AccessDenied
@@ -94,7 +70,7 @@ auto vmo_read(ours::Uandle const vmo, user_copy::UserOutPtr<u8> const buffer, u6
     return dispatcher->read_user(buffer, offset, length);
 }
 
-/// A child of |vmo|'s VMO, a slice or a snapshot, published as vmo_create does (design 4.1).
+/// A child of |vmo|'s VMO, a slice or a snapshot.
 ///
 /// The handle must grant Duplicate and Read: a child is a second way into the same bytes, so it
 /// takes what a duplicate takes plus the right to read them.
@@ -130,15 +106,7 @@ auto vmo_create_child(ours::Uandle const vmo, VmoChildOptions const options, u64
         rights |= Rights::Write;
     }
 
-    auto handle = object::Handle::make(KernelHandle<object::Dispatcher>(ustl::move(child)), rights);
-    if (!handle) {
-        return Status::NoResource;
-    }
-    if (auto const status = out.copy_to_user(table.value_of(*handle)); status != Status::Ok) {
-        return status;
-    }
-    auto _ = table.add(ustl::move(handle));
-    return Status::Ok;
+    return publish(ustl::move(child), rights, out);
 }
 
 /// A new handle to |vmo|'s VMO with Execute and without Write, in place of |vmo|, which this
@@ -155,8 +123,6 @@ auto vmo_create_child(ours::Uandle const vmo, VmoChildOptions const options, u64
 ///   4. The new handle: the old rights less Write, plus Execute. Write is dropped (D3)
 ///      so that a program cannot write the code it is about to run through the handle
 ///      that lets it run it.
-///
-/// The value goes out before the handle goes in, as for vmo_create.
 auto vmo_replace_as_executable(ours::Uandle const vmo, ours::Uandle const vmex,
                                user_copy::UserOutPtr<ours::Uandle> const out) -> Status {
     auto vmex_status = Status::AccessDenied;
@@ -178,15 +144,7 @@ auto vmo_replace_as_executable(ours::Uandle const vmo, ours::Uandle const vmex,
     }
 
     auto const rights = (original->rights() & ~Rights::Write) | Rights::Execute;
-    auto handle = object::Handle::replace(original.as_ptr_mut(), rights);
-    if (!handle) {
-        return Status::NoResource;
-    }
-    if (auto const status = out.copy_to_user(table.value_of(*handle)); status != Status::Ok) {
-        return status;
-    }
-    auto _ = table.add(ustl::move(handle));
-    return Status::Ok;
+    return publish(object::Handle::replace(original.as_ptr_mut(), rights), out);
 }
 
 /// vmo_read()'s mirror: the handle with Write, then the VMO.

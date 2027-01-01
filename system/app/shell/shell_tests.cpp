@@ -2929,6 +2929,73 @@ auto check_bad_pointers(ours::VirtAddr const vdso) -> void {
     }
 }
 
+/// A handle the program was never told of must not stay in its table.
+///
+/// InvArgs alone would not show that, so each call fails once more than this
+/// process may hold handles and then succeeds once: with one handle left behind
+/// by each failure, the last call would answer NoResource. Two shapes of call:
+///   - channel_create, which hands out two handles, with the second pointer
+///     bad, after the first value has gone out;
+///   - vmo_create, which hands out one.
+/// Then vmo_create is called until the quota refuses it.
+auto check_unpublished_handles() -> void {
+    using ours::Status;
+    using ours::Uandle;
+
+    constexpr u32 PAST_THE_QUOTA = ours::HANDLE_MAX_PER_PROCESS + 1;
+    auto *const bad_out = reinterpret_cast<Uandle *>(KERNEL);
+    auto first_other_answer = [](auto const &call) {
+        for (u32 i = 0; i < PAST_THE_QUOTA; ++i) {
+            if (auto const status = call(); status != Status::InvArgs) {
+                return status;
+            }
+        }
+        return Status::InvArgs;
+    };
+
+    Uandle a = Uandle::Invalid;
+    Uandle b = Uandle::Invalid;
+    auto ok = expect(
+        "shell: channel_create(out1 = kernel half), past the quota = ", first_other_answer([&] {
+            return ours::channel_create(ours::ChannelCreateOptions::None, &a, bad_out);
+        }),
+        Status::InvArgs);
+    // The first value did go out; it must name nothing.
+    ok &= expect("shell: close(the value a failed channel_create wrote) = ", ours::uandle_close(a),
+                 Status::BadHandle);
+    ok &= expect("shell: channel_create after that = ",
+                 ours::channel_create(ours::ChannelCreateOptions::None, &a, &b), Status::Ok);
+    ok &= ours::uandle_close(a) == Status::Ok;
+    ok &= ours::uandle_close(b) == Status::Ok;
+
+    ok &= expect("shell: vmo_create(out = kernel half), past the quota = ", first_other_answer([&] {
+                     return ours::vmo_create(4096, ours::VmoOptions::None, bad_out);
+                 }),
+                 Status::InvArgs);
+
+    static Uandle MADE[PAST_THE_QUOTA];
+    u32 count = 0;
+    auto status = Status::Ok;
+    while (count < PAST_THE_QUOTA) {
+        status = ours::vmo_create(4096, ours::VmoOptions::None, &MADE[count]);
+        if (status != Status::Ok) {
+            break;
+        }
+        count += 1;
+    }
+    ok &= count > 0;
+    ok &= expect("shell: vmo_create at the quota = ", status, Status::NoResource);
+    for (u32 i = 0; i < count; ++i) {
+        ok &= ours::uandle_close(MADE[i]) == Status::Ok;
+    }
+
+    if (ok) {
+        auto _ = ort::debug_line("shell: unpublished handle checks passed");
+    } else {
+        auto _ = ort::debug_line("shell: unpublished handle checks FAILED");
+    }
+}
+
 /// Interrupt objects on physical lines, where this shell holds the IRQ root
 /// (dev.dbg_1), from this one thread: what interrupt_create answers. No
 /// device raises the line used, so no interrupt arrives here; the kernel's
@@ -10693,6 +10760,7 @@ auto run(Inputs const &inputs) -> void {
     check_loop();
     check_handle_quota();
     check_bad_pointers(ort::vdso_base());
+    check_unpublished_handles();
     check_interrupt(inputs.irq, inputs.ioport, inputs.component);
     check_interrupt_port();
     check_interrupt_idle();

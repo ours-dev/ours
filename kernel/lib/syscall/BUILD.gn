@@ -40,6 +40,8 @@ source_set("syscall") {
     "src/pager.cpp",
     "src/port.cpp",
     "src/process.cpp",
+    "src/publish.cpp",
+    "src/publish.hpp",
     "src/resource.cpp",
     "src/resource.hpp",
     "src/sampler.cpp",

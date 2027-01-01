@@ -2,6 +2,7 @@
 /// Copyright (c) 2026 ours Developers
 #include <syscall/handlers.hpp>
 
+#include "publish.hpp"
 #include <ours/object/channel_dispatcher.hpp>
 #include <ours/object/exception_dispatcher.hpp>
 #include <ours/object/exceptionate.hpp>
@@ -126,8 +127,7 @@ auto task_create_exception_channel(ours::Uandle const handle, ExceptionChannelOp
 
 namespace {
     /// The shared body of exception_get_thread and exception_get_process:
-    /// |make| asks the exception for the handle; the value goes out before
-    /// the handle is installed (design 4.1).
+    /// |make| asks the exception for the handle.
     template <typename Make>
     auto hand_out_task(ours::Uandle const handle, user_copy::UserOutPtr<ours::Uandle> const out,
                        Make const &make) -> Status {
@@ -141,11 +141,7 @@ namespace {
         if (auto const status = make(*exception, &task); status != Status::Ok) {
             return status;
         }
-        if (auto const status = out.copy_to_user(table.value_of(*task)); status != Status::Ok) {
-            return status;
-        }
-        auto _ = table.add(ustl::move(task));
-        return Status::Ok;
+        return publish(ustl::move(task), out);
     }
 } // namespace
 
