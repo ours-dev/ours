@@ -185,7 +185,7 @@ namespace {
         pages.finalize();
 
         if (auto const status = vmo->supply_pages(0, num_pages * PAGE_SIZE, &pages,
-                                                  mm::VmObject::SupplyOptions::Default);
+                                                  mm::VmObjectPaged::SupplyOptions::Default);
             status != Status::Ok) {
             return status;
         }
@@ -525,7 +525,7 @@ namespace {
         }
         pages.finalize();
         return vmo.supply_pages(0, num_pages * PAGE_SIZE, &pages,
-                                mm::VmObject::SupplyOptions::Default);
+                                mm::VmObjectPaged::SupplyOptions::Default);
     }
 
     auto touch_pages_rw_zero(VirtAddr const base, usize const num_pages) -> Status {

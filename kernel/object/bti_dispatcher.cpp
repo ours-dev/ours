@@ -97,13 +97,13 @@ auto BtiDispatcher::unpin_and_free(ustl::Box<Pin> pin) -> void {
     DEBUG_ASSERT(status == Status::Ok, "a pin of a BTI was not pinned in its VMO");
 }
 
-auto BtiDispatcher::pin(ustl::Arc<mm::VmObject> vmo, u64 const offset, u64 const size,
+auto BtiDispatcher::pin(ustl::Arc<mm::VmObjectPaged> vmo, u64 const offset, u64 const size,
                         BtiPinOptions const options, KernelHandle<PmtDispatcher> &pmt_out,
                         Rights &rights_out) -> Status {
     m_canary.verify<Self>();
 
     if (!vmo) {
-        return Status::InvArgs;
+        return Status::NotSupported;
     }
     if (auto const status = check_options(options); status != Status::Ok) {
         return status;

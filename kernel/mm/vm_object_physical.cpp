@@ -6,21 +6,20 @@
 #include <heap/new.hpp>
 
 namespace ours::mm {
-VmObjectPhysical::VmObjectPhysical(std::span<PhysRun const> runs, usize size, VmoFlags flags)
-    : Base(gktl::magic<Self>(), VmObject::Type::Physical, flags, m_own_lock, LockOrder{1})
-    , m_num_runs(runs.size())
-    , m_size(size) {
+VmObjectPhysical::VmObjectPhysical(std::span<PhysRun const> const runs, usize const size,
+                                   CachePolicy const cache_policy)
+    : Base(gktl::magic<Self>(), Type::Physical, cache_policy, size), m_num_runs(runs.size()) {
     std::ranges::copy(runs, m_runs.begin());
 }
 
-auto VmObjectPhysical::create(PhysAddr base, usize size, Flags vmof, ustl::Arc<Self> *out)
-    -> Status {
+auto VmObjectPhysical::create(PhysAddr base, usize size, CachePolicy const cache_policy,
+                              ustl::Arc<Self> *out) -> Status {
     auto const run = PhysRun{.base = base, .size = size};
-    return create(std::span{&run, 1}, vmof, out);
+    return create(std::span{&run, 1}, cache_policy, out);
 }
 
-auto VmObjectPhysical::create(std::span<PhysRun const> runs, Flags vmof, ustl::Arc<Self> *out)
-    -> Status {
+auto VmObjectPhysical::create(std::span<PhysRun const> runs, CachePolicy const cache_policy,
+                              ustl::Arc<Self> *out) -> Status {
     if (runs.empty() || runs.size() > MAX_RUNS) {
         return Status::InvArgs;
     }
@@ -34,7 +33,7 @@ auto VmObjectPhysical::create(std::span<PhysRun const> runs, Flags vmof, ustl::A
         total += run.size;
     }
 
-    auto self = new (ALLOC_KERNEL) VmObjectPhysical(runs, total, vmof);
+    auto self = new (ALLOC_KERNEL) VmObjectPhysical(runs, total, cache_policy);
     if (!self) {
         return Status::OutOfMem;
     }

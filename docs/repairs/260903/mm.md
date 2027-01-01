@@ -57,7 +57,7 @@ ld.lld: error: undefined hidden symbol:
 
 ## 6. VMO 的数据操作全缺
 
-`VmObjectPaged` 的数据操作已实现，仍缺写回：基类 `VmObject` 的 `dirty_pages`、`write_back_preamble/postamble` 是
+`VmObjectPaged` 的数据操作已实现，仍缺写回：`VmObjectPaged` 的 `dirty_pages`、`write_back_preamble/postamble` 是
 `Unimplemented`。
 
 ## 10. `ustl` 的 `BTree::erase(iterator)` 名不副实（属 ustl，不属 mm）

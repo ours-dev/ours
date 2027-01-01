@@ -615,7 +615,7 @@ namespace {
                     st != Status::Ok) {
                     return st;
                 }
-                auto backing_frame_vmo = frame_vmo.dispatcher()->vmo();
+                auto backing_frame_vmo = frame_vmo.dispatcher()->paged();
                 if (auto const st = backing_frame_vmo->commit_range(0, PAYLOAD_FRAME_VMO_BYTES);
                     st != Status::Ok) {
                     return st;
@@ -700,7 +700,7 @@ namespace {
                     u64 digest = 0;
                     if (server_table->get_dispatcher(ro_cap, ours::Rights::Read,
                                                      &borrowed_vmo_disp) == Status::Ok) {
-                        auto borrowed_vmo = borrowed_vmo_disp->vmo();
+                        auto borrowed_vmo = borrowed_vmo_disp->paged();
                         PhysAddr phys{};
                         if (borrowed_vmo->lookup_contiguous(slice.offset, PAYLOAD_FRAME_VMO_BYTES,
                                                             &phys) == Status::Ok) {

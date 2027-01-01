@@ -25,88 +25,62 @@ namespace {
     constexpr usize LARGE_LEAF = VmCowPages::BLOCK_SIZE;
 } // namespace
 
-/// Gathers pages to map at consecutive addresses with one set of permissions,
-/// and maps them with one map_bulk() call per batch.
-/// The caller commits its final batch on success. On early return, staged
-/// addresses can be discarded because they hold no references or PTEs.
-template <usize MaxNumPages>
-class MappingCoalescer {
+/// Gathers pages to map at consecutive addresses, and maps those that allow the same
+/// access with one map_bulk() call. What was gathered is mapped by flush(), which the
+/// caller ends with; before that it holds no reference and no entry, and can be dropped.
+class MappingCoalescer final {
   public:
-    MappingCoalescer(VmMapping *mapping, VirtAddr base, MmuFlags mmuf)
-        // Initializer order follows the member declaration order below.
-        : m_mapping(mapping), m_va(base), m_nr_pages(0), m_mmuf(mmuf) {}
+    static constexpr usize MAX_PAGES = 32;
 
-    /// Both are [[nodiscard]]: a dropped status here is invisible at run time
-    /// -- the batch is silently not mapped, and the mapping object is handed
-    /// back looking successful. That is exactly how it used to fail.
+    MappingCoalescer(ArchVmAspace &aspace, VirtAddr const va) : m_aspace(aspace), m_va(va) {}
+
+    /// |flags| is what the entry for |frame| carries.
     [[nodiscard]]
-    auto append(PhysAddr phys) -> Status;
-
-    [[nodiscard]]
-    auto commit() -> Status;
-
-    /// The permissions of the pages appended from here on. The batch must be
-    /// empty, since it maps with one set of permissions: a run of pages whose
-    /// permissions change is committed at the change and continues at the next
-    /// address with the new ones.
-    auto set_flags(MmuFlags mmuf) -> void {
-        DEBUG_ASSERT(m_nr_pages == 0);
-        m_mmuf = mmuf;
+    auto append(PhysAddr const frame, MmuFlags const flags) -> Status {
+        if (m_num_frames != 0 && flags != m_flags) {
+            if (auto const status = flush(); Status::Ok != status) {
+                return status;
+            }
+        }
+        m_flags = flags;
+        m_frames[m_num_frames++] = frame;
+        return m_num_frames == MAX_PAGES ? flush() : Status::Ok;
     }
 
-    /// Where the next page appended goes, when the pages between were mapped
-    /// some other way -- a block as one leaf. The batch must be empty, since
-    /// its pages are contiguous from where it started.
+    /// Nothing else maps where a mapping that is Publishing goes, so an entry that is
+    /// there already is an error. A failure part way is undone: the batch is mapped
+    /// whole or not at all.
+    [[nodiscard]]
+    auto flush() -> Status {
+        if (m_num_frames == 0) {
+            return Status::Ok;
+        }
+        auto const status = m_aspace.map_bulk(
+            m_va, m_frames.data(), m_num_frames, m_flags,
+            ArchMapOptions::ErrorIfExisting | ArchMapOptions::UndoOnFailure, nullptr);
+        if (Status::Ok != status) {
+            log::error("Failed to map {} pages at {}", m_num_frames, m_va);
+            return status;
+        }
+        m_va += m_num_frames * PAGE_SIZE;
+        m_num_frames = 0;
+        return Status::Ok;
+    }
+
+    /// Where the next page goes, past pages mapped some other way or left out. Only
+    /// after a flush().
     auto skip_to(VirtAddr const va) -> void {
-        DEBUG_ASSERT(m_nr_pages == 0);
+        DEBUG_ASSERT(m_num_frames == 0, "pages gathered for {} would move", m_va);
         m_va = va;
     }
 
   private:
-    VmMapping *m_mapping;
+    ArchVmAspace &m_aspace;
     VirtAddr m_va;
-    PhysAddr m_pa[MaxNumPages];
-    usize m_nr_pages;
-    MmuFlags m_mmuf;
+    std::array<PhysAddr, MAX_PAGES> m_frames{};
+    usize m_num_frames = 0;
+    MmuFlags m_flags{};
 };
-
-template <usize MaxNumPages>
-FORCE_INLINE
-auto MappingCoalescer<MaxNumPages>::append(PhysAddr phys) -> Status {
-    m_pa[m_nr_pages++] = phys;
-    if (m_nr_pages == MaxNumPages) {
-        return commit();
-    }
-    return Status::Ok;
-}
-
-template <usize MaxNumPages>
-FORCE_INLINE
-auto MappingCoalescer<MaxNumPages>::commit() -> Status {
-    if (!m_nr_pages) {
-        return Status::Ok;
-    }
-
-    // An entry already there is an error: a batch goes where nothing is
-    // mapped yet. A failure part way is undone, so the batch is mapped whole
-    // or not at all.
-    auto const status = m_mapping->aspace()->arch_aspace().map_bulk(
-        m_va, m_pa, m_nr_pages, m_mmuf,
-        ArchMapOptions::ErrorIfExisting | ArchMapOptions::UndoOnFailure, nullptr);
-    if (Status::Ok != status) {
-        log::error("Failed to map {} pages at {}", m_nr_pages, m_va);
-    }
-
-    m_va += m_nr_pages * PAGE_SIZE;
-    m_nr_pages = 0;
-
-    // The status the caller acts on. Returning Ok here regardless -- which is
-    // what this did -- left map_paged()/map_physical() reporting success for a
-    // mapping that was never installed, so the VMM handed out a VmMapping with
-    // no page tables behind it and the failure only ever showed up as a log
-    // line.
-    return status;
-}
 
 VmMapping::VmMapping(VmArea *parent, VirtAddr base, usize size, VmaFlags vmaf,
                      ustl::Arc<VmObject> vmo, usize vmo_off, const char *name)
@@ -116,6 +90,20 @@ VmMapping::VmMapping(VmArea *parent, VirtAddr base, usize size, VmaFlags vmaf,
     , m_vmo(ustl::move(vmo))
     , m_vmo_ofs(vmo_off)
     , m_protection_ranges() {}
+
+auto RetiredMappings::add(VmMapping &mapping) -> void {
+    mapping.retain();
+    m_mappings.push_back(mapping);
+}
+
+RetiredMappings::~RetiredMappings() {
+    while (!m_mappings.empty()) {
+        auto &mapping = *m_mappings.begin();
+        m_mappings.erase(mapping);
+        mapping.m_retired_vmo = {};
+        mapping.release();
+    }
+}
 
 /// Out of line: the copy retains the object, which needs its whole type, and
 /// vm_object.hpp includes this header rather than the other way round.
@@ -128,22 +116,39 @@ auto VmMapping::vmo_locked() const -> ustl::Arc<VmObject> {
     return m_vmo;
 }
 
-auto VmMapping::create_common(VmArea *parent, VirtAddr base, usize size, VmaFlags vmaf,
-                              ustl::Arc<VmObject> vmo, usize vmo_off, MmuFlags mmuf,
-                              char const *name, ustl::Arc<Self> *out) -> Status {
-    auto mapping = VM_MAPPING_CACHE.get(ALLOC_KERNEL, parent, base, size, vmaf, ustl::move(vmo),
-                                        vmo_off, name);
+auto VmMapping::effective_mmu_flags(VmObject const &object, MmuFlags const access) -> MmuFlags {
+    return access | cache_flags_of(object.cache_policy());
+}
+
+template <typename Op>
+auto VmMapping::with_object_locked(Op &&op) -> decltype(auto) {
+    if (!m_vmo) {
+        return op();
+    }
+    if (auto *const paged = m_vmo->as_paged()) {
+        Guard pages{paged->lock(), paged->lock_order()};
+        Guard mappings{m_vmo->mappings_lock()};
+        return op();
+    }
+    Guard mappings{m_vmo->mappings_lock()};
+    return op();
+}
+
+auto VmMapping::create(VmArea *parent, VirtAddr base, usize size, VmaFlags vmaf,
+                       ustl::Arc<VmObject> vmo, usize vmo_off, MmuFlags mmuf, State const state,
+                       char const *name, ustl::Arc<Self> *out) -> Status {
+    auto *const mapping = VM_MAPPING_CACHE.get(ALLOC_KERNEL, parent, base, size, vmaf,
+                                               ustl::move(vmo), vmo_off, name);
     if (!mapping) {
         return Status::OutOfMem;
     }
     auto status = mapping->m_protection_ranges.init(base, size, mmuf);
-    if (Status::Ok != status) {
-        VM_MAPPING_CACHE.put(mapping);
-        return status;
+    if (Status::Ok == status) {
+        // Created under the parent area's lock, which is the new mapping's too.
+        mapping->get_lock().assert_held();
+        status = mapping->link_locked(state);
     }
-    // Created under the parent area's lock, which is the new mapping's too.
-    mapping->get_lock().assert_held();
-    if (status = mapping->activate(); Status::Ok != status) {
+    if (Status::Ok != status) {
         VM_MAPPING_CACHE.put(mapping);
         return status;
     }
@@ -152,110 +157,134 @@ auto VmMapping::create_common(VmArea *parent, VirtAddr base, usize size, VmaFlag
     return Status::Ok;
 }
 
-auto VmMapping::create(VmArea *parent, VirtAddr base, usize size, VmaFlags vmaf,
-                       ustl::Arc<VmObject> vmo, usize vmo_off, MmuFlags mmuf, char const *name,
-                       ustl::Arc<Self> *out) -> Status {
-    if (!vmo) {
-        return Status::InvArgs;
-    }
-    return create_common(parent, base, size, vmaf, ustl::move(vmo), vmo_off, mmuf, name, out);
-}
-
-auto VmMapping::create_reserved(VmArea *parent, VirtAddr base, usize size, VmaFlags vmaf,
-                                MmuFlags mmuf, char const *name, ustl::Arc<Self> *out) -> Status {
-    return create_common(parent, base, size, vmaf, ustl::Arc<VmObject>{}, 0, mmuf, name, out);
-}
-
-auto VmMapping::activate() -> Status {
+auto VmMapping::link_locked(State const state) -> Status {
     m_canary.verify<Self>();
 
     m_parent->get_lock().assert_held();
     if (auto const status = m_parent->link_child_locked(*this); Status::Ok != status) {
         return status;
     }
-
-    // Reserved mappings have no backing VMO and therefore no VMO mapping list
-    // to join.
-    if (m_vmo) {
-        Guard guard{m_vmo->lock(), m_vmo->lock_order()};
-        m_vmo->add_mapping(*this);
-    }
-    mark_active();
-
+    with_object_locked([&] {
+        get_lock().assert_held();
+        if (m_vmo) {
+            m_vmo->mappings_lock().assert_held();
+            m_vmo->add_mapping_locked(*this);
+        }
+        set_state_locked(state);
+    });
     return Status::Ok;
 }
 
-auto VmMapping::destroy() -> Status {
+auto VmMapping::publish_locked() -> void {
+    DEBUG_ASSERT(state() == State::Publishing, "published twice, or after its teardown");
+    with_object_locked([&] {
+        get_lock().assert_held();
+        set_state_locked(State::Active);
+    });
+}
+
+/// A mapping leaves every list it is on whatever its unmap did: one that stayed on
+/// them would be freed there. The caller learns that the page tables may still hold
+/// something.
+auto VmMapping::destroy(RetiredMappings &retired) -> Status {
     m_canary.verify<Self>();
 
-    // Once only. Everything below undoes something activate() did exactly
-    // once, so a second pass would remove an already unlinked node.
-    if (!is_active()) {
+    // Once only: everything below undoes something link_locked() did once.
+    if (state() == State::Inactive) {
         return Status::BadState;
     }
 
     m_aspace->get_lock().assert_held();
     m_aspace->on_mapping_destroyed_locked(*this);
 
-    // Take the mapping out of the page tables first, but do not let a failure
-    // here abandon the bookkeeping below. This used to return early, which left
-    // the mapping linked into its VMO's mapping list and its parent's subvma
-    // set; the last Arc then dropped, ~VmMapping ran on a still-linked node,
-    // and ustl's intrusive hook trapped on it. A failed unmap is worth
-    // reporting, but a destroyed object left on two live lists is a corrupt
-    // list, which is strictly worse.
-    auto const status = m_aspace->arch_aspace().unmap(m_base, m_size >> PAGE_SHIFT, {}, nullptr);
-    if (Status::Ok != status) {
-        log::trace("Failed to destroy Mapping with unmapping {} pages at {}", m_size >> PAGE_SHIFT,
-                   m_base);
-    }
-
-    // And let go of the VMO. The mapping object can outlive its destruction
-    // -- anyone holding an Arc to it keeps it -- and while it kept m_vmo, it
-    // kept every page of the object too: a destroyed mapping of a program's
-    // image pinned the image. A mapping that maps nothing has no business
-    // with a VMO.
-    if (m_vmo) {
-        {
-            Guard guard{m_vmo->lock(), m_vmo->lock_order()};
-            m_vmo->remove_mapping(*this);
+    // The entries and the place on the object's list go in one hold of its locks: an
+    // object without a mapping is one without an entry (VmObject::has_mappings()).
+    // Nothing puts one in again, since populate() finds the mapping Inactive.
+    auto const status = with_object_locked([&] {
+        get_lock().assert_held();
+        set_state_locked(State::Inactive);
+        auto const unmapped =
+            m_aspace->arch_aspace().unmap(base(), size() >> PAGE_SHIFT, {}, nullptr);
+        if (m_vmo) {
+            m_vmo->mappings_lock().assert_held();
+            m_vmo->remove_mapping_locked(*this);
         }
-        m_vmo = {};
+        return unmapped;
+    });
+    if (Status::Ok != status) {
+        log::trace("Failed to destroy Mapping with unmapping {} pages at {}", size() >> PAGE_SHIFT,
+                   base());
     }
-    // Unlinking cannot fail: VmAreaOrMapping::destroy() answers only Ok.
-    auto _ = Base::destroy();
 
-    // Reported rather than swallowed: the caller learns the page tables may
-    // still hold something, while the object itself is safely unregistered.
+    // The mapping may outlive this, held by whoever has an Arc to it, and a mapping
+    // that maps nothing has no business keeping the object's pages.
+    m_retired_vmo = ustl::move(m_vmo);
+    m_vmo = {};
+    retired.add(*this);
+
+    // Unlinking cannot fail: VmAreaOrMapping::destroy() answers only Ok.
+    auto _ = Base::destroy(retired);
     return status;
 }
 
-FORCE_INLINE
-auto VmMapping::map_paged(VmObjectPaged *vmo, VirtAddr base, usize size, MapOptions options)
-    -> Status {
+auto VmMapping::populate(VmObject &vmo, MmuFlags const access, MapOptions const mode) -> Status {
     m_canary.verify<Self>();
 
-    DEBUG_ASSERT(ustl::is_aligned(base, PAGE_SIZE));
-    DEBUG_ASSERT(ustl::is_aligned(size, PAGE_SIZE));
+    if (auto *const physical = vmo.as_physical()) {
+        return populate_physical(*physical, access);
+    }
+    auto &paged = *vmo.as_paged();
+    if (mode == MapOptions::Resident) {
+        return populate_resident(paged, access);
+    }
 
-    bool const commit = options == MapOptions::Commit;
-    constexpr static auto MAX_BATCH_PAGES = 32;
+    // The provider of a page may need the object, or this address space, to supply
+    // it, so the wait holds neither's lock. Anything may have happened to the pages
+    // meanwhile, and the next pass looks again from the first one not mapped yet.
+    MultiPageRequest request;
+    usize done = 0;
+    while (true) {
+        if (auto const status = commit_pages(paged, access, request, done);
+            Status::ShouldWait != status) {
+            return status;
+        }
+        if (auto const waited = request.wait(true); Status::Ok != waited) {
+            return waited;
+        }
+    }
+}
 
-    // The cursor is positioned in the VMO's own byte space, not in the address
-    // space: |base| is an absolute virtual address, and the offset of that
-    // address inside the object is m_vmo_ofs plus its distance from the
-    // mapping's own base. Handing |base| straight through -- which is what
-    // this did -- worked only because the cursor threw its offset away; now
-    // that it keeps one, an absolute kernel address would key the page store
-    // at something like index 0xFFFFFF88_00000 and no two mappings of one VMO
-    // would ever agree on a slot. map_physical() already converts the same way
-    // (`base - m_base`) before calling lookup_contiguous().
-    //
-    // The object's lock is held from the cursor to the last page table entry,
-    // inside the address space lock map() holds: a page found here must still
-    // belong to the object when it is mapped. See VmObjectPaged::lock().
-    Guard guard{vmo->lock(), vmo->lock_order()};
-    auto cursor = vmo->lookup_cursor_locked(m_vmo_ofs + (base - m_base), size);
+auto VmMapping::populate_physical(VmObjectPhysical &vmo, MmuFlags const access) -> Status {
+    DEBUG_ASSERT(m_vmo_ofs <= vmo.size() && size() <= vmo.size() - m_vmo_ofs,
+                 "a mapping of more than a physical VMO has");
+
+    Guard guard{vmo.mappings_lock()};
+    if (state() != State::Publishing) {
+        return Status::BadState;
+    }
+    // Each page asks the object where it is, since the pages of a window of several
+    // runs are not one stretch of memory.
+    auto const flags = effective_mmu_flags(vmo, access);
+    MappingCoalescer coalescer{m_aspace->arch_aspace(), base()};
+    for (usize offset = 0; offset < size(); offset += PAGE_SIZE) {
+        auto const where = vmo.locate(m_vmo_ofs + offset);
+        DEBUG_ASSERT(where, "page at offset {} of a physical VMO is outside it",
+                     m_vmo_ofs + offset);
+        if (auto const status = coalescer.append(where->phys, flags); Status::Ok != status) {
+            return status;
+        }
+    }
+    return coalescer.flush();
+}
+
+/// The object's lock is held from the cursor to the last entry: a page found here must
+/// still belong to the object when it is mapped. See VmObjectPaged::lock().
+auto VmMapping::populate_resident(VmObjectPaged &vmo, MmuFlags const access) -> Status {
+    Guard guard{vmo.lock(), vmo.lock_order()};
+    if (state() != State::Publishing) {
+        return Status::BadState;
+    }
+    auto cursor = vmo.lookup_cursor_locked(m_vmo_ofs, size());
     if (!cursor) {
         return cursor.unwrap_err();
     }
@@ -263,213 +292,95 @@ auto VmMapping::map_paged(VmObjectPaged *vmo, VirtAddr base, usize size, MapOpti
     // made here, whose accessed bit records it.
     cursor->disable_mark_accessed();
 
-    auto enumerator = m_protection_ranges.make_enumerator(base, size);
-    // P0963R3: decomposing in the condition binds the region's fields straight
-    // through, so the loop no longer opens by dereferencing an Option just to
-    // give them names.
-    while (auto [region_base, region_size, mmuf] = enumerator.next()) {
-        // Zero-permission regions represent unmapped holes inside this mapping;
-        // never commit pages or install entries into them.
-        if (!(mmuf & MmuFlags::PermMask)) {
-            cursor->skip(region_size);
-            continue;
-        }
-        if (!commit) {
-            // Resident-only mapping: fetch consecutive runs of already-resident
-            // pages directly from the cursor (amortizing VmPageList chunk walks)
-            // and skip empty gaps in O(log chunks) for standalone VMOs.
-            std::array<PhysAddr, MAX_BATCH_PAGES> batch_pa{};
-            auto &arch_aspace = m_aspace->arch_aspace();
-            for (usize i = 0; i < region_size;) {
-                auto const va = region_base + i;
-                if (ustl::is_aligned(va, LARGE_LEAF) && region_size - i >= LARGE_LEAF) {
-                    if (auto const mapped = map_block_locked(*vmo, va, mmuf)) {
-                        if (Status::Ok != mapped->first) {
-                            return mapped->first;
-                        }
-                        cursor->skip(LARGE_LEAF);
-                        i += LARGE_LEAF;
-                        continue;
-                    }
+    auto const flags = effective_mmu_flags(vmo, access);
+    std::array<PhysAddr, MappingCoalescer::MAX_PAGES> frames{};
+    for (usize done = 0; done < size();) {
+        auto const va = base() + done;
+        auto const left = size() - done;
+        if (ustl::is_aligned(va, LARGE_LEAF) && left >= LARGE_LEAF) {
+            if (auto const mapped = map_block_locked(vmo, va, access)) {
+                if (Status::Ok != mapped->first) {
+                    return mapped->first;
                 }
-
-                // Stop at the next 2 MiB boundary when this region reaches one
-                // so aligned 2 MiB blocks still map as large leaves.
-                auto step_bytes = region_size - i;
-                auto const next_large = ustl::round_up(va + PAGE_SIZE, LARGE_LEAF);
-                if (next_large > va && next_large < region_base + region_size) {
-                    step_bytes = std::min<usize>(step_bytes, next_large - va);
-                }
-                auto const max_pages = std::min<usize>(MAX_BATCH_PAGES, step_bytes >> PAGE_SHIFT);
-
-                auto const run = cursor->maybe_pages(batch_pa.data(), max_pages);
-                if (run.count == 0) {
-                    auto const skipped = cursor->skip_absent(step_bytes);
-                    i += skipped;
-                    continue;
-                }
-
-                auto page_mmuf = mmuf;
-                if (!run.writable) {
-                    page_mmuf &= ~MmuFlags::Writable;
-                }
-                if (auto const status = arch_aspace.map_bulk(
-                        va, batch_pa.data(), run.count, page_mmuf,
-                        ArchMapOptions::ErrorIfExisting | ArchMapOptions::UndoOnFailure, nullptr);
-                    Status::Ok != status) {
-                    log::error("Failed to map {} pages at {}", run.count, va);
-                    return status;
-                }
-                i += run.count * PAGE_SIZE;
+                cursor->skip(LARGE_LEAF);
+                done += LARGE_LEAF;
+                continue;
             }
+        }
+
+        // Up to the next 2 MiB boundary only, so that a block there still maps as one
+        // leaf.
+        auto const boundary = ustl::round_up(va + PAGE_SIZE, LARGE_LEAF);
+        auto const step = boundary > va ? std::min<usize>(left, boundary - va) : left;
+        auto const run =
+            cursor->maybe_pages(frames.data(), std::min<usize>(frames.size(), step >> PAGE_SHIFT));
+        if (run.count == 0) {
+            done += cursor->skip_absent(step);
             continue;
         }
 
-        MappingCoalescer<MAX_BATCH_PAGES> coalescer(this, region_base, mmuf);
-        MultiPageRequest page_request;
-        auto batch_mmuf = mmuf;
-        for (usize i = 0; i < region_size; i += PAGE_SIZE) {
-            auto owned = cursor->require_owned_page(1, &page_request);
-            if (!owned) {
-                return owned.unwrap_err();
-            }
-
-            // A block of the object's pages at a 2 MiB boundary, with the whole
-            // of its 2 MiB in this region, goes in as one leaf. The batch so far
-            // goes first, so that the coalescer can go on after the block.
-            auto const va = region_base + i;
-            if (ustl::is_aligned(va, LARGE_LEAF) && region_size - i >= LARGE_LEAF) {
-                if (auto const status = coalescer.commit(); Status::Ok != status) {
-                    return status;
-                }
-                if (auto const mapped = map_block_locked(*vmo, va, mmuf)) {
-                    if (Status::Ok != mapped->first) {
-                        return mapped->first;
-                    }
-                    coalescer.skip_to(va + LARGE_LEAF);
-                    cursor->skip(LARGE_LEAF - PAGE_SIZE);
-                    i += LARGE_LEAF - PAGE_SIZE;
-                    continue;
-                }
-            }
-
-            auto page_mmuf = mmuf;
-            if (!owned->writable) {
-                page_mmuf &= ~MmuFlags::Writable;
-            }
-            if (page_mmuf != batch_mmuf) {
-                if (auto const status = coalescer.commit(); Status::Ok != status) {
-                    return status;
-                }
-                coalescer.set_flags(page_mmuf);
-                batch_mmuf = page_mmuf;
-            }
-
-            if (auto const status = coalescer.append(frame_to_phys(owned->page));
-                Status::Ok != status) {
-                return status;
-            }
-        }
-        if (auto const status = coalescer.commit(); Status::Ok != status) {
+        auto const status = m_aspace->arch_aspace().map_bulk(
+            va, frames.data(), run.count, run.writable ? flags : flags & ~MmuFlags::Writable,
+            ArchMapOptions::ErrorIfExisting | ArchMapOptions::UndoOnFailure, nullptr);
+        if (Status::Ok != status) {
+            log::error("Failed to map {} pages at {}", run.count, va);
             return status;
         }
+        done += run.count * PAGE_SIZE;
     }
-
     return Status::Ok;
 }
 
-FORCE_INLINE
-auto VmMapping::map_physical(VmObjectPhysical *vmo, VirtAddr base, usize size) -> Status {
-    m_canary.verify<Self>();
-
-    DEBUG_ASSERT(vmo);
-    // In the object's bytes, as map_paged() converts: the mapping may start
-    // anywhere in the object, and |base| is an address. This passed
-    // `base - m_base` alone, so a mapping at any object offset but 0 mapped
-    // the object's first bytes instead.
-    auto const first_offset = m_vmo_ofs + (base - m_base);
-
-    // The whole range is checked before any page is installed, so a mapping
-    // that does not fit the object fails whole instead of part way.
-    if (size == 0) {
-        return Status::InvArgs;
+auto VmMapping::commit_pages(VmObjectPaged &vmo, MmuFlags const access, MultiPageRequest &request,
+                             usize &done) -> Status {
+    Guard guard{vmo.lock(), vmo.lock_order()};
+    if (state() != State::Publishing) {
+        return Status::BadState;
     }
-    if (first_offset > vmo->size() || size > vmo->size() - first_offset) {
-        return Status::OutOfRange;
+    auto cursor = vmo.lookup_cursor_locked(m_vmo_ofs + done, size() - done);
+    if (!cursor) {
+        return cursor.unwrap_err();
     }
+    cursor->disable_mark_accessed();
 
-    constexpr static auto MAX_BATCH_PAGES = 32;
-
-    auto enumerator = m_protection_ranges.make_enumerator(base, size);
-    while (auto [region_base, region_size, mmuf] = enumerator.next()) {
-        if (!(mmuf & MmuFlags::PermMask)) {
-            continue;
+    auto const flags = effective_mmu_flags(vmo, access);
+    MappingCoalescer coalescer{m_aspace->arch_aspace(), base() + done};
+    while (done < size()) {
+        auto const left = size() - done;
+        auto const owned = cursor->require_owned_page(left >> PAGE_SHIFT, &request);
+        if (!owned) {
+            // What was found so far is counted in |done| already, so it goes in
+            // before the caller waits.
+            auto const flushed = coalescer.flush();
+            return Status::Ok == flushed ? owned.unwrap_err() : flushed;
         }
-        // Each page asks the object where it is, since the pages of a
-        // window of several runs are not one stretch of memory. The
-        // coalescer counts addresses from |region_base|, so the offsets are
-        // counted from the same place: every region after the first starts
-        // further on.
-        auto const region_offset = first_offset + (region_base - base);
-        MappingCoalescer<MAX_BATCH_PAGES> coalescer(this, region_base, mmuf);
-        for (usize offset = 0; offset < region_size; offset += PAGE_SIZE) {
-            auto const where = vmo->locate(region_offset + offset);
-            DEBUG_ASSERT(where, "page at offset {} of a physical VMO is outside it",
-                         region_offset + offset);
-            if (auto const appended = coalescer.append(where->phys); Status::Ok != appended) {
-                return appended;
+
+        // A block of the object's pages at a 2 MiB boundary, with the whole of its
+        // 2 MiB in this mapping, goes in as one leaf.
+        auto const va = base() + done;
+        if (ustl::is_aligned(va, LARGE_LEAF) && left >= LARGE_LEAF) {
+            if (auto const status = coalescer.flush(); Status::Ok != status) {
+                return status;
+            }
+            if (auto const mapped = map_block_locked(vmo, va, access)) {
+                if (Status::Ok != mapped->first) {
+                    return mapped->first;
+                }
+                done += LARGE_LEAF;
+                coalescer.skip_to(base() + done);
+                cursor->skip(LARGE_LEAF - PAGE_SIZE);
+                continue;
             }
         }
 
-        if (auto const committed = coalescer.commit(); Status::Ok != committed) {
-            return committed;
+        if (auto const status = coalescer.append(
+                frame_to_phys(owned->page), owned->writable ? flags : flags & ~MmuFlags::Writable);
+            Status::Ok != status) {
+            return status;
         }
+        done += PAGE_SIZE;
     }
-
-    return Status::Ok;
-}
-
-/// Do check arguments and dispatch the request to correct sub-routine for different VmObjects.
-auto VmMapping::map(VirtAddr base, usize size, MapOptions const mode) -> Status {
-    m_canary.verify<Self>();
-
-    if (mode != MapOptions::Resident && mode != MapOptions::Commit) {
-        return Status::InvArgs;
-    }
-
-    // The address space lock, as protect() and unmap() take it. Without it a
-    // map() raced them over the page tables and m_protection_ranges, and a
-    // destroy() between the is_active() check below and the mapping itself
-    // left pages installed in a range that belonged to nobody. It also puts
-    // map_paged() in the lock order the fault path uses: this lock, then the
-    // object's.
-    Guard guard{get_lock()};
-
-    // A destroyed mapping has no VMO any more (destroy() lets it go), and
-    // nothing to map into: its range belongs to nobody now.
-    if (!is_active()) {
-        return Status::BadState;
-    }
-    if (!m_vmo) {
-        return Status::NotSupported;
-    }
-
-    auto const range = resolve_page_range(base, size);
-    if (!range) {
-        return Status::InvArgs;
-    }
-    auto const [aligned_base, aligned_size] = *range;
-    if (!check_range(aligned_base, aligned_size)) {
-        return Status::InvArgs;
-    }
-
-    if (auto paged = as<VmObjectPaged>(m_vmo.as_ptr_mut())) {
-        return map_paged(paged, aligned_base, aligned_size, mode);
-    } else if (auto physical = as<VmObjectPhysical>(m_vmo.as_ptr_mut())) {
-        return map_physical(physical, aligned_base, aligned_size);
-    }
-
-    return Status::Ok;
+    return coalescer.flush();
 }
 
 auto VmMapping::protect(VirtAddr base, usize size, MmuFlags mmuf) -> Status {
@@ -501,56 +412,40 @@ auto VmMapping::protect(VirtAddr base, usize size, MmuFlags mmuf) -> Status {
 }
 
 auto VmMapping::protect_locked(VirtAddr base, usize size, MmuFlags mmuf) -> Status {
-    // When backed by a VMO, hold its lock across both ProtectionRanges and the
-    // page-table update so range_change_locked_object() (which reads
-    // m_protection_ranges under the VMO lock) cannot race this change.
-    auto const apply = [&]() -> Status {
+    return with_object_locked([&]() -> Status {
         auto pending = m_protection_ranges.prepare_update(base, size, mmuf);
         if (pending.is_err()) {
             return pending.unwrap_err();
         }
 
-        auto &arch_aspace = m_aspace->arch_aspace();
-        auto status = Status::Ok;
-        if (!(mmuf & MmuFlags::PermMask)) {
-            status = arch_aspace.unmap(base, size >> PAGE_SHIFT, UnmapOptions::None, nullptr);
-        } else {
-            // Narrows entries to what |mmuf| allows; widening happens lazily on
-            // fault once the mapping proves the page may hold the permission.
-            status = arch_aspace.protect(base, size >> PAGE_SHIFT, mmuf);
-        }
-        if (Status::Ok != status) {
+        // Narrows entries to what |mmuf| allows; widening happens lazily on fault,
+        // once the mapping proves the page may hold the permission.
+        if (auto const status = m_aspace->arch_aspace().protect(base, size >> PAGE_SHIFT, mmuf);
+            Status::Ok != status) {
             return status;
         }
-
         pending.unwrap().commit();
         return Status::Ok;
-    };
-
-    if (m_vmo) {
-        Guard guard{m_vmo->lock(), m_vmo->lock_order()};
-        return apply();
-    }
-    return apply();
+    });
 }
 
 auto VmMapping::range_change_locked_object(VmObject &object, usize const vmo_offset,
                                            usize const len, RangeOp const op,
                                            TlbShootdownBatch &batch) -> void {
     m_canary.verify<Self>();
-    object.lock().assert_held();
+    object.mappings_lock().assert_held();
 
     // The part of the range this mapping shows, in the object's bytes and then
     // as addresses. |len| may reach the end of the address space, so the end is
     // clamped rather than added.
     auto const end = vmo_offset + std::min(len, ~usize{0} - vmo_offset);
     auto const first = std::max(vmo_offset, m_vmo_ofs);
-    auto const last = std::min(end, m_vmo_ofs + m_size);
+    auto const last = std::min(end, m_vmo_ofs + size());
     if (first >= last) {
         return;
     }
-    VirtAddr const base = m_base + (first - m_vmo_ofs);
-    usize const size = last - first;
+    VirtAddr const va = base() + (first - m_vmo_ofs);
+    usize const len_shown = last - first;
     auto &arch_aspace = m_aspace->arch_aspace();
 
     if (op == RangeOp::Unmap) {
@@ -559,14 +454,13 @@ auto VmMapping::range_change_locked_object(VmObject &object, usize const vmo_off
         // out of an object refuses a pinned one before it gets here.
         DEBUG_ASSERT(m_aspace->is_user(), "unmapping pages under a kernel mapping of them");
 
-        // The whole range at once, whatever each region allows: a region with
-        // no permission has no entries, and unmapping an absent entry is no
-        // error. An unmap fails only on part of a 2 MiB leaf with no table set
-        // aside to split it into, and a mapping of an object gets a leaf only
-        // in a user address space, which sets one aside for every leaf
-        // (map_block_locked(), PageTable::Flags::SplitsLargeLeaves).
+        // The whole range at once: unmapping an absent entry is no error. An unmap
+        // fails only on part of a 2 MiB leaf with no table set aside to split it into,
+        // and a mapping of an object gets a leaf only in a user address space, which
+        // sets one aside for every leaf (map_block_locked(),
+        // PageTable::Flags::SplitsLargeLeaves).
         auto const status =
-            arch_aspace.unmap(base, size >> PAGE_SHIFT, UnmapOptions::None, nullptr, &batch);
+            arch_aspace.unmap(va, len_shown >> PAGE_SHIFT, UnmapOptions::None, nullptr, &batch);
         ASSERT(Status::Ok == status, "could not unmap pages leaving their object");
         return;
     }
@@ -575,7 +469,7 @@ auto VmMapping::range_change_locked_object(VmObject &object, usize const vmo_off
     // page table entries without it, since entries never have more than their
     // region. What is kept is Read and Execute, whatever the region has of them.
     constexpr auto KEEP = MmuFlags::PermMask & ~MmuFlags::Writable;
-    auto enumerator = m_protection_ranges.make_enumerator(base, size);
+    auto enumerator = m_protection_ranges.make_enumerator(va, len_shown);
     while (auto [region_base, region_size, region_mmuf] = enumerator.next()) {
         if (!(region_mmuf & MmuFlags::Writable)) {
             continue;
@@ -592,18 +486,18 @@ auto VmMapping::harvest_accessed_locked_object(VmObject &object, usize const vmo
                                                void *const context, TlbShootdownBatch &batch)
     -> usize {
     m_canary.verify<Self>();
-    object.lock().assert_held();
+    object.mappings_lock().assert_held();
     if (!m_aspace->is_user()) {
         return 0;
     }
 
     auto const end = vmo_offset + std::min(len, ~usize{0} - vmo_offset);
     auto const first = std::max(vmo_offset, m_vmo_ofs);
-    auto const last = std::min(end, m_vmo_ofs + m_size);
+    auto const last = std::min(end, m_vmo_ofs + size());
     if (first >= last) {
         return 0;
     }
-    VirtAddr const base = m_base + (first - m_vmo_ofs);
+    VirtAddr const va = base() + (first - m_vmo_ofs);
     usize const pages = (last - first) >> PAGE_SHIFT;
     if (pages == 0) {
         return 0;
@@ -611,73 +505,90 @@ auto VmMapping::harvest_accessed_locked_object(VmObject &object, usize const vmo
 
     constexpr auto ACTION = HarvestOptions::UpdateAge | HarvestOptions::ResetUnaccessed;
     usize cleared = 0;
-    auto const status = m_aspace->arch_aspace().harvest_accessed(base, pages, ACTION, visit,
-                                                                 context, &cleared, &batch);
+    auto const status = m_aspace->arch_aspace().harvest_accessed(va, pages, ACTION, visit, context,
+                                                                 &cleared, &batch);
     DEBUG_ASSERT(Status::Ok == status, "harvesting a mapping of '{}' failed: {}", m_aspace->name(),
                  to_string(status));
     return cleared;
 }
 
-auto VmMapping::unmap(VirtAddr base, usize size, UnmapOptions options) -> Status {
-    m_canary.verify<Self>();
-    Guard guard{get_lock()};
+auto VmMapping::trim_locked(VirtAddr const base, usize const size) -> Status {
+    bool const keeps_front = base == this->base();
+    DEBUG_ASSERT(check_range(base, size) && size < this->size() &&
+                     (keeps_front || base + size == this->base() + this->size()),
+                 "a trim keeps one end of the mapping");
 
-    if (!is_active()) {
-        return Status::BadState;
-    }
-
-    auto const range = resolve_page_range(base, size);
-    if (!range) {
-        return Status::InvArgs;
-    }
-    auto const [aligned_base, aligned_size] = *range;
-    if (!check_range(aligned_base, aligned_size)) {
-        return Status::InvArgs;
-    }
-
-    if (is_sealed()) {
-        return Status::AccessDenied;
-    }
-
-    return unmap_locked(aligned_base, aligned_size, options);
-}
-
-auto VmMapping::unmap_locked(VirtAddr base, usize size, UnmapOptions options) -> Status {
-    // Allocate protection boundaries before removing any PTE. Once the
-    // translations are gone, publishing the hole is infallible, and an early
-    // error automatically coalesces away the prepared splits via ~PendingUpdate.
-    auto const apply = [&]() -> Status {
-        auto pending = m_protection_ranges.prepare_update(base, size, MmuFlags{});
-        if (pending.is_err()) {
-            return pending.unwrap_err();
-        }
-
-        auto &arch_aspace = m_aspace->arch_aspace();
-        if (auto const status = arch_aspace.unmap(base, size >> PAGE_SHIFT, options, nullptr);
+    auto const gone = this->size() - size;
+    auto const gone_base = keeps_front ? base + size : this->base();
+    return with_object_locked([&]() -> Status {
+        get_lock().assert_held();
+        if (auto const status = m_aspace->arch_aspace().unmap(gone_base, gone >> PAGE_SHIFT,
+                                                              UnmapOptions::None, nullptr);
             Status::Ok != status) {
-            log::error("Failed to unmap range[{:X}, {:X})", base, base + size);
+            log::error("Failed to unmap range[{:X}, {:X})", gone_base, gone_base + gone);
             return status;
         }
-
-        pending.unwrap().commit();
+        m_vmo_ofs += base - this->base();
+        m_protection_ranges.narrow(base, size);
+        narrow_locked(base, size);
         return Status::Ok;
-    };
+    });
+}
 
-    if (m_vmo) {
-        Guard guard{m_vmo->lock(), m_vmo->lock_order()};
-        return apply();
+/// Everything that can run out of memory comes ahead of the page tables: the new
+/// mapping, its record of permissions, and its place in the area's set. It is there
+/// before this mapping has shrunk, which nobody sees under the lock.
+auto VmMapping::split_locked(VirtAddr const hole, usize const hole_size) -> Status {
+    auto const kept = hole - base();
+    auto const behind = kept + hole_size;
+    DEBUG_ASSERT(kept != 0 && behind < size(), "a hole has pages on both sides");
+
+    auto const tail_base = hole + hole_size;
+    auto const tail_size = size() - behind;
+    auto ranges = m_protection_ranges.copy_window(tail_base, tail_size);
+    if (ranges.is_err()) {
+        return ranges.unwrap_err();
     }
-    return apply();
+    auto tail = ustl::Arc<Self>::adopt(VM_MAPPING_CACHE.get(
+        ALLOC_KERNEL, m_parent, tail_base, tail_size, m_vmaf, m_vmo, m_vmo_ofs + behind, m_name));
+    if (!tail) {
+        return Status::OutOfMem;
+    }
+    tail->m_protection_ranges = ustl::move(ranges).unwrap();
+    m_parent->get_lock().assert_held();
+    if (auto const status = m_parent->link_child_locked(*tail); Status::Ok != status) {
+        return status;
+    }
+
+    auto const status = with_object_locked([&]() -> Status {
+        get_lock().assert_held();
+        if (auto const unmapped = m_aspace->arch_aspace().unmap(hole, hole_size >> PAGE_SHIFT,
+                                                                UnmapOptions::None, nullptr);
+            Status::Ok != unmapped) {
+            log::error("Failed to unmap range[{:X}, {:X})", hole, tail_base);
+            return unmapped;
+        }
+        m_protection_ranges.narrow(base(), kept);
+        narrow_locked(base(), kept);
+        if (m_vmo) {
+            m_vmo->mappings_lock().assert_held();
+            m_vmo->add_mapping_locked(*tail);
+        }
+        tail->get_lock().assert_held();
+        tail->set_state_locked(State::Active);
+        return Status::Ok;
+    });
+    if (Status::Ok != status) {
+        m_parent->unlink_child_locked(*tail);
+    }
+    return status;
 }
 
 /// Resolve one page fault falling inside this mapping.
 ///
 /// Runs with the address space lock already held: VmAspace::page_fault_internal()
 /// takes it around finding the mapping and this call, so that the mapping
-/// cannot be torn down between the two. Hence no Guard on that lock here --
-/// the same division unmap_locked() and protect_locked() already sit on,
-/// except that there the public half exists to take the lock, and here the
-/// only caller is the fault path. The object's own lock is taken below, inside
+/// cannot be torn down between the two. The object's own lock is taken below, inside
 /// it, once the fault is known to need a page from a paged VMO.
 auto VmMapping::page_fault(VmFault *vmf) -> ustl::Pair<Status, usize> {
     m_canary.verify<Self>();
@@ -698,13 +609,6 @@ auto VmMapping::page_fault(VmFault *vmf) -> ustl::Pair<Status, usize> {
     // writer of the flags, and flags_at() resolves single-regime mappings
     // inline without touching the tree.
     MmuFlags const mmuf = m_protection_ranges.flags_at(va);
-
-    // A region with no permission at all is how unmap() and protect() spell
-    // "nothing is mapped here any more". Faulting a page back in would quietly
-    // undo them, so this is a refusal, not a miss.
-    if (!(mmuf & MmuFlags::PermMask)) {
-        return {Status::AccessDenied, 0};
-    }
 
     bool const will_write = !!(vmf->cause & VmFault::Cause::Write);
     if (will_write && !(mmuf & MmuFlags::Writable)) {
@@ -727,7 +631,7 @@ auto VmMapping::page_fault(VmFault *vmf) -> ustl::Pair<Status, usize> {
     }
 
     auto &arch_aspace = m_aspace->arch_aspace();
-    auto *const paged = as<VmObjectPaged>(m_vmo.as_ptr_mut());
+    auto *const paged = m_vmo ? m_vmo->as_paged() : nullptr;
     bool const is_absent_fault = !!(vmf->cause & VmFault::Cause::Absent);
 
     auto needs = MmuFlags{};
@@ -752,11 +656,15 @@ auto VmMapping::page_fault(VmFault *vmf) -> ustl::Pair<Status, usize> {
                 arch_aspace.invalidate_local(va);
                 return {Status::Ok, 0};
             }
+            if (!m_vmo) {
+                // A reservation: only the entry says how its memory is cached.
+                return remap_locked(va, existing, mmuf | (existing_mmuf & MmuFlags::Discache));
+            }
             return widen_present_locked(vmf, va, existing, mmuf, will_write);
         }
     }
 
-    // Only a paged VMO has pages to demand. map_physical() installs a physical
+    // Only a paged VMO has pages to demand. populate_physical() installs a physical
     // VMO's entire window when the mapping is created, because there is no
     // later moment at which a physical page could arrive -- so a fault on one
     // is not a missing page, it is an access that should not have happened.
@@ -780,8 +688,8 @@ auto VmMapping::page_fault(VmFault *vmf) -> ustl::Pair<Status, usize> {
     constexpr usize FAULT_AROUND_PAGES = 16;
     constexpr usize FAULT_AROUND_BYTES = FAULT_AROUND_PAGES * PAGE_SIZE;
 
-    auto const vmo_offset = m_vmo_ofs + (va - m_base);
-    auto const mapping_end = m_base + m_size;
+    auto const vmo_offset = m_vmo_ofs + (va - base());
+    auto const mapping_end = base() + size();
     auto const window_end =
         std::min(ustl::round_up(va + PAGE_SIZE, FAULT_AROUND_BYTES), mapping_end);
     auto cursor_bytes = PAGE_SIZE;
@@ -837,6 +745,7 @@ auto VmMapping::page_fault(VmFault *vmf) -> ustl::Pair<Status, usize> {
     if (!page->writable) {
         page_mmuf &= ~MmuFlags::Writable;
     }
+    auto const entry_flags = effective_mmu_flags(*paged, page_mmuf);
 
     std::array<PhysAddr, FAULT_AROUND_PAGES> pas{};
     pas[0] = frame_to_phys(page->page);
@@ -852,7 +761,7 @@ auto VmMapping::page_fault(VmFault *vmf) -> ustl::Pair<Status, usize> {
     usize nr_mapped = 0;
     Status status = Status::Ok;
     if (batch_count == 1) {
-        status = arch_aspace.map(va, pas[0], 1, page_mmuf,
+        status = arch_aspace.map(va, pas[0], 1, entry_flags,
                                  ArchMapOptions::ErrorIfExisting | ArchMapOptions::UndoOnFailure,
                                  &nr_mapped);
     } else {
@@ -861,7 +770,7 @@ auto VmMapping::page_fault(VmFault *vmf) -> ustl::Pair<Status, usize> {
         // mapped neighbor. nr_mapped > 0 proves |va| itself was mapped;
         // nr_mapped == 0 means |va| itself raced with an existing entry.
         status = arch_aspace.map_bulk(
-            va, pas.data(), batch_count, page_mmuf,
+            va, pas.data(), batch_count, entry_flags,
             ArchMapOptions::ErrorIfExisting | ArchMapOptions::KeepOnFailure, &nr_mapped);
     }
     if (Status::Ok == status || (Status::AlreadyExists == status && nr_mapped > 0)) {
@@ -884,10 +793,10 @@ auto VmMapping::page_fault(VmFault *vmf) -> ustl::Pair<Status, usize> {
         return {Status::Ok, 0};
     }
     if (will_write) {
-        return remap_locked(va, frame_to_phys(page->page), page_mmuf);
+        return remap_locked(va, frame_to_phys(page->page), entry_flags);
     }
     auto const widened_mmuf = (mmuf & ~MmuFlags::Writable) | (existing_mmuf & MmuFlags::Writable);
-    return remap_locked(va, existing, widened_mmuf);
+    return remap_locked(va, existing, effective_mmu_flags(*paged, widened_mmuf));
 }
 
 /// Gives an entry that is present a permission an access needs and it lacks.
@@ -913,12 +822,12 @@ auto VmMapping::widen_present_locked(VmFault *vmf, VirtAddr va, PhysAddr existin
                                      bool will_write) -> ustl::Pair<Status, usize> {
     auto pa = existing;
     auto new_mmuf = mmuf;
-    if (auto *paged = as<VmObjectPaged>(m_vmo.as_ptr_mut())) {
+    if (auto *const paged = m_vmo->as_paged()) {
         // Same lock, same order as the demand path: the object's, inside the
         // address space's.
         Guard guard{paged->lock(), paged->lock_order()};
         if (will_write) {
-            auto cursor = paged->lookup_cursor_locked(m_vmo_ofs + (va - m_base), PAGE_SIZE);
+            auto cursor = paged->lookup_cursor_locked(m_vmo_ofs + (va - base()), PAGE_SIZE);
             if (!cursor) {
                 return {cursor.unwrap_err(), 0};
             }
@@ -951,14 +860,14 @@ auto VmMapping::widen_present_locked(VmFault *vmf, VirtAddr va, PhysAddr existin
 
         // Inside the object's lock, so the page cannot be taken from the object
         // between being chosen and being mapped.
-        return remap_locked(va, pa, new_mmuf);
+        return remap_locked(va, pa, effective_mmu_flags(*paged, new_mmuf));
     }
 
     // A physical object has no copy-on-write: the frame is the mapping's, and
     // the region says what it may have. Under a shared aspace lock, two CPUs
     // widening the same physical page concurrently both overwrite the leaf with
     // the same frame and permissions under the PT spin lock.
-    return remap_locked(va, pa, new_mmuf);
+    return remap_locked(va, pa, effective_mmu_flags(*m_vmo, new_mmuf));
 }
 
 /// Everything a 2 MiB leaf needs, cheapest first:
@@ -984,8 +893,8 @@ auto VmMapping::map_block_locked(VmObjectPaged &vmo, VirtAddr const window, MmuF
     if (!m_aspace->is_user()) {
         return ustl::NONE;
     }
-    if (!ustl::is_aligned(window, LARGE_LEAF) || window < m_base || m_size < LARGE_LEAF ||
-        window - m_base > m_size - LARGE_LEAF) {
+    if (!ustl::is_aligned(window, LARGE_LEAF) || window < base() || size() < LARGE_LEAF ||
+        window - base() > size() - LARGE_LEAF) {
         return ustl::NONE;
     }
     auto enumerator = m_protection_ranges.make_enumerator(window, LARGE_LEAF);
@@ -995,7 +904,7 @@ auto VmMapping::map_block_locked(VmObjectPaged &vmo, VirtAddr const window, MmuF
     }
 
     vmo.lock().assert_held();
-    auto const block = vmo.find_block_locked(m_vmo_ofs + (window - m_base));
+    auto const block = vmo.find_block_locked(m_vmo_ofs + (window - base()));
     if (!block) {
         return ustl::NONE;
     }
@@ -1011,7 +920,7 @@ auto VmMapping::map_block_locked(VmObjectPaged &vmo, VirtAddr const window, MmuF
     }
     usize nr_mapped = 0;
     auto const status = arch_aspace.map(
-        window, block->base, LARGE_LEAF / PAGE_SIZE, leaf_mmuf,
+        window, block->base, LARGE_LEAF / PAGE_SIZE, effective_mmu_flags(vmo, leaf_mmuf),
         ArchMapOptions::ErrorIfExisting | ArchMapOptions::UndoOnFailure, &nr_mapped);
     if (Status::AlreadyExists == status) {
         return ustl::NONE;
@@ -1019,8 +928,9 @@ auto VmMapping::map_block_locked(VmObjectPaged &vmo, VirtAddr const window, MmuF
     return ustl::some(ustl::Pair<Status, usize>{status, nr_mapped});
 }
 
-auto VmMapping::remap_locked(VirtAddr va, PhysAddr pa, MmuFlags mmuf) -> ustl::Pair<Status, usize> {
-    if (auto const status = m_aspace->arch_aspace().remap(va, pa, mmuf); Status::Ok != status) {
+auto VmMapping::remap_locked(VirtAddr const va, PhysAddr const pa, MmuFlags const flags)
+    -> ustl::Pair<Status, usize> {
+    if (auto const status = m_aspace->arch_aspace().remap(va, pa, flags); Status::Ok != status) {
         return {status, 0};
     }
     return {Status::Ok, 1};

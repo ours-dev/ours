@@ -372,9 +372,8 @@ static auto setup_hpet_mmio(PhysAddr mmio) -> Status {
     using namespace mm;
 
     auto result = VmAspace::kernel_aspace()->root_vma()->map_phys(
-        mmio, VirtAddr::Anywhere, PAGE_SIZE,
-        MmuFlags::Readable | MmuFlags::Writable | MmuFlags::Discache,
-        MapOptions::Resident | MapOptions::Sealed, "HPET");
+        mmio, VirtAddr::Anywhere, PAGE_SIZE, MmuFlags::Readable | MmuFlags::Writable,
+        CachePolicy::UncachedDevice, MapOptions::Resident | MapOptions::Sealed, "HPET");
 
     if (!result) {
         return result.unwrap_err();

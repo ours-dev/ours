@@ -3,7 +3,7 @@
 #ifndef OURS_OBJECT_EVENT_RING_DISPATCHER_HPP
 #define OURS_OBJECT_EVENT_RING_DISPATCHER_HPP 1
 
-#include <ours/mm/vm_object.hpp>
+#include <ours/mm/vm_object_paged.hpp>
 #include <ours/object/dispatcher.hpp>
 #include <ours/object/endpoint_dispatcher.hpp>
 #include <ours/object/handle.hpp>
@@ -38,7 +38,7 @@ class EventRingDispatcher final: public EventRingDispatcherBase {
 
     [[nodiscard]]
     static auto create(u64 ring_id, ustl::Arc<EndpointDispatcher> endpoint,
-                       ustl::Arc<mm::VmObject> vmo, TeardownFn teardown, void *context,
+                       ustl::Arc<mm::VmObjectPaged> vmo, TeardownFn teardown, void *context,
                        KernelHandle<EventRingDispatcher> *out, Rights *rights) -> Status;
 
     /// The opaque broker identifier for this ring's runtime slot.
@@ -53,9 +53,9 @@ class EventRingDispatcher final: public EventRingDispatcherBase {
         return m_endpoint;
     }
 
-    /// The pinned shared VmObject backing this ring's SQ/CQ pages.
+    /// The pinned shared memory backing this ring's SQ/CQ pages.
     [[nodiscard]]
-    auto vmo() const -> ustl::Arc<mm::VmObject> const & {
+    auto vmo() const -> ustl::Arc<mm::VmObjectPaged> const & {
         return m_vmo;
     }
 
@@ -75,14 +75,14 @@ class EventRingDispatcher final: public EventRingDispatcherBase {
     friend class Dispatcher;
 
     EventRingDispatcher(u64 ring_id, ustl::Arc<EndpointDispatcher> endpoint,
-                        ustl::Arc<mm::VmObject> vmo, TeardownFn teardown, void *context);
+                        ustl::Arc<mm::VmObjectPaged> vmo, TeardownFn teardown, void *context);
     ~EventRingDispatcher();
 
     auto teardown_once() -> void;
 
     u64 const m_ring_id;
     ustl::Arc<EndpointDispatcher> const m_endpoint;
-    ustl::Arc<mm::VmObject> const m_vmo;
+    ustl::Arc<mm::VmObjectPaged> const m_vmo;
     TeardownFn const m_teardown;
     void *const m_context;
     std::atomic<bool> m_torn_down{false};

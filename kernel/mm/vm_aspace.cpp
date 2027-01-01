@@ -182,13 +182,14 @@ auto VmAspace::init() -> Status {
     // (VmaFlags::CanMapSpecific).
     constexpr auto ROOT_VMAF = VmaFlags::PermMask | VmaFlags::CanMapSpecific;
 
+    // An area is made under the lock of its address space, the root as any other.
+    Guard guard{m_lock};
     ustl::Arc<VmArea> root;
     status = VmArea::create_root(m_base, m_size, ROOT_VMAF, this, "Root", &root);
     if (status != Status::Ok) {
         return status;
     }
 
-    Guard guard{m_lock};
     m_root_vma = ustl::move(root);
     return Status::Ok;
 }
@@ -206,11 +207,10 @@ auto VmAspace::init() -> Status {
 ///
 /// Before this, nothing ever destroyed an address space, and nothing could:
 /// the root VMA holds an Arc to its aspace and the aspace holds the root VMA
-/// (every mapping holds one too), and m_last_fault kept a mapping alive. So a
+/// (every mapping holds one too). So a
 /// dead process's memory -- all of it -- was never returned. Moving the root
-/// VMA and the last-fault cache out is what breaks those cycles; they are
-/// released after the lock, because releasing them can run ~VmMapping and
-/// free a VMO's pages.
+/// VMA out is what breaks the cycle; it and the mappings are released after the
+/// lock, because releasing them can free a VMO's pages.
 ///
 /// The VMAs keep their own Arc<VmAspace>: a VMA handle can outlive the
 /// process, and a region takes its lock through that pointer. Such a handle
@@ -221,6 +221,7 @@ auto VmAspace::destroy() -> Status {
 
     ustl::Arc<VmArea> root;
     ustl::Arc<VmMapping> vdso;
+    RetiredMappings retired;
     Status status;
     {
         Guard guard{m_lock};
@@ -234,7 +235,7 @@ auto VmAspace::destroy() -> Status {
         vdso = ustl::move(m_vdso_mapping);
         // m_lock is the root VMA's lock; the analysis only sees two names.
         m_root_vma->get_lock().assert_held();
-        status = m_root_vma->destroy();
+        status = m_root_vma->destroy(retired);
         root = ustl::move(m_root_vma);
     }
 
@@ -262,8 +263,6 @@ auto VmAspace::vdso() const -> ustl::Arc<VmMapping> {
 /// second call from moving a range a reader may already trust.
 auto VmAspace::set_vdso(ustl::Arc<VmMapping> mapping) -> void {
     DEBUG_ASSERT(mapping, "registered an empty mapping");
-    auto const base = mapping->base();
-    auto const size = mapping->size();
     {
         Guard guard{m_lock};
         DEBUG_ASSERT(!!(m_flags & Flags::Vdso), "registered without a claim");
@@ -276,9 +275,9 @@ auto VmAspace::set_vdso(ustl::Arc<VmMapping> mapping) -> void {
         if (!!(m_flags & Flags::Destroyed)) {
             return;
         }
+        m_vdso_code_base.store(mapping->base(), std::memory_order_relaxed);
+        m_vdso_code_size.store(mapping->size(), std::memory_order_release);
         m_vdso_mapping = ustl::move(mapping);
-        m_vdso_code_base.store(base, std::memory_order_relaxed);
-        m_vdso_code_size.store(size, std::memory_order_release);
     }
 }
 
@@ -345,6 +344,31 @@ auto VmAspace::find_mapping(VirtAddr const va, ustl::Arc<VmMapping> *const out) 
     // it and only an exclusive lock holder can unlink or destroy a mapping.
     *out = ustl::Arc<VmMapping>::adopt(mapping);
     return Status::Ok;
+}
+
+auto VmAspace::find_window(VirtAddr const va) -> ktl::Result<Window> {
+    m_canary.verify<Self>();
+
+    SharedGuard guard{m_lock};
+    if (!!(m_flags & Flags::Destroyed)) {
+        return ktl::err(Status::BadState);
+    }
+    m_root_vma->get_lock().assert_held_shared();
+    auto const *const mapping = m_root_vma->find_mapping_locked(va);
+    if (mapping == nullptr) {
+        return ktl::err(Status::NotFound);
+    }
+    mapping->get_lock().assert_held_shared();
+    auto object = mapping->vmo_locked();
+    if (!object) {
+        return ktl::err(Status::NotFound);
+    }
+    auto const into = va - mapping->base();
+    return ktl::ok(Window{
+        .object = ustl::move(object),
+        .offset = mapping->vmo_offset() + into,
+        .size = mapping->size() - into,
+    });
 }
 
 auto VmAspace::page_fault_internal(VirtAddr va, VmFault::Cause cause, usize extra_pages) -> Status {

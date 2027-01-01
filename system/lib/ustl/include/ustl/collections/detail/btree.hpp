@@ -325,6 +325,18 @@ class BTree {
     auto insert_or_assign(key_type const &key, Mapped &&mapped) noexcept
         -> Result<InsertResult, Error>;
 
+    /// Folds the aggregates over the element at `pos` again, after something
+    /// they are made of changed in place.
+    ///
+    /// Behavior: The element keeps its position, so its key may have moved only as
+    /// far as its neighbours leave room. Nothing is allocated, and every iterator
+    /// stays valid.
+    auto refresh(iterator pos) noexcept -> void
+        requires(IS_AUGMENTED)
+    {
+        refresh_augment(pos.m_node);
+    }
+
     auto erase(iterator pos) -> iterator;
     auto erase(iterator first, iterator last) -> iterator;
     auto erase(key_type const &key) -> size_type;

@@ -115,15 +115,16 @@ auto PagerDispatcher::supply_pages(VmoDispatcher &vmo, u64 const offset, u64 con
 
     // One tree and then the other: the pages are out of |aux| before |vmo|'s
     // lock is taken. A failure of the supply frees what the list still has.
-    // Copies of the references: ustl::Arc passes const on, and vmo() hands
-    // out a const one.
-    auto source = aux.vmo();
-    auto target = vmo.vmo();
+    // |vmo| has pages, being one a pager made; |aux| is whatever the caller names.
+    auto source = aux.paged();
+    if (!source) {
+        return Status::NotSupported;
+    }
     mm::VmPageSpliceList pages(length / PAGE_SIZE);
     if (auto const status = source->take_pages(aux_offset, length, &pages); Status::Ok != status) {
         return status;
     }
-    return target->supply_pages(offset, length, &pages);
+    return vmo.paged()->supply_pages(offset, length, &pages);
 }
 
 auto PagerDispatcher::detach_vmo(VmoDispatcher &vmo) -> Status {
@@ -132,8 +133,7 @@ auto PagerDispatcher::detach_vmo(VmoDispatcher &vmo) -> Status {
     if (!owns(vmo)) {
         return Status::InvArgs;
     }
-    auto target = vmo.vmo();
-    target->detach_source();
+    vmo.paged()->detach_source();
     return Status::Ok;
 }
 

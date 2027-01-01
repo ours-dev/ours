@@ -114,7 +114,7 @@ namespace {
             }
         }
         pages.finalize();
-        return vmo.supply_pages(offset, len, &pages, mm::VmObject::SupplyOptions::Default);
+        return vmo.supply_pages(offset, len, &pages, mm::VmObjectPaged::SupplyOptions::Default);
     }
 
     /// A load from |va| by a thread of its own, which may sleep in the fault.
@@ -143,7 +143,7 @@ namespace {
 
     /// Joins |thread|; one still asleep after LOST_AFTER is woken by
     /// detaching |vmo|, so |access| is never left in use.
-    auto finish(Thread *const thread, mm::VmObject &vmo) -> bool {
+    auto finish(Thread *const thread, mm::VmObjectPaged &vmo) -> bool {
         i32 retcode = 0;
         if (thread->join(&retcode, deadline_after(LOST_AFTER)) == Status::Ok) {
             return true;
@@ -522,7 +522,7 @@ namespace {
                 FAIL("allocate a pager whose VMO outlives it");
             }
             auto port = made.port.dispatcher();
-            auto vmo = made.vmo.dispatcher()->vmo();
+            auto vmo = made.vmo.dispatcher()->paged();
             auto root = aspace.root_vma();
             auto const rw = mm::MmuFlags::Readable | mm::MmuFlags::Writable | mm::MmuFlags::User;
             auto mapping = root->map_vmo(VirtAddr::Anywhere, 2 * P, 0, rw, mm::VmaFlags::PermMask,

@@ -4,7 +4,7 @@
 #define OURS_OBJECT_VMO_DISPATCHER_HPP 1
 
 #include <ours/assert.hpp>
-#include <ours/mm/vm_object.hpp>
+#include <ours/mm/vm_object_paged.hpp>
 #include <ours/object/dispatcher.hpp>
 #include <ours/object/handle.hpp>
 #include <ours/syscall.hpp>
@@ -112,6 +112,16 @@ class VmoDispatcher final: public VmoDispatcherBase {
         return m_vmo->type() == mm::VmObject::Type::Physical;
     }
 
+    /// The object as pages of the kernel's own, or empty for a window onto physical
+    /// memory.
+    ///
+    /// Behavior: What takes pages, pins them or supplies them asks here and refuses
+    /// an empty one.
+    [[nodiscard]]
+    auto paged() -> ustl::Arc<mm::VmObjectPaged> {
+        return ustl::Arc<mm::VmObjectPaged>::adopt(m_vmo.as_ptr_mut()->as_paged());
+    }
+
     FORCE_INLINE
     auto vmo() const -> ustl::Arc<mm::VmObject> const & {
         return m_vmo;
@@ -121,7 +131,7 @@ class VmoDispatcher final: public VmoDispatcherBase {
     /// read_user(), write_user() and a mapping check a range against. A whole number of pages,
     /// since every way this kernel builds a VMO rounds its size up to one. No rights are checked
     /// here, and the system call checks none either: any handle may ask. No lock is taken: the size
-    /// of a VMO made Resizable can change, so this is a snapshot (see mm::VmObjectPaged::size()),
+    /// of a VMO made Resizable can change, so this is a snapshot (see mm::VmObject::size()),
     /// and whatever acts on it checks again under the VMO's lock. It returns the size and no
     /// Status, because asking cannot fail.
     [[nodiscard]]
@@ -136,7 +146,7 @@ class VmoDispatcher final: public VmoDispatcherBase {
     };
 
     /// The koid of the pager that supplies this VMO's pages, KOID_INVALID for
-    /// one no pager does (mm::VmObject::source_owner_id()): what a pager's
+    /// one no pager does (mm::VmObjectPaged::source_owner_id()): what a pager's
     /// operations check the VMO they are handed against, and what a program
     /// can be told of a VMO.
     [[nodiscard]]
@@ -184,11 +194,11 @@ class VmoDispatcher final: public VmoDispatcherBase {
     ///
     /// For the kernel's own use (userabi fills and checks the BootFS VMO
     /// through this and write()). The copy runs under the VMO's lock
-    /// (mm::VmObject::read()) and must not fault, which is why it takes a
+    /// (mm::VmObjectPaged::read()) and must not fault, which is why it takes a
     /// kernel buffer; a user buffer goes through read_user(). No rights are
     /// checked here -- that is the caller's, against its handle.
     auto read(void *out, u64 offset, usize size) -> Status {
-        return m_vmo->read(out, offset, size);
+        return on_paged([&](auto &paged) { return paged.read(out, offset, size); });
     }
 
     /// Copies [offset, offset + length) of the VMO to the user buffer |out|:
@@ -212,12 +222,12 @@ class VmoDispatcher final: public VmoDispatcherBase {
     /// Copies |size| bytes from the kernel buffer |in| into the VMO at byte
     /// |offset|. The same rules as read().
     auto write(void const *in, u64 offset, usize size) -> Status {
-        return m_vmo->write(in, offset, size);
+        return on_paged([&](auto &paged) { return paged.write(in, offset, size); });
     }
 
-    /// One aligned 8-byte store at |offset|. See VmObject::store_u64().
+    /// One aligned 8-byte store at |offset|. See mm::VmObjectPaged::store_u64().
     auto store_u64(u64 offset, u64 value) -> Status {
-        return m_vmo->store_u64(offset, value);
+        return on_paged([&](auto &paged) { return paged.store_u64(offset, value); });
     }
 
     /// Copies |length| bytes from the user buffer |in| into the VMO at byte
@@ -242,7 +252,7 @@ class VmoDispatcher final: public VmoDispatcherBase {
     ///   - NotSupported for a VMO that was not made Resizable, whatever |size|.
     ///   - OutOfRange past mm::VmObjectPaged::MAX_SIZE, checked before the
     ///     rounding.
-    ///   - Otherwise the VMO's own answer (mm::VmObject::resize()): BadState
+    ///   - Otherwise the VMO's own answer (mm::VmObjectPaged::resize()): BadState
     ///     for a pinned page of a tail being cut.
     ///
     /// No rights are checked here; the system call has checked Write.
@@ -253,9 +263,9 @@ class VmoDispatcher final: public VmoDispatcherBase {
     ///
     ///   - InvArgs for a value that is not a VmoOp, checked first.
     ///   - NotSupported for Commit, which is not built.
-    ///   - Zero is the VMO's (mm::VmObject::zero()): any byte range;
+    ///   - Zero is the VMO's (mm::VmObjectPaged::zero()): any byte range;
     ///     OutOfRange, NotSupported for a VMO with a page source, OutOfMem.
-    ///   - Decommit is the VMO's (mm::VmObject::decommit()): OutOfRange,
+    ///   - Decommit is the VMO's (mm::VmObjectPaged::decommit()): OutOfRange,
     ///     InvArgs for a range off a page, BadState for a pinned page,
     ///     NotSupported for a VMO that cannot say what a hole in it reads.
     ///
@@ -269,6 +279,14 @@ class VmoDispatcher final: public VmoDispatcherBase {
 
     // VmaDispatcher::map() checks the canary of the VMO it is handed.
     friend class VmaDispatcher;
+
+    /// Runs |op| on the pages: the one place that answers NotSupported for a window
+    /// onto physical memory, which has none.
+    template <typename Op>
+    auto on_paged(Op const &op) -> Status {
+        auto *const paged = m_vmo.as_ptr_mut()->as_paged();
+        return paged != nullptr ? op(*paged) : Status::NotSupported;
+    }
 
     explicit VmoDispatcher(ustl::Arc<mm::VmObject> vmo);
     ~VmoDispatcher();

@@ -875,8 +875,7 @@ auto init_local_apic() -> void {
     // We map it to the same 4K region for all the local APICs.
     auto result = mm::VmAspace::kernel_aspace()->root_vma()->map_phys(
         arch::APIC_PHYS_BASE, VirtAddr::Anywhere, PAGE_SIZE,
-        // `Discache` is required to prevent
-        mm::MmuFlags::Discache | mm::MmuFlags::Readable | mm::MmuFlags::Writable,
+        mm::MmuFlags::Readable | mm::MmuFlags::Writable, mm::CachePolicy::UncachedDevice,
         mm::MapOptions::Resident | mm::MapOptions::Sealed, "Local-APIC");
     DEBUG_ASSERT(result, "Failed to allocate MMIO for BP's Local APIC");
 

@@ -43,7 +43,8 @@ class VmObjectPhysical final: public VmObject {
     constexpr static auto MAX_RUNS = MAX_CPU;
 
     /// A window onto the one run [pa, pa + size).
-    static auto create(PhysAddr pa, usize size, Flags flags, ustl::Arc<Self> *out) -> Status;
+    static auto create(PhysAddr pa, usize size, CachePolicy cache_policy, ustl::Arc<Self> *out)
+        -> Status;
 
     /// A window onto |runs|, in order. InvArgs for no run, more than MAX_RUNS, a run that is empty
     /// or at address 0, a run that reaches past the top of memory, or runs whose sizes together do
@@ -51,26 +52,8 @@ class VmObjectPhysical final: public VmObject {
     /// pages is not asked here: a
     /// window onto one run may begin and end inside a page, and the callers that map one hold
     /// themselves to whole pages.
-    static auto create(std::span<PhysRun const> runs, Flags flags, ustl::Arc<Self> *out) -> Status;
-
-    auto commit_range(usize offset, usize size) -> Status override {
-        m_canary.verify<Self>();
-
-        if (!check_range(offset, size)) {
-            return Status::OutOfRange;
-        }
-        return Status::Ok;
-    }
-
-    [[nodiscard]]
-    auto size() const -> usize override {
-        return m_size;
-    }
-
-    [[nodiscard]]
-    auto is_pinned() const -> bool override {
-        return true;
-    }
+    static auto create(std::span<PhysRun const> runs, CachePolicy cache_policy,
+                       ustl::Arc<Self> *out) -> Status;
 
     /// The address of the byte at |offset| and the bytes that follow it in the same run, for a
     /// mapping that goes page by page; none when |offset| is not inside the object.
@@ -82,7 +65,7 @@ class VmObjectPhysical final: public VmObject {
     /// next, since the two are not one stretch of memory even when they happen to touch. A window
     /// that does not start on a page can still be asked for a run of its own bytes, so the alignment
     /// the paged object demands is not asked here.
-    auto lookup_contiguous(usize offset, usize size, PhysAddr *out) -> Status override {
+    auto lookup_contiguous(usize offset, usize size, PhysAddr *out) const -> Status {
         m_canary.verify<Self>();
 
         if (!size) {
@@ -94,7 +77,7 @@ class VmObjectPhysical final: public VmObject {
 
         // Inside the object, so there is a run that holds the first byte.
         auto const first = locate(offset);
-        DEBUG_ASSERT(first, "offset {} of {} bytes has no run", offset, m_size);
+        DEBUG_ASSERT(first, "offset {} of {} bytes has no run", offset, this->size());
         if (size > first->available) {
             return Status::BadState;
         }
@@ -104,7 +87,7 @@ class VmObjectPhysical final: public VmObject {
     }
 
   private:
-    VmObjectPhysical(std::span<PhysRun const> runs, usize size, Flags flags);
+    VmObjectPhysical(std::span<PhysRun const> runs, usize size, CachePolicy cache_policy);
 
     auto check_range(usize offset, usize size) const -> bool {
         return !(offset > m_size || size > m_size || offset > m_size - size);
@@ -114,15 +97,15 @@ class VmObjectPhysical final: public VmObject {
     /// one, and none of them is empty; the rest are unused.
     std::array<PhysRun, MAX_RUNS> m_runs{};
     usize m_num_runs;
-    usize m_size;
-
-    /// The lock VmObject::lock() answers for this object. Its own, because
-    /// a physical VMO shares no pages with anything, so there is no tree's
-    /// lock for it to take. The base is handed a reference to it before it is
-    /// constructed, which is sound: the base only stores the reference, and
-    /// nothing locks it until the object is whole.
-    lockdep::Lock<sync::Mutex> m_own_lock{lockdep::lock_class<struct VmObjectPhysicalLock>()};
 };
+
+inline auto VmObject::as_physical() -> VmObjectPhysical * {
+    return type() == Type::Physical ? static_cast<VmObjectPhysical *>(this) : nullptr;
+}
+
+inline auto VmObject::as_physical() const -> VmObjectPhysical const * {
+    return type() == Type::Physical ? static_cast<VmObjectPhysical const *>(this) : nullptr;
+}
 
 } // namespace ours::mm
 

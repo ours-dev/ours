@@ -204,8 +204,7 @@ auto VmaDispatcher::map(VmOptions const options, usize const vma_offset, VmoDisp
     // device's registers that way, and whether a page may be written at all
     // is the handle's rights to say -- the clock page, a running counter, is
     // handed out without Write, so a writable mapping of it is AccessDenied at
-    // the syscall before this is reached. Whether the pages are cached is
-    // decided below with the rest of what a physical window needs.
+    // the syscall before this is reached.
     if (!!(options & VmOptions::CanMapRead)) {
         ceiling |= mm::VmaFlags::Read;
     }
@@ -226,18 +225,8 @@ auto VmaDispatcher::map(VmOptions const options, usize const vma_offset, VmoDisp
     // access that should not have happened (VmMapping::page_fault()). Left to
     // MapRange, a program that forgot it would map the window and then die on
     // its first access.
-    //
-    // Cached when the VMO's creator said so, uncached otherwise: it is the
-    // creator that knows whether this is RAM the kernel also maps cached, where
-    // a second attribute on the same frame is a conflict the CPU does not
-    // define, or a device, where a CPU that kept a register in its cache would
-    // read it stale and write it late. Uncached is what a window gets when
-    // nobody said, since that is the safe wrong answer for a device.
     if (vmo.is_physical()) {
         map_options |= mm::MapOptions::Resident;
-        if (!vmo.vmo()->is_cached()) {
-            mmuf |= mm::MmuFlags::Discache;
-        }
     }
 
     // The VMO Arc is copied rather than moved: mapping does not consume a VMO,

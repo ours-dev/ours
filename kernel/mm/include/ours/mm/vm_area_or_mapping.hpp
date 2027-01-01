@@ -9,6 +9,7 @@
 #include <ours/status.hpp>
 #include <ours/vma.hpp>
 
+#include <atomic>
 #include <functional>
 #include <type_traits>
 
@@ -24,6 +25,8 @@
 #include <ustl/util/move.hpp>
 
 namespace ours::mm {
+class RetiredMappings;
+
 enum class MapOptions : u8 {
     /// Register the mapping and defer page-table installation.
     Lazy = 0,
@@ -37,8 +40,7 @@ enum class MapOptions : u8 {
     /// Reject unmap and protect requests. Can be combined with any mode.
     Sealed = 2_bit,
 
-    /// Select the installation mode. Creation accepts at most one mode bit.
-    /// Explicit installation requires exactly one.
+    /// Select the installation mode: at most one bit.
     ModeMask = Resident | Commit,
 
     /// Mask of known bits. Creation rejects any bits outside this mask.
@@ -126,14 +128,17 @@ class VmAreaOrMapping: public ustl::RefCounted<VmAreaOrMapping, ustl::sync::Thre
         return m_aspace;
     }
 
+    /// An area's range never changes. A mapping's shrinks when part of it is
+    /// unmapped, under the lock of the address space: read without it, base() and
+    /// size() are a snapshot and need not belong together.
     FORCE_INLINE
     auto base() const -> VirtAddr {
-        return m_base;
+        return m_base.load(std::memory_order_relaxed);
     }
 
     FORCE_INLINE
     auto size() const -> usize {
-        return m_size;
+        return m_size.load(std::memory_order_relaxed);
     }
 
     /// The name it was built with. Every name is a string literal, so the pointer outlives the
@@ -176,19 +181,20 @@ class VmAreaOrMapping: public ustl::RefCounted<VmAreaOrMapping, ustl::sync::Thre
 
     FORCE_INLINE
     auto check_range(VirtAddr base, usize size) const -> bool {
-        return base >= m_base && size <= m_size && (base - m_base) <= m_size - size;
+        return base >= this->base() && size <= this->size() &&
+               (base - this->base()) <= this->size() - size;
     }
 
     /// This for the collections to compare two VMA.
     FORCE_INLINE
     friend auto operator<(Self const &x, Self const &y) noexcept -> bool {
-        return x.m_base < y.m_base;
+        return x.base() < y.base();
     }
 
     struct BaseOrder final {
         FORCE_INLINE
         auto operator()(Self const &x, Self const &y) const noexcept -> bool {
-            return x.m_base < y.m_base;
+            return x.base() < y.base();
         }
     };
 
@@ -201,8 +207,8 @@ class VmAreaOrMapping: public ustl::RefCounted<VmAreaOrMapping, ustl::sync::Thre
     /// common origin.
     FORCE_INLINE
     auto last() const -> VirtAddr {
-        DEBUG_ASSERT(m_size, "an empty area has no last address");
-        return m_base + m_size - 1;
+        DEBUG_ASSERT(size(), "an empty area has no last address");
+        return base() + size() - 1;
     }
 
     /// Augmentation that lets `VmaSet::find_spot` locate a free gap by descending the tree instead
@@ -280,7 +286,9 @@ class VmAreaOrMapping: public ustl::RefCounted<VmAreaOrMapping, ustl::sync::Thre
                     char const *);
     virtual ~VmAreaOrMapping() = default;
 
-    /// Check whether a given `|mmuflags|` is valid. True if valid, otherwise invalid.
+    /// Whether |mmuf| is a protection this node may be given: at least one
+    /// permission, none past its ceiling, and nothing but permissions and User. How
+    /// the memory is cached is the mapped object's to say (CachePolicy).
     auto validate_mmuflags(MmuFlags mmuf) const -> bool;
 
     /// Check whether a given `|vmaflags|` is valid. True if valid, otherwise invalid.
@@ -294,35 +302,61 @@ class VmAreaOrMapping: public ustl::RefCounted<VmAreaOrMapping, ustl::sync::Thre
         return true;
     }
 
+    enum class State : u8 {
+        /// Constructed but unpublished, or removed from the address space.
+        Inactive,
+
+        /// A mapping whose range is taken and whose pages are still being put in,
+        /// without the address space's lock. Its maker alone knows of it: a fault
+        /// there finds nothing, and an unmap or protect of it is refused.
+        Publishing,
+
+        /// Registered with every index required by this node.
+        Active,
+    };
+
+    [[nodiscard]]
     FORCE_INLINE
-    auto mark_active() -> void {
-        m_state = State::Active;
+    auto state() const -> State {
+        return m_state;
     }
 
-    /// This routine by default just remove itself.
+    /// Under the lock of the address space; a mapping of an object changes it under
+    /// the object's locks as well (VmMapping::with_object_locked()).
     TA_REQUIRES(get_lock())
-    virtual auto destroy() -> Status;
+    FORCE_INLINE
+    auto set_state_locked(State const state) -> void {
+        m_state = state;
+    }
+
+    /// Shrinks the node to [base, base + size) of what it is. Its key in the
+    /// VmaSet moves with it, which VmaSet::refresh() has to be told.
+    TA_REQUIRES(get_lock())
+    FORCE_INLINE
+    auto narrow_locked(VirtAddr const base, usize const size) -> void {
+        DEBUG_ASSERT(size && check_range(base, size), "a node only ever shrinks");
+        m_base.store(base, std::memory_order_relaxed);
+        m_size.store(size, std::memory_order_relaxed);
+    }
+
+    /// Takes the node out of its parent and makes it Inactive. What an override
+    /// destroys with it goes to |retired|, which lets go of it once the lock has
+    /// been released.
+    TA_REQUIRES(get_lock())
+    virtual auto destroy(RetiredMappings &retired) -> Status;
 
     friend class VmAspace;
     friend class VmArea;
 
     gktl::Canary m_canary;
     char const *m_name;
-    VirtAddr m_base;
-    usize m_size;
     VmaFlags const m_vmaf;
     VmArea *m_parent;
     ustl::Arc<VmAspace> m_aspace;
 
   private:
-    enum class State : u8 {
-        /// Constructed but unpublished, or removed from the address space.
-        Inactive,
-
-        /// Registered with every index required by this node.
-        Active,
-    };
-
+    std::atomic<VirtAddr> m_base;
+    std::atomic<usize> m_size;
     State m_state = State::Inactive;
 };
 
@@ -407,6 +441,12 @@ class VmaSet {
     /// set's reference, so the area may be gone when this returns unless the caller holds one of
     /// its own.
     auto erase(IterMut pos) -> IterMut;
+
+    /// The area at |pos| has shrunk (VmAreaOrMapping::narrow_locked()): what the set
+    /// keeps of the gaps around it is worked out again. Iterators stay valid.
+    auto refresh(IterMut pos) -> void {
+        m_tree.refresh(pos);
+    }
 
     /// The first area that can cover an address at or above |addr|, or end(). Two candidates, one
     /// the lower bound: the first area whose base is at or after |addr|, and the one before it,

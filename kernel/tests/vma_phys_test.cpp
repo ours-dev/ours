@@ -1,22 +1,17 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
 //
-// VmaPhys.MapsEachPageToItsOwnFrame: VmMapping::map() of a physical object
-// whose range has more than one protection maps each page to its own frame.
-//
-// map_physical() walks the range one protection region at a time, and each
-// region's pages are counted from that region's own start. The physical
-// address has to be counted from the same place, or every region after the
-// first maps the frames of the start of the range again.
+// VmaPhys.MapsEachPageToItsOwnFrame: a mapping of a physical object puts each
+// page on its own frame, and a change of one page's protection leaves the frame
+// and the protection of the others alone.
 //
 // Why an in-kernel test: no program can reach it. There is no vma_protect
-// system call, and map() of a range already mapped is called only from the
-// kernel.
+// system call, and none that reads a page-table entry back.
 //
-// It builds an address space of its own, maps two contiguous frames as a
-// physical object without Populate (nothing in the page tables yet), makes
-// the second page read-only -- two protection regions -- and calls map() over
-// both pages, then reads each page-table entry back.
+// It builds an address space of its own and maps two contiguous frames as a
+// physical object, first Lazy, which leaves the page tables empty and a fault
+// refused, and then in full. It makes the second page read-only -- two
+// protection regions -- and reads each page-table entry back.
 //
 // It also checks that the page table's OverwriteIfExisting reaches the CPU:
 // a page read through its entry, so that this CPU caches the translation,
@@ -66,27 +61,33 @@ namespace {
         }
 
         auto root = aspace.root_vma();
-        auto const rw = mm::MmuFlags::Readable | mm::MmuFlags::Writable | mm::MmuFlags::User;
-        auto mapping = root->map_phys(phys, VirtAddr::Anywhere, 2 * P, rw, mm::MapOptions::Lazy,
-                                      "vmaphys.test");
+        constexpr auto RW = mm::MmuFlags::Readable | mm::MmuFlags::Writable | mm::MmuFlags::User;
+        auto lazy = root->map_phys(phys, VirtAddr::Anywhere, 2 * P, RW, mm::CachePolicy::Cached,
+                                   mm::MapOptions::Lazy, "vmaphys.test lazy");
+        EXPECT_TRUE(lazy.is_ok(), "the two frames are mapped as a physical object, lazily");
+        if (lazy) {
+            auto const base = lazy.unwrap()->base();
+            EXPECT_TRUE(!entry_at(aspace, base).present && !entry_at(aspace, base + P).present,
+                        "a physical object mapped Lazy has nothing in the page tables");
+            EXPECT_TRUE(aspace.soft_fault(base, mm::VmFault::Cause::Absent) ==
+                                Status::NotSupported &&
+                            !entry_at(aspace, base).present,
+                        "a physical mapping cannot install a frame on demand");
+            EXPECT_TRUE(root->unmap(base, 2 * P) == Status::Ok, "and it can be unmapped");
+        }
+
+        auto mapping = root->map_phys(phys, VirtAddr::Anywhere, 2 * P, RW, mm::CachePolicy::Cached,
+                                      mm::MapOptions::Resident, "vmaphys.test");
         if (mapping.is_err()) {
             EXPECT_TRUE(false, "the two frames are mapped as a physical object");
             mm::free_frames(frames);
             return;
         }
         auto const base = mapping.unwrap()->base();
-        EXPECT_TRUE(!entry_at(aspace, base).present && !entry_at(aspace, base + P).present,
-                    "a physical object mapped without Populate has nothing in the page tables");
-        EXPECT_TRUE(aspace.soft_fault(base, mm::VmFault::Cause::Absent) == Status::NotSupported &&
-                        !entry_at(aspace, base).present,
-                    "a physical mapping cannot install a frame on demand");
-
-        auto const ro = mm::MmuFlags::Readable | mm::MmuFlags::User;
-        EXPECT_TRUE(root->protect(base + P, P, ro) == Status::Ok,
+        constexpr auto RO = mm::MmuFlags::Readable | mm::MmuFlags::User;
+        EXPECT_TRUE(root->protect(base + P, P, RO) == Status::Ok,
                     "its second page is made read-only: two protection regions");
 
-        EXPECT_TRUE(mapping.unwrap()->map(base, 2 * P, mm::MapOptions::Resident) == Status::Ok,
-                    "map() over both regions is Ok");
         auto const first = entry_at(aspace, base);
         auto const second = entry_at(aspace, base + P);
         log::info("vmaphys.test:   frames at {:#x}; page 0 -> {:#x}, page 1 -> {:#x}", phys,
@@ -152,8 +153,8 @@ namespace {
         *reinterpret_cast<u64 *>(mm::PhysMap::phys_to_virt(second_pa)) = SECOND;
 
         auto root = aspace.root_vma();
-        auto mapping = root->map_phys(first_pa, VirtAddr::Anywhere, P, RW, mm::MapOptions::Resident,
-                                      "vmaphys.test overwrite");
+        auto mapping = root->map_phys(first_pa, VirtAddr::Anywhere, P, RW, mm::CachePolicy::Cached,
+                                      mm::MapOptions::Resident, "vmaphys.test overwrite");
         if (mapping.is_err()) {
             EXPECT_TRUE(false, "the first frame is mapped, populated");
             mm::free_frames(first);
