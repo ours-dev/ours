@@ -19,7 +19,7 @@ static ObjectCache<VmAspace> ASPACE_CACHE;
 
 decltype(VmAspace::ALL_ASPACE_LIST) VmAspace::ALL_ASPACE_LIST;
 lockdep::Lock<sync::SpinLock> VmAspace::ALL_ASPACE_LIST_LOCK{
-    lockdep::lock_class<struct AllAspaceListLock, lockdep::ValidationOptions::Leaf>()};
+    lockdep::lock_class<struct AllAspaceListLock, lockdep::ValidationOptions::Leaf>};
 
 decltype(VmAspace::KERNEL_ASPACE) VmAspace::KERNEL_ASPACE;
 

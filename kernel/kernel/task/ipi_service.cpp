@@ -52,7 +52,7 @@ namespace {
     /// CPU, but a sender preempted while holding CPU B's mailbox lock would leave it held by its
     /// own CPU, so it is held with interrupts off on both sides.
     struct Mailbox {
-        Lock<sync::SpinLock> lock{lock_class<struct IpiMailboxLock>()};
+        Lock<sync::SpinLock> lock{lock_class<struct IpiMailboxLock>};
         SyncSlotList calls TA_GUARDED(lock);
         /// The CPU is offline: a request is counted as done, not queued
         /// (IpiService::close_mailbox()).

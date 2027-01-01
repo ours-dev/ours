@@ -168,7 +168,7 @@ class SeqLock {
     USTL_NO_MOVEABLE_AND_COPYABLE(SeqLock);
 
     SeqCount m_seq;
-    Lock<SpinLock> m_lock{lock_class<struct SeqLockSpinLock, lockdep::ValidationOptions::Leaf>()};
+    Lock<SpinLock> m_lock{lock_class<struct SeqLockSpinLock, lockdep::ValidationOptions::Leaf>};
 };
 
 } // namespace ours::sync

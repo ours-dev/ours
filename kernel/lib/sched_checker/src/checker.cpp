@@ -237,8 +237,8 @@ namespace {
             m_watched = CpuMask{};
         }
 
-        ours::Lock<ours::sync::Mutex> m_switch{ours::lock_class<struct SchedCheckerSwitchLock>()};
-        ours::Lock<ours::sync::SpinLock> m_lock{ours::lock_class<struct SchedCheckerLock>()};
+        ours::Lock<ours::sync::Mutex> m_switch{ours::lock_class<struct SchedCheckerSwitchLock>};
+        ours::Lock<ours::sync::SpinLock> m_lock{ours::lock_class<struct SchedCheckerLock>};
         /// Armed under m_lock, cancelled without it.
         ours::time::Timer m_timer{};
         State m_state TA_GUARDED(m_lock) = State::Off;

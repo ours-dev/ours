@@ -274,7 +274,7 @@ namespace {
             }
         }
 
-        RwLock lock{lockdep::lock_class<struct RwLockBenchLock>()};
+        RwLock lock{lockdep::lock_class<struct RwLockBenchLock>};
         u64 const cs_chunks;
         bool const is_writer;
         std::atomic<bool> stop{false};
@@ -452,7 +452,7 @@ namespace {
         Duration const pause;
         Writer writers_by_thread[MAX_WORKERS];
 
-        RwLock lock{lockdep::lock_class<struct RwLockBenchLoadLock>()};
+        RwLock lock{lockdep::lock_class<struct RwLockBenchLoadLock>};
         /// Set once the warm-up is over: what happens before is not counted.
         std::atomic<bool> counting{false};
         std::atomic<bool> stop{false};

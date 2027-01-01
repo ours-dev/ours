@@ -146,3 +146,46 @@ None was asked for.
 1. What does a policy's `ValidationGuard` protect?
 2. Why is a null one right for a spin lock held with `IrqSave`, and wrong for a mutex?
 3. Why does a SpinLock still declare `lockdep_option_required()`, when it has no option-less policy anyway?
+
+## Title: a lock's class is named by a value, not by a call (T-0095) (2027-01-01)
+
+**Files**
+- `system/lib/lockdep/include/lockdep/lock_class.hpp`: `lock_class`
+- every declaration of a lock in `kernel/` and `benches/`
+- `.clang-tidy`: `lock_class` may be in lower case
+
+**Symptom**
+A declaration called a function to name its class, next to options that are values.
+
+**Cause**
+`lock_class` was a function only to avoid the `UPPER_CASE` of a constexpr variable.
+
+**Change**
+
+```cpp
+// before
+lockdep::Lock<sync::SpinLock> m_rqlock{lockdep::lock_class<struct RunQueueLock>()};
+
+// after
+lockdep::Lock<sync::SpinLock> m_rqlock{lockdep::lock_class<struct RunQueueLock>};
+```
+
+**Reference**
+None. Zircon names the class in the lock's type, through a macro.
+
+**Verification**
+lockdep's tests with both compilers, the host tests, both boots and the kernel tests of the modules changed.
+
+**Deliberately not done**
+`Lock<sync::SpinLock, struct RunQueueLock>`, the class in the type. A prototype compiled. It needs a base class, so that an accessor can return `Lock<sync::SpinLock> &` whatever the class, and the user decided against one.
+
+**How it was found**
+The user asked for a shorter declaration.
+
+**The user's prediction**
+None was asked for.
+
+**Three questions you should be able to answer**
+1. Why can the token not hold the id of the class?
+2. Why does `Dispatcher` take its lock's class as a constructor's argument?
+3. What would make two locks share a class by mistake?

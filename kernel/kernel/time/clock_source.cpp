@@ -11,7 +11,7 @@
 
 namespace ours::time {
 lockdep::Lock<sync::Mutex> ClockSource::REGISTERED_SOURCES_MUTEX{
-    lockdep::lock_class<struct ClockSourceListLock>()};
+    lockdep::lock_class<struct ClockSourceListLock>};
 ClockSource::List ClockSource::REGISTERED_SOURCES;
 ClockSource *ClockSource::CURRENT_CLKSRC;
 

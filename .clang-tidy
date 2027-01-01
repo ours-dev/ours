@@ -124,9 +124,10 @@ CheckOptions:
   #
   # The options a Guard is written with (`Guard guard{lock, IrqSave}`) are
   # values, each the only one of its type, and are named as the enumerators
-  # they stand for.
+  # they stand for. lock_class, a value too, is written at every lock's
+  # declaration, and is in lower case so as not to shout there.
   - key: readability-identifier-naming.ConstexprVariableIgnoredRegexp
-    value: ^([A-Z][A-Za-z0-9]*V|NoOption|NoIrqSave|IrqSave|PreemptDisable|IrqSaveAndPreemptDisable)$
+    value: ^([A-Z][A-Za-z0-9]*V|NoOption|NoIrqSave|IrqSave|PreemptDisable|IrqSaveAndPreemptDisable|lock_class)$
 
   - key: portability-restrict-system-includes.Includes
     value: "*,ours/*"

@@ -105,7 +105,7 @@ class TickBroadcast {
     auto rearm_locked() -> Status;
 
     ClockEventDevice *m_device;
-    Lock<sync::SpinLock> m_lock{lock_class<struct TickBroadcastLock>()};
+    Lock<sync::SpinLock> m_lock{lock_class<struct TickBroadcastLock>};
     /// Whether the group's handler is on the device. Once true, always.
     bool m_handler_installed TA_GUARDED(m_lock);
     CpuMask m_members TA_GUARDED(m_lock);

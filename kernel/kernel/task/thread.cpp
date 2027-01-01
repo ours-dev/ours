@@ -49,7 +49,7 @@ GKTL_INIT_HOOK(ThreadCacheInit, init_thread_cache, gktl::InitLevel::Heap);
 
 /// Related with global thread list
 lockdep::Lock<sync::SpinLock> Thread::SPAWNED_THREADS_LOCK{
-    lockdep::lock_class<struct SpawnedThreadsLock, lockdep::ValidationOptions::Leaf>()};
+    lockdep::lock_class<struct SpawnedThreadsLock, lockdep::ValidationOptions::Leaf>};
 decltype(Thread::SPAWNED_THREADS) Thread::SPAWNED_THREADS;
 
 auto to_string(Thread::State state) -> char const * {

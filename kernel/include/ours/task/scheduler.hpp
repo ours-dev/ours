@@ -468,7 +468,7 @@ class Scheduler {
     gktl::Canary m_canary{this};
 
     /// Held with interrupts off by every holder because timer interrupt handlers also wake threads.
-    lockdep::Lock<sync::SpinLock> m_rqlock{lockdep::lock_class<struct RunQueueLock>()};
+    lockdep::Lock<sync::SpinLock> m_rqlock{lockdep::lock_class<struct RunQueueLock>};
 
     CpuNum m_which_cpu{};
     SchedTime m_clock TA_GUARDED(m_rqlock){};
@@ -499,7 +499,7 @@ class Scheduler {
     /// Held with interrupts off, like m_rqlock. Guards running threads that left this CPU and wait
     /// until switch_context() switches off their stacks before drain_migrations() re-places them.
     lockdep::Lock<sync::SpinLock> m_migrating_threads_lock{
-        lockdep::lock_class<struct MigratingThreadsLock>()};
+        lockdep::lock_class<struct MigratingThreadsLock>};
     Thread::MigratingList m_migrating_threads;
 
     static constexpr auto NUM_STATE = std::to_underlying(State::Count);

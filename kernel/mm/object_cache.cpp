@@ -347,7 +347,7 @@ class MemCache::NodeCache final {
     /// Held with interrupts off on refill and free alike: CpuCache above it is
     /// already IrqSave, and an interrupt freeing into this pool must not meet
     /// m_lock held on the same CPU.
-    lockdep::Lock<sync::SpinLock> m_lock{lockdep::lock_class<struct MemCacheNodeLock>()};
+    lockdep::Lock<sync::SpinLock> m_lock{lockdep::lock_class<struct MemCacheNodeLock>};
     Slab::List m_partials TA_GUARDED(m_lock);
     usize m_num_partials TA_GUARDED(m_lock) = 0;
 
@@ -715,7 +715,7 @@ constexpr static auto MAX_PARTIAL_SLABS = 8U;
 
 constexpr static auto MIN_PARTIAL_SLABS = 4U;
 
-lockdep::Lock<sync::Mutex> MemCache::CACHE_LOCK{lockdep::lock_class<struct MemCacheListLock>()};
+lockdep::Lock<sync::Mutex> MemCache::CACHE_LOCK{lockdep::lock_class<struct MemCacheListLock>};
 MemCache::List MemCache::GLOBAL_CACHES;
 NodeMask MemCache::SLAB_NODES;
 

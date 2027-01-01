@@ -236,7 +236,7 @@ class VmAspace final: public ustl::RefCounted<VmAspace, ustl::sync::ThreadSafePo
     /// and protection mutations (`map`, `unmap`, `protect`, `destroy`, vDSO registration) take it
     /// exclusively (`Guard`). Lock order: `VmAspace::m_lock` (shared or exclusive) ->
     /// `VmObject::lock()` -> `PageTable::m_lock`.
-    mutable lockdep::Lock<sync::RwLock> m_lock{lockdep::lock_class<struct VmAspaceLock>()};
+    mutable lockdep::Lock<sync::RwLock> m_lock{lockdep::lock_class<struct VmAspaceLock>};
 
     /// For diagnostics.
     ktl::Name<32> m_name;

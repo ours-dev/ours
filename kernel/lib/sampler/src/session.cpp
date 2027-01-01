@@ -181,7 +181,7 @@ namespace {
     }
 } // namespace
 
-Lock<sync::Mutex> Session::LOCK{lock_class<struct SamplerSessionLock>()};
+Lock<sync::Mutex> Session::LOCK{lock_class<struct SamplerSessionLock>};
 bool Session::CLAIMED = false;
 std::atomic<Session *> Session::ACTIVE{nullptr};
 std::atomic<u64> Session::NEXT_GENERATION{1};

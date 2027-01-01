@@ -444,7 +444,7 @@ class PageSource final: public ustl::RefCounted<PageSource, ustl::sync::ThreadSa
         return m_state != State::Active;
     }
 
-    mutable lockdep::Lock<sync::Mutex> m_lock{lockdep::lock_class<struct PageSourceLock>()};
+    mutable lockdep::Lock<sync::Mutex> m_lock{lockdep::lock_class<struct PageSourceLock>};
     State m_state TA_GUARDED(m_lock) = State::Active;
     PageRequest::Outstanding m_outstanding TA_GUARDED(m_lock);
     /// Set once, by the constructor. Not const: ustl::Arc passes its own

@@ -337,7 +337,7 @@ class PmNode {
     /// InitLevel::CpuLocal + 1, long before InitLevel::Threading gives the boot CPU a thread whose
     /// preemption could be held off, and work_cpus() reads it at run time; IrqSave is right in
     /// both.
-    lockdep::Lock<sync::SpinLock> m_lock{lockdep::lock_class<struct PmNodeLock>()};
+    lockdep::Lock<sync::SpinLock> m_lock{lockdep::lock_class<struct PmNodeLock>};
 
     /// The hardware and software CPU affinities; the rule is `m_hard_affinity & m_soft_affinity`.
     /// Not under m_lock: both are written in init(), before the node is marked Online, and the hard

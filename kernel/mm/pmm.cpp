@@ -200,7 +200,7 @@ namespace {
 
         /// Orders set() and shut(): every write of m_state is made under it.
         lockdep::Lock<sync::SpinLock> m_watcher_lock{
-            lockdep::lock_class<struct FreeMemoryGateLock>()};
+            lockdep::lock_class<struct FreeMemoryGateLock>};
     };
 
     /// Built with the other global objects, the first thing start_kernel()

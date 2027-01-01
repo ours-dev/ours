@@ -317,7 +317,7 @@ class WaitQueueBase {
     /// Held with interrupts off, always: a timeout firing on this CPU takes it from its timer
     /// callback (handle_timeout(), through try_unpark_thread()) and would spin for ever on a holder
     /// it had interrupted.
-    lockdep::Lock<sync::ChainSpinLock> m_lock{lockdep::lock_class<struct WaitQueueLock>()};
+    lockdep::Lock<sync::ChainSpinLock> m_lock{lockdep::lock_class<struct WaitQueueLock>};
     /// Hands out QueueKey::seq. Per-queue rather than global: it only has
     /// to order waiters against their own queue's peers.
     u64 m_next_seq;

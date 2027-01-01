@@ -877,7 +877,7 @@ class VmCowPages: public ustl::RefCounted<VmCowPages, ustl::sync::ThreadSafePoli
     // Not TA_GUARDED over m_pages: the pages are walked by Cursor, which the analysis cannot tie
     // back to this lock. The entry points that make a cursor or commit require it instead.
     lockdep::Lock<sync::Mutex> m_lock{
-        lockdep::lock_class<struct VmCowPagesLock, lockdep::ValidationOptions::Nestable>()};
+        lockdep::lock_class<struct VmCowPagesLock, lockdep::ValidationOptions::Nestable>};
     u64 const m_lock_order;
 
     /// This node's place in a LockedChain, written only by the thread that

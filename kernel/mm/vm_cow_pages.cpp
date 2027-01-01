@@ -24,7 +24,7 @@ static ObjectCache<VmCowPages> VM_COW_PAGES_CACHE;
 
 decltype(VmCowPages::SOURCE_COW_LIST) VmCowPages::SOURCE_COW_LIST;
 lockdep::Lock<sync::SpinLock> VmCowPages::SOURCE_COW_LIST_LOCK{
-    lockdep::lock_class<struct SourceCowListLock, lockdep::ValidationOptions::Leaf>()};
+    lockdep::lock_class<struct SourceCowListLock, lockdep::ValidationOptions::Leaf>};
 
 namespace {
     /// The queues of the node |page|'s frame is on: a page is filed with the

@@ -658,7 +658,7 @@ namespace task {
         /// of its holders, mm's thread_policy(), runs on the frame-allocation path, which the page
         /// fault path reaches with interrupts already off.
         lockdep::Lock<sync::SpinLock> m_resource_lock{
-            lockdep::lock_class<struct ThreadResourceLock>()};
+            lockdep::lock_class<struct ThreadResourceLock>};
 
         /// Under the PI lock: every path that changes the thread's fate already holds it (detach(),
         /// Current::exit(), suspend_or_kill(), resume()), and Detached is the only bit that changes
@@ -681,7 +681,7 @@ namespace task {
         /// another CPU is sent at once, or when eager reschedules are back on.
         lockdep::Lock<sync::ChainSpinLock> m_pi_lock{
             lockdep::lock_class<struct ThreadPiLock,
-                                lockdep::ValidationOptions::ActiveListDisabled>()};
+                                lockdep::ValidationOptions::ActiveListDisabled>};
 
         /// Written under two locks. What the scheduler queues, picks and charges by is the run
         /// queue lock's of the CPU the thread is on (`Scheduler::get_lock()` on

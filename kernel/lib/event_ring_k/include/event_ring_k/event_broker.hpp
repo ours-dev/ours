@@ -214,7 +214,7 @@ class EventBroker final {
     ///
     /// Lock order: `sq_lock -> m_lock -> actor op_lock -> L1 -> L2 -> cq_lock (L3 leaf)`.
     struct alignas(64) RingRuntime {
-        mutable lockdep::Lock<sync::Mutex> sq_lock{lockdep::lock_class<struct EventRingSqMutex>()};
+        mutable lockdep::Lock<sync::Mutex> sq_lock{lockdep::lock_class<struct EventRingSqMutex>};
         std::atomic<u32> fast_generation{0};
         std::atomic<KoId> receiver_table_koid{0};
         void *sq_base TA_GUARDED(sq_lock) = nullptr;
@@ -222,7 +222,7 @@ class EventBroker final {
         ustl::Arc<object::HandleTable> receiver_table{};
 
         mutable lockdep::Lock<sync::SpinLock> cq_lock{
-            lockdep::lock_class<struct EventRingCqSpinLock>()};
+            lockdep::lock_class<struct EventRingCqSpinLock>};
         u32 live_generation TA_GUARDED(cq_lock) = 0;
         DynamicRingView view TA_GUARDED(cq_lock){};
         u32 kernel_cq_tail TA_GUARDED(cq_lock) = 0;
@@ -436,7 +436,7 @@ class EventBroker final {
     auto drop_replies_for_ring_locked(RingId dead_ring) noexcept -> void;
 
     std::array<RingRuntime, MAX_RINGS> m_ring_runtimes{};
-    mutable lockdep::Lock<sync::Mutex> m_lock{lockdep::lock_class<struct EventBrokerLock>()};
+    mutable lockdep::Lock<sync::Mutex> m_lock{lockdep::lock_class<struct EventBrokerLock>};
     std::array<RingSlot, MAX_RINGS> m_ring_slots TA_GUARDED(m_lock){};
 };
 } // namespace ours::event_ring_k

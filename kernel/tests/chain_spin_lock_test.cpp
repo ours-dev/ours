@@ -55,7 +55,7 @@ namespace {
     }
 
     KTEST(ChainSpinLock, AloneBehavesLikeASpinLock) {
-        lockdep::Lock<sync::ChainSpinLock> lock{lockdep::lock_class<struct ChainSpinLockAlone>()};
+        lockdep::Lock<sync::ChainSpinLock> lock{lockdep::lock_class<struct ChainSpinLockAlone>};
 
         // Interrupts off for the whole of it, so every count read below is one
         // CPU's and nothing can move the thread to another between the reads.
@@ -94,7 +94,7 @@ namespace {
     }
 
     struct StressState {
-        lockdep::Lock<sync::ChainSpinLock> lock{lockdep::lock_class<struct ChainSpinLockStress>()};
+        lockdep::Lock<sync::ChainSpinLock> lock{lockdep::lock_class<struct ChainSpinLockStress>};
         /// Guarded by |lock|. Deliberately not atomic: see the file note.
         usize counter = 0;
         std::atomic<usize> finished{0};
@@ -299,7 +299,7 @@ namespace {
     /// misread.
     auto read_count(void *arg) -> i32 {
         auto &readers = *static_cast<CountReaders *>(arg);
-        lockdep::Lock<sync::ChainSpinLock> own{lockdep::lock_class<struct ChainSpinLockOwn>()};
+        lockdep::Lock<sync::ChainSpinLock> own{lockdep::lock_class<struct ChainSpinLockOwn>};
 
         while (!readers.stop.load(std::memory_order_relaxed)) {
             for (auto i = 0; i < 64; ++i) {

@@ -87,7 +87,7 @@ class I8253ClockDevice {
     /// A thread holding the lock with interrupts on would meet that interrupt spinning on it from
     /// the same CPU.
     lockdep::Lock<sync::SpinLock> m_lock{
-        lockdep::lock_class<struct I8253ClockLock, lockdep::ValidationOptions::Leaf>()};
+        lockdep::lock_class<struct I8253ClockLock, lockdep::ValidationOptions::Leaf>};
 
     ClockEventDevice m_clkevt;
 };

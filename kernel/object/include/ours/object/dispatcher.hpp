@@ -271,7 +271,7 @@ class SoloDispatcher: public Dispatcher {
     /// method of that type checks it with m_canary.verify<Self>().
     SoloDispatcher()
         : Base(gktl::magic<Derived>(), DispatcherRegistry::kind_of<Derived>(),
-               lockdep::lock_class<Derived>()) {
+               lockdep::lock_class<Derived>) {
         static_assert(!std::is_polymorphic_v<Derived>, "Dispatcher must not have a vtable");
     }
 
@@ -302,7 +302,7 @@ class PeerHolder final: public ustl::RefCounted<PeerHolder, ustl::sync::ThreadSa
     }
 
   private:
-    mutable lockdep::Lock<sync::Mutex> m_lock{lockdep::lock_class<struct PeerHolderLock>()};
+    mutable lockdep::Lock<sync::Mutex> m_lock{lockdep::lock_class<struct PeerHolderLock>};
 };
 
 template <typename Derived, Rights DefaultRights, Signals ExtraSignals = Signals::None>
@@ -348,7 +348,7 @@ class PeeredDispatcher: public Dispatcher {
     /// concrete type's methods.
     explicit PeeredDispatcher(ustl::Arc<PeerHolder> holder)
         : Base(gktl::magic<Derived>(), DispatcherRegistry::kind_of<Derived>(),
-               lockdep::lock_class<Derived>())
+               lockdep::lock_class<Derived>)
         , m_holder(ustl::move(holder)) {
         static_assert(!std::is_polymorphic_v<Derived>, "Dispatcher must not have a vtable");
     }
