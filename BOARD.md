@@ -64,3 +64,4 @@ Written by `./ours ticket`; do not edit.
 | T-0058 | Medium | open | 2027-01-14 | - | kernel/lib/libc | In the kernel, a pure virtual call returns instead of stopping |
 | T-0059 | Medium | open | 2027-01-14 | - | kernel/arch/x86/phys | A firmware memory map that already reserves the VGA hole panics the boot |
 | T-0060 | Low | open | 2027-03-01 | - | kernel/lib/gktl | Counter::max_across_all_cpus() and min_across_all_cpus() answer 0 or 1 |
+| T-0061 | Low | open | 2027-03-01 | - | kernel/mm | Filling a 2 MiB block leaves old shared-zero-page mappings in place |
