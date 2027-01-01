@@ -18,7 +18,7 @@ class TimedLoop {
     template <typename F, typename... Args>
     auto with(F &&f, Args &&...args) -> void {
         while (!is_exceeded()) {
-            ustl::function::invoke(f, ustl::forward<Args>(args)...);
+            ustl::function::invoke(f, std::forward<Args>(args)...);
         }
     }
 

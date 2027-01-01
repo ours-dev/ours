@@ -144,7 +144,7 @@ class EventBroker final {
     auto enter_ring(ustl::Arc<object::HandleTable> caller_table, ours::Uandle const ring_handle,
                     u32 const max_submit, EventRingEnterOptions const options,
                     u32 *const submitted_out, u32 *const cq_ready_out) -> Status {
-        return enter_ring(ustl::move(caller_table), ring_handle, max_submit, options,
+        return enter_ring(std::move(caller_table), ring_handle, max_submit, options,
                           INSTANT_INFINITE, submitted_out, cq_ready_out);
     }
 

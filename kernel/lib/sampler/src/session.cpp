@@ -245,7 +245,7 @@ auto Session::create(Config const &config, ustl::Box<Session> *const out) -> Sta
         Guard guard{LOCK};
         session->m_state = State::Configured;
     }
-    *out = ustl::move(session);
+    *out = std::move(session);
     return Status::Ok;
 }
 

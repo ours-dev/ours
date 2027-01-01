@@ -73,8 +73,8 @@ auto process_create(ours::Uandle const job, user_copy::UserInPtr<char const> con
     }
 
     return publish_pair(
-        {.object = ustl::move(process), .rights = process_rights, .out = process_out},
-        {.object = ustl::move(root_vma), .rights = root_vma_rights, .out = root_vma_out});
+        {.object = std::move(process), .rights = process_rights, .out = process_out},
+        {.object = std::move(root_vma), .rights = root_vma_rights, .out = root_vma_out});
 }
 
 /// Starts |process| with |thread| as its first thread, running at |entry| with
@@ -128,7 +128,7 @@ auto process_start(ours::Uandle const process, ours::Uandle const thread, VirtAd
         return Status::AccessDenied;
     }
 
-    return target->start(*first, entry, stack, ustl::move(handed), arg2);
+    return target->start(*first, entry, stack, std::move(handed), arg2);
 }
 
 /// The process first, then the buffer; the count goes out only on success.

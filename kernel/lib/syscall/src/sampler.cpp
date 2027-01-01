@@ -41,7 +41,7 @@ auto sampler_create(ours::Uandle const resource, u64 const options,
         status != Status::Ok) {
         return status;
     }
-    return publish(ustl::move(sampler), rights, out);
+    return publish(std::move(sampler), rights, out);
 }
 
 auto sampler_start(ours::Uandle const handle) -> Status {

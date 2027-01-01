@@ -18,7 +18,7 @@ struct VtablePacker {
         return []<typename... Args>(ustl::TypeList<Args...>) {
             return [] FORCE_INLINE_ATTR(T *self, Args... args) {
                 auto impl = ustl::mem::container_of(self, Member);
-                return (impl->*Method)(ustl::forward<Args>(args)...);
+                return (impl->*Method)(std::forward<Args>(args)...);
             };
         }(typename ustl::traits::InvokeArgs<decltype(Method)>::Args());
     }

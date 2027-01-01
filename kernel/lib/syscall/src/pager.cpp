@@ -26,7 +26,7 @@ auto pager_create(u32 const options, user_copy::UserOutPtr<ours::Uandle> const o
     if (auto const status = PagerDispatcher::create(options, pager, rights); status != Status::Ok) {
         return status;
     }
-    return publish(ustl::move(pager), rights, out);
+    return publish(std::move(pager), rights, out);
 }
 
 /// Both handles first, in argument order, so that a bad handle outranks every
@@ -49,12 +49,12 @@ auto pager_create_vmo(ours::Uandle const pager, VmoOptions const options, ours::
         return status;
     }
 
-    auto made = pager_dispatcher->create_vmo(options, ustl::move(port_dispatcher), key, size);
+    auto made = pager_dispatcher->create_vmo(options, std::move(port_dispatcher), key, size);
     if (!made) {
         return made.unwrap_err();
     }
-    auto handle = object::Handle::make(ustl::move(made->vmo), made->rights);
-    return publish(ustl::move(handle), out, [&made] {
+    auto handle = object::Handle::make(std::move(made->vmo), made->rights);
+    return publish(std::move(handle), out, [&made] {
         made->proxy->announce();
         return Status::Ok;
     });

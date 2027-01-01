@@ -203,7 +203,7 @@ class Counter {
     auto operate_across_all_cpus(U initial, F &&f) -> std::invoke_result_t<F, U, isize> {
         return ours::mm::CpuLocal::fold(slot(), initial, [&](ours::CpuNum, isize &counter, U acc) {
             std::atomic_ref slot{counter};
-            return ustl::function::invoke(ustl::move(f), acc, slot.load(std::memory_order_relaxed));
+            return ustl::function::invoke(std::move(f), acc, slot.load(std::memory_order_relaxed));
         });
     }
 

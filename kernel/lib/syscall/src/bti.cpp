@@ -53,7 +53,7 @@ auto iommu_create(ours::Uandle const resource, IommuType const type,
         status != Status::Ok) {
         return status;
     }
-    return publish(ustl::move(iommu), rights, out);
+    return publish(std::move(iommu), rights, out);
 }
 
 /// The IOMMU needs no right: it is the capability to make BTIs, and holding
@@ -73,11 +73,11 @@ auto bti_create(ours::Uandle const iommu, u32 const options, u64 const bti_id,
 
     KernelHandle<BtiDispatcher> bti;
     Rights rights = Rights::None;
-    if (auto const status = BtiDispatcher::create(ustl::move(iommu_object), bti_id, bti, rights);
+    if (auto const status = BtiDispatcher::create(std::move(iommu_object), bti_id, bti, rights);
         status != Status::Ok) {
         return status;
     }
-    return publish(ustl::move(bti), rights, out);
+    return publish(std::move(bti), rights, out);
 }
 
 /// The two handles, then the rights they carry for what the device may do, then the arguments, then
@@ -164,7 +164,7 @@ auto bti_pin(ours::Uandle const bti, BtiPinOptions const options, ours::Uandle c
             return status;
         }
     }
-    return publish(ustl::move(handle), out, [&unpin] {
+    return publish(std::move(handle), out, [&unpin] {
         unpin.cancel();
         return Status::Ok;
     });
@@ -189,7 +189,7 @@ auto vmo_create_contiguous(ours::Uandle const bti, u64 const size, u32 const ali
         status != Status::Ok) {
         return status;
     }
-    return publish(ustl::move(vmo), rights, out);
+    return publish(std::move(vmo), rights, out);
 }
 
 /// The handle is taken out of the table only if it names a pin (BadHandle and

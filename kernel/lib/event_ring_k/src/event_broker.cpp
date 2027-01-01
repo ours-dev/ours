@@ -448,8 +448,8 @@ auto EventBroker::set_ring_receiver_table(RingId const ring_id,
         }
         auto &rt = m_ring_runtimes[ring_id.index];
         auto const koid = table->koid();
-        old_table = ustl::move(rt.receiver_table);
-        rt.receiver_table = ustl::move(table);
+        old_table = std::move(rt.receiver_table);
+        rt.receiver_table = std::move(table);
         rt.receiver_table_koid.store(koid, std::memory_order_release);
     }
 }
@@ -486,7 +486,7 @@ auto EventBroker::destroy_ring(u64 const packed_ring_id) noexcept -> void {
         if (!ring_slot_live_locked(ring_id)) {
             return;
         }
-        dropped_table = ustl::move(rt.receiver_table);
+        dropped_table = std::move(rt.receiver_table);
         rt.receiver_table_koid.store(0u, std::memory_order_release);
         teardown_ring_runtime(ring_id.index);
         drop_replies_for_ring_locked(ring_id);
@@ -581,14 +581,14 @@ auto EventBroker::resolve_endpoint(object::HandleTable &table, ours::Uandle cons
         status != Status::Ok) {
         return status;
     }
-    auto endpoint = object::Dispatcher::downcast<object::EndpointDispatcher>(ustl::move(named));
+    auto endpoint = object::Dispatcher::downcast<object::EndpointDispatcher>(std::move(named));
     if (!endpoint) {
         return Status::BadType;
     }
     *out = EndpointTarget{
         .handle = handle,
-        .endpoint = ustl::move(endpoint),
-        .badge = ustl::move(badge),
+        .endpoint = std::move(endpoint),
+        .badge = std::move(badge),
         .rights = rights,
     };
     return Status::Ok;
@@ -684,7 +684,7 @@ auto EventBroker::create_ring(ustl::Arc<object::HandleTable> owner_table,
         ring_id = *allocated;
         auto &rt = m_ring_runtimes[ring_id.index];
         auto const koid = owner_table->koid();
-        rt.receiver_table = ustl::move(owner_table);
+        rt.receiver_table = std::move(owner_table);
         rt.receiver_table_koid.store(koid, std::memory_order_release);
     }
 
@@ -701,16 +701,16 @@ auto EventBroker::create_ring(ustl::Arc<object::HandleTable> owner_table,
     object::KernelHandle<object::EventRingDispatcher> ring_disp;
     Rights ring_rights = Rights::None;
     if (auto const st = object::EventRingDispatcher::create(
-            packed_ring, ustl::move(endpoint), ustl::move(backing_vmo),
+            packed_ring, std::move(endpoint), std::move(backing_vmo),
             &EventBroker::on_ring_zero_handles, this, &ring_disp, &ring_rights);
         st != Status::Ok) {
         destroy_ring(packed_ring);
         return st;
     }
 
-    *ring_out = ustl::move(ring_disp);
+    *ring_out = std::move(ring_disp);
     *ring_rights_out = ring_rights;
-    *vmo_out = ustl::move(vmo_disp);
+    *vmo_out = std::move(vmo_disp);
     *vmo_rights_out = vmo_rights;
     if (page_out != nullptr) {
         *page_out = static_cast<SharedPage *>(shared_base);
@@ -988,8 +988,8 @@ auto EventBroker::commit_fast_inline_run(object::HandleTable &caller_table,
                     endpoint = EndpointTarget{
                         .handle = sqe.target,
                         .endpoint = object::Dispatcher::downcast<object::EndpointDispatcher>(
-                            ustl::move(named)),
-                        .badge = ustl::move(named_badge),
+                            std::move(named)),
+                        .badge = std::move(named_badge),
                         .rights = held_rights,
                     };
                     break;
@@ -1603,7 +1603,7 @@ auto EventBroker::commit_chain_transaction(ustl::Arc<object::HandleTable> caller
             }
         }
 
-        steps[prepared++] = ustl::move(step);
+        steps[prepared++] = std::move(step);
     }
 
     // Commit phase: push every prepared CQE; if a concurrent sender filled a destination CQ in the
@@ -1686,7 +1686,7 @@ auto EventBroker::enter_ring(ustl::Arc<object::HandleTable> caller_table,
         st != Status::Ok) {
         return st;
     }
-    return enter_ring(ustl::move(caller_table), *ring_disp, ring_handle, max_submit, options,
+    return enter_ring(std::move(caller_table), *ring_disp, ring_handle, max_submit, options,
                       deadline, submitted_out, cq_ready_out);
 }
 
@@ -1960,13 +1960,13 @@ auto EventBroker::rollback_delegated_payload(DelegatedPayloadCleanup &cleanup) n
             auto removed = cleanup.dst_table->close(cleanup.dst_obj_handles[i]);
             if (cleanup.was_move && cleanup.src_table) {
                 if (cleanup.moved_orig_objs[i]) {
-                    auto _ = cleanup.src_table->add(ustl::move(cleanup.moved_orig_objs[i]));
+                    auto _ = cleanup.src_table->add(std::move(cleanup.moved_orig_objs[i]));
                 } else if (removed) {
-                    auto _ = cleanup.src_table->add(ustl::move(removed));
+                    auto _ = cleanup.src_table->add(std::move(removed));
                 }
             }
         } else if (cleanup.was_move && cleanup.src_table && cleanup.moved_orig_objs[i]) {
-            auto _ = cleanup.src_table->add(ustl::move(cleanup.moved_orig_objs[i]));
+            auto _ = cleanup.src_table->add(std::move(cleanup.moved_orig_objs[i]));
         }
     }
     cleanup.obj_count = 0u;
@@ -2006,7 +2006,7 @@ auto EventBroker::prepare_delegated_payload(ustl::Arc<object::HandleTable> src_t
         if (src_table->duplicate(slice->frame, ro_rights, &borrowed) != Status::Ok) {
             return false;
         }
-        auto const dst_h = dst_table->add(ustl::move(borrowed));
+        auto const dst_h = dst_table->add(std::move(borrowed));
         cleanup = DelegatedPayloadCleanup{
             .src_table = src_table,
             .dst_table = dst_table,
@@ -2060,7 +2060,7 @@ auto EventBroker::prepare_delegated_payload(ustl::Arc<object::HandleTable> src_t
     auto rollback_all = [&]() noexcept -> bool {
         for (u8 i = 0; i < xfer->count; ++i) {
             if (is_move && staged_objs[i] && !cleanup.moved_orig_objs[i]) {
-                cleanup.moved_orig_objs[i] = ustl::move(staged_objs[i]);
+                cleanup.moved_orig_objs[i] = std::move(staged_objs[i]);
             }
         }
         rollback_delegated_payload(cleanup);
@@ -2074,7 +2074,7 @@ auto EventBroker::prepare_delegated_payload(ustl::Arc<object::HandleTable> src_t
                                                           nullptr, taken.data());
         for (u8 i = 0; i < xfer->count; ++i) {
             if (taken[i]) {
-                cleanup.moved_orig_objs[i] = ustl::move(taken[i]);
+                cleanup.moved_orig_objs[i] = std::move(taken[i]);
                 cleanup.obj_count = i + 1u;
             }
         }
@@ -2096,9 +2096,9 @@ auto EventBroker::prepare_delegated_payload(ustl::Arc<object::HandleTable> src_t
                 if (!narrowed) {
                     return rollback_all();
                 }
-                staged_objs[i] = ustl::move(narrowed);
+                staged_objs[i] = std::move(narrowed);
             } else {
-                staged_objs[i] = ustl::move(orig);
+                staged_objs[i] = std::move(orig);
             }
         }
     } else {
@@ -2118,13 +2118,13 @@ auto EventBroker::prepare_delegated_payload(ustl::Arc<object::HandleTable> src_t
                 if (src_table->mint(src_h, req_rights, xfer->aux_badge, &minted) != Status::Ok) {
                     return rollback_all();
                 }
-                staged_objs[i] = ustl::move(minted);
+                staged_objs[i] = std::move(minted);
             } else {
                 ustl::Box<object::Handle> dup{};
                 if (src_table->duplicate(src_h, req_rights, &dup) != Status::Ok) {
                     return rollback_all();
                 }
-                staged_objs[i] = ustl::move(dup);
+                staged_objs[i] = std::move(dup);
             }
         }
     }
@@ -2136,7 +2136,7 @@ auto EventBroker::prepare_delegated_payload(ustl::Arc<object::HandleTable> src_t
             ring_disp != nullptr && !!(final_rights & Rights::Read)) {
             set_ring_receiver_table(unpack_ring_id(ring_disp->ring_id()), dst_table);
         }
-        auto const new_h = dst_table->add(ustl::move(staged_objs[i]));
+        auto const new_h = dst_table->add(std::move(staged_objs[i]));
         cleanup.dst_obj_handles[i] = new_h;
         cleanup.obj_count = i + 1u;
         delivered.handles[i] = new_h;
