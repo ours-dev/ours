@@ -82,3 +82,4 @@ Written by `./ours ticket`; do not edit.
 | T-0076 | High | open | 2027-01-03 | - | kernel/object | [Refactor 10/14] Absorb EventBroker into EventRingDispatcher with RAII slot reservations and two-phase handle delegation |
 | T-0077 | Medium | open | 2027-01-14 | - | kernel/arch/x86 | [Refactor 11/14] Build early CpuTopology before SRAT, add typed CPU_LOCAL_OBJECT constructors, fix InitHook UB, and unmap boot/init RWX |
 | T-0078 | Medium | open | 2027-01-14 | - | kernel/kernel/time | [Refactor 12/14] Replace userabi HPET mapping with hardware-agnostic VdsoTimePage, single SteadyClock anchor, and atomic ClockEventDevice callbacks |
+| T-0079 | Medium | open | 2027-01-14 | - | kernel/mm | [Refactor 13/14] Support COW clones over PageSource roots, preserve source-dirty frame identity, and reclaim empty user page tables |
