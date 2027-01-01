@@ -55,3 +55,4 @@ Written by `./ours ticket`; do not edit.
 | T-0049 | High | open | 2027-01-03 | - | kernel/object | An expiring timer object takes a Mutex in interrupt context and can block the thread it interrupted |
 | T-0050 | High | open | 2027-01-03 | - | kernel/lib/event_ring_k | Reusing a ring slot resets waiter counts that threads of the old ring still decrement, so a wakeup is lost |
 | T-0051 | Medium | open | 2027-01-14 | - | kernel/lib/event_ring_k | A sender waiting for space can erase the wakeup meant for it |
+| T-0052 | Medium | open | 2027-01-14 | - | kernel/lib/event_ring_k | A rolled-back transfer of a ring leaves the ring delivering handles into the other process |
