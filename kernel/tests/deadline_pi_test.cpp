@@ -238,16 +238,11 @@ namespace {
     /// Returns:
     /// - false: none waits
     auto wake_first(task::WaitQueue &queue) -> bool {
-        ustl::Option<Thread::UnparkList> batch;
-        {
-            Guard<sync::ChainSpinLock, lockdep::IrqSave> guard{queue.get_lock()};
-            batch = queue.lock_for_notify_one<Thread::UnparkList>(Status::Ok);
-        }
-        if (!batch) {
-            return false;
-        }
-        Scheduler::unpark_thread(ustl::move(*batch));
-        return true;
+        auto found = false;
+        queue.notify_one_with(Status::Ok, [&queue, &found]() TA_REQUIRES(queue.get_lock()) -> void {
+            found = !queue.is_empty();
+        });
+        return found;
     }
 
     struct RwLockPiCase {

@@ -30,11 +30,11 @@ auto leave_trap(arch::IrqFrame *const previous) -> bool {
     ASSERT(arch::irqs_disabled());
     mm::CpuLocal::write(CURRENT_FRAME, previous);
     auto &preemption = task::Thread::Current::preemption_state();
-    // Remote requests may flush while the preemption count is still raised.
-    // Then drop that count without scheduling inside entry bookkeeping.
+    // The IPIs held back go out while the preemption count is still raised. Then drop that count
+    // without scheduling inside entry bookkeeping.
     preemption.enable_eager_reschedule();
     preemption.enable_preemption_delay_resched();
-    return preemption.is_preemption_enabled() && preemption.take_pending_local();
+    return preemption.should_preempt();
 }
 
 auto current_frame() -> arch::IrqFrame * {

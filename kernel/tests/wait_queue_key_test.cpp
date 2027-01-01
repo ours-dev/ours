@@ -171,14 +171,7 @@ namespace {
 
     /// Wakes the waiter at the head of the queue, as a notify does.
     auto wake_one(KeyCase &key_case) -> void {
-        ustl::Option<Thread::UnparkList> batch;
-        {
-            Guard<sync::ChainSpinLock, lockdep::IrqSave> guard{key_case.queue.get_lock()};
-            batch = key_case.queue.lock_for_notify_one<Thread::UnparkList>(Status::Ok);
-        }
-        if (batch) {
-            task::Scheduler::unpark_thread(ustl::move(*batch));
-        }
+        key_case.queue.notify_one(Status::Ok);
     }
 
     /// Wakes the head of the queue and returns which waiter it was, or two if none came back.

@@ -22,7 +22,7 @@ source_set("task") {
     "//kernel/lib/kconcurrent",
     "//kernel/lib/ktl:headers",
 
-    # process_pending_signals() hands a SampleStack request to the sampling
+    # process_pending_work() hands a SampleStack request to the sampling
     # session, which walks the user stack and records it.
     "//kernel/lib/sampler:request",
     "//kernel/mm:headers",

@@ -268,7 +268,7 @@ namespace task {
         FORCE_INLINE
         auto signals() -> ThreadSignals {
             // read_once: a thread reads its own signals without the PI lock
-            // (process_pending_signals()) while another CPU may be setting them under it.
+            // (process_pending_work()) while another CPU may be setting them under it.
             return ktl::read_once(m_signals);
         }
 
@@ -612,9 +612,7 @@ namespace task {
         /// timer callback. A holder whose scope reaches reschedule_common(), or that may ask this
         /// CPU for a reschedule under the lock, holds preemption off as well
         /// (IrqSaveAndPreemptDisable), so that request waits until the lock is dropped; one for
-        /// another CPU is sent at once, or at the end of the interrupt the holder runs in.
-        /// Scheduler::unpark_thread(UnparkList) asks after its last lock is dropped and holds only
-        /// interrupts off.
+        /// another CPU is sent at once, or when eager reschedules are back on.
         lockdep::Lock<sync::ChainSpinLock> m_pi_lock{
             lockdep::lock_class<struct ThreadPiLock,
                                 lockdep::ValidationOptions::ActiveListDisabled>()};
@@ -709,10 +707,19 @@ namespace task {
 
         static auto do_suspend() -> void;
 
-        static auto process_pending_signals() -> void;
+        /// Does what has to be done before the running thread is back in ring 3: gives the CPU up
+        /// if a thread that outranks it waits, and acts on its signals.
+        ///
+        /// Behavior: looks again until nothing is left. A Kill exits the thread, and then this does
+        /// not return.
+        ///
+        /// Pre:
+        ///   - Interrupts are off, and stay off until the return, so that nothing is added after
+        ///     the last look.
+        static auto process_pending_work() -> void;
 
         /// The sampling timer interrupted the running thread in user space and asks for its user
-        /// stack. Keeps |request| and raises SampleStack, which process_pending_signals() acts on
+        /// stack. Keeps |request| and raises SampleStack, which process_pending_work() acts on
         /// before the thread returns to user space: the user stack can be read there, with
         /// interrupts on, but not in the interrupt. Interrupt context, on the thread's own CPU.
         static auto request_stack_sample(sampler::StackSampleRequest request) -> void;

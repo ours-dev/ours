@@ -8,7 +8,7 @@
 
 namespace ours::task {
 /// Holds off preemption of the current thread on this CPU for a scope. While one is alive, a
-/// reschedule that becomes due is only recorded (PreemptionState::add_pending()) and delivered when
+/// reschedule that becomes due is only recorded (RescheduleRequest) and carried out when
 /// the last disabler goes out of scope; interrupt handlers are included.
 ///
 /// It does not make the scope non-blocking: a thread that sleeps or takes a contended mutex still

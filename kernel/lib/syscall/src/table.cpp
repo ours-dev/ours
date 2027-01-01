@@ -62,7 +62,7 @@ namespace {
     /// that forged a trap is not one whose next instruction should be trusted, so returning an
     /// error it could ignore is not enough. It is raised as a PolicyError exception (BadSyscall,
     /// the call number as the detail), whose handling is to kill the process; the thread exits at
-    /// the pending-signal check on the way back out (x86_syscall_process_pending_signals), before
+    /// the pending-signal check on the way back out (x86_syscall_process_pending_work), before
     /// SYSRET.
     auto not_from_vdso(arch::SyscallFrame *const frame) -> void {
         log::warn("syscall: refused a trap from {:#x}, which is outside the vDSO", frame->ip);
@@ -177,7 +177,7 @@ extern "C" auto syscall_dispatch(arch::SyscallFrame *const frame) -> void {
     // stack, then loads the user %rsp and swaps to the user GS: an interrupt
     // taken in that window would find a kernel CS with a user stack, or a user
     // GS it would not swap back. Off there also keeps the pending-signal check
-    // the stub makes next (x86_syscall_process_pending_signals) from losing a
+    // the stub makes next (x86_syscall_process_pending_work) from losing a
     // wakeup between the check and SYSRET.
     arch::AutoInterruptEnabler const irqs_on;
 

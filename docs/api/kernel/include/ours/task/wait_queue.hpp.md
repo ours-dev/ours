@@ -34,20 +34,52 @@ parks.
 - |check| takes no chain lock and does not block: it runs in the finalized
   transaction, with interrupts and preemption off.
 
-## ours::task::WaitQueue::lock_for_notify_one
+## ours::task::WaitQueue::assert_may_notify
 
 ```cpp
-template <typename UnparkThreads>
- auto lock_for_notify_one(Status) -> ustl::Option<UnparkThreads>;
+static auto assert_may_notify() -> void;
 ```
 
-Collects waiters without waking them, so the caller can act while they are
-committed but not yet running: Mutex::release_slowpath publishes the new owner
-between the two, Event::signal records its result. The queue lock is the
-caller's: "lock_for" names the phase, not an acquisition, and Event::signal
-already holds it when it calls in. Returns nothing for an empty queue, so a
-caller can tell "nobody was waiting" from "somebody was".
+Asserts that a thread may be woken here: a caller that holds a spin lock holds
+preemption off too.
+
+**Behavior**
+
+for code that wakes a thread only on some calls, so that every call checks its
+caller, and not the rare one alone that finds somebody waiting.
+
+## ours::task::WaitQueue::notify_one_with
+
+```cpp
+auto notify_one_with(Status status, NotifyStep const &step) -> void;
+```
+
+Wakes the waiter the scheduler would run first, if there is one, with |status|.
+
+**Behavior**
+
+as notify_all_with(), for one waiter.
+
+## ours::task::WaitQueue::notify_all_with
+
+```cpp
+auto notify_all_with(Status status, NotifyStep const &step) -> void;
+```
+
+Wakes every waiter, each with |status|.
+
+**Behavior**
+
+|step| runs first, under the queue's lock, which the waiters are taken off under
+too: what it reads or writes changes together with who waits. All of them are
+made ready before any of them can run on this CPU, and a CPU that has to
+reschedule is asked once. One that outranks the caller runs before this returns,
+unless the caller holds preemption off or is in an interrupt handler. The queue
+is not touched once the first waiter is made ready, so its owner may be one of
+them and free it.
 
 **Preconditions**
 
-- `TA_REQUIRES(get_lock())`
+- |step| does not block or wake a thread.
+- A caller that holds a spin lock holds preemption off too, or it would be
+  switched away from with the lock.

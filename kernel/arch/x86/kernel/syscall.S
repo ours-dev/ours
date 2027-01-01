@@ -207,7 +207,7 @@ x86_syscall_dispatch_return:
     // The call is unconditional, not made only when the dispatcher reports
     // something pending: with nothing pending it is one load and a return,
     // and it saves threading a flag back through the dispatcher.
-    call x86_syscall_process_pending_signals
+    call x86_syscall_process_pending_work
     .global x86_syscall_signals_return
 x86_syscall_signals_return:
 

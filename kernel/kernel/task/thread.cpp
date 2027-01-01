@@ -266,7 +266,7 @@ auto Thread::try_suspend_or_kill(SuspendOrKillOp op) -> bool {
     }();
     auto set_signals = gktl::defer([this, is_to_suspend]() {
         // write_once: the target reads its own signals with no lock held, on
-        // its way back to ring 3 (process_pending_signals()), and a plain
+        // its way back to ring 3 (process_pending_work()), and a plain
         // store is one the compiler may tear or defer.
         if (is_to_suspend) {
             ktl::write_once(m_signals, m_signals | ThreadSignals::Suspend);
@@ -287,7 +287,7 @@ auto Thread::try_suspend_or_kill(SuspendOrKillOp op) -> bool {
     }
 
     // Write Kill/Suspend before any branch below unparks or switches: the target
-    // must see the bits on its next run (process_pending_signals()).
+    // must see the bits on its next run (process_pending_work()).
     set_signals.invoke();
 
     switch (curr_state) {
@@ -299,7 +299,7 @@ auto Thread::try_suspend_or_kill(SuspendOrKillOp op) -> bool {
             // kernel soon: a loop in ring 3 makes no system call, and takes an
             // interrupt only if one happens to be due there. So interrupt it.
             // IpiEvent::Interrupt has an empty handler; what it buys is the
-            // interrupt's tail, which runs process_pending_signals() before
+            // interrupt's tail, which runs process_pending_work() before
             // returning to ring 3. If the IPI finds the thread in the kernel
             // instead, the check on its way out of the kernel acts on it; if
             // it finds interrupts off on that path, it stays pending until
@@ -362,7 +362,7 @@ auto Thread::try_suspend_or_kill(SuspendOrKillOp op) -> bool {
         case State::Initial: {
             // Never run: there is no wait to end and no CPU to interrupt, so it
             // is started, and meets the signal where it first heads for ring 3
-            // -- ThreadDispatcher::trampoline() runs process_pending_signals()
+            // -- ThreadDispatcher::trampoline() runs process_pending_work()
             // before the first user instruction. A kernel thread has no such
             // point; it meets the signal in its first interruptible wait.
             //
@@ -579,12 +579,14 @@ auto Thread::Current::preempt() -> void {
     current_thread->m_canary.verify<Thread>();
     auto &preemption_state = current_thread->preemption_state();
 
-    // reschedule_common() consumes any local pending request before returning with interrupts still
-    // disabled, so releasing the preemption count needs no second flush.
+    // Again while it is due: the pick answers the request, but completing the switch back to this
+    // thread may have raised the next one.
     arch::AutoInterruptDisabler const no_interrupts;
-    preemption_state.disable_preemption();
-    Scheduler::preempt(current_thread);
-    preemption_state.enable_preemption_delay_resched();
+    do {
+        preemption_state.disable_preemption();
+        Scheduler::preempt(current_thread);
+        preemption_state.enable_preemption_delay_resched();
+    } while (preemption_state.should_preempt());
 }
 
 auto Thread::Current::reschedule() -> void {
@@ -595,14 +597,14 @@ auto Thread::Current::reschedule() -> void {
     // record the request to be paid when preemption is re-enabled.
     auto &preemption_state = current_thread->preemption_state();
     if (!preemption_state.is_preemption_enabled() || arch::irqs_disabled()) {
-        preemption_state.add_pending();
+        RescheduleRequest::raise();
         return;
     }
 
     arch::AutoInterruptDisabler const no_interrupts;
     preemption_state.disable_preemption();
     Scheduler::reschedule(current_thread);
-    preemption_state.enable_preemption_delay_resched();
+    preemption_state.enable_preemption();
 }
 
 auto Thread::Current::yield() -> void {
@@ -613,7 +615,7 @@ auto Thread::Current::yield() -> void {
     arch::AutoInterruptDisabler const no_interrupts;
     preemption_state.disable_preemption();
     Scheduler::yield_thread(current_thread);
-    preemption_state.enable_preemption_delay_resched();
+    preemption_state.enable_preemption();
 }
 
 auto Thread::Current::yield_to(Self *next) -> Status {
@@ -621,8 +623,8 @@ auto Thread::Current::yield_to(Self *next) -> Status {
     current_thread->m_canary.verify<Thread>();
     auto &preemption_state = current_thread->preemption_state();
 
-    // A rejected directed yield skips reschedule_common(), so enable_preemption() flushes any
-    // slice-expiry pending bit set while charging under the run queue lock.
+    // A rejected directed yield picks nothing, and its charge may have ended this thread's slice:
+    // enable_preemption() answers that.
     arch::AutoInterruptDisabler const no_interrupts;
     preemption_state.disable_preemption();
     auto const status = Scheduler::yield_to_thread(current_thread, next);
@@ -650,7 +652,7 @@ auto Thread::Current::become_idle() -> void {
     // equivalent one and gave the convention two spellings to keep in sync.
     Scheduler::set_idling(true);
 
-    current_thread->preemption_state().add_pending();
+    RescheduleRequest::raise();
 
     arch::local_irq_enable();
     current_thread->preemption_state().enable_preemption();
@@ -795,7 +797,7 @@ auto Thread::Current::do_suspend() -> void {
     }
 }
 
-auto Thread::Current::process_pending_signals() -> void {
+auto Thread::Current::process_pending_work() -> void {
     auto const current_thread = Thread::Current::get();
     current_thread->m_canary.verify<Self>();
 
@@ -811,8 +813,18 @@ auto Thread::Current::process_pending_signals() -> void {
     // at all, off again.
     DEBUG_ASSERT(arch::irqs_disabled(), "{}() entered with interrupts on", __func__);
 
-    ThreadSignals signals;
-    while ((signals = current_thread->signals()) != ThreadSignals::None) {
+    while (true) {
+        // A charge can end this thread's slice with preemption on and nothing after it that would
+        // look (Scheduler::request_reschedule()). The CPU may have armed no timer to notice later.
+        if (current_thread->preemption_state().should_preempt()) {
+            Thread::Current::preempt();
+        }
+
+        auto const signals = current_thread->signals();
+        if (signals == ThreadSignals::None) {
+            return;
+        }
+
         // Kill first, and for good: a thread that is both suspended and
         // killed has nothing to resume into. Exiting needs interrupts on --
         // the ThreadDispatcher's on_exit() takes sleeping locks -- and does
@@ -991,7 +1003,7 @@ auto Thread::Current::fault(VirtAddr va, F &&f) -> Status {
 /// InternalIrqRetry, so the thread can stop, and a kill with
 /// InternalIrqKilled. For a fault taken in ring 3 neither is the fault
 /// failing. It answers Ok: the handler returns, the thread stops or dies on
-/// its way back to ring 3 (process_pending_signals() in the exception's
+/// its way back to ring 3 (process_pending_work() in the exception's
 /// tail), and a thread that is resumed runs the faulting instruction again,
 /// which faults again. Answered as they are, either would be a fatal page
 /// fault, and a suspend would end the process.

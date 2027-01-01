@@ -130,6 +130,7 @@
         "ThreadJoin",
         "WaiterFor",
         "WakePlace",
+        "WakePreempt",
         "YieldTo"
       ]
     },
@@ -172,7 +173,8 @@
         "RwLockStress",
         "Semaphore",
         "WaitKey",
-        "WaitQueue"
+        "WaitQueue",
+        "WakePreempt"
       ]
     },
     {

@@ -9,7 +9,12 @@
 class PreemptionState
 ```
 
-TODO(SmallHuaZi): From per thread to per scheduler.
+What holds off the preemption of one thread, and the reschedule IPIs it has
+still to send.
+
+Used by the thread itself and by interrupts on its CPU, which leave the counts
+as they found them. Whether the CPU has to pick anew is not kept here:
+RescheduleRequest.
 
 ## ours::task::PreemptionState::is_preemption_enabled
 
@@ -24,40 +29,94 @@ extension is active.
 
 **Behavior**
 
-m_counter packs only the two disable counts and the timeslice-extension bit, so
-zero is the exact enabled state. Interrupt handlers raise both disable counts in
-irq::enter_trap(), and NMIs touch no PreemptionState bookkeeping.
+interrupt handlers raise both disable counts in irq::enter_trap(), and NMIs
+touch none of this.
 
-## ours::task::PreemptionState::has_preempt_request
-
-```cpp
-[[nodiscard]]
-FORCE_INLINE
-auto has_preempt_request() const -> bool;
-```
-
-Whether a reschedule request is pending for the calling CPU on this state.
-
-## ours::task::PreemptionState::has_pending
+## ours::task::PreemptionState::is_held_off_by_scope
 
 ```cpp
 [[nodiscard]]
 FORCE_INLINE
-auto has_pending(CpuNum const cpu) const -> bool;
+auto is_held_off_by_scope() const -> bool;
 ```
 
-Whether a reschedule request for |cpu| is queued in this state.
+Whether a scope holds preemption off, whose end carries out a reschedule asked
+for meanwhile.
 
-## ours::task::PreemptionState::take_pending_local
+**Behavior**
+
+an extension does not count, since it can run out at any moment.
+
+## ours::task::PreemptionState::enable_eager_reschedule
+
+```cpp
+FORCE_INLINE
+auto enable_eager_reschedule() -> void;
+```
+
+Ends a disable_eager_reschedule().
+
+**Behavior**
+
+the last one sends the IPIs held back meanwhile, and then preempts the thread if
+that is due and nothing else holds it off.
+
+## ours::task::PreemptionState::enable_preemption
+
+```cpp
+FORCE_INLINE
+auto enable_preemption() -> void;
+```
+
+Ends a disable_preemption().
+
+**Behavior**
+
+the last one preempts the thread if that is due and nothing else holds it off.
+
+## ours::task::PreemptionState::enable_preemption_delay_resched
+
+```cpp
+FORCE_INLINE
+auto enable_preemption_delay_resched() -> void;
+```
+
+Ends a disable_preemption() without preempting.
+
+**Preconditions**
+
+- The caller looks at should_preempt() itself, or has just come from a pick.
+
+## ours::task::PreemptionState::request_remote
+
+```cpp
+auto request_remote(CpuMask const &cpus) -> void;
+```
+
+Asks |cpus| to reschedule, at once or, while eager reschedules are off, when
+they are back on.
+
+**Preconditions**
+
+- |cpus| does not hold the calling CPU, which is asked with
+  RescheduleRequest::raise().
+- The thread cannot move to another CPU meanwhile.
+
+## ours::task::PreemptionState::should_preempt
 
 ```cpp
 [[nodiscard]]
 FORCE_INLINE
-auto take_pending_local() -> bool;
+auto should_preempt() -> bool;
 ```
 
-Consumes the calling CPU's pending preemption bit and reports whether it was
-set.
+Whether the thread, which runs here, is to be preempted at once.
+
+**Behavior**
+
+an active timeslice extension answers no until it has run out. A caller that
+drops a count first misses no request: an interrupt before the drop leaves its
+request for this look, and one after it preempts the thread itself.
 
 ## ours::task::PreemptionState::set_timeslice_extension
 
@@ -65,13 +124,36 @@ set.
 auto set_timeslice_extension(Duration duration) -> bool;
 ```
 
-Holds off preemption of this thread until cancel_timeslice_extension().
+Holds off preemption of this thread for |duration| at most, counted from the
+first request to preempt it.
 
 **Behavior**
 
-|duration| is kept, but nothing ends the extension when it has passed. Zero or
-less cancels one.
+replaces an extension that is active. It ends with cancel_timeslice_extension(),
+or when it has run out: the CPU's preemption deadline is then set to its end.
+Zero or less cancels one.
 
 **Returns**
 
 - Whether an extension is in effect.
+
+## ours::task::PreemptionState::cancel_timeslice_extension
+
+```cpp
+auto cancel_timeslice_extension() -> void;
+```
+
+Ends the timeslice extension, if there is one.
+
+**Behavior**
+
+preempts the thread if that is due and nothing else holds it off.
+
+## ours::task::PreemptionState::flush_pending_remote
+
+```cpp
+FORCE_INLINE
+auto flush_pending_remote() -> void;
+```
+
+Sends the reschedule IPIs held back so far.

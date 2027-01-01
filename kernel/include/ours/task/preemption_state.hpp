@@ -7,7 +7,7 @@
 #include <ours/chrono.hpp>
 #include <ours/compiler.hpp>
 #include <ours/cpu_mask.hpp>
-#include <ours/mm/cpu_local.hpp>
+#include <ours/task/reschedule_request.hpp>
 #include <ours/types.hpp>
 
 #include <atomic>
@@ -16,10 +16,13 @@
 #include <ustl/util/noncopyable.hpp>
 
 namespace ours::task {
-/// TODO(SmallHuaZi): From per thread to per scheduler.
+/// What holds off the preemption of one thread, and the reschedule IPIs it has still to send.
+///
+/// Used by the thread itself and by interrupts on its CPU, which leave the counts as they found
+/// them. Whether the CPU has to pick anew is not kept here: RescheduleRequest.
 class PreemptionState {
     using Self = PreemptionState;
-    static_assert(MAX_CPU <= 64, "pending preemption mask fits in one 64-bit word");
+    static_assert(MAX_CPU <= 64, "the CPUs to ask fit in one 64-bit word");
 
   public:
     PreemptionState() = default;
@@ -29,28 +32,35 @@ class PreemptionState {
     /// Whether preemption is enabled: no disable count is held and no timeslice extension is
     /// active.
     ///
-    /// Behavior: m_counter packs only the two disable counts and the timeslice-extension bit, so
-    /// zero is the exact enabled state. Interrupt handlers raise both disable counts in
-    /// irq::enter_trap(), and NMIs touch no PreemptionState bookkeeping.
+    /// Behavior: interrupt handlers raise both disable counts in irq::enter_trap(), and NMIs touch
+    /// none of this.
     [[nodiscard]]
     FORCE_INLINE
     auto is_preemption_enabled() const -> bool {
         return m_counter == 0;
     }
 
+    /// Whether a scope holds preemption off, whose end carries out a reschedule asked for
+    /// meanwhile.
+    ///
+    /// Behavior: an extension does not count, since it can run out at any moment.
+    [[nodiscard]]
+    FORCE_INLINE
+    auto is_held_off_by_scope() const -> bool {
+        return (m_counter & COUNTS_MASK) != 0;
+    }
+
+    /// Ends a disable_eager_reschedule().
+    ///
+    /// Behavior: the last one sends the IPIs held back meanwhile, and then preempts the thread if
+    /// that is due and nothing else holds it off.
     FORCE_INLINE
     auto enable_eager_reschedule() -> void {
         DEBUG_ASSERT(eager_resched_disabled_count() > 0);
         m_counter -= EAGER_STEP;
-        if ((m_counter & EAGER_MASK) != 0) {
-            return;
-        }
-
-        if (m_pendings.load(std::memory_order_relaxed) != 0) [[unlikely]] {
-            if (m_counter == 0) {
-                flush_pending_local();
-            }
+        if ((m_counter & EAGER_MASK) == 0) {
             flush_pending_remote();
+            preempt_if_due();
         }
     }
 
@@ -60,15 +70,20 @@ class PreemptionState {
         m_counter += EAGER_STEP;
     }
 
+    /// Ends a disable_preemption().
+    ///
+    /// Behavior: the last one preempts the thread if that is due and nothing else holds it off.
     FORCE_INLINE
     auto enable_preemption() -> void {
         DEBUG_ASSERT(preemption_disabled_count() > 0);
         m_counter -= PREEMPT_STEP;
-        if (m_counter == 0 && m_pendings.load(std::memory_order_relaxed) != 0) [[unlikely]] {
-            flush_pending_local();
-        }
+        preempt_if_due();
     }
 
+    /// Ends a disable_preemption() without preempting.
+    ///
+    /// Pre:
+    ///   - The caller looks at should_preempt() itself, or has just come from a pick.
     FORCE_INLINE
     auto enable_preemption_delay_resched() -> void {
         DEBUG_ASSERT(preemption_disabled_count() > 0);
@@ -81,25 +96,13 @@ class PreemptionState {
         m_counter += PREEMPT_STEP;
     }
 
-    FORCE_INLINE
-    auto add_pending() -> void {
-        m_pendings.fetch_or(u64{1} << mm::CpuLocal::current_cpu(), std::memory_order_relaxed);
-    }
-
-    FORCE_INLINE
-    auto add_pending(CpuNum const cpu) -> void {
-        m_pendings.fetch_or(u64{1} << cpu, std::memory_order_relaxed);
-    }
-
-    FORCE_INLINE
-    auto add_pending(CpuMask const mask) -> void {
-        m_pendings.fetch_or(mask.to_u64(), std::memory_order_relaxed);
-    }
-
-    FORCE_INLINE
-    auto clear_pending() -> void {
-        m_pendings.store(0, std::memory_order_relaxed);
-    }
+    /// Asks |cpus| to reschedule, at once or, while eager reschedules are off, when they are back
+    /// on.
+    ///
+    /// Pre:
+    ///   - |cpus| does not hold the calling CPU, which is asked with RescheduleRequest::raise().
+    ///   - The thread cannot move to another CPU meanwhile.
+    auto request_remote(CpuMask const &cpus) -> void;
 
     [[nodiscard]]
     FORCE_INLINE
@@ -113,52 +116,39 @@ class PreemptionState {
         return static_cast<u8>((m_counter & EAGER_MASK) >> EAGER_SHIFT);
     }
 
-    /// Whether a reschedule request is pending for the calling CPU on this state.
-    [[nodiscard]]
-    FORCE_INLINE
-    auto has_preempt_request() const -> bool {
-        auto const pending = m_pendings.load(std::memory_order_relaxed);
-        return pending != 0 && ((pending >> mm::CpuLocal::current_cpu()) & u64{1}) != 0;
-    }
-
-    /// Whether a reschedule request for |cpu| is queued in this state.
-    [[nodiscard]]
-    FORCE_INLINE
-    auto has_pending(CpuNum const cpu) const -> bool {
-        return ((m_pendings.load(std::memory_order_relaxed) >> cpu) & u64{1}) != 0;
-    }
-
-    /// Consumes the calling CPU's pending preemption bit and reports whether it was set.
-    [[nodiscard]]
-    FORCE_INLINE
-    auto take_pending_local() -> bool {
-        auto const pending = m_pendings.load(std::memory_order_relaxed);
-        if (pending == 0) [[likely]] {
-            return false;
-        }
-        auto const bit = u64{1} << mm::CpuLocal::current_cpu();
-        if ((pending & bit) == 0) {
-            return false;
-        }
-        return (m_pendings.fetch_and(~bit, std::memory_order_relaxed) & bit) != 0;
-    }
-
-    /// Holds off preemption of this thread until cancel_timeslice_extension().
+    /// Whether the thread, which runs here, is to be preempted at once.
     ///
-    /// Behavior: |duration| is kept, but nothing ends the extension when it has passed. Zero or
-    /// less cancels one.
+    /// Behavior: an active timeslice extension answers no until it has run out. A caller that
+    /// drops a count first misses no request: an interrupt before the drop leaves its request for
+    /// this look, and one after it preempts the thread itself.
+    [[nodiscard]]
+    FORCE_INLINE
+    auto should_preempt() -> bool {
+        // The read of the request is a compiler barrier, so the caller's count is written by then.
+        return RescheduleRequest::is_raised() && !is_held_off_by_scope() &&
+               (m_counter == 0 || !is_extension_holding());
+    }
+
+    /// Holds off preemption of this thread for |duration| at most, counted from the first request
+    /// to preempt it.
+    ///
+    /// Behavior: replaces an extension that is active. It ends with cancel_timeslice_extension(),
+    /// or when it has run out: the CPU's preemption deadline is then set to its end. Zero or less
+    /// cancels one.
     ///
     /// Returns:
     ///   - Whether an extension is in effect.
     auto set_timeslice_extension(Duration duration) -> bool;
+
+    /// Ends the timeslice extension, if there is one.
+    ///
+    /// Behavior: preempts the thread if that is due and nothing else holds it off.
     auto cancel_timeslice_extension() -> void;
 
-    FORCE_INLINE
-    auto ignore_local_pending() -> void {}
-
+    /// Sends the reschedule IPIs held back so far.
     FORCE_INLINE
     auto flush_pending_remote() -> void {
-        if (m_pendings.load(std::memory_order_relaxed) != 0) [[unlikely]] {
+        if (m_pending_remote.load(std::memory_order_relaxed) != 0) [[unlikely]] {
             flush_pending_remote_slow();
         }
     }
@@ -173,29 +163,36 @@ class PreemptionState {
     static constexpr auto EAGER_SHIFT = usize{8};
     static constexpr auto EAGER_MASK = u32{0xFF} << EAGER_SHIFT;
     static constexpr auto EAGER_STEP = u32{1} << EAGER_SHIFT;
+    static constexpr auto COUNTS_MASK = PREEMPT_MASK | EAGER_MASK;
     static constexpr auto TIMESLICE_EXT_BIT = u32{1} << 16;
 
-    [[nodiscard]]
     FORCE_INLINE
-    auto raw_value() const -> u32 {
-        return m_counter;
+    auto preempt_if_due() -> void {
+        if (should_preempt()) [[unlikely]] {
+            preempt();
+        }
     }
 
-    auto flush_pending() -> void;
+    static auto preempt() -> void;
 
-    auto flush_pending_local() -> void;
+    /// Whether the active extension still holds the thread on, now that it is to be preempted.
+    ///
+    /// Behavior: the first call starts its time. The one that finds it run out ends it.
+    auto is_extension_holding() -> bool;
 
     auto flush_pending_remote_slow() -> void;
 
-    /// Local-CPU disable state: bits 0..7 preemption disable count, bits 8..15 eager-reschedule
-    /// disable count, bit 16 timeslice extension. Zero means preemption is enabled. Interrupt
-    /// handlers raise both counts in irq::enter_trap(), and NMIs leave this word untouched.
+    /// Bits 0..7 preemption disable count, bits 8..15 eager-reschedule disable count, bit 16
+    /// timeslice extension.
     u32 m_counter{0};
 
-    std::atomic<Duration> m_timeslice_extension{};
+    /// How long the extension may hold, and when it ends: none until the first request to preempt.
+    Duration m_extension_length{};
+    TimePoint<> m_extension_end = INFINITE_TIME;
 
-    /// Bitmask of CPUs with a pending reschedule recorded on this thread's state.
-    std::atomic<u64> m_pendings{0};
+    /// The CPUs still to be sent a reschedule IPI, never the one the thread runs on. An interrupt
+    /// adds to it between any two instructions of the thread.
+    std::atomic<u64> m_pending_remote{0};
     static_assert(std::atomic<u64>::is_always_lock_free);
 };
 } // namespace ours::task

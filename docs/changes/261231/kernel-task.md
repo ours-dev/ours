@@ -60,3 +60,59 @@ None.
 1. Why must `complete_context_switch()` read whether the thread is Dead before it clears `on_cpu()`?
 2. Why does a canceller wait on an event of its own, not on one of the queue?
 3. Why is a level's next worker made before the present one is stopped?
+
+## Title: a CPU's request to reschedule belongs to the CPU, and a wake carries it out before it returns (T-0071) (2026-12-31)
+
+**Files**
+- `kernel/include/ours/task/reschedule_request.hpp` (new), `preemption_state.hpp`, `kernel/kernel/task/preemption_state.cpp`: the request, and what holds it off
+- `kernel/kernel/task/scheduler.cpp`, `thread.cpp`, `kernel/kernel/irq/entry.cpp`, `kernel/arch/x86/kernel/`: who asks, and who answers
+- `kernel/include/ours/task/wait_queue.hpp`, `wait_queue_base.hpp`, `kernel/kernel/task/wait_queue.cpp`, `wait_queue_base.cpp`: `notify_one_with()`, `notify_all_with()`, `assert_may_notify()`
+- `kernel/kernel/sync/event.cpp`, `semaphore.cpp`, `mutex.cpp`, `kernel/lib/event_ring_k/src/ring_waiters.cpp`: built on them
+- `kernel/kernel/task/dpc.cpp`, `kernel/arch/x86/mm/page_table.cpp`, `kernel/mm/pmm.cpp`: spin locks held over a wake
+- `tools/ours/emu/lldb_ours.py`: which CPUs `cpus` lists
+- `kernel/tests/wake_preempt_test.cpp` (new), and the tests that used the old interface
+
+**Symptom**
+- A thread that woke a Deadline thread on its own CPU with `signal()` or `post()` went on running, back into user mode too, until some interrupt came. Without a tick, that could be a long time.
+- `notify_all()` ran the first waiter that outranked the waker while the others were still in the queue.
+- A slice ended by a charge from another CPU was noted there, and the CPU was not told.
+- `set_timeslice_extension()` held preemption off for good: nothing ended it. The mutex's slow path took its answer, "set", for "not acquired".
+
+**Cause**
+The request to pick again was a bit of the running thread's `PreemptionState`, and looking at it was left to the callers' scopes. `signal()` and `post()` turned interrupts off, which looks at nothing when it ends; `notify_all()` opened a scope for each waiter; a charge from another CPU had no scope there at all.
+
+**Change**
+- `RescheduleRequest` is a flag of the CPU, raised by it alone and cleared by its next pick. Another CPU asks with an IPI.
+- `WaitQueue::notify_one_with()` and `notify_all_with()` hold preemption off from before the queue's lock to after the last waiter is ready, and take the caller's step under that lock. `lock_for_notify_one()` and `lock_for_notify_all()` are gone.
+- The way back to user mode looks at the request along with the signals.
+- A charge that ends a slice on another CPU sends it an IPI.
+- No flag shares a word with the counts any more, which closes item 4 of `docs/repairs/260926/kernel-task.md`.
+- A timeslice extension runs from the first request to preempt the thread and ends at a deadline set for it.
+- A wake can switch when it ends, so a caller under a spin lock holds preemption off. `assert_may_notify()` checks it at each wake and at each allocation and release of frames. It found the Dpc queue's four wakes and the page tables' six scopes.
+
+For a hand-off between two threads of one rank on one CPU, a wake costs a pick of its own: 400 switches set the preemption deadline up to 800 times, 637 as measured.
+
+**Reference**
+Linux: `TIF_NEED_RESCHED`, `exit_to_user_mode_loop()`, `wake_up_q()`. Zircon: `AutoEagerReschedDisabler`, `Scheduler::Unblock(Thread::UnblockList)`, `PreemptionState::EvaluateTimesliceExtension()`.
+
+**Verification**
+Before, on the old code with 2 CPUs: none of 20 signals and 20 posts ran the woken thread before they returned; three waiters were still queued when the first ran; no IPI was sent; the extension never ended, and cancelling it did not preempt.
+
+A temporary probe logged each allocation and release of frames under a spin lock with preemption on: 654 in one run of all kernel tests, every one under the page table's lock. With the scopes changed, the assertion in its place never fires.
+
+After: `./ours test --all`: dbg 53 passed, rel 59, host tests 255, kernel tests 380, no failures. Every kernel test on one CPU: 260 passed, 139 skipped. The `numa` profile with `--all`: 395. The kernel under UBSan: 53, 59 and 380. Eight touched suites 10 times on 4 CPUs: no failures. `ktest sel=all repeat=2`: only the two tests of T-0088 fail.
+
+**Deliberately not done**
+- The fair discipline asks for a pick at every wake. Whether it should is its policy.
+- An exception taken inside a section with interrupts off can still preempt as it ends: item 3 of `docs/repairs/260926/kernel-task.md`.
+
+**How it was found**
+By reading, in the design review of `kernel/`. The page tables by the probe.
+
+**The user's prediction**
+None.
+
+**Three questions you should be able to answer**
+1. Why may a thread that moves to another CPU leave its request behind?
+2. Why is the request cleared after the pick and under the run queue lock, not when preemption comes back on?
+3. Why does the wait queue's step run before the waiters are taken off, and under the same lock?

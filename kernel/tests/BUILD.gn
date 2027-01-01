@@ -382,6 +382,11 @@ _kernel_tests = [
     name = "wake_place"
     deps = [ "//kernel/lib/arch:headers" ]
   },
+  {
+    name = "wake_preempt"
+    extra_sources = [ "scheduler_test_access.hpp" ]
+    deps = [ "//kernel/lib/arch:headers" ]
+  },
 
   # Tests with domain-specific extra header deps.
   {

@@ -241,6 +241,25 @@ The thread's scheduling state, for anyone to read.
 
 takes no lock, so what another CPU writes may be stale by the time it is read.
 
+## ours::task::Thread::Current::process_pending_work
+
+```cpp
+static auto process_pending_work() -> void;
+```
+
+Does what has to be done before the running thread is back in ring 3: gives the
+CPU up if a thread that outranks it waits, and acts on its signals.
+
+**Behavior**
+
+looks again until nothing is left. A Kill exits the thread, and then this does
+not return.
+
+**Preconditions**
+
+- Interrupts are off, and stay off until the return, so that nothing is added
+  after the last look.
+
 ## ours::task::Thread::Current::request_stack_sample
 
 ```cpp
@@ -248,10 +267,10 @@ static auto request_stack_sample(sampler::StackSampleRequest request) -> void;
 ```
 
 The sampling timer interrupted the running thread in user space and asks for its
-user stack. Keeps |request| and raises SampleStack, which
-process_pending_signals() acts on before the thread returns to user space: the
-user stack can be read there, with interrupts on, but not in the interrupt.
-Interrupt context, on the thread's own CPU.
+user stack. Keeps |request| and raises SampleStack, which process_pending_work()
+acts on before the thread returns to user space: the user stack can be read
+there, with interrupts on, but not in the interrupt. Interrupt context, on the
+thread's own CPU.
 
 ## ours::task::Thread::Current::on_user_exception
 

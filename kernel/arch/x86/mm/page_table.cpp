@@ -94,7 +94,7 @@ auto PageTable::map_pages(VirtAddr va, PhysAddr pa, usize n, MmuFlags flags, Arc
             return *fast;
         }
     }
-    Guard<sync::SpinLock, IrqSave> guard(m_lock);
+    Guard<sync::SpinLock, IrqSaveAndPreemptDisable> guard(m_lock);
     return map(va, pa, n, flags, options, mapped);
 }
 
@@ -110,7 +110,7 @@ auto PageTable::remap_page(VirtAddr const va, PhysAddr const pa, MmuFlags const 
             return *fast;
         }
     }
-    Guard<sync::SpinLock, IrqSave> guard(m_lock);
+    Guard<sync::SpinLock, IrqSaveAndPreemptDisable> guard(m_lock);
     auto const status = remap_one(va, pa, flags, out_flush);
     if (status == Status::Ok && *out_flush == RemapFlush::LocalOnly) {
         arch::x86_invlpg(va);
@@ -130,7 +130,7 @@ auto PageTable::map_pages_bulk(VirtAddr va, PhysAddr *pa, usize n, MmuFlags flag
             return *fast;
         }
     }
-    Guard<sync::SpinLock, IrqSave> guard(m_lock);
+    Guard<sync::SpinLock, IrqSaveAndPreemptDisable> guard(m_lock);
     return map_frames(va, pa, n, flags, options, mapped);
 }
 
@@ -144,7 +144,7 @@ auto PageTable::unmap_pages(VirtAddr va, usize n, UnmapOptions options, usize *u
                 return *fast;
             }
         }
-        Guard<sync::SpinLock, IrqSave> guard(m_lock);
+        Guard<sync::SpinLock, IrqSaveAndPreemptDisable> guard(m_lock);
         return unmap(va, n);
     }();
 
@@ -172,7 +172,7 @@ auto PageTable::protect_pages(VirtAddr va, usize n, MmuFlags flags) -> Status {
             return *fast;
         }
     }
-    Guard<sync::SpinLock, IrqSave> guard(m_lock);
+    Guard<sync::SpinLock, IrqSaveAndPreemptDisable> guard(m_lock);
     return protect(va, n, flags);
 }
 
@@ -203,6 +203,9 @@ auto PageTable::second_level_empty(VirtAddr const va) -> bool {
     return Base::second_level_empty(va);
 }
 
+/// Under m_lock, and so is free_table(). Memory given out or taken back may wake a thread
+/// (WaitQueue::assert_may_notify()), so a scope that can come here holds preemption off as well.
+///
 /// Deliberately not alloc_frames(): taking table pages straight from the buddy would tie every
 /// page-table edit to a point in boot after the buddy exists, and an edit made *while* allocating
 /// from the buddy would re-enter it. alloc_page_table() picks the allocator that is up.
@@ -272,7 +275,7 @@ auto PageTable::destroy(VirtAddr const base, VirtAddr const end) -> TableTeardow
     ASSERT(last < ::page_tables::index(top_level(), KERNEL_ASPACE_BASE),
            "top-level entries {}..{} reach the kernel's, which are shared", first, last);
 
-    Guard<sync::SpinLock, IrqSave> guard(m_lock);
+    Guard<sync::SpinLock, IrqSaveAndPreemptDisable> guard(m_lock);
     auto result = free_tables(first, last);
     free_table(m_pgd_phys);
     result.tables += 1;

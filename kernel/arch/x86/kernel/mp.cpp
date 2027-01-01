@@ -132,7 +132,7 @@ auto x86_handle_ipi_interrupt() -> void {}
 /// so before the thread this interrupt woke can run, and would cost more than the rest of the
 /// wake put together.
 auto x86_handle_ipi_resched() -> void {
-    task::Thread::Current::preemption_state().add_pending();
+    task::RescheduleRequest::raise();
 }
 
 /// No EOI here, for the reason x86_handle_ipi_resched() gives. The broadcast

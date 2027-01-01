@@ -369,10 +369,10 @@ auto task::arch_dump_exception_context(task::ExceptionContext const &context) ->
 
 /// The pending-signal check on the way out of a system call, called by x86_syscall (syscall.S)
 /// after the dispatcher returns and before the saved user registers are popped. Interrupts are off,
-/// as process_pending_signals() requires. It may not return: a pending Kill exits the thread here.
+/// as process_pending_work() requires. It may not return: a pending Kill exits the thread here.
 /// The saved user registers are not passed: nothing here reads them.
-extern "C" auto x86_syscall_process_pending_signals() -> void {
-    task::Thread::Current::process_pending_signals();
+extern "C" auto x86_syscall_process_pending_work() -> void {
+    task::Thread::Current::process_pending_work();
 }
 
 /// The C++ half of paranoid_common (exception.S): NMI, #DF and #MC, which idt.S keeps away from
@@ -449,7 +449,7 @@ extern "C" auto arch_handle_exception(arch::IrqFrame *frame) -> void {
         // Resume returns to ring 3 through |frame| once this function is done;
         // End does not come back from here, because the Kill signal it stands
         // for makes this check exit the thread.
-        Thread::Current::process_pending_signals();
+        Thread::Current::process_pending_work();
         if (task::ExceptionOutcome::End == outcome) {
             panic("a user exception ({}) did not end thread {}",
                   task::to_string(user_exception.type), Thread::Current::get()->name());
