@@ -271,6 +271,16 @@ auto clear_free_memory_signal() -> void;
 /// gate bounds (used by MemoryWatchdog::set_levels() and Hold teardown).
 auto wake_free_memory_watcher() -> void;
 
+/// Names the event to signal when a node's first zone is found short.
+///
+/// Behavior: an allocation that no zone admits at Low records the zone on its node
+/// (PmNode::mark_short()), and the first record since the last was taken signals |signal|. Zones
+/// recorded before this call signalled nobody, so the caller takes the records once itself.
+///
+/// Pre:
+///   - no event was set before, and |signal| lives as long as the kernel.
+auto set_reclaim_signal(sync::Event &signal) -> void;
+
 /// Holds |frame| in place: until the matching unpin_frame() it keeps its
 /// physical address and its content, so nothing may reclaim it, replace it or
 /// move it. Pins count, and a frame is held while it has any.

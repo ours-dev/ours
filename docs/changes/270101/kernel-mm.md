@@ -57,3 +57,58 @@ None.
 1. Why must trimming a mapping take the lock of the object's pages, when its list of mappings has a lock of its own?
 2. Why does only a hole allocate, and why does that make an unmap that runs out of memory a change of nothing?
 3. What stops a thread that is still filling a mapping from putting an entry in after the address space was destroyed?
+
+## Title: a zone's per-CPU caches are part of its stock, and every return over Low wakes a waiter (T-0074) (2027-01-01)
+
+**Files**
+- `kernel/mm/include/ours/mm/pm_zone.hpp`, `kernel/mm/pm_zone.cpp`: the one way into the buddy, and what the caches give when the buddy refuses
+- `kernel/mm/include/ours/mm/priv/frame_waiters.hpp`, `kernel/mm/frame_waiters.cpp` (new): the waiters for a frame, below the zone
+- `kernel/mm/include/ours/mm/pm_node.hpp`, `kernel/mm/pm_node.cpp`, `kernel/mm/include/ours/mm/memory_reclaimer.hpp`, `kernel/mm/memory_reclaimer.cpp`: the record of short zones, taken first and drained next
+- `kernel/mm/include/ours/mm/pmm.hpp`, `kernel/mm/pmm.cpp`: the pipeline, without the reclaimer
+- `kernel/mm/include/ours/mm/pm_frame.hpp`, `kernel/mm/pm_frame.cpp`: the role of a cached frame
+- `kernel/mm/include/ours/mm/cpu_local.hpp`: a per-CPU object read through a const handle
+- `kernel/tests/pm_node_test.cpp`, `pm_zone_test.cpp`, `heap_test.cpp`
+
+**Symptom**
+- A request that waits for memory could sleep for good while the CPUs' caches held free frames (T-0055).
+- An allocation failed at Low with a free frame in its own CPU's cache.
+- A CPU that gave its cache back took a zone over Low and woke nobody (T-0056).
+
+**Cause**
+- A zone has free frames in its buddy and in its caches. Admission counted the first, the gate and the watchdog both, so one refused while the others saw nothing wrong.
+- Whether a return crossed Low was an answer that each layer had to hand up, and the drains dropped it.
+- A cached frame had Role::None, like a frame in use.
+
+**Change**
+- A refusal by the buddy's count is not final. `PmZone::alloc_cached()` asks the whole stock, and takes from this CPU's cache, or has the caches given back and asks again. A request that may block interrupts every CPU for that; one that may not gives back its own.
+- Every change of the buddy goes through `PmZone::with_stock()`. It wakes a waiter itself when the zone came back over Low, so `free_frames()`, `adopt()` and the drains answer nothing.
+- The reclaimer takes a node's marks, has the marked zones' caches given back, and reclaims what is still missing.
+- `Role::PmmCache` is written by the cache alone. Such a frame cannot be pinned, split or freed again.
+- The reclaimer hands the PMM its event (`set_reclaim_signal()`), once and for good. `pmm.cpp` does not name the reclaimer.
+- `Gaf::CanBlock` is asserted in the node's walk.
+
+**Reference**
+Linux: `drain_all_pages()` and `__alloc_pages_direct_reclaim()`, which give the per-CPU lists back before they give up.
+
+**Verification**
+- `./ours check`: clean. `./ours test --all`: dbg 53 passed, rel 59, host tests 255, kernel tests 400, no failures.
+- On one CPU: 278 passed, 142 skipped, no failures. With the `numa` profile: kernel tests 416, no failures.
+- The kernel under UBSan: 400, no failures in the second run. The first had one, `FairRequest.AThreadAsksForAPeriodUnlessToldOtherwise`, which is T-0026.
+- `ktest sel=all repeat=2`: only the two tests of T-0088 fail.
+- On the code before: all four of the tests that it can build fail. They are the two at Low, the waiting request with the gate open, and the return over Low.
+- `pmm.bench` in the debug image, on an emulator: an order-0 pair takes 13% longer, and the other cases 3% to 19%. Without the check of `Gaf::CanBlock`, which only the debug image has, it is 9%, and -2% to 9%. The release image was not timed, since it has no kernel shell. Its `PmZone::alloc_frames()` and `free_frames()` have no locked instruction in them, where they had six.
+
+**Deliberately not done**
+- No counter of cached frames on the zone, which the ticket asked for. It would be wrong between refills by up to a cache per CPU. The caches' own counts are added up, and only when the buddy refuses.
+- The gate and the watchdog still count buddy and caches.
+
+**How it was found**
+By reading, in the design review of `kernel/`.
+
+**The user's prediction**
+None.
+
+**Three questions you should be able to answer**
+1. Why must the check against the zone's floor and the push into the cache be one section with interrupts off?
+2. Why does the reclaimer take the marks before it drains, and not after?
+3. Why may the buddy's count admit a request without a look at the caches, but not refuse one?

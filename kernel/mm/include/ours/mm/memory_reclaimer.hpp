@@ -3,7 +3,7 @@
 #ifndef OURS_MM_MEMORY_RECLAIMER_HPP
 #define OURS_MM_MEMORY_RECLAIMER_HPP 1
 
-#include <ours/mm/types.hpp>
+#include <ours/mm/pm_node.hpp>
 #include <ours/node_mask.hpp>
 #include <ours/status.hpp>
 #include <ours/sync/event.hpp>
@@ -24,8 +24,8 @@ class PmNode;
 /// later (a read finds a marker, a write commits a page), while a pager page given back is asked of
 /// its source again when needed. The watchdog requests global background work at Warning and
 /// Critical and reclaims synchronously at OutOfMemory; a zone an allocation finds short is recorded
-/// on its node by the PMM, which wakes the thread via wake(), and the thread then walks that node
-/// alone. One reclaim walk runs at a time.
+/// on its node by the PMM, which signals the event the thread sleeps on (mm::set_reclaim_signal()),
+/// and the thread then walks that node alone. One reclaim walk runs at a time.
 class MemoryReclaimer final {
     using Self = MemoryReclaimer;
 
@@ -36,16 +36,13 @@ class MemoryReclaimer final {
     MemoryReclaimer(Self const &) = delete;
     auto operator=(Self const &) -> Self & = delete;
 
-    /// Starts its thread. BadState if already started, OutOfMem when there is
-    /// none for it.
+    /// Starts its thread, and has the PMM wake it (mm::set_reclaim_signal()).
+    ///
+    /// Returns:
+    ///   - Ok: the thread runs, and takes what was marked before.
+    ///   - BadState: it is started already.
+    ///   - OutOfMem: there is no thread for it.
     auto start() -> Status;
-
-    /// Wakes the reclaimer thread (e.g. after a node records its first zone
-    /// shortage). Safe to call before start(): the AutoUnsignal event latches
-    /// the wakeup until the thread begins running.
-    auto wake() -> void {
-        m_signal.signal();
-    }
 
     /// Asks the thread to give back |frames| frames, and returns. Two asks the thread has not taken
     /// keep the larger, each being a distance from the free memory just read.
@@ -62,12 +59,15 @@ class MemoryReclaimer final {
     /// walk has its own count. The watchdog's walk at OutOfMemory.
     auto reclaim_superseding(usize frames) -> usize;
 
-    /// The thread's take of |node|'s record of short zones
-    /// (PmNode::take_reclaim_target()), refused while a Pause lives: then 0,
-    /// and the record left as it is. Decided under m_take_lock, which a Pause
-    /// takes as it begins, so no take starts once a Pause has begun.
+    /// Takes |node|'s record of short zones (PmNode::take_short_zones()), unless a Pause lives.
+    ///
+    /// Behavior: decided under m_take_lock, which a Pause takes as it begins, so no take starts once
+    /// a Pause has begun.
+    ///
+    /// Returns:
+    ///   - the zones marked; none while a Pause lives, and then the record stays as it is.
     [[nodiscard]]
-    auto take_node_target(PmNode &node) -> usize;
+    auto take_short_zones(PmNode &node) -> PmNode::ShortZones;
 
     /// While one is alive nothing new is reclaimed: request() is dropped, reclaim() refuses, and
     /// the thread takes no node's record of short zones, so a test that drives the watchdog to
@@ -121,7 +121,7 @@ class MemoryReclaimer final {
     lockdep::Lock<sync::Mutex> m_reclaim_lock{lockdep::lock_class<struct MemoryReclaimerLock>()};
 
     /// Orders the thread's take of a node record against the start of a
-    /// Pause: take_node_target() asks paused() and takes under it, and a
+    /// Pause: take_short_zones() asks paused() and takes under it, and a
     /// Pause takes it once after counting itself in. Held for one node's
     /// take, which reads counters and never sleeps, so a Pause waits out at
     /// most that, never a walk.

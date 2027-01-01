@@ -67,10 +67,10 @@ namespace {
         mm::split_block(block);
         constexpr auto HALF = BLOCK_FRAMES / 2;
         for (auto i = HALF; i > 0; --i) {
-            auto _ = zone.free_frames(block[i - 1]);
+            zone.free_frames(block[i - 1]);
         }
         for (auto i = HALF; i < BLOCK_FRAMES; ++i) {
-            auto _ = zone.free_frames(block[i]);
+            zone.free_frames(block[i]);
         }
 
         auto const after = zone.free_block_profile();
@@ -139,8 +139,7 @@ namespace {
         }
 
         // Straight into the zone, as they were taken: no waiter to wake.
-        spare.clear_and_dispose(
-            [&zone](PmFrame *frame) noexcept { auto _ = zone.free_frames(*frame); });
+        spare.clear_and_dispose([&zone](PmFrame *frame) noexcept { zone.free_frames(*frame); });
         return later != nullptr;
     }
 
