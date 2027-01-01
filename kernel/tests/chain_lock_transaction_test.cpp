@@ -16,7 +16,7 @@
 #include <ours/cpu.hpp>
 #include <ours/lockdep.hpp>
 #include <ours/mm/alloc_flags.hpp>
-#include <ours/sync/chain_spin_lock.hpp>
+#include <ours/sync/chain_lock.hpp>
 #include <ours/sync/spin_lock.hpp>
 #include <ours/task/scheduler.hpp>
 #include <ours/task/thread.hpp>
@@ -25,7 +25,7 @@
 
 #include <atomic>
 
-#include "chain_spin_lock_test_access.hpp"
+#include "chain_lock_test_access.hpp"
 #include "scheduler_test_access.hpp"
 #include "wait_queue_test_access.hpp"
 #include <arch/auto_interrupt_disabler.hpp>
@@ -168,16 +168,16 @@ namespace {
     using sync::ChainGuard;
     using task::Scheduler;
     using task::Thread;
-    using Result = sync::ChainSpinLock::Result;
+    using Result = sync::ChainLock::Result;
 
     KTEST(ChainLockTransaction, AChainLockCountsItselfInTheTransaction) {
-        sync::ChainSpinLock lock;
+        sync::ChainLock lock;
         u32 held = 0;
         u32 left = 1;
         ChainLockTransaction::until_done(
             IrqSave, [&]() TA_NO_THREAD_SAFETY_ANALYSIS -> ChainLockTransaction::Result<> {
                 auto &transaction = ChainLockTransaction::active_ref();
-                if (lock.acquire_in_chain() == sync::ChainSpinLock::Result::Ok) {
+                if (lock.acquire_in_chain() == sync::ChainLock::Result::Ok) {
                     held = transaction.num_locks_held();
                     lock.release();
                     left = transaction.num_locks_held();
@@ -197,7 +197,7 @@ namespace {
             auto *const transaction = ChainLockTransaction::active();
             ASSERT_NONNULL(transaction, "a guard alone is a transaction");
             auto const token = transaction->token();
-            EXPECT_TRUE(sync::ChainSpinLockTestAccess::token_of(lock.lock()) == token,
+            EXPECT_TRUE(sync::ChainLockTestAccess::token_of(lock.lock()) == token,
                         "which holds the lock under its token");
             EXPECT_EQ(transaction->num_locks_held(), 1u, "counted in it");
             EXPECT_TRUE(transaction->is_finalized(), "as the whole of its set");

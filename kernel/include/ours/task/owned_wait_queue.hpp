@@ -355,7 +355,7 @@ class OwnedWaitQueue final: public WaitQueueBase {
         /// the way is held by an older walk, and the caller has to let go of
         /// everything it holds, |start| included, and back off. Cycle: RefuseCycle met one. After either of the last
         /// two the walk holds nothing but |start|.
-        sync::ChainSpinLock::Result result;
+        sync::ChainLock::Result result;
 
         /// Under StopAtCycle, the node the walk came back to; its lock is
         /// held, from the walk's first visit. Null otherwise.

@@ -3,7 +3,7 @@
 #ifndef OURS_KERNEL_TESTS_OWNED_WAIT_QUEUE_TEST_ACCESS_HPP
 #define OURS_KERNEL_TESTS_OWNED_WAIT_QUEUE_TEST_ACCESS_HPP 1
 
-#include <ours/sync/chain_spin_lock.hpp>
+#include <ours/sync/chain_lock.hpp>
 #include <ours/task/owned_wait_queue.hpp>
 #include <ours/task/thread.hpp>
 

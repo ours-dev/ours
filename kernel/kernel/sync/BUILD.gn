@@ -1,6 +1,6 @@
 source_set("sync") {
   sources = [
-    "chain_spin_lock.cpp",
+    "chain_lock.cpp",
     "event.cpp",
     "local_lock.cpp",
     "mutex.cpp",

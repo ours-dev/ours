@@ -189,8 +189,8 @@ Lock order (strictly nested, never inverted):
 
 ```text
 SPAWNED_THREADS_LOCK / resource_lock
-  Thread::m_pi_lock (ChainSpinLock, IrqSave)
-    WaitQueue::m_lock (ChainSpinLock)
+  Thread::m_pi_lock (ChainLock, IrqSave)
+    WaitQueue::m_lock (ChainLock)
       Scheduler::m_rqlock (SpinLock, IrqSave; at most ONE CPU's m_rqlock held at a time!)
         Scheduler::m_migrating_threads_lock (SpinLock, NoIrqSave)
 ```

@@ -702,8 +702,8 @@ def _enum(value: lldb.SBValue) -> str:
 
 def _lock_holder(lock: lldb.SBValue) -> str:
     """A lock's holder word is 0 when free, else the holder's CPU number + 1:
-    SpinLock's m_lockval (spin_lock.hpp), ChainSpinLock's m_holder
-    (chain_spin_lock.cpp). Both sit inside a lockdep::Lock.
+    SpinLock's m_lockval (spin_lock.hpp), ChainLock's m_holder
+    (chain_lock.cpp). Both sit inside a lockdep::Lock.
 
     That is the whole reason this is worth printing: a chain of threads stuck
     behind each other names the CPU to go and look at, which no other field does.

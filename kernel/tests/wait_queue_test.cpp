@@ -42,7 +42,7 @@
 #include <ours/cpu.hpp>
 #include <ours/lockdep.hpp>
 #include <ours/mm/alloc_flags.hpp>
-#include <ours/sync/chain_spin_lock.hpp>
+#include <ours/sync/chain_lock.hpp>
 #include <ours/sync/event.hpp>
 #include <ours/task/auto_preempt_disabler.hpp>
 #include <ours/task/owned_wait_queue.hpp>
@@ -247,7 +247,7 @@ namespace {
         delete c;
     }
 
-    using Result = sync::ChainSpinLock::Result;
+    using Result = sync::ChainLock::Result;
 
     /// How long the walk waits for the wake to meet the lock it holds. The
     /// wake needs a timer or a thread to be scheduled, which under QEMU's TCG
@@ -309,7 +309,7 @@ namespace {
     }
 
     TA_NO_THREAD_SAFETY_ANALYSIS
-    auto release_lock(sync::ChainSpinLock &lock) -> void {
+    auto release_lock(sync::ChainLock &lock) -> void {
         lock.release();
     }
 

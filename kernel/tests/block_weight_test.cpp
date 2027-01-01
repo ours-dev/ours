@@ -21,7 +21,7 @@
 #include <ours/cpu_mask.hpp>
 #include <ours/lockdep.hpp>
 #include <ours/mm/alloc_flags.hpp>
-#include <ours/sync/chain_spin_lock.hpp>
+#include <ours/sync/chain_lock.hpp>
 #include <ours/sync/mutex.hpp>
 #include <ours/task/auto_preempt_disabler.hpp>
 #include <ours/task/thread.hpp>
@@ -43,7 +43,7 @@ namespace {
     using kconcurrent::ChainLockTransaction;
     using task::SchedulerTestAccess;
     using task::Thread;
-    using ChainGuard = kconcurrent::ChainLockGuard<sync::ChainSpinLock>;
+    using ChainGuard = kconcurrent::ChainLockGuard<sync::ChainLock>;
 
     /// The test thread makes the changes, and the thread it changes sleeps elsewhere.
     constexpr CpuNum TEST_CPU = 0;

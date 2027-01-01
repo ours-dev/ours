@@ -132,3 +132,41 @@ None was asked for.
 1. Why does `do_suspend()` turn interrupts off itself, and not leave it to the guard?
 2. What does the guard still do when it saves nothing?
 3. Why must preemption come back on only after the transaction is over?
+
+## Title: sync::ChainSpinLock is named sync::ChainLock (2027-01-01)
+
+**Files**
+- `kernel/include/ours/sync/chain_lock.hpp`, `kernel/kernel/sync/chain_lock.cpp`, `kernel/tests/chain_lock_test.cpp`, `kernel/tests/chain_lock_test_access.hpp`: were `chain_spin_lock*`
+- its users in `kernel/`, and the test suite `ChainLock` in `build/test_scopes.json`
+- `tools/ours/monitor/runtime.py`, `tools/ours/emu/lldb_ours.py`: they find the lock in the debug information by its name
+
+**Symptom**
+None. The lock was the one name of its family with `Spin` in it: `ChainGuard`, `ChainLockGuard` and `ChainLockTransaction` have none.
+
+**Cause**
+It was named for what it does while it waits. The kernel has one kind of chain lock, so the word told it from nothing.
+
+**Change**
+A rename, of the type and its files. That it spins, and counts as a spin lock held, is in its comment.
+
+`concurrent::ChainLock<Transaction>` keeps its name. It is the token and the rule for backing off; `sync::ChainLock` holds one, records the CPU that has it and counts it. The kernel writes the library's with its namespace everywhere.
+
+**Reference**
+The user's decision.
+
+**Verification**
+Apart from the name, the C++ diff is line breaks. The monitor's layout reader finds `m_holder` in the built dbg and rel images, and not the library's type of the same name. `./ours commit` ran the checks, the host tests, both boots and the kernel tests of the files changed.
+
+**Deliberately not done**
+Change records and task documents written before keep the old name.
+
+**How it was found**
+The user asked for the shorter name.
+
+**The user's prediction**
+None was asked for.
+
+**Three questions you should be able to answer**
+1. What does `sync::ChainLock` add to the `concurrent::ChainLock` it holds?
+2. Why does the kernel's lock count among the spin locks held?
+3. How does the monitor tell the two types apart?

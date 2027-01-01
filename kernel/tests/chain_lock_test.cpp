@@ -1,7 +1,7 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
 //
-// ChainSpinLock: the lock of a thread's PI lock, taken alone, as a SpinLock is.
+// ChainLock: the lock of a thread's PI lock, taken alone, as a SpinLock is.
 //
 // AloneBehavesLikeASpinLock checks what the code around the lock relies on,
 // on one CPU: a held lock is seen as held by this CPU and not by a try, it is
@@ -28,13 +28,13 @@
 #include <ours/cpu_mask.hpp>
 #include <ours/lockdep.hpp>
 #include <ours/mm/alloc_flags.hpp>
-#include <ours/sync/chain_spin_lock.hpp>
+#include <ours/sync/chain_lock.hpp>
 #include <ours/task/thread.hpp>
 #include <ours/time/clock.hpp>
 
 #include <atomic>
 
-#include "chain_spin_lock_test_access.hpp"
+#include "chain_lock_test_access.hpp"
 #include <arch/auto_interrupt_disabler.hpp>
 #include <arch/spin_hint.hpp>
 #include <heap/new.hpp>
@@ -53,13 +53,13 @@ namespace {
     /// A try on a lock the caller holds, which the analysis refuses to see: the
     /// point of the call is what the lock answers to it.
     TA_NO_THREAD_SAFETY_ANALYSIS
-    auto try_acquire_held(sync::ChainSpinLock &lock) -> bool {
-        return lock.try_acquire() == sync::ChainSpinLock::Result::Ok;
+    auto try_acquire_held(sync::ChainLock &lock) -> bool {
+        return lock.try_acquire() == sync::ChainLock::Result::Ok;
     }
 
-    KTEST(ChainSpinLock, ACallerWithInterruptsOffSavesNothing) {
+    KTEST(ChainLock, ACallerWithInterruptsOffSavesNothing) {
         using Transaction = kconcurrent::ChainLockTransaction;
-        lockdep::Lock<sync::ChainSpinLock> lock{lockdep::lock_class<struct ChainSpinLockNoSave>};
+        lockdep::Lock<sync::ChainLock> lock{lockdep::lock_class<struct ChainLockNoSave>};
 
         arch::AutoInterruptDisabler const no_interrupts;
         {
@@ -72,8 +72,8 @@ namespace {
         EXPECT_TRUE(arch::irqs_disabled(), "interrupts are still off");
     }
 
-    KTEST(ChainSpinLock, AloneBehavesLikeASpinLock) {
-        lockdep::Lock<sync::ChainSpinLock> lock{lockdep::lock_class<struct ChainSpinLockAlone>};
+    KTEST(ChainLock, AloneBehavesLikeASpinLock) {
+        lockdep::Lock<sync::ChainLock> lock{lockdep::lock_class<struct ChainLockAlone>};
 
         // Interrupts off for the whole of it, so every count read below is one
         // CPU's and nothing can move the thread to another between the reads.
@@ -112,7 +112,7 @@ namespace {
     }
 
     struct StressState {
-        lockdep::Lock<sync::ChainSpinLock> lock{lockdep::lock_class<struct ChainSpinLockStress>};
+        lockdep::Lock<sync::ChainLock> lock{lockdep::lock_class<struct ChainLockStress>};
         /// Guarded by |lock|. Deliberately not atomic: see the file note.
         usize counter = 0;
         std::atomic<usize> finished{0};
@@ -137,7 +137,7 @@ namespace {
         return 0;
     }
 
-    KTEST(ChainSpinLock, ExcludesAcrossCpus) {
+    KTEST(ChainLock, ExcludesAcrossCpus) {
         auto const num_cpus = Cpu::num_online_cpus();
         if (num_cpus < 2) {
             KTEST_SKIP("needs at least two online CPUs");
@@ -151,8 +151,8 @@ namespace {
 
         auto const started = time::SteadyClock::now();
         for (usize i = 0; i < num_workers; ++i) {
-            auto *const thread = task::Thread::spawn("chain-spin-lock", worker_routine, state,
-                                                     task::DEFAULT_PRIORITY);
+            auto *const thread =
+                task::Thread::spawn("chain-lock", worker_routine, state, task::DEFAULT_PRIORITY);
             ASSERT_NONNULL(thread, "spawn worker {}", i);
             thread->set_cpu_affinity_hard(CpuMask::of(static_cast<CpuNum>(i % num_cpus)));
             auto _ = thread->detach();
@@ -168,7 +168,7 @@ namespace {
 
         auto const finished = state->finished.load(std::memory_order_acquire);
         if (finished < num_workers) {
-            log::error("chainspinlock: STUCK -- {}/{} workers finished after {} ms", finished,
+            log::error("chainlock: STUCK -- {}/{} workers finished after {} ms", finished,
                        num_workers, duration_cast<Milliseconds>(elapsed).count());
             FAIL("all the workers finish before the timeout; leaking the state");
         }
@@ -180,16 +180,16 @@ namespace {
         EXPECT_EQ(counter, ROUNDS * num_workers,
                   "no increment is lost, so no two threads were inside at once");
         EXPECT_EQ(not_held, 0u, "the thread inside always sees its own CPU as the holder");
-        log::info("chainspinlock: {} rounds x {} threads in {} us", ROUNDS, num_workers,
+        log::info("chainlock: {} rounds x {} threads in {} us", ROUNDS, num_workers,
                   duration_cast<Microseconds>(elapsed).count());
     }
 
     /// One CPU holds the lock under a token for a while; another takes it as the
     /// first lock of a transaction begun before that token was drawn, or after.
     struct FirstInChain {
-        sync::ChainSpinLock lock;
+        sync::ChainLock lock;
         /// Drawn by the holder, after the taker's transaction, if not drawn before it.
-        sync::ChainSpinLockTestAccess::Token holder_token{};
+        sync::ChainLockTestAccess::Token holder_token{};
         std::atomic<bool> holder_runs{false};
         std::atomic<bool> taker_began{false};
         std::atomic<bool> held{false};
@@ -205,7 +205,7 @@ namespace {
 
     TA_NO_THREAD_SAFETY_ANALYSIS
     auto first_in_chain_holder(void *arg) -> i32 {
-        using Locks = sync::ChainSpinLockTestAccess;
+        using Locks = sync::ChainLockTestAccess;
         auto &state = *static_cast<FirstInChain *>(arg);
         state.holder_runs.store(true, std::memory_order_release);
         {
@@ -265,7 +265,7 @@ namespace {
     /// The first lock of a walk is waited for whoever holds it: an older
     /// holder answers "back off", which with nothing else held means only
     /// "wait", and a younger one answers "retry".
-    KTEST(ChainSpinLock, TheFirstLockOfAWalkWaitsForAnyHolder) {
+    KTEST(ChainLock, TheFirstLockOfAWalkWaitsForAnyHolder) {
         auto const num_cpus = Cpu::num_online_cpus();
         if (num_cpus < 2) {
             KTEST_SKIP("needs at least two online CPUs");
@@ -275,7 +275,7 @@ namespace {
             auto *const state = new (mm::ALLOC_KERNEL) FirstInChain{};
             ASSERT_NONNULL(state, "allocate the state");
             if (holder_older) {
-                state->holder_token = sync::ChainSpinLockTestAccess::draw();
+                state->holder_token = sync::ChainLockTestAccess::draw();
             }
 
             // The taker first: the holder spins with interrupts off until the
@@ -317,7 +317,7 @@ namespace {
     /// misread.
     auto read_count(void *arg) -> i32 {
         auto &readers = *static_cast<CountReaders *>(arg);
-        lockdep::Lock<sync::ChainSpinLock> own{lockdep::lock_class<struct ChainSpinLockOwn>};
+        lockdep::Lock<sync::ChainLock> own{lockdep::lock_class<struct ChainLockOwn>};
 
         while (!readers.stop.load(std::memory_order_relaxed)) {
             for (auto i = 0; i < 64; ++i) {
@@ -333,7 +333,7 @@ namespace {
         return 0;
     }
 
-    KTEST(ChainSpinLock, AThreadThatHoldsNoneCountsNone) {
+    KTEST(ChainLock, AThreadThatHoldsNoneCountsNone) {
         constexpr auto NUM_MOVES = usize{200};
         auto const cpus = Cpu::online_mask();
         if (cpus.count() < 2) {

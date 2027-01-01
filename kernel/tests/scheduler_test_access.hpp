@@ -7,7 +7,7 @@
 #include <ours/cpu.hpp>
 #include <ours/cpu_mask.hpp>
 #include <ours/lockdep.hpp>
-#include <ours/sync/chain_spin_lock.hpp>
+#include <ours/sync/chain_lock.hpp>
 #include <ours/sync/spin_lock.hpp>
 #include <ours/task/fair.hpp>
 #include <ours/task/schedule.hpp>

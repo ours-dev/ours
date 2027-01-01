@@ -53,8 +53,8 @@ auto note_lock_taken() -> void;
 ```
 
 Moves this CPU's count of spin locks held (SpinLock::num_held_cpu()), for a lock
-held like a spin lock without being one (ChainSpinLock), so that the page fault
-path and the lockup report see it.
+held like a spin lock without being one (ChainLock), so that the page fault path
+and the lockup report see it.
 
 ## ours::sync::spinlock::NoIrqSaveTag
 

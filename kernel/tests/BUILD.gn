@@ -197,7 +197,7 @@ _kernel_tests = [
     deps = [ "//kernel/lib/arch:headers" ]
   },
   {
-    name = "chain_spin_lock"
+    name = "chain_lock"
     deps = [ "//kernel/lib/arch:headers" ]
   },
   {

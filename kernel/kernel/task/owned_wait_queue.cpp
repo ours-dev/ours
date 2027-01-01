@@ -33,18 +33,18 @@ namespace {
     std::atomic<u64> WALKS_ENDED_BY_A_WAKE{0};
 
     /// The lock of a node of the chain: a thread's PI lock, a queue's lock.
-    auto node_lock(Thread &thread) -> sync::ChainSpinLock & {
+    auto node_lock(Thread &thread) -> sync::ChainLock & {
         return thread.get_pi_lock().lock();
     }
 
-    auto node_lock(WaitQueueBase &queue) -> sync::ChainSpinLock & {
+    auto node_lock(WaitQueueBase &queue) -> sync::ChainLock & {
         return queue.get_lock().lock();
     }
 
     /// One attempt at |lock| that never waits: a lock anybody holds, older or
     /// younger, is Backoff. See OwnedWaitQueue::Waiting.
-    auto take_without_waiting(sync::ChainSpinLock &lock) -> sync::ChainSpinLock::Result {
-        using Result = sync::ChainSpinLock::Result;
+    auto take_without_waiting(sync::ChainLock &lock) -> sync::ChainLock::Result {
+        using Result = sync::ChainLock::Result;
         auto const result = lock.try_acquire();
         if (result == Result::Retry) {
             return Result::Backoff;
@@ -123,7 +123,7 @@ template <typename UnparkThreads>
 TA_NO_THREAD_SAFETY_ANALYSIS auto
 OwnedWaitQueue::lock_for_wake_operation_locked(usize const max_wake, INotifyRequeueHook &hook)
     -> ustl::Option<UnparkThreads> {
-    using Result = sync::ChainSpinLock::Result;
+    using Result = sync::ChainLock::Result;
     verify_owned();
     auto &queue_lock = node_lock(*this);
     DEBUG_ASSERT(queue_lock.is_held(), "a wake is locked from the queue's lock");
@@ -138,7 +138,7 @@ OwnedWaitQueue::lock_for_wake_operation_locked(usize const max_wake, INotifyRequ
     if (m_owner == nullptr || m_owner == Thread::Current::get()) {
         waiting = Waiting::ForYounger;
     }
-    auto const take = [waiting](sync::ChainSpinLock &lock) -> Result {
+    auto const take = [waiting](sync::ChainLock &lock) -> Result {
         if (waiting == Waiting::Never) {
             return take_without_waiting(lock);
         }
@@ -351,11 +351,11 @@ auto OwnedWaitQueue::override_thread_base_profile(Thread *thread, BaseProfile co
         bool const passes_on = owq != nullptr && waiter.m_has_pi_edge;
         bool const locks_chain = waiter.wait_queue() != nullptr;
 
-        PiChainLock chain{sync::ChainSpinLock::Result::Ok, nullptr, false};
+        PiChainLock chain{sync::ChainLock::Result::Ok, nullptr, false};
         if (locks_chain) {
             // Held before anything is written: backing off cannot undo a write.
             chain = lock_pi_chain_common<LockingBehavior::StopAtCycle>(thread);
-            if (chain.result != sync::ChainSpinLock::Result::Ok) {
+            if (chain.result != sync::ChainLock::Result::Ok) {
                 // A lock on the way is held by an older walk, which may be
                 // waiting for this thread's.
                 return Transaction::Action::Backoff;
@@ -467,7 +467,7 @@ auto OwnedWaitQueue::lock_for_owner_replacement(Thread *const new_owner,
                                                 Thread const *const blocking_thread,
                                                 UnfitOwner const unfit)
     -> ustl::Result<OwnerReplacement, ReplacementError> {
-    using Result = sync::ChainSpinLock::Result;
+    using Result = sync::ChainLock::Result;
 
     auto &queue_lock = node_lock(*this);
     DEBUG_ASSERT(queue_lock.is_held(), "an owner is replaced under the queue's lock");
@@ -652,7 +652,7 @@ TA_NO_THREAD_SAFETY_ANALYSIS
 auto OwnedWaitQueue::lock_for_park_and_assign_owner_or_backoff(Thread *const curr,
                                                                Thread *const new_owner)
     -> ustl::Option<ParkAndAssignOwner> {
-    using Result = sync::ChainSpinLock::Result;
+    using Result = sync::ChainLock::Result;
     verify_owned();
 
     auto &pi_lock = node_lock(*curr);
@@ -1037,7 +1037,7 @@ template <OwnedWaitQueue::LockingBehavior Behavior, typename Applicant>
 TA_NO_THREAD_SAFETY_ANALYSIS auto OwnedWaitQueue::lock_pi_chain_common(Applicant *const start,
                                                                        Waiting const waiting)
     -> PiChainLock {
-    using Result = sync::ChainSpinLock::Result;
+    using Result = sync::ChainLock::Result;
 
     auto &start_lock = node_lock(*start);
     DEBUG_ASSERT(start_lock.is_held(), "a chain is walked from a node whose lock is held");
@@ -1059,7 +1059,7 @@ TA_NO_THREAD_SAFETY_ANALYSIS auto OwnedWaitQueue::lock_pi_chain_common(Applicant
     // to is one of them.
     usize taken = 0;
 
-    auto const take = [waiting](sync::ChainSpinLock &lock) -> Result {
+    auto const take = [waiting](sync::ChainLock &lock) -> Result {
         if (waiting == Waiting::Never) {
             return take_without_waiting(lock);
         }
@@ -1187,7 +1187,7 @@ OwnedWaitQueue::unlock_pi_chain_common(Applicant *const start, void const *const
     // comes back to it, and it is the caller's), and held under the token. A
     // node the walk released on the way is no longer held under it, which is
     // what ends a chain that loops back into itself.
-    auto const is_ours = [&](void const *node, sync::ChainSpinLock &lock) -> bool {
+    auto const is_ours = [&](void const *node, sync::ChainLock &lock) -> bool {
         return node != stop_point && node != static_cast<void const *>(start) &&
                lock.is_held_by_transaction();
     };

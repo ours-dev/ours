@@ -23,7 +23,7 @@
 // Why an in-kernel test: a wait queue's order is only seen by waking its
 // waiters, and a parked waiter is changed by another thread while it is parked.
 #include <ours/mm/alloc_flags.hpp>
-#include <ours/sync/chain_spin_lock.hpp>
+#include <ours/sync/chain_lock.hpp>
 #include <ours/sync/mutex.hpp>
 #include <ours/task/scheduler.hpp>
 #include <ours/task/scheduler_common.hpp>

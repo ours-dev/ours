@@ -37,7 +37,7 @@
 #include <ours/ipi_service.hpp>
 #include <ours/lockdep.hpp>
 #include <ours/mm/alloc_flags.hpp>
-#include <ours/sync/chain_spin_lock.hpp>
+#include <ours/sync/chain_lock.hpp>
 #include <ours/sync/mutex.hpp>
 #include <ours/task/auto_preempt_disabler.hpp>
 #include <ours/task/owned_wait_queue.hpp>
@@ -48,7 +48,7 @@
 
 #include <atomic>
 
-#include "chain_spin_lock_test_access.hpp"
+#include "chain_lock_test_access.hpp"
 #include "mutex_test_access.hpp"
 #include "owned_wait_queue_test_access.hpp"
 #include "scheduler_test_access.hpp"
@@ -61,15 +61,15 @@
 
 namespace ours {
 namespace {
-    using Locks = sync::ChainSpinLockTestAccess;
+    using Locks = sync::ChainLockTestAccess;
     using Transaction = kconcurrent::ChainLockTransaction;
     using sync::MutexTestAccess;
     using task::OwnedWaitQueue;
     using task::OwnedWaitQueueTestAccess;
     using task::SchedulerTestAccess;
     using task::Thread;
-    using Token = sync::ChainSpinLockTestAccess::Token;
-    using Result = sync::ChainSpinLock::Result;
+    using Token = sync::ChainLockTestAccess::Token;
+    using Result = sync::ChainLock::Result;
 
     using TimePoint = decltype(time::SteadyClock::now());
 
@@ -188,7 +188,7 @@ namespace {
     /// The six locks of the chain in the order a walk takes them.
     constexpr usize NODES = 2 * LENGTH;
 
-    auto node_lock(Fixture &fixture, usize index) -> sync::ChainSpinLock & {
+    auto node_lock(Fixture &fixture, usize index) -> sync::ChainLock & {
         auto const i = index / 2;
         if (index % 2 == 0) {
             return fixture.thread[i]->get_pi_lock().lock();
@@ -213,17 +213,17 @@ namespace {
 
     /// Takes the first lock of a walk, which a walk's caller holds already.
     TA_NO_THREAD_SAFETY_ANALYSIS
-    auto take_first(sync::ChainSpinLock &lock) -> bool {
+    auto take_first(sync::ChainLock &lock) -> bool {
         return lock.acquire_in_chain() == Result::Ok;
     }
 
     TA_NO_THREAD_SAFETY_ANALYSIS
-    auto take_alone(sync::ChainSpinLock &lock) -> void {
+    auto take_alone(sync::ChainLock &lock) -> void {
         lock.acquire_first_in_chain();
     }
 
     TA_NO_THREAD_SAFETY_ANALYSIS
-    auto release(sync::ChainSpinLock &lock) -> void {
+    auto release(sync::ChainLock &lock) -> void {
         lock.release();
     }
 
@@ -717,7 +717,7 @@ namespace {
     /// the one it runs, holds the thread's PI lock for a moment, and an older holder answers "back
     /// off": the attempt then starts again under the same token, as the kernel's do.
     TA_NO_THREAD_SAFETY_ANALYSIS
-    auto take_both(sync::ChainSpinLock &first, sync::ChainSpinLock &second) -> bool {
+    auto take_both(sync::ChainLock &first, sync::ChainLock &second) -> bool {
         first.acquire_first_in_chain();
         if (second.acquire_in_chain() != Result::Ok) {
             first.release();

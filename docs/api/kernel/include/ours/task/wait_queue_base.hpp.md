@@ -203,7 +203,7 @@ its effective profile.
 ## ours::task::WaitQueueBase::get_lock
 
 ```cpp
-FORCE_INLINE auto get_lock() -> lockdep::Lock<sync::ChainSpinLock> &;
+FORCE_INLINE auto get_lock() -> lockdep::Lock<sync::ChainLock> &;
 ```
 
 TA_RETURN_CAPABILITY lets `TA_REQUIRES(get_lock())` on a method be satisfied by

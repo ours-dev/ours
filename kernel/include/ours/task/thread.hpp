@@ -17,7 +17,7 @@
 #include <ours/mm/stack.hpp>
 #include <ours/mm/types.hpp>
 #include <ours/mm/vm_fault.hpp>
-#include <ours/sync/chain_spin_lock.hpp>
+#include <ours/sync/chain_lock.hpp>
 #include <ours/sync/event.hpp>
 #include <ours/sync/spin_lock.hpp>
 #include <ours/task/config.hpp>
@@ -410,7 +410,7 @@ namespace task {
         }
 
         TA_RETURN_CAPABILITY(m_pi_lock)
-        FORCE_INLINE auto get_pi_lock() -> lockdep::Lock<sync::ChainSpinLock> & {
+        FORCE_INLINE auto get_pi_lock() -> lockdep::Lock<sync::ChainLock> & {
             return m_pi_lock;
         }
 
@@ -679,7 +679,7 @@ namespace task {
         /// CPU for a reschedule under the lock, holds preemption off as well
         /// (IrqSaveAndPreemptDisable), so that request waits until the lock is dropped; one for
         /// another CPU is sent at once, or when eager reschedules are back on.
-        lockdep::Lock<sync::ChainSpinLock> m_pi_lock{
+        lockdep::Lock<sync::ChainLock> m_pi_lock{
             lockdep::lock_class<struct ThreadPiLock,
                                 lockdep::ValidationOptions::ActiveListDisabled>};
 

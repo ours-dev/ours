@@ -1,7 +1,7 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
-#ifndef OURS_SYNC_CHAIN_SPIN_LOCK_HPP
-#define OURS_SYNC_CHAIN_SPIN_LOCK_HPP 1
+#ifndef OURS_SYNC_CHAIN_LOCK_HPP
+#define OURS_SYNC_CHAIN_LOCK_HPP 1
 
 #include <ours/assert.hpp>
 #include <ours/sync/spin_lock.hpp>
@@ -33,13 +33,13 @@ namespace ours::sync {
 /// keep interrupts off for as long as it is held, and preemption too when asked
 /// (`IrqSaveAndPreemptDisable`). It is held by a CPU, so release() checks the CPU, in the word
 /// beside the token, and that the active transaction is the one that took it.
-class TA_CAPABILITY("ChainSpinLock") ChainSpinLock {
-    using Self = ChainSpinLock;
+class TA_CAPABILITY("ChainLock") ChainLock {
+    using Self = ChainLock;
 
   public:
-    constexpr ChainSpinLock() = default;
+    constexpr ChainLock() = default;
 
-    ~ChainSpinLock();
+    ~ChainLock();
 
     using Transaction = kconcurrent::ChainLockTransaction;
     using Result = concurrent::ChainLock<Transaction>::Result;
@@ -98,7 +98,7 @@ class TA_CAPABILITY("ChainSpinLock") ChainSpinLock {
     /// that inherits a lock it cannot prove it holds.
     TA_ASSERT() auto assert_held() const -> void;
 
-    USTL_NO_MOVEABLE_AND_COPYABLE(ChainSpinLock);
+    USTL_NO_MOVEABLE_AND_COPYABLE(ChainLock);
 
   private:
     /// Taken and dropped around the word, so the holder is never named while
@@ -107,7 +107,7 @@ class TA_CAPABILITY("ChainSpinLock") ChainSpinLock {
 
     auto forget_holder() -> void;
 
-    friend struct ChainSpinLockTestAccess;
+    friend struct ChainLockTestAccess;
 
     concurrent::ChainLock<kconcurrent::ChainLockTransaction> m_chain;
 
@@ -119,7 +119,7 @@ class TA_CAPABILITY("ChainSpinLock") ChainSpinLock {
 
 /// A chain lock held for a scope inside a transaction of the caller's own
 /// (kconcurrent::ChainLockTransaction::until_done()). A lock held alone takes a Guard instead.
-using ChainGuard = kconcurrent::ChainLockGuard<ChainSpinLock>;
+using ChainGuard = kconcurrent::ChainLockGuard<ChainLock>;
 
 /// The policy of a Guard on a chain lock: a transaction of the one lock, for as long as the Guard
 /// holds it. |Option| names what of the CPU's state it saves, as for a SpinLock. A thread that
@@ -140,20 +140,20 @@ struct ChainGuardPolicy {
 
     using ValidationGuard = lockdep::NullValidationGuard;
 
-    static auto pre_validate(ChainSpinLock &, State &state) -> void {
+    static auto pre_validate(ChainLock &, State &state) -> void {
         state.saver.emplace();
         state.transaction.emplace();
     }
 
     TA_ACQUIRE(lock)
-    TA_NO_THREAD_SAFETY_ANALYSIS static auto acquire(ChainSpinLock &lock, State &state) -> bool {
+    TA_NO_THREAD_SAFETY_ANALYSIS static auto acquire(ChainLock &lock, State &state) -> bool {
         lock.acquire_first_in_chain();
         Transaction::finalize();
         return true;
     }
 
     TA_RELEASE(lock)
-    TA_NO_THREAD_SAFETY_ANALYSIS static auto release(ChainSpinLock &lock, State &state) -> void {
+    TA_NO_THREAD_SAFETY_ANALYSIS static auto release(ChainLock &lock, State &state) -> void {
         lock.release();
         state.transaction.reset();
         // Last: preemption coming back on may run a reschedule, which begins a transaction.
@@ -164,21 +164,20 @@ struct ChainGuardPolicy {
 /// The ways a thread's PI lock is held: NoIrqSave by a caller that has interrupts off already,
 /// IrqSave by one that may not, and IrqSaveAndPreemptDisable where the scope reaches
 /// reschedule_common() or wakes a thread.
-auto lockdep_policy(ChainSpinLock *, lockdep::OptionTag<NoIrqSave> *)
-    -> ChainGuardPolicy<NoIrqSave>;
+auto lockdep_policy(ChainLock *, lockdep::OptionTag<NoIrqSave> *) -> ChainGuardPolicy<NoIrqSave>;
 
-auto lockdep_policy(ChainSpinLock *, lockdep::OptionTag<lockdep::IrqSave> *)
+auto lockdep_policy(ChainLock *, lockdep::OptionTag<lockdep::IrqSave> *)
     -> ChainGuardPolicy<lockdep::IrqSave>;
 
-auto lockdep_policy(ChainSpinLock *, lockdep::OptionTag<lockdep::IrqSaveAndPreemptDisable> *)
+auto lockdep_policy(ChainLock *, lockdep::OptionTag<lockdep::IrqSaveAndPreemptDisable> *)
     -> ChainGuardPolicy<lockdep::IrqSaveAndPreemptDisable>;
 
 /// Makes `Guard guard{lock}` a compile error, as for a SpinLock: the Guard must name how the lock
 /// is held.
-auto lockdep_option_required(ChainSpinLock *) -> void;
+auto lockdep_option_required(ChainLock *) -> void;
 
-LOCK_DEP_TRAITS(ChainSpinLock, lockdep::ValidationOptions::IrqSafe)
+LOCK_DEP_TRAITS(ChainLock, lockdep::ValidationOptions::IrqSafe)
 
 } // namespace ours::sync
 
-#endif // #ifndef OURS_SYNC_CHAIN_SPIN_LOCK_HPP
+#endif // #ifndef OURS_SYNC_CHAIN_LOCK_HPP
