@@ -68,3 +68,4 @@ Written by `./ours ticket`; do not edit.
 | T-0062 | Medium | open | 2027-01-14 | - | kernel/tests | A failed check returns while a live thread still reads the test's stack frame |
 | T-0063 | Medium | open | 2027-01-14 | - | kernel/tests | A failed check leaves the shell thread pinned, or a scheduler knob changed, for every later test |
 | T-0064 | Low | done | 2027-03-01 | agents/claude/syscall-publish | kernel/lib/syscall | Every creating system call writes out by hand how a new handle reaches the program |
+| T-0065 | Low | open | 2027-03-01 | - | kernel/kernel/task | DpcRunner::cancel() answers NotFound for a running Dpc where its header promises BadState |
