@@ -16,15 +16,18 @@ namespace {
 
     /// Brings up the idler of |cpunum|, which need not be the running CPU.
     /// Requires CpuLocal::init() to have filled in the per-CPU offsets.
+    ///
+    /// For every CPU's scheduler the idler runs from here on. A CPU still to be started finds it as
+    /// its current thread, on whose stack it starts. The boot CPU goes on as the boot thread, which
+    /// its scheduler never learns of, until Thread::Current::become_idle() puts it on its idler.
     INIT_CODE
     auto init_idle_task_percpu(CpuNum cpunum) -> void {
         auto &idler = IdlePowerThread::Current::get(cpunum);
         idler.init(cpunum);
 
-        Thread::Current::set(&idler.thread(), cpunum);
-
-        // Synchronize Scheduler's running and fallback idle slots with Thread::Current before the
-        // first reschedule checks curr == m_curr_thread.
+        if (cpunum != mm::CpuLocal::current_cpu()) {
+            Thread::Current::set(&idler.thread(), cpunum);
+        }
         Scheduler::init_first_thread(&idler.thread(), cpunum);
     }
 } // namespace
@@ -43,18 +46,12 @@ auto init_early() -> void {
     DEBUG_ASSERT(thread);
 }
 
-/// Declares the running CPU ready to be scheduled on. Both statements reach through
-/// Scheduler::current() and Thread::Current, so they land on the CPU that executes them: they are not
-/// part of init()'s loop over cpu_possible_mask(), and each secondary runs them for itself on its
-/// way in. Without set_active() the CPU stays out of the scheduler's Active mask, which
-/// select_target_cpu() consults first, and would be handed only threads no active CPU may run. The
-/// preemption disable matches the enable_preemption() at the end of Thread::Current::become_idle(),
-/// an unconditional decrement: an idler reaching it with no disable outstanding would wrap the
-/// counter and never be preemptible again.
+/// Declares the running CPU ready to be scheduled on, which each CPU does for itself on its way in.
+/// Until then it stays out of the scheduler's Active mask, which select_target_cpu() consults
+/// first, and is handed only threads no active CPU may run.
 INIT_CODE
 auto init_percpu() -> void {
     Scheduler::set_active(true);
-    Thread::Current::preemption_state().disable_preemption();
 }
 
 INIT_CODE

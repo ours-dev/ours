@@ -73,11 +73,13 @@ class Counter {
         });
     }
 
+    /// The calling CPU's own count.
+    ///
+    /// Behavior: one load, so a caller that may be moved to another CPU gets the count of a CPU it
+    /// was running on at that moment, and never of one it had left.
+    [[nodiscard]]
     auto get() const -> isize {
-        return ours::mm::CpuLocal::with_current(slot(), [](ours::CpuNum, isize &slot) {
-            std::atomic_ref slot_ref{slot};
-            return slot_ref.load(std::memory_order_relaxed);
-        });
+        return ours::mm::CpuLocal::read(slot());
     }
 
     /// |cpu|'s own count, for a report per CPU where the folds above give one

@@ -353,26 +353,6 @@ namespace {
         return thread;
     }
 
-    /// What a thread that did not join is doing, for the line that says so.
-    auto state_name(Thread *const thread) -> char const * {
-        if (thread->is_state_running()) {
-            return "running";
-        }
-        if (thread->is_state_ready()) {
-            return "ready";
-        }
-        if (thread->is_state_parked()) {
-            return "parked";
-        }
-        if (thread->is_state_sleeping()) {
-            return "sleeping";
-        }
-        if (thread->is_state_dead()) {
-            return "dead";
-        }
-        return "in another state";
-    }
-
     [[nodiscard]]
     auto join_thread(Thread *const thread) -> bool {
         return thread->join(nullptr, time::Deadline::at(SteadyClock::now() + JOIN_WITHIN)) ==
@@ -553,7 +533,7 @@ namespace {
             // A thread that did not join may still read the state, and there
             // is nothing more to do about it here.
             log::error("inversion.bench: {}: the {} thread did not join, it is {}, on cpu {}",
-                       config.name, who, state_name(thread),
+                       config.name, who, to_string(thread->state()),
                        static_cast<usize>(thread->curr_cpu()));
             joined = false;
         };

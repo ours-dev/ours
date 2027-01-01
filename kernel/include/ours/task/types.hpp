@@ -18,6 +18,7 @@ using ThreadTrampolineRoutine = auto() -> void;
 
 class Thread;
 class IdlePowerThread;
+class UserThreadCallbacks;
 
 class AutoPreemptDisabler;
 class AutoEagerReschedDisabler;
@@ -49,6 +50,14 @@ enum class ThreadSignals : u32 {
     SampleStack = 2_bit,
 };
 USTL_ENABLE_ENUM_BITMASK(ThreadSignals);
+
+/// The places every thread has for a pointer of a layer above, which alone knows what it points
+/// to. A type kept in one names it as its `THREAD_SLOT` (Thread::slot()).
+enum class ThreadSlot : u8 {
+    /// object::PendingDeletions.
+    PendingDeletions,
+};
+constexpr inline usize NUM_THREAD_SLOTS = 1;
 
 } // namespace ours::task
 

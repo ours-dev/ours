@@ -328,8 +328,7 @@ auto Scheduler::place_woken_thread(Thread *thread, UnparkOptions const options, 
         target.get_lock().assert_held();
         thread->get_pi_lock().assert_held();
         DEBUG_ASSERT(thread != target.m_curr_thread);
-        using enum Thread::State;
-        DEBUG_ASSERT(thread->state() & (Initial | Suspend | Parked | Sleeping));
+        DEBUG_ASSERT(thread->is_state_wakeable());
 
         thread->set_state_ready();
         target.attach_thread(thread, EnqueueOptions::WakeUp);
@@ -894,7 +893,7 @@ auto Scheduler::attach_thread(Thread *thread, EnqueueOptions options) -> void {
 }
 
 auto Scheduler::detach_thread(Thread *thread) -> void {
-    DEBUG_ASSERT(!thread->is_state_sleeping());
+    DEBUG_ASSERT(thread->is_state_runnable());
 
     m_canary.verify<Self>();
 
@@ -911,7 +910,7 @@ auto Scheduler::park_thread(Thread *curr) -> void {
 
     DEBUG_ASSERT(self.m_which_cpu == mm::CpuLocal::current_cpu());
     DEBUG_ASSERT(curr == self.m_curr_thread);
-    DEBUG_ASSERT(curr->state() & (Thread::State::Special | Thread::State::Dead));
+    DEBUG_ASSERT(curr->is_state_parked() || curr->is_state_suspended() || curr->is_state_dead());
 
     self.reschedule_common(curr, Mode::Block);
 }

@@ -26,7 +26,6 @@ source_set("task") {
     # session, which walks the user stack and records it.
     "//kernel/lib/sampler:request",
     "//kernel/mm:headers",
-    "//kernel/object:headers",
     "//system/lib/lockdep",
   ]
   visibility = [ "*" ]

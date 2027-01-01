@@ -44,6 +44,7 @@ auto WaiterState::prepare_sleep(Thread *thread, Interruptible interruptible, Sta
     thread->get_pi_lock().assert_held();
     m_blocked_status = status;
     m_interruptible = interruptible;
+    m_asleep = true;
 }
 
 auto WaiterState::unsleep(Thread *thread, Status status) -> CpuNum {
@@ -56,6 +57,7 @@ auto WaiterState::unsleep(Thread *thread, Status status) -> CpuNum {
 auto WaiterState::end_wait(Thread *thread) -> void {
     thread->get_pi_lock().assert_held();
     m_interruptible = Interruptible::No;
+    m_asleep = false;
 }
 
 WaitQueueBase::WaitQueueBase(Type const type)
@@ -90,6 +92,7 @@ auto WaitQueueBase::park_thread_preamble_locked(Thread *thread, time::Deadline d
         }
     }
 
+    thread->get_pi_lock().assert_held();
     thread->set_state_parked();
 
     auto &waiter_state = thread->waiter_state();
@@ -127,7 +130,7 @@ auto WaitQueueBase::try_unpark_thread(Thread *thread, Status status) -> bool {
     // See the note above WaiterState::prepare_sleep() for why this is an assert
     // and not TA_REQUIRES.
     thread->get_pi_lock().assert_held();
-    DEBUG_ASSERT(!!(thread->state() & Thread::State::Parked));
+    DEBUG_ASSERT(thread->is_state_parked());
 
     // The walk from the thread, in the transaction that holds its lock: this
     // queue, and for an owned queue the chain after it, which taking the

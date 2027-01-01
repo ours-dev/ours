@@ -11,3 +11,11 @@ struct SchedulerTestAccess
 
 Test-only inspection and probe helpers over a CPU's Scheduler and FairScheduler
 under m_rqlock.
+
+## ours::task::SchedulerTestAccess::num_spawned
+
+```cpp
+static auto num_spawned(std::string_view const name) -> usize;
+```
+
+How many threads on the global list are called |name|.

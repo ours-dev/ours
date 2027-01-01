@@ -832,7 +832,7 @@ vmours: file format elf64-x86-64
                 DW_AT_name\t("m_aspace")
                 DW_AT_data_member_location\t(0x58)
 0x00000144a:   DW_TAG_member
-                DW_AT_name\t("m_user_thread")
+                DW_AT_name\t("m_user_callbacks")
                 DW_AT_data_member_location\t(0x60)
 0x00000145:   DW_TAG_member
                 DW_AT_name\t("m_stack")
@@ -1035,8 +1035,8 @@ vmours: file format elf64-x86-64
 """
 
 
-def _put_u16(buf: bytearray, offset: int, value: int) -> None:
-    struct.pack_into("<H", buf, offset, value)
+def _put_u8(buf: bytearray, offset: int, value: int) -> None:
+    struct.pack_into("<B", buf, offset, value)
 
 
 def _put_u32(buf: bytearray, offset: int, value: int) -> None:
@@ -1102,7 +1102,7 @@ class RuntimeMemory(Memory):
         _put_u64(t0, 0x08 + 0x10, 0xffff800000103800)  # 0x800 used
         _put_u64(t0, 0x88, 1)  # tid
         _put_u32(t0, 0x98, 8)  # Idle
-        _put_u16(t0, 0x9c, 1)  # Running
+        _put_u8(t0, 0x9c, 1)  # Running
         _put_u32(t0, 0xd0 + 0xd0, 0)  # last_cpu
         _put_u32(t0, 0xd0 + 0xd8 + 0x00, 0)  # placement.cpu
         t0[0xd0 + 0xd8 + 0x04] = 0  # OffQueue
@@ -1114,14 +1114,14 @@ class RuntimeMemory(Memory):
         _put_u32(t1, 0x00, runtime.magic("ours::task::Thread"))
         t1[0x38:0x38 + 5] = b"shell"
         _put_u64(t1, 0x58, 0xffff800000500000)  # user aspace
-        _put_u64(t1, 0x60, 0xffff800000600000)  # user thread dispatcher
+        _put_u64(t1, 0x60, 0xffff800000600000)  # user thread callbacks
         _put_u64(t1, 0x70 + 0x08, 0xffff800000200000)
         _put_u64(t1, 0x70 + 0x10, 0x4000)
         _put_u64(t1, 0x08 + 0x10, 0xffff800000203000)
         _put_u64(t1, 0x88, 42)
         _put_u64(t1, 0x90, 1)  # resource_lock held by cpu0
         _put_u32(t1, 0x98, 1)  # Interruptible
-        _put_u16(t1, 0x9c, 1)  # Running
+        _put_u8(t1, 0x9c, 1)  # Running
         _put_u64(t1, 0xc0 + 0x08, 0)  # pi_lock free
         eff = 0xd0 + 0x58 + 0x28
         _put_i64(t1, eff + 0x10 + 0x00, 2_000_000)  # cap 2ms
@@ -1269,7 +1269,7 @@ class Runtime(unittest.TestCase):
         memory.regions[(SLIDE + 0x5100 + memory.OFFSETS[1]) & model.MASK] = bytes(s1)
 
         t1 = bytearray(memory.regions[memory.t1_addr])
-        _put_u16(t1, 0x9c, 32)  # Parked
+        _put_u8(t1, 0x9c, 32)  # Parked
         _put_u64(t1, 0x02b0 + 0x08, 0)  # waitqueue null
         _put_u64(t1, 0x08 + 0x10, 0x1234)  # sp outside stack
         memory.regions[memory.t1_addr] = bytes(t1)

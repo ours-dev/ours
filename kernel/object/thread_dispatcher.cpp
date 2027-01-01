@@ -28,6 +28,7 @@ ThreadDispatcher::ThreadDispatcher(ustl::Arc<ProcessDispatcher> process, char co
     , m_suspend_count(0)
     , m_parked_reason()
     , m_kernel_thread(nullptr)
+    , m_callbacks()
     , m_process(ustl::move(process))
     , m_starts_process(false) {
     // Counted here, where the object comes into being, so that it pairs with
@@ -68,23 +69,11 @@ auto ThreadDispatcher::related_koid() const -> KoId {
     return m_process->koid();
 }
 
-/// The kernel thread, made at start and not before, and the address space it
-/// runs in decided here rather than by whoever started it. That used to be set
-/// by hand at the call site (userabi/userboot.cpp did `thread->set_aspace(...)`),
-/// which put a kernel/kernel detail in the hands of a caller that is supposed
-/// to see only the object layer -- and which only worked because the caller
-/// happened to know it must come before the first resume().
+/// The kernel thread, made at start and not before.
 ///
-/// Here it is unconditionally before resume(): activate() is what resumes, and
-/// it runs after this, under the same process lock. That ordering matters --
-/// the scheduler reloads CR3 from Thread::aspace() on the way in, so an aspace
-/// set on a thread that is already running would leave the record and the
-/// hardware disagreeing.
-///
-/// The kernel thread is handed a raw pointer to this object, which therefore
-/// has to outlive it: activate() gives the kernel thread its own reference
-/// (bind_user_thread()) before it can run, and until then the caller of
-/// start() holds one.
+/// It is handed a raw pointer to this object, which therefore has to outlive
+/// it: activate() gives it a reference of its own (KernelThreadCallbacks)
+/// before it can run, and until then the caller of start() holds one.
 auto ThreadDispatcher::create_kernel_thread() -> Status {
     m_canary.verify<Self>();
 
@@ -99,7 +88,6 @@ auto ThreadDispatcher::create_kernel_thread() -> Status {
     if (!core_thread) {
         return Status::OutOfMem;
     }
-    core_thread->set_aspace(m_process->aspace());
     m_kernel_thread = core_thread;
 
     log::debug("object: thread (koid {}) of process '{}' has its kernel thread", koid(),
@@ -112,7 +100,41 @@ auto ThreadDispatcher::current() -> Self * {
     if (thread == nullptr) {
         return nullptr;
     }
-    return thread->user_thread_mut();
+    auto *const callbacks = thread->user_callbacks();
+    if (callbacks == nullptr) {
+        return nullptr;
+    }
+    // Only activate() gives a kernel thread callbacks.
+    return static_cast<KernelThreadCallbacks *>(callbacks)->thread();
+}
+
+auto ThreadDispatcher::KernelThreadCallbacks::bind(ThreadDispatcher &thread) -> void {
+    DEBUG_ASSERT(!m_thread, "a user thread is given a second kernel thread");
+    // A reference of its own, for all the name says: adopt() retains.
+    m_thread = ustl::Arc<ThreadDispatcher>::adopt(&thread);
+}
+
+auto ThreadDispatcher::KernelThreadCallbacks::on_suspend() -> void {
+    thread()->on_suspend();
+}
+
+auto ThreadDispatcher::KernelThreadCallbacks::on_resume() -> void {
+    thread()->on_resume();
+}
+
+auto ThreadDispatcher::KernelThreadCallbacks::on_user_exception(
+    task::ExceptionContext const &context) -> task::ExceptionOutcome {
+    return thread()->on_user_exception(context);
+}
+
+auto ThreadDispatcher::KernelThreadCallbacks::on_exit() -> void {
+    thread()->on_exit();
+}
+
+auto ThreadDispatcher::KernelThreadCallbacks::on_destroy() -> void {
+    // May be the last reference, and this object goes with the dispatcher it names: moved out
+    // first, so that nothing here is read after.
+    auto const last = ustl::move(m_thread);
 }
 
 /// The calling user thread leaves: its kernel thread exits, and on the way
@@ -233,7 +255,7 @@ auto ThreadDispatcher::start(TaskState const &state, bool const first_thread) ->
     return m_process->attach_thread(*this, first_thread, state);
 }
 
-auto ThreadDispatcher::activate(TaskState const &entry, bool const starts_process) -> Status {
+auto ThreadDispatcher::activate(TaskState const &entry, bool const starts_process) -> void {
     Guard guard{get_lock()};
 
     // create_kernel_thread() found this Initial under this lock, and the
@@ -244,28 +266,19 @@ auto ThreadDispatcher::activate(TaskState const &entry, bool const starts_proces
     m_user_entry = entry;
     m_starts_process = starts_process;
 
-    // `adopt` reads as "take over a reference that already exists" -- and is
-    // not: ustl::Rc's adopting constructor calls retain(), so this is a *new*
-    // owning reference. That is what is wanted here (the caller's
-    // KernelHandle keeps its own), so this line is correct as written; the
-    // note is here because the name says the opposite of what it does and
-    // the read-through is otherwise a double-free.
-    m_kernel_thread->bind_user_thread(ustl::Arc<Self>::adopt(this));
+    m_callbacks.bind(*this);
+    m_kernel_thread->attach_user_thread(m_callbacks, *m_process->aspace());
     m_state = State::Running;
     // Under the lock this function holds: the signal follows the state, and
     // update_state() would take the lock a second time.
     update_state_locked(Signals::None, Signals::ThreadRunning);
 
-    // Both answer only Ok: suspend() is suspend_or_kill(), which sets a
-    // signal and returns, and resume() does nothing to a Dead thread. A
-    // thread with holds on it is started too, by suspend_or_kill(), so that
-    // it stops where it first heads for ring 3, before its first instruction.
+    // Both answer only Ok. A thread with holds on it is suspended first: the suspend outlives the
+    // start, and stops it ahead of its first instruction.
     if (m_suspend_count > 0) {
         auto _ = m_kernel_thread->suspend();
-    } else {
-        auto _ = m_kernel_thread->resume();
     }
-    return Status::Ok;
+    auto _ = m_kernel_thread->resume();
 }
 
 /// The kernel thread is exiting (task::Thread::Current::exit()), in its own
@@ -275,7 +288,7 @@ auto ThreadDispatcher::activate(TaskState const &entry, bool const starts_proces
 /// intrusive list would still link it -- a kill walking that list would find a
 /// thread with nothing behind it, and destroying the object while linked
 /// trips the list hook's own check.
-auto ThreadDispatcher::on_exit() -> Status {
+auto ThreadDispatcher::on_exit() -> void {
     m_canary.verify<Self>();
     // Dying first, whichever way the thread is leaving: killed, it already
     // is; by its own hand (thread_exit, process_exit), it is from here on. It
@@ -295,7 +308,7 @@ auto ThreadDispatcher::on_exit() -> Status {
     // 1 of userspace-interface.md 4.8: dropping the kernel end runs its
     // on_zero_handles()).
     m_exceptionate.shutdown();
-    return m_process->detach_thread(*this);
+    auto _ = m_process->detach_thread(*this);
 }
 
 /// The handlers are the thread's exception channel and then its process's.
@@ -501,7 +514,7 @@ auto ThreadDispatcher::mark_dead() -> void {
 
 /// The state first and then the signals, under one hold of the lock: an
 /// observer woken by ThreadSuspended finds the thread Suspended.
-auto ThreadDispatcher::on_suspend() -> Status {
+auto ThreadDispatcher::on_suspend() -> void {
     m_canary.verify<Self>();
 
     Guard guard{get_lock()};
@@ -509,10 +522,9 @@ auto ThreadDispatcher::on_suspend() -> Status {
         m_state = State::Suspended;
         update_state_locked(Signals::ThreadRunning, Signals::ThreadSuspended);
     }
-    return Status::Ok;
 }
 
-auto ThreadDispatcher::on_resume() -> Status {
+auto ThreadDispatcher::on_resume() -> void {
     m_canary.verify<Self>();
 
     Guard guard{get_lock()};
@@ -520,7 +532,6 @@ auto ThreadDispatcher::on_resume() -> Status {
         m_state = State::Running;
         update_state_locked(Signals::ThreadSuspended, Signals::ThreadRunning);
     }
-    return Status::Ok;
 }
 
 } // namespace ours::object

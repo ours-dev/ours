@@ -56,6 +56,21 @@ auto wait_mode() const -> WaitMode;
 The mode of the last park in an owned queue, for whoever chooses whom to wake
 under that queue's lock.
 
+## ours::task::WaiterState::is_asleep
+
+```cpp
+[[nodiscard]]
+FORCE_INLINE
+auto is_asleep() const -> bool;
+```
+
+Whether the thread sleeps: it is parked on no queue, and its timeout or a signal
+wakes it.
+
+**Preconditions**
+
+- The caller holds the thread's PI lock.
+
 ## ours::task::WaiterState::unsleep
 
 ```cpp

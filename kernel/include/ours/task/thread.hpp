@@ -25,6 +25,7 @@
 #include <ours/task/preemption_state.hpp>
 #include <ours/task/scheduler_state.hpp>
 #include <ours/task/types.hpp>
+#include <ours/task/user_thread_callbacks.hpp>
 #include <ours/task/wait_queue_base.hpp>
 
 #include <gktl/canary.hpp>
@@ -36,7 +37,6 @@
 #include <ustl/collections/intrusive/list.hpp>
 #include <ustl/function/bind.hpp>
 #include <ustl/mem/container_of.hpp>
-#include <ustl/rc.hpp>
 #include <ustl/util/enum_bits.hpp>
 #include <ustl/util/noncopyable.hpp>
 
@@ -45,12 +45,6 @@ class Domain;
 } // namespace logz4
 
 namespace ours {
-namespace object {
-    class ProcessDispatcher;
-    class ThreadDispatcher;
-    struct PendingDeletions;
-} // namespace object
-
 namespace task {
     struct ExceptionContext;
     enum class ExceptionOutcome : u8;
@@ -106,23 +100,31 @@ namespace task {
         using Self = Thread;
 
       public:
-        enum class State : u16 {
-            /// The unique states
-            Running = 0_bit,
-            Ready = 1_bit,
-            Dead = 2_bit,
-
-            Suspend = 3_bit,
-            Initial = 4_bit,
-
-            Parked = 5_bit,
-            Waking = 6_bit,
-            Sleeping = 7_bit,
-
-            Special = Parked | Sleeping | Suspend,
-            Runnable = Ready | Running,
+        /// Where a thread is in its life, in the order it goes through it; Ready, Running, Parked
+        /// and Suspended repeat.
+        ///
+        ///     Initial ---> Ready <--> Running ---> Dying ---> Dead
+        ///        |           ^           |                     ^
+        ///        |           +--- Parked / Suspended           |
+        ///        +---------------------------------------------+  killed before it was started
+        ///
+        /// From Dying on it does not come back: no wait queue is given to it, and no signal reaches
+        /// it.
+        enum class State : u8 {
+            /// Made, and never started: only resume() starts it.
+            Initial,
+            /// On a run queue.
+            Ready,
+            Running,
+            /// Waits on a wait queue, or sleeps (WaiterState::is_asleep()).
+            Parked,
+            /// Stopped by suspend(), until resume() or kill().
+            Suspended,
+            /// Runs the last of its exit, which gives up what it owns.
+            Dying,
+            /// Ends at its next switch, or was never started.
+            Dead,
         };
-        USTL_ENABLE_INNER_ENUM_BITMASK(State);
 
         friend auto to_string(Thread::State state) -> char const *;
 
@@ -182,13 +184,35 @@ namespace task {
         /// BadState, since waking the joiner would race the thread freeing itself.
         auto detach() -> Status;
 
-        /// Makes the thread runnable or running; paired with Thread::suspend.
+        /// Starts a thread that has not been started, and lets a suspended one go on.
+        ///
+        /// Behavior: a suspend() made before the start outlives it: the thread parks ahead of its
+        /// entry, and the next resume() lets it go on. Otherwise a suspend it has not met yet is
+        /// withdrawn. Nothing is done to a thread that is exiting or Dead.
+        ///
+        /// Returns:
+        ///   - Ok: always.
         auto resume() -> Status;
 
+        /// Stops the thread until resume(), at the next place where it looks at its signals.
+        ///
+        /// Behavior: that is its way back to user mode, or the start of its entry; an interruptible
+        /// wait ends for it. A thread not yet started stays so.
+        ///
+        /// Returns:
+        ///   - Ok: always.
         auto suspend() -> Status {
             return suspend_or_kill(SuspendOrKillOp::Suspend);
         }
 
+        /// Ends the thread at the next place where it looks at its signals.
+        ///
+        /// Behavior: the places are suspend()'s, and a suspended thread ends where it stopped. A
+        /// thread not yet started is Dead at once and never runs: its joiner is told, and a detached
+        /// one is freed.
+        ///
+        /// Returns:
+        ///   - Ok: always.
         auto kill() -> Status {
             return suspend_or_kill(SuspendOrKillOp::Kill);
         }
@@ -201,57 +225,61 @@ namespace task {
 
         auto override_base_profile(BaseProfile const &profile) -> void;
 
-        auto bind_user_thread(ustl::Arc<object::ThreadDispatcher> user_thread) -> void;
+        /// Makes this the kernel thread of a user thread, running in |aspace|.
+        ///
+        /// Behavior: detaches it, as its end is the callbacks' to learn and nobody's to join.
+        ///
+        /// Pre:
+        ///   - The thread is Initial, and the caller starts it before anyone can kill it.
+        ///   - |callbacks| and |aspace| live until UserThreadCallbacks::on_destroy().
+        auto attach_user_thread(UserThreadCallbacks &callbacks, mm::VmAspace &aspace) -> void;
 
-        /// The user-mode thread this one is running on behalf of, or an empty Arc for an ordinary
-        /// kernel thread. Read-only, and the only way out of this class to the object layer; the
-        /// syscall path asks it which process trapped, to check the trap came from that process's
-        /// vDSO.
+        /// The callbacks of the user thread this one runs, or null for a kernel thread.
+        ///
+        /// Behavior: never changes once the thread is started. Raw: a caller that runs on this
+        /// thread has them for as long as it looks.
         FORCE_INLINE
-        auto user_thread() const -> ustl::Arc<object::ThreadDispatcher> const & {
-            return m_user_thread;
+        auto user_callbacks() const -> UserThreadCallbacks * {
+            return m_user_callbacks;
         }
 
-        /// The same user thread, as the mutable object it is, for the object layer
-        /// (object::ThreadDispatcher::current()): ustl::Rc makes its pointee const through a const
-        /// Arc, and the dispatcher is shared, mutable state. Raw, not an Arc, because every caller
-        /// runs on this thread, which keeps the dispatcher alive for as long as it looks.
         FORCE_INLINE
-        auto user_thread_mut() -> object::ThreadDispatcher * {
-            return m_user_thread.as_ptr_mut();
+        auto is_user_thread() const -> bool {
+            return m_user_callbacks != nullptr;
         }
 
-        /// The kernel objects this thread has been handed to delete while it was already deleting
-        /// one, or null when it is deleting none; see object::Dispatcher::rc_recycle(). An
-        /// incomplete type here, since the task layer does not know what a dispatcher is, and
-        /// borrowed: the list is a local of the outermost deletion, registered for that call's
-        /// length by a PendingDeletionsScope. Only the thread itself touches it, so it needs no
-        /// lock.
+        /// The |T| this thread keeps in the slot |T| names, or null.
+        ///
+        /// Behavior: takes no lock, since only the thread itself looks there or writes it
+        /// (SlotScope).
+        template <typename T>
         FORCE_INLINE
-        auto pending_deletions() const -> object::PendingDeletions * {
-            return m_pending_deletions;
+        auto slot() const -> T * {
+            return static_cast<T *>(m_slots[std::to_underlying(T::THREAD_SLOT)]);
         }
 
-        /// Registers |deletions| as this thread's pending deletions for the scope's length, and
-        /// withdraws them as the scope ends, on whichever path it ends by. The list is a local of
-        /// the call that opens the scope: a pointer left behind would send the next deletion on
-        /// this thread into a dead stack frame.
-        class PendingDeletionsScope final {
+        /// Keeps |value| in the running thread's slot for the scope's length.
+        ///
+        /// A pointer left behind by a local of the call that opened the scope would send the next
+        /// reader on this thread into a dead stack frame.
+        template <typename T>
+        class SlotScope final {
           public:
             [[nodiscard]]
-            PendingDeletionsScope(Thread &thread, object::PendingDeletions &deletions)
-                : m_thread(thread) {
-                m_thread.m_pending_deletions = &deletions;
+            SlotScope(Thread &thread, T &value)
+                : m_slot(thread.m_slots[std::to_underlying(T::THREAD_SLOT)]) {
+                DEBUG_ASSERT(m_slot == nullptr, "a thread slot is filled twice");
+                m_slot = &value;
             }
 
-            USTL_NO_MOVEABLE_AND_COPYABLE(PendingDeletionsScope);
+            USTL_NO_MOVEABLE_AND_COPYABLE(SlotScope);
 
-            ~PendingDeletionsScope() {
-                m_thread.m_pending_deletions = nullptr;
+            ~SlotScope() {
+                m_slot = nullptr;
             }
 
           private:
-            Thread &m_thread;
+            void *&m_slot;
         };
 
         /// The followings is a group of accessor.
@@ -260,24 +288,32 @@ namespace task {
             return m_tid;
         }
 
+        /// The thread's state at the moment of the read.
+        ///
+        /// Behavior: takes no lock. Under the PI lock the answer holds, but for Ready and Running,
+        /// which the scheduler exchanges under its run queue's lock alone.
+        TA_NO_THREAD_SAFETY_ANALYSIS
         FORCE_INLINE
-        auto state() -> State {
-            return m_state;
+        auto state() const -> State {
+            return ktl::read_once(m_state);
         }
 
+        /// The signals pending at the moment of the read.
+        ///
+        /// Behavior: takes no lock: a thread looks at its own on its way to user mode while another
+        /// CPU may be raising one.
+        TA_NO_THREAD_SAFETY_ANALYSIS
         FORCE_INLINE
-        auto signals() -> ThreadSignals {
-            // read_once: a thread reads its own signals without the PI lock
-            // (process_pending_work()) while another CPU may be setting them under it.
+        auto signals() const -> ThreadSignals {
             return ktl::read_once(m_signals);
         }
 
+        /// Makes |aspace| the address space this thread runs in.
+        ///
+        /// Pre:
+        ///   - The thread has not been started, or is the caller, which loads |aspace| itself: the
+        ///     switch loads an address space only when it differs from the one it believes loaded.
         FORCE_INLINE
-        /// The address space this thread runs in, or null for a kernel thread:
-        /// Scheduler::switch_context() reads it on every switch, and VmAspace::switch_aspace()
-        /// reads null as "the kernel's". Set before the thread is first resumed; changing it under
-        /// a running thread would leave the CPU on a CR3 the scheduler no longer believes is
-        /// loaded.
         auto set_aspace(mm::VmAspace *aspace) -> void {
             m_aspace = aspace;
         }
@@ -303,47 +339,51 @@ namespace task {
 
         FORCE_INLINE
         auto is_state_dead() const -> bool {
-            return ktl::read_once(m_state) == State::Dead;
+            return state() == State::Dead;
         }
 
         FORCE_INLINE
         auto is_state_initial() const -> bool {
-            return ktl::read_once(m_state) == State::Initial;
+            return state() == State::Initial;
         }
 
         FORCE_INLINE
         auto is_state_ready() const -> bool {
-            return ktl::read_once(m_state) == State::Ready;
-        }
-
-        FORCE_INLINE
-        auto is_state_sleeping() const -> bool {
-            return ktl::read_once(m_state) == State::Sleeping;
+            return state() == State::Ready;
         }
 
         FORCE_INLINE
         auto is_state_parked() const -> bool {
-            return ktl::read_once(m_state) == State::Parked;
+            return state() == State::Parked;
         }
 
         FORCE_INLINE
         auto is_state_running() const -> bool {
-            return ktl::read_once(m_state) == State::Running;
+            return state() == State::Running;
         }
 
         FORCE_INLINE
-        auto is_state_suspend() const -> bool {
-            return ktl::read_once(m_state) == State::Suspend;
+        auto is_state_suspended() const -> bool {
+            return state() == State::Suspended;
         }
 
+        /// Whether a wake may make the thread Ready: it was never started, or it waits.
         FORCE_INLINE
-        auto is_state_special() const -> bool {
-            return !!(ktl::read_once(m_state) & State::Special);
+        auto is_state_wakeable() const -> bool {
+            auto const now = state();
+            return now == State::Initial || now == State::Parked || now == State::Suspended;
         }
 
         FORCE_INLINE
         auto is_state_runnable() const -> bool {
-            return !!(ktl::read_once(m_state) & State::Runnable);
+            auto const now = state();
+            return now == State::Ready || now == State::Running;
+        }
+
+        /// Whether the thread is past the point where it can be given anything to own.
+        FORCE_INLINE
+        auto is_state_leaving() const -> bool {
+            return state() >= State::Dying;
         }
 
         /// Whether this thread is a per-CPU idle thread.
@@ -410,14 +450,16 @@ namespace task {
 
         FORCE_INLINE
         auto check_kill_signal() const -> bool {
-            return !!(m_signals & ThreadSignals::Kill);
+            return !!(signals() & ThreadSignals::Kill);
         }
 
         FORCE_INLINE
         auto check_kill_or_suspend_signal() const -> Status {
-            if (!!(m_signals & ThreadSignals::Kill)) {
+            auto const pending = signals();
+            if (!!(pending & ThreadSignals::Kill)) {
                 return Status::InternalIrqKilled;
-            } else if (!!(m_signals & ThreadSignals::Suspend)) {
+            }
+            if (!!(pending & ThreadSignals::Suspend)) {
                 return Status::InternalIrqRetry;
             }
 
@@ -481,34 +523,44 @@ namespace task {
         }
 
       private:
+        /// Ready and Running are exchanged by the scheduler under the run queue's lock, which a
+        /// preemption holds without the PI lock. Into and out of the two goes under the PI lock.
+        TA_NO_THREAD_SAFETY_ANALYSIS
         FORCE_INLINE
         auto set_state_ready() -> void {
             ktl::write_once(m_state, State::Ready);
         }
 
+        TA_NO_THREAD_SAFETY_ANALYSIS
         FORCE_INLINE
         auto set_state_running() -> void {
             ktl::write_once(m_state, State::Running);
         }
 
-        FORCE_INLINE
-        auto set_state_parked() -> void {
+        TA_REQUIRES(get_pi_lock()) FORCE_INLINE auto set_state_parked() -> void {
             ktl::write_once(m_state, State::Parked);
         }
 
-        FORCE_INLINE
-        auto set_state_dead() -> void {
+        TA_REQUIRES(get_pi_lock()) FORCE_INLINE auto set_state_suspended() -> void {
+            ktl::write_once(m_state, State::Suspended);
+        }
+
+        TA_REQUIRES(get_pi_lock()) FORCE_INLINE auto set_state_dying() -> void {
+            ktl::write_once(m_state, State::Dying);
+        }
+
+        TA_REQUIRES(get_pi_lock()) FORCE_INLINE auto set_state_dead() -> void {
             ktl::write_once(m_state, State::Dead);
         }
 
-        FORCE_INLINE
-        auto set_state_sleeping() -> void {
-            ktl::write_once(m_state, State::Sleeping);
+        TA_REQUIRES(get_pi_lock()) FORCE_INLINE
+        auto raise_signal(ThreadSignals signal) -> void {
+            ktl::write_once(m_signals, m_signals | signal);
         }
 
-        FORCE_INLINE
-        auto set_state_suspend() -> void {
-            ktl::write_once(m_state, State::Suspend);
+        TA_REQUIRES(get_pi_lock()) FORCE_INLINE
+        auto clear_signal(ThreadSignals signal) -> void {
+            ktl::write_once(m_signals, m_signals & ~signal);
         }
 
         TA_REQUIRES(get_pi_lock()) FORCE_INLINE auto set_flag_idle() -> void {
@@ -531,7 +583,6 @@ namespace task {
         friend ISchedule;
         friend FairScheduler;
         friend DeadlineScheduler;
-        friend class object::ProcessDispatcher;
 
         friend WaitQueueBase;
         friend WaitQueue;
@@ -547,7 +598,16 @@ namespace task {
             Kill,
         };
         auto suspend_or_kill(SuspendOrKillOp) -> Status;
-        auto try_suspend_or_kill(SuspendOrKillOp) -> bool;
+
+        /// What one go at suspend_or_kill() came to.
+        enum class SuspendOrKillResult {
+            /// A queue's lock on the way was held: go again from what the thread does by then.
+            Retry,
+            Done,
+            /// The thread was never started and is Dead: no switch off it will let go of it.
+            NeverStarted,
+        };
+        auto try_suspend_or_kill(SuspendOrKillOp) -> SuspendOrKillResult;
 
         auto destroy() -> void;
 
@@ -556,7 +616,8 @@ namespace task {
         /// Behavior: nothing may touch the thread after it.
         ///
         /// Pre:
-        ///   - Called once, by the switch away from the exited thread, with on_cpu() cleared.
+        ///   - Called once, by the switch away from the exited thread, with on_cpu() cleared, or by
+        ///     the kill of one that was never started.
         auto let_go_after_exit() -> void;
 
         static auto reap(Dpc *dpc) -> void;
@@ -573,19 +634,22 @@ namespace task {
         ArchThread m_arch_thread;
         Name m_name;
 
-        /// Null if kernel thread.
+        /// The one address space the thread runs in: what the switch loads and a fault is resolved
+        /// in. A kernel thread's is the kernel's.
         mm::VmAspace *m_aspace;
-        ustl::Arc<object::ThreadDispatcher> m_user_thread;
 
-        /// See pending_deletions().
-        object::PendingDeletions *m_pending_deletions = nullptr;
+        /// See user_callbacks().
+        UserThreadCallbacks *m_user_callbacks;
+
+        /// See slot().
+        void *m_slots[NUM_THREAD_SLOTS]{};
 
         /// As m_arch_thread: set up before publication, afterwards only its top is read (TSS.sp0 on
         /// the switch, the AP bring-up stack); kernel_stack() hands out a reference for that.
         mm::Stack m_stack;
 
         /// Using a KoId if kernel thread, otherwise an user-space thread id
-        /// copied from object::ThreadDispatcher.
+        /// the layer above gave it.
         KoId m_tid;
 
         /// Guards what the thread holds, such as its memory allocation policy, which may be
@@ -600,8 +664,10 @@ namespace task {
         /// Current::exit(), suspend_or_kill(), resume()), and Detached is the only bit that changes
         /// after the thread is published (Idle and NoFree are set before it is).
         Flags m_flags TA_GUARDED(get_pi_lock());
-        State m_state;
-        ThreadSignals m_signals;
+
+        /// See state() for the one exception to the lock, and for who reads it without.
+        State m_state TA_GUARDED(get_pi_lock());
+        ThreadSignals m_signals TA_GUARDED(get_pi_lock());
 
         /// The sampler's request to walk this thread's user stack on its way
         /// back to user space, kept here, opaque, while ThreadSignals::
@@ -702,6 +768,10 @@ namespace task {
 
         static auto sleep_until(time::Deadline const &, Interruptible) -> Status;
 
+        /// Ends the boot thread: the boot CPU goes on as its idle thread, on that thread's stack.
+        ///
+        /// Pre:
+        ///   - The caller is the boot thread, and task::init() has run.
         INIT_CODE [[noreturn]]
         static auto become_idle() -> void;
 
@@ -724,10 +794,15 @@ namespace task {
         /// interrupts on, but not in the interrupt. Interrupt context, on the thread's own CPU.
         static auto request_stack_sample(sampler::StackSampleRequest request) -> void;
 
-        /// The running user thread raised |context| in ring 3 and the architecture cannot resolve
-        /// it. Hands it to the thread's ThreadDispatcher and passes on its answer: Resume, or End,
-        /// in which case the thread exits when the caller next processes its signals. Interrupts
-        /// must be on: the object layer takes sleeping locks.
+        /// Has the running user thread's callbacks decide about |context|, which it raised in user
+        /// mode and the architecture cannot resolve.
+        ///
+        /// Returns:
+        ///   - Resume: the thread goes back to user mode.
+        ///   - End: the thread exits when the caller next processes its signals.
+        ///
+        /// Pre:
+        ///   - Interrupts are on: the callbacks may block.
         [[nodiscard]]
         static auto on_user_exception(ExceptionContext const &context) -> ExceptionOutcome;
 

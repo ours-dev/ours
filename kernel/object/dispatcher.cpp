@@ -36,7 +36,7 @@ Dispatcher::~Dispatcher() {
 ///
 /// Before there is a current thread (early boot) there is nowhere to keep the list and the object
 /// is destroyed at once; no dispatcher chains exist that early. The list's head is a local of the
-/// outermost call, and the thread points at it (Thread::pending_deletions()) only while that call
+/// outermost call, and the thread points at it (Thread::slot()) only while that call
 /// runs, by a scope that withdraws it on the way out. It is pushed and popped at its front, so
 /// queued objects go last-in first-out.
 auto Dispatcher::rc_recycle(Dispatcher *object) noexcept -> void {
@@ -46,7 +46,7 @@ auto Dispatcher::rc_recycle(Dispatcher *object) noexcept -> void {
         return;
     }
 
-    auto *const pending = thread->pending_deletions();
+    auto *const pending = thread->slot<PendingDeletions>();
     if (pending != nullptr) {
         // A deletion further up this thread's stack owns the loop.
         pending->list.push_front(*object);
@@ -56,7 +56,7 @@ auto Dispatcher::rc_recycle(Dispatcher *object) noexcept -> void {
     // Declared after |deletions|, so the scope withdraws it from the thread
     // before the list itself is destroyed.
     PendingDeletions deletions;
-    task::Thread::PendingDeletionsScope const scope{*thread, deletions};
+    task::Thread::SlotScope const scope{*thread, deletions};
     // Each destruction may release other dispatchers, which land on the
     // list. Each is popped before it is destroyed: its hook requires, as it
     // is destroyed, that it is no longer linked.

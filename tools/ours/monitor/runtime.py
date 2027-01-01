@@ -40,7 +40,7 @@ STRUCT_SPECS = (
     ("DeadlineScheduler", "DeadlineScheduler", "ours/task/deadline.hpp",
      ("m_num_queued", "m_utilization", "m_num_runnable")),
     ("Thread", "Thread", "ours/task/thread.hpp",
-     ("m_canary", "m_arch_thread", "m_name", "m_aspace", "m_user_thread", "m_stack", "m_tid",
+     ("m_canary", "m_arch_thread", "m_name", "m_aspace", "m_user_callbacks", "m_stack", "m_tid",
       "m_resource_lock", "m_flags", "m_state", "m_pi_lock", "m_scheduler_state",
       "m_waiter_state")),
     ("Stack", "Stack", "ours/mm/stack.hpp", ("m_base", "m_size")),
@@ -323,10 +323,6 @@ def _u8(buf: bytes, off: int) -> int:
     return buf[off]
 
 
-def _u16(buf: bytes, off: int) -> int:
-    return struct.unpack_from("<H", buf, off)[0]
-
-
 def _u32(buf: bytes, off: int) -> int:
     return struct.unpack_from("<I", buf, off)[0]
 
@@ -498,8 +494,8 @@ class RuntimeReader:
         name = _cstr(tbuf, tm["m_name"], 32)
         tid = _u64(tbuf, tm["m_tid"])
         aspace = _u64(tbuf, tm["m_aspace"])
-        user_thread = _u64(tbuf, tm["m_user_thread"])
-        raw_state = _u16(tbuf, tm["m_state"])
+        user_callbacks = _u64(tbuf, tm["m_user_callbacks"])
+        raw_state = _u8(tbuf, tm["m_state"])
         state = self._enum("ThreadState", raw_state)
         raw_flags = _u32(tbuf, tm["m_flags"])
         flags = _decode_flags(raw_flags, self._layout.dwarf.enums["ThreadFlags"])
@@ -572,7 +568,7 @@ class RuntimeReader:
             "state": state,
             "flags": flags,
             "idle": idle,
-            "kernel": user_thread == 0,
+            "kernel": user_callbacks == 0,
             "aspace": f"0x{aspace:x}" if aspace else None,
             "discipline": discipline,
             "weight": weight,

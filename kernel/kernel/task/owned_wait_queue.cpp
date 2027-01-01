@@ -278,6 +278,7 @@ TA_NO_THREAD_SAFETY_ANALYSIS
 auto OwnedWaitQueue::set_owner(Thread *new_owner) -> void {
     DEBUG_ASSERT(m_owner == nullptr);
     new_owner->get_pi_lock().assert_held();
+    DEBUG_ASSERT(!new_owner->is_state_leaving(), "a wait queue is given to an exiting thread");
 
     new_owner->m_owned_wait_queues.push_back(*this);
     m_owner = new_owner;
@@ -292,10 +293,10 @@ auto OwnedWaitQueue::reset_owner() -> void {
     m_owner = nullptr;
 }
 
-/// Drops every ownership edge leaving |thread|. A thread on its way out has to
-/// do this before its storage can go back: an OwnedWaitQueue still pointing at
-/// it would hand that dead pointer to the next propagation that walks through
-/// the queue.
+/// Drops every ownership edge leaving |thread|. Its exit does this
+/// (Thread::Current::exit()), before its storage can go back: an OwnedWaitQueue
+/// still pointing at it would hand that dead pointer to the next propagation
+/// that walks through the queue.
 ///
 /// One transaction a queue: the thread's PI lock, then the queue's, the
 /// direction a walk goes, and the queue's without waiting for an older holder,
@@ -399,7 +400,6 @@ auto OwnedWaitQueue::override_thread_base_profile(Thread *thread, BaseProfile co
 /// waits until every lock is let go.
 TA_NO_THREAD_SAFETY_ANALYSIS
 auto OwnedWaitQueue::assign_owner(Thread *new_owner) -> Status {
-    using Result = sync::ChainSpinLock::Result;
     verify_owned();
 
     return Transaction::until_done(
@@ -410,9 +410,9 @@ auto OwnedWaitQueue::assign_owner(Thread *new_owner) -> Status {
                 return Status::Ok;
             }
 
-            auto locked = lock_for_owner_replacement(new_owner, nullptr, LoopingOwner::Refuse);
+            auto locked = lock_for_owner_replacement(new_owner, nullptr, UnfitOwner::Refuse);
             if (locked.is_err()) {
-                if (locked.unwrap_err() == Result::Cycle) {
+                if (locked.unwrap_err() == ReplacementError::Unfit) {
                     return Status::BadState;
                 }
                 // An older walk holds a lock on the way, and may be waiting for this queue's.
@@ -435,9 +435,9 @@ auto OwnedWaitQueue::assign_owner_locked(Thread *const new_owner) -> bool {
                  "the running thread takes a queue that has no owner");
 
     // The running thread waits on nothing, so its chain cannot come back here.
-    auto locked = lock_for_owner_replacement(new_owner, nullptr, LoopingOwner::Refuse);
+    auto locked = lock_for_owner_replacement(new_owner, nullptr, UnfitOwner::Refuse);
     if (locked.is_err()) {
-        DEBUG_ASSERT(locked.unwrap_err() == sync::ChainSpinLock::Result::Backoff);
+        DEBUG_ASSERT(locked.unwrap_err() == ReplacementError::Backoff);
         return false;
     }
     take_new_owner_locked(locked.unwrap(), true);
@@ -451,8 +451,8 @@ auto OwnedWaitQueue::assign_owner_locked(Thread *const new_owner) -> bool {
 ///    taken. If it comes to the thread that parks -- the owner waits, down
 ///    some chain, on a queue that thread owns -- the park would close a loop,
 ///    and the owner is let go instead (the third case).
-///  - A new one. Its chain first, and a loop there refuses it (into the third
-///    case, or an error for assign_owner()). Then the old owner's chain, which
+///  - A new one. Its chain first, and a loop there, or its exit, refuses it
+///    (into the third case, or an error for assign_owner()). Then the old owner's chain, which
 ///    may meet the new one's: where it does is the stop point, and the new
 ///    chain's release takes the rest. An old owner that is the parking thread
 ///    has nothing more to take, and its lock is the caller's.
@@ -465,8 +465,8 @@ auto OwnedWaitQueue::assign_owner_locked(Thread *const new_owner) -> bool {
 TA_NO_THREAD_SAFETY_ANALYSIS
 auto OwnedWaitQueue::lock_for_owner_replacement(Thread *const new_owner,
                                                 Thread const *const blocking_thread,
-                                                LoopingOwner const looping)
-    -> ustl::Result<OwnerReplacement, sync::ChainSpinLock::Result> {
+                                                UnfitOwner const unfit)
+    -> ustl::Result<OwnerReplacement, ReplacementError> {
     using Result = sync::ChainSpinLock::Result;
 
     auto &queue_lock = node_lock(*this);
@@ -489,14 +489,14 @@ auto OwnedWaitQueue::lock_for_owner_replacement(Thread *const new_owner,
 
         auto const head = node_lock(*old_owner).acquire_in_chain();
         if (head == Result::Backoff) {
-            return ustl::err(Result::Backoff);
+            return ustl::err(ReplacementError::Backoff);
         }
         ASSERT(head == Result::Ok,
                "the transaction holds no owner's lock but the parking thread's");
         auto const chain = lock_pi_chain_common<LockingBehavior::StopAtCycle>(old_owner);
         if (chain.result != Result::Ok) {
             node_lock(*old_owner).release();
-            return ustl::err(chain.result);
+            return ustl::err(ReplacementError::Backoff);
         }
         if (chain.cycle_at == nullptr) {
             return ustl::ok(replacement);
@@ -512,27 +512,33 @@ auto OwnedWaitQueue::lock_for_owner_replacement(Thread *const new_owner,
         auto &head = *replacement.new_owner;
         auto const head_result = node_lock(head).acquire_in_chain();
         if (head_result == Result::Backoff) {
-            return ustl::err(Result::Backoff);
+            return ustl::err(ReplacementError::Backoff);
         }
 
         // Its lock the transaction's already is the parking thread's, ruled out
         // above: a loop all the same.
-        bool loops = head_result == Result::Cycle;
-        if (!loops) {
+        bool is_unfit = head_result == Result::Cycle;
+        // Read under its PI lock, which its exit becomes Dying under before it
+        // gives up what it owns: a queue given before that is taken back.
+        if (!is_unfit && head.is_state_leaving()) {
+            node_lock(head).release();
+            is_unfit = true;
+        }
+        if (!is_unfit) {
             auto const chain = lock_pi_chain_common<LockingBehavior::RefuseCycle>(&head);
             if (chain.result == Result::Backoff) {
                 node_lock(head).release();
-                return ustl::err(Result::Backoff);
+                return ustl::err(ReplacementError::Backoff);
             }
             if (chain.result == Result::Cycle) {
                 node_lock(head).release();
-                loops = true;
+                is_unfit = true;
             }
         }
 
-        if (loops) {
-            if (looping == LoopingOwner::Refuse) {
-                return ustl::err(Result::Cycle);
+        if (is_unfit) {
+            if (unfit == UnfitOwner::Refuse) {
+                return ustl::err(ReplacementError::Unfit);
             }
             replacement.new_owner = nullptr;
         } else {
@@ -554,7 +560,7 @@ auto OwnedWaitQueue::lock_for_owner_replacement(Thread *const new_owner,
             auto const old_head = take_without_waiting(node_lock(*old_owner));
             if (old_head == Result::Backoff) {
                 unlock_chain_from(head, nullptr);
-                return ustl::err(Result::Backoff);
+                return ustl::err(ReplacementError::Backoff);
             }
             if (old_head == Result::Cycle) {
                 // The new owner's chain runs through the old owner, and holds
@@ -568,7 +574,7 @@ auto OwnedWaitQueue::lock_for_owner_replacement(Thread *const new_owner,
             if (chain.result != Result::Ok) {
                 node_lock(*old_owner).release();
                 unlock_chain_from(head, nullptr);
-                return ustl::err(chain.result);
+                return ustl::err(ReplacementError::Backoff);
             }
             DEBUG_ASSERT(!chain.walk_took_cycle_node && chain.cycle_at != this,
                          "the old owner's chain meets the new one's or the parking thread, and "
@@ -588,13 +594,13 @@ auto OwnedWaitQueue::lock_for_owner_replacement(Thread *const new_owner,
 
     auto const head = node_lock(*old_owner).acquire_in_chain();
     if (head == Result::Backoff) {
-        return ustl::err(Result::Backoff);
+        return ustl::err(ReplacementError::Backoff);
     }
     ASSERT(head == Result::Ok, "the transaction holds no owner's lock but the parking thread's");
     auto const chain = lock_pi_chain_common<LockingBehavior::StopAtCycle>(old_owner);
     if (chain.result != Result::Ok) {
         node_lock(*old_owner).release();
-        return ustl::err(chain.result);
+        return ustl::err(ReplacementError::Backoff);
     }
     DEBUG_ASSERT(chain.cycle_at == nullptr || chain.cycle_at == blocking_thread,
                  "the chain from an owner that goes meets nothing but the parking thread");
@@ -674,9 +680,9 @@ auto OwnedWaitQueue::lock_for_park_and_assign_owner_locked(Thread *const curr,
                      node_lock(*curr).is_held_by_transaction(),
                  "the queue's lock and the parking thread's are one transaction's");
 
-    auto locked = lock_for_owner_replacement(new_owner, curr, LoopingOwner::NoOwner);
+    auto locked = lock_for_owner_replacement(new_owner, curr, UnfitOwner::NoOwner);
     if (locked.is_err()) {
-        DEBUG_ASSERT(locked.unwrap_err() == sync::ChainSpinLock::Result::Backoff);
+        DEBUG_ASSERT(locked.unwrap_err() == ReplacementError::Backoff);
         return ustl::none();
     }
     return ustl::some(locked.unwrap());

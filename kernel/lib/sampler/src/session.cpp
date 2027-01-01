@@ -50,8 +50,8 @@ namespace {
     /// kernel thread. Safe in the interrupt: the running thread keeps its
     /// own user thread, and so its process, alive, and nothing is locked.
     auto current_pid() -> u64 {
-        auto const &user = task::Thread::Current::get()->user_thread();
-        if (!user) {
+        auto const *const user = object::ThreadDispatcher::current();
+        if (user == nullptr) {
             return 0;
         }
         return user->process().koid();

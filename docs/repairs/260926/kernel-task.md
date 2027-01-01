@@ -4,27 +4,6 @@
 `WaitQueue::unpark_thread` 对 PI 锁重复加锁、`Thread::Current::tid()` 读错地址两条早已记在
 `docs/repairs/260924/kernel-task.md`（2、4 条），不在这里重复。
 
-## 2. 启动时 BSP 切到 idler0 之后、`init_percpu()` 之前，BSP 是可抢占的
-
-**现象**：潜伏，当前触发不到。
-
-**原因**：中断在 `InitLevel::Irq`（`platform_init_apic`，`platform/pc/interrupt.cpp:110/113`）就打开了，
-早于 `task::init()`（`top/main.cpp:177`）。`kernel/kernel/task/init.cpp:27` 让 idler0 成为 BSP 的
-当前线程，而 idler0 刚被 `spawn_etc` 建出来，`PreemptionState` 计数是 0
-（`preemption_state.hpp:25`；`IdleThread::init`，`idle_thread.cpp:54-69`，从不关抢占）；
-计数要到整个循环之后的 `init_percpu()`（`init.cpp:74`）才加上。`create_first()` 的注释
-（`thread.cpp:138-139`）说 idler「自带计数」，在这个窗口里不成立。
-
-坏法：:27 到 :35 之间来一个中断，退出时如果本地有挂起的调度请求，`is_preemption_enabled()` 为真
-（`irq/mod.cpp:92`），走 `Thread::Current::preempt()`，`Scheduler::Current::preempt` 里
-`DEBUG_ASSERT(curr == m_curr_thread)` 因 `m_curr_thread` 还是空而触发（`scheduler.cpp:1011`）。
-今天没有东西能在这个窗口里设挂起位：`TickSched` 到 `InitLevel::Threading` 才启动
-（`tick_sched.cpp:50-52, 78-82`），还没有 AP 所以没有调度 IPI，也没有睡着的线程可唤醒。
-
-**照谁改**：让这段在关抢占（或关中断）下完成，或者让 idler 从创建起就带着一次关抢占，
-与注释的说法一致。Linux 的 idle 任务从 `init_idle()` 起就带 `preempt_count` 的
-`PREEMPT_DISABLED`（`init_idle_preempt_count()`）。
-
 ## 3. 中断收尾不看被打断现场的 IF，只开 IrqSave 的自旋锁临界区里发生同步异常时可能被抢占
 
 **现象**：潜伏。需要在 `Guard<SpinLock, IrqSave>` 的临界区里触发一个会返回的同步异常

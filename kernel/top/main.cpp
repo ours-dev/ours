@@ -6,6 +6,7 @@
 #include <ours/ipi_service.hpp>
 #include <ours/mm/cpu_local.hpp>
 #include <ours/start.hpp>
+#include <ours/task/idle_power_thread.hpp>
 #include <ours/task/scheduler.hpp>
 #include <ours/task/thread.hpp>
 
@@ -177,6 +178,6 @@ auto start_nonboot_cpu() -> void {
     Cpu::set_state(Cpu::State::Online);
     log::info("CPU[{}] is online", Cpu::id());
 
-    Thread::Current::become_idle();
+    task::IdlePowerThread::Current::run();
 }
 } // namespace ours
