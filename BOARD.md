@@ -57,3 +57,4 @@ Written by `./ours ticket`; do not edit.
 | T-0051 | Medium | open | 2027-01-14 | - | kernel/lib/event_ring_k | A sender waiting for space can erase the wakeup meant for it |
 | T-0052 | Medium | open | 2027-01-14 | - | kernel/lib/event_ring_k | A rolled-back transfer of a ring leaves the ring delivering handles into the other process |
 | T-0053 | Medium | open | 2027-01-14 | - | kernel/kernel/task | Every freed thread runs ~Thread() twice |
+| T-0054 | Medium | open | 2027-01-14 | - | kernel/kernel/task | A CPU whose Dpc workers do not stop in time stays online without them |
