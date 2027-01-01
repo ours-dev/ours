@@ -70,7 +70,7 @@ auto JobDispatcher::get_process_koids(usize const max, ktl::Vec<KoId> *const koi
             }
         }
     }
-    if (koids->reserve(std::min(max, count)).is_err()) {
+    if (koids->try_reserve(std::min(max, count)).is_err()) {
         return Status::NoMemory;
     }
 
@@ -81,7 +81,7 @@ auto JobDispatcher::get_process_koids(usize const max, ktl::Vec<KoId> *const koi
             continue;
         }
         if (koids->size() < koids->capacity()) {
-            auto _ = koids->push_back(process.koid()); // within capacity, so it cannot fail
+            auto _ = koids->try_push_back(process.koid()); // within capacity, so it cannot fail
         }
         ++count;
     }

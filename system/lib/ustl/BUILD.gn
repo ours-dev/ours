@@ -303,6 +303,11 @@ if (is_host_toolchain) {
     deps = [ ":headers" ]
   }
 
+  host_test("circular-buffer-test") {
+    sources = [ "test/circular_buffer_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
   host_test("circular-list-algorithms-headers-test") {
     sources = [ "test/circular_list_algorithms_headers_test.cpp" ]
     deps = [ ":headers" ]
@@ -634,6 +639,7 @@ if (is_host_toolchain) {
       ":btree-extension-test",
       ":btree-map-test",
       ":btree-test",
+      ":circular-buffer-test",
       ":circular-list-algorithms-headers-test",
       ":circular-list-algorithms-test",
       ":circular-slist-algorithms-headers-test",

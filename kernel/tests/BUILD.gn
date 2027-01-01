@@ -72,6 +72,9 @@ _kernel_tests = [
     name = "kernel_stack"
   },
   {
+    name = "ktl_vec"
+  },
+  {
     name = "large_page"
   },
   {

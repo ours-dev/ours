@@ -15,7 +15,10 @@ This repo has three library tiers, not one flat "the STL":
 - **`ktl`** (`kernel/lib/ktl/`) — a thin kernel-space binding layer over `ustl`:
   fixes the allocator and fixes `ours::Status` as the `Result` error type, e.g.
   `ktl::Vec<T>` (`kernel/lib/ktl/include/ktl/vec.hpp:10`, `=
-  ustl::collections::Vec<T, A>`), `ktl::Result<T>`.
+  ustl::collections::Vec<T, A>`), `ktl::Result<T>`. Exactly the elements
+  `[0, size())` of a Vec exist, so its type needs no default constructor. What
+  may run out of memory begins with `try_` and takes the allocation flags last:
+  `vec.try_push_back(value, mm::ALLOC_ATOMIC)`.
 
 - **`gktl`** ("Generic Kernel Tooling Library", `kernel/lib/gktl/`) — sits above
   both, for kernel-object utilities that aren't about storage/ownership:
@@ -106,10 +109,10 @@ This repo has three library tiers, not one flat "the STL":
    allocation idiom: `new (alloc_flags) T(...)` or `new (alloc_flags) T[n]()`.
    Declarations are in `kernel/lib/heap/include/heap/new.hpp` and implementation
    in `kernel/lib/heap/src/new.cpp`. Select implemented flags from
-   `kernel/mm/include/ours/mm/alloc_flags.hpp`; for example, `ktl::Allocator`
-   uses `new (ours::mm::ALLOC_KERNEL) Element[n]()`. CanWait belongs to the PMM
-   Result/ShouldWait protocol, not a heap-pointer return. CanBlock describes the
-   caller context and does not enable direct reclaim.
+   `kernel/mm/include/ours/mm/alloc_flags.hpp`. A container takes raw storage
+   instead, from `heap::allocate_raw()` through `ktl::Allocator`. CanWait
+   belongs to the PMM Result/ShouldWait protocol, not a heap-pointer return.
+   CanBlock describes the caller context and does not enable direct reclaim.
 
 1. Intrusive lists use `ustl::collections::intrusive::List` plus the
    `USTL_DECLARE_HOOK_OPTION`/`USTL_DECLARE_LIST` macros to wire up a member

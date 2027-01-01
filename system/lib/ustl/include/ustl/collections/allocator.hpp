@@ -7,12 +7,26 @@
 #include <ustl/collections/memory_resource.hpp>
 #include <ustl/result.hpp>
 
+#include <concepts>
 #include <limits>
 #include <type_traits>
 
 #include <cstddef>
 
 namespace ustl::collections {
+/// What a container of |T| asks of its allocator |A|: storage for |n| of them, aligned for |T| and
+/// uninitialized, or an Error; and a way to give it back once nothing lives in it. The container
+/// constructs and destroys the elements.
+///
+/// |Hints| is what this allocator takes beside the count, such as ktl::Allocator's allocation
+/// flags. A container hands it on from the call that grows it.
+template <typename A, typename T, typename... Hints>
+concept AllocatorFor =
+    requires(A allocator, T *const pointer, std::size_t const n, Hints const... hints) {
+        { allocator.try_allocate(n, hints...) } noexcept -> std::same_as<Result<T *, Error>>;
+        { allocator.deallocate(pointer, n) } noexcept -> std::same_as<void>;
+    };
+
 namespace detail {
     template <typename T>
     [[nodiscard]]

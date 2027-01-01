@@ -34,9 +34,10 @@ namespace {
     };
 
     /// Makes a session into |out|, whose handle closes as |out| goes.
-    auto make(object::KernelHandle<object::SamplerDispatcher> *const out) -> Status {
+    auto make(object::KernelHandle<object::SamplerDispatcher> *const out,
+              SamplerConfig const &config = CONFIG) -> Status {
         auto rights = Rights::None;
-        return object::SamplerDispatcher::create(CONFIG, out, &rights);
+        return object::SamplerDispatcher::create(config, out, &rights);
     }
 
     KTEST(SamplerClaim, HoldsClaimUntilMemoryIsGone) {
@@ -72,6 +73,19 @@ namespace {
             object::KernelHandle<object::SamplerDispatcher> third;
             EXPECT_OK(make(&third), "another is Ok once that reference goes");
         }
+    }
+
+    // Every possible CPU's records are in one buffer, so the largest session is
+    // far more than one block of the page allocator.
+    KTEST(SamplerClaim, ASessionMayBeAsLargeAsTheAbiSays) {
+        auto config = CONFIG;
+        config.buffer_size = SAMPLER_MAX_BUFFER_SIZE;
+        object::KernelHandle<object::SamplerDispatcher> session;
+        auto const status = make(&session, config);
+        if (status == Status::AlreadyExists) {
+            KTEST_SKIP("another session holds the claim");
+        }
+        EXPECT_OK(status);
     }
 
 } // namespace

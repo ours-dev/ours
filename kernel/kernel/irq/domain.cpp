@@ -45,8 +45,9 @@ auto Domain::init(ustl::views::Span<HIrqNum const> const sources, ControllerOps 
     }
 
     Storage storage;
-    if (storage.ids.resize(slots).is_err() || storage.sources.resize(sources.size()).is_err() ||
-        storage.lines.resize(slots).is_err()) {
+    if (storage.ids.try_resize(slots).is_err() ||
+        storage.sources.try_resize(sources.size()).is_err() ||
+        storage.lines.try_resize(slots).is_err()) {
         return Status::OutOfMem;
     }
     std::ranges::fill(storage.ids, VIrqNum::Invalid);

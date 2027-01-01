@@ -3,7 +3,9 @@
 #include <sampler/frame_pointers.hpp>
 #include <sampler/session.hpp>
 
+#include <memory>
 #include <span>
+#include <type_traits>
 
 #include <arch/auto_interrupt_disabler.hpp>
 #include <arch/interrupt.hpp>
@@ -136,7 +138,7 @@ namespace {
 
         // About 32 bytes an FDE and a few thousand FDEs: a block of pages, far
         // under heap::KMALLOC_MAX_SIZE.
-        if (entries.reserve(count).is_err()) {
+        if (entries.try_reserve(count).is_err()) {
             log::warn("sampler: no memory for the unwind index; samples will not unwind");
             return entries;
         }
@@ -146,7 +148,7 @@ namespace {
             if (filling->size() == filling->capacity()) {
                 return false;
             }
-            return !filling->push_back(entry).is_err();
+            return !filling->try_push_back(entry).is_err();
         };
         usize filled = 0;
         if (!unwind::FdeIndex::build(section, 0, &entries, filling_sink, &filled)) {
@@ -253,16 +255,21 @@ auto Session::allocate(usize const records_per_cpu) -> Status {
         return Status::NoMemory;
     }
 
-    // One block for every possible CPU's slots. A CPU that is not possible
-    // keeps a buffer with none, which drops whatever reaches it.
+    // One buffer for every possible CPU's slots. A CPU that is not possible
+    // keeps none, and drops whatever reaches it.
     auto const cpus = Cpu::possible_mask();
-    if (m_slots.resize(cpus.count() * records_per_cpu).is_err()) {
+    auto const num_records = cpus.count() * records_per_cpu;
+    m_slots = heap::vmalloc(num_records * sizeof(SampleRecord), mm::ALLOC_KERNEL);
+    if (m_slots.is_none()) {
         return Status::NoMemory;
     }
-    usize next = 0;
-    cpus.for_each([this, records_per_cpu, &next](CpuNum const cpu) {
-        m_buffers.ref_mut(cpu).attach(m_slots.data() + next * records_per_cpu, records_per_cpu);
-        ++next;
+    static_assert(std::is_trivially_destructible_v<SampleRecord>,
+                  "the slots go with their buffer, and no destructor is run");
+    auto *slots = reinterpret_cast<SampleRecord *>(m_slots->bytes().data());
+    std::uninitialized_value_construct_n(slots, num_records);
+    cpus.for_each([this, records_per_cpu, &slots](CpuNum const cpu) {
+        m_buffers.ref_mut(cpu).attach(slots, records_per_cpu);
+        slots += records_per_cpu;
     });
 
     // Only the kernel target unwinds; a user-only session needs no index.
