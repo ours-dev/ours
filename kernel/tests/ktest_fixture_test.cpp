@@ -106,4 +106,33 @@ KTEST_F(KtestFixture, GetsAFreshSetUp) {
               "both suite mates that ran before this one have had their teardowns");
 }
 
+/// Counts its own objects: one exists at a time, and every run has its own.
+class KtestFreshFixture: public ktest::Fixture<KtestFreshFixture> {
+  public:
+    static inline usize CONSTRUCTED = 0;
+    static inline usize DESTROYED = 0;
+
+    usize runs_seen{};
+
+    KtestFreshFixture() {
+        CONSTRUCTED += 1;
+    }
+    KtestFreshFixture(KtestFreshFixture const &) = delete;
+    auto operator=(KtestFreshFixture const &) -> KtestFreshFixture & = delete;
+    ~KtestFreshFixture() {
+        DESTROYED += 1;
+    }
+};
+
+/// `ktest KtestFreshFixture.* repeat=3` is where an object that outlived its
+/// run would show.
+KTEST_F(KtestFreshFixture, EveryRunHasItsOwn) {
+    static usize RUNS = 0;
+    RUNS += 1;
+    this->runs_seen += 1;
+    EXPECT_EQ(this->runs_seen, usize{1}, "nothing is left of an earlier run");
+    EXPECT_EQ(KtestFreshFixture::CONSTRUCTED, RUNS, "built for this run");
+    EXPECT_EQ(KtestFreshFixture::DESTROYED, RUNS - 1, "and the earlier ones are gone");
+}
+
 } // namespace

@@ -59,6 +59,7 @@
 #include <arch/auto_interrupt_disabler.hpp>
 #include <heap/new.hpp>
 #include <ktest/ktest.hpp>
+#include <ktest/scoped_knob.hpp>
 #include <logz4/log.hpp>
 
 namespace ours {
@@ -100,33 +101,6 @@ namespace {
     constexpr usize MAX_SPINNERS = 20;
     /// A spinner's CPUs are one bit each of a 32-bit word.
     static_assert(MAX_CPU <= 32, "a spinner records the CPUs it ran on in a u32");
-
-    /// Sets a knob for as long as it lives, and puts it back as it was.
-    class KnobSetting {
-      public:
-        KnobSetting(task::Knob const knob, usize const value)
-            : m_knob(knob), m_before(StealPolicy::get(knob)) {
-            m_set = StealPolicy::set(knob, value);
-        }
-        KnobSetting(KnobSetting const &) = delete;
-        auto operator=(KnobSetting const &) -> KnobSetting & = delete;
-        ~KnobSetting() {
-            // The value saved was one the knob held, so it is in its range and the
-            // knob takes it; there is nowhere to report a refusal from here.
-            auto _ = StealPolicy::set(m_knob, m_before);
-        }
-
-        /// Whether the knob took the value.
-        [[nodiscard]]
-        auto took() const -> bool {
-            return m_set;
-        }
-
-      private:
-        task::Knob m_knob;
-        usize m_before;
-        bool m_set = false;
-    };
 
     /// One spinning thread and the CPUs it has been seen on, one bit each.
     struct Spinner {
@@ -273,7 +247,7 @@ namespace {
         {
             // Off while the masks widen: a waiting thread let onto an idle CPU wakes it, and the
             // round is one look, asked for below.
-            KnobSetting const quiet{task::Knob::Enabled, 0};
+            ktest::ScopedKnob const quiet{task::Knob::Enabled, 0};
             EXPECT_TRUE(quiet.took(), "stealing off");
             for (usize i = 0; i < round.movable; ++i) {
                 if (threads[i] != nullptr) {
@@ -621,7 +595,7 @@ namespace {
         auto const is_numa = !pair.same_node;
 
         {
-            KnobSetting const off{task::Knob::Enabled, 0};
+            ktest::ScopedKnob const off{task::Knob::Enabled, 0};
             EXPECT_TRUE(off.took(), "stealing is switched off");
             Round round{.movable = 3, .watch = NOT_TAKEN_FOR, .stop_at_first = false};
             run_round(pair, round);
@@ -631,7 +605,7 @@ namespace {
         }
 
         {
-            KnobSetting const one{task::max_batch_knob(is_numa), 1};
+            ktest::ScopedKnob const one{task::max_batch_knob(is_numa), 1};
             EXPECT_TRUE(one.took(), "the batch is set to one");
             // The expectation of many_round() reads the knob: a batch of one. The
             // round tells the knob from the mean only while twenty threads over the
@@ -641,7 +615,7 @@ namespace {
         }
 
         {
-            KnobSetting const high{task::min_runnable_knob(is_numa), 9};
+            ktest::ScopedKnob const high{task::min_runnable_knob(is_numa), 9};
             EXPECT_TRUE(high.took(), "the threshold is set above the queue");
             Round round{.movable = 3, .watch = NOT_TAKEN_FOR, .stop_at_first = false};
             run_round(pair, round);
@@ -716,17 +690,17 @@ namespace {
             return task::knob_info(knob).default_value;
         };
         // Each round measures one look, so a busy CPU is not to look again by itself.
-        KnobSetting const no_balance{task::Knob::BalancePeriodMs, 0};
+        ktest::ScopedKnob const no_balance{task::Knob::BalancePeriodMs, 0};
         EXPECT_TRUE(no_balance.took(), "periodic balancing off");
-        KnobSetting const enabled{task::Knob::Enabled, default_of(task::Knob::Enabled)};
-        KnobSetting const same_min{task::Knob::MinRunnableSameNode,
-                                   default_of(task::Knob::MinRunnableSameNode)};
-        KnobSetting const other_min{task::Knob::MinRunnableOtherNode,
-                                    default_of(task::Knob::MinRunnableOtherNode)};
-        KnobSetting const same_batch{task::Knob::MaxBatchSameNode,
-                                     default_of(task::Knob::MaxBatchSameNode)};
-        KnobSetting const other_batch{task::Knob::MaxBatchOtherNode,
-                                      default_of(task::Knob::MaxBatchOtherNode)};
+        ktest::ScopedKnob const enabled{task::Knob::Enabled, default_of(task::Knob::Enabled)};
+        ktest::ScopedKnob const same_min{task::Knob::MinRunnableSameNode,
+                                         default_of(task::Knob::MinRunnableSameNode)};
+        ktest::ScopedKnob const other_min{task::Knob::MinRunnableOtherNode,
+                                          default_of(task::Knob::MinRunnableOtherNode)};
+        ktest::ScopedKnob const same_batch{task::Knob::MaxBatchSameNode,
+                                           default_of(task::Knob::MaxBatchSameNode)};
+        ktest::ScopedKnob const other_batch{task::Knob::MaxBatchOtherNode,
+                                            default_of(task::Knob::MaxBatchOtherNode)};
 
         Pair pairs[2];
         auto const found = find_pairs(pairs);
@@ -844,7 +818,7 @@ namespace {
             ASSERT_TRUE(wait_for(MOVED.is_there), "the thread runs on the CPU it was woken on");
             // It may move, but not before the CPU is asked to go offline: taken by another
             // CPU, it would leave the queue empty, and the idle thread right to halt.
-            KnobSetting const no_stealing{task::Knob::Enabled, 0};
+            ktest::ScopedKnob const no_stealing{task::Knob::Enabled, 0};
             ASSERT_TRUE(no_stealing.took(), "stealing is turned off");
             thread->set_cpu_affinity_hard(cpu_possible_mask());
 

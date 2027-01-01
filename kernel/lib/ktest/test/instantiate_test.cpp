@@ -126,8 +126,6 @@ TEST(KtestParamMacro, ExpansionShape) {
         "the macro derives the test's class from its own Fixture base");
     static_assert(std::is_base_of_v<Numbers_ParamBase, Numbers_ReadsItsValue_Test>,
                   "the macro derives the test's class from the suite's param base");
-    static_assert(sizeof(Numbers_ReadsItsValue_Test::storage) >= sizeof(Numbers_ReadsItsValue_Test),
-                  "the macro reserves storage that fits the test's object");
     ASSERT_EQ(Numbers_ParamBase::COUNT, usize{3});
     auto const &block = Numbers_ReadsItsValue_Test::records;
     EXPECT_STREQ(block.records[0].name, "Numbers.ReadsItsValue/0");

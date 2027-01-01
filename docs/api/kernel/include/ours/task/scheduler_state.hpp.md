@@ -66,6 +66,16 @@ auto hard_mask() const -> CpuMask;
 
 The current hard-affinity mask.
 
+## ours::task::CpuAffinity::soft_mask
+
+```cpp
+[[nodiscard]]
+FORCE_INLINE
+auto soft_mask() const -> CpuMask;
+```
+
+The current soft-affinity mask.
+
 ## ours::task::CpuAffinity::hard_allows
 
 ```cpp
@@ -232,3 +242,18 @@ auto curr_cpu() const -> CpuNum;
 ```
 
 The CPU of placement(): the one it is queued or running on, or was last.
+
+## ours::task::SchedulerState::base_profile
+
+```cpp
+[[nodiscard]]
+FORCE_INLINE
+auto base_profile() const -> BaseProfile const &;
+```
+
+The profile the thread was given, without what it inherits.
+
+**Behavior**
+
+it is written under the thread's PI lock, which anyone but the thread itself has
+to hold here.

@@ -33,6 +33,7 @@
 
 #include <atomic>
 
+#include "owned_wait_queue_test_access.hpp"
 #include <heap/new.hpp>
 #include <ktest/ktest.hpp>
 #include <logz4/log.hpp>
@@ -256,7 +257,9 @@ namespace {
                    &key_case->contender, task::HIGHEST_PRIORITY)) {
             FAIL("the heavier thread starts; leaking the case");
         }
-        if (!poll_until([key_case] { return key_case->contender.thread->is_state_parked(); })) {
+        if (!poll_until([key_case] {
+                return task::OwnedWaitQueueTestAccess::has_parked(*key_case->contender.thread);
+            })) {
             FAIL("the heavier thread waits for the mutex; leaking the case");
         }
 

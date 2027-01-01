@@ -86,6 +86,13 @@ class CpuAffinity {
         return m_hard_affinity->load(std::memory_order_relaxed);
     }
 
+    /// The current soft-affinity mask.
+    [[nodiscard]]
+    FORCE_INLINE
+    auto soft_mask() const -> CpuMask {
+        return m_soft_affinity->load(std::memory_order_relaxed);
+    }
+
     /// Whether the hard-affinity mask includes |cpu|.
     [[nodiscard]]
     FORCE_INLINE
@@ -339,6 +346,16 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
     FORCE_INLINE
     auto curr_cpu() const -> CpuNum {
         return m_placement.load().cpu;
+    }
+
+    /// The profile the thread was given, without what it inherits.
+    ///
+    /// Behavior: it is written under the thread's PI lock, which anyone but the thread itself has
+    /// to hold here.
+    [[nodiscard]]
+    FORCE_INLINE
+    auto base_profile() const -> BaseProfile const & {
+        return m_profile.base;
     }
 
     [[nodiscard]]

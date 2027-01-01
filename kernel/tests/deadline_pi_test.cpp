@@ -26,6 +26,8 @@
 #include <arch/spin_hint.hpp>
 #include <heap/new.hpp>
 #include <ktest/ktest.hpp>
+#include <ktest/thread_group.hpp>
+#include <ustl/box.hpp>
 
 namespace ours {
 namespace {
@@ -231,6 +233,23 @@ namespace {
         return 0;
     }
 
+    /// Wakes the queue's first waiter.
+    ///
+    /// Returns:
+    /// - false: none waits
+    auto wake_first(task::WaitQueue &queue) -> bool {
+        ustl::Option<Thread::UnparkList> batch;
+        {
+            Guard<sync::ChainSpinLock, lockdep::IrqSave> guard{queue.get_lock()};
+            batch = queue.lock_for_notify_one<Thread::UnparkList>(Status::Ok);
+        }
+        if (!batch) {
+            return false;
+        }
+        Scheduler::unpark_thread(ustl::move(*batch));
+        return true;
+    }
+
     struct RwLockPiCase {
         sync::RwLock rwlock;
         sync::Event release_writer;
@@ -270,7 +289,13 @@ namespace {
         self->set_cpu_affinity_hard(CpuMask::of(here));
 
         SpinFlag hog_flag{};
-        auto *const hog = Thread::spawn("dlpi/hog", spin_worker, &hog_flag,
+        SpinFlag target_flag{};
+        ktest::ThreadGroup threads{[&] {
+            target_flag.stop.store(true, std::memory_order_release);
+            hog_flag.stop.store(true, std::memory_order_release);
+        }};
+
+        auto *const hog = threads.spawn("dlpi/hog", spin_worker, &hog_flag,
                                         BaseProfile{static_cast<i32>(task::HIGHEST_PRIORITY)});
         ASSERT_NONNULL(hog, "spawned HIGHEST_PRIORITY hog");
         hog->set_cpu_affinity_hard(CpuMask::of(remote));
@@ -278,8 +303,7 @@ namespace {
         ASSERT_TRUE(wait_until([&] { return hog_flag.started.load(std::memory_order_acquire); }),
                     "hog spinning on remote CPU");
 
-        SpinFlag target_flag{};
-        auto *const target = Thread::spawn("dlpi/override-target", spin_worker, &target_flag,
+        auto *const target = threads.spawn("dlpi/override-target", spin_worker, &target_flag,
                                            BaseProfile{static_cast<i32>(task::LOWEST_PRIORITY)});
         ASSERT_NONNULL(target, "spawned LOWEST_PRIORITY target");
         target->set_cpu_affinity_hard(CpuMask::of(remote));
@@ -308,12 +332,7 @@ namespace {
         EXPECT_TRUE(SchedulerTestAccess::accounting_matches(remote),
                     "accounting matches after Deadline -> Normal demotion");
 
-        target_flag.stop.store(true, std::memory_order_release);
-        hog_flag.stop.store(true, std::memory_order_release);
-        auto const join_dl = time::Deadline::at(time::SteadyClock::now() + TIMEOUT);
-        EXPECT_EQ(hog->join(nullptr, join_dl), Status::Ok, "hog joined");
-        EXPECT_EQ(target->join(nullptr, join_dl), Status::Ok, "target joined");
-        self->set_cpu_affinity_hard(cpu_all_mask());
+        threads.finish();
     }
 
     KTEST(DeadlinePi, NormalMutexOwnerInheritsDeadlinePreemptsHeavyNormalAndRestoresFair) {
@@ -325,10 +344,15 @@ namespace {
         auto *const self = Thread::Current::get();
         self->set_cpu_affinity_hard(CpuMask::of(here));
 
-        auto *const state = new (mm::ALLOC_KERNEL) InversionCase{};
-        ASSERT_NONNULL(state, "allocated inversion case");
+        auto state = ustl::Box<InversionCase>::adopt(new (mm::ALLOC_KERNEL) InversionCase{});
+        ASSERT_TRUE(state != nullptr, "allocated inversion case");
+        SpinFlag hog_flag{};
+        ktest::ThreadGroup threads{[&] {
+            state->release_allowed.store(true, std::memory_order_release);
+            hog_flag.stop.store(true, std::memory_order_release);
+        }};
 
-        auto *const owner = Thread::spawn("dlpi/low-owner", low_owner_routine, state,
+        auto *const owner = threads.spawn("dlpi/low-owner", low_owner_routine, state.as_ptr_mut(),
                                           BaseProfile{static_cast<i32>(task::LOWEST_PRIORITY)});
         ASSERT_NONNULL(owner, "spawned low owner");
         owner->set_cpu_affinity_hard(CpuMask::of(remote));
@@ -337,8 +361,7 @@ namespace {
                     "low owner acquired mutex");
 
         // Start a HIGHEST_PRIORITY Normal hog on |remote| to starve |owner| unless PI promotes it.
-        SpinFlag hog_flag{};
-        auto *const hog = Thread::spawn("dlpi/med-hog", spin_worker, &hog_flag,
+        auto *const hog = threads.spawn("dlpi/med-hog", spin_worker, &hog_flag,
                                         BaseProfile{static_cast<i32>(task::HIGHEST_PRIORITY)});
         ASSERT_NONNULL(hog, "spawned hog");
         hog->set_cpu_affinity_hard(CpuMask::of(remote));
@@ -349,12 +372,12 @@ namespace {
         // Contend on |mutex| from a Deadline waiter pinned to |remote|.
         DeadlineParams const urgent_dl{to_sched_duration(Milliseconds(3)),
                                        to_sched_duration(Milliseconds(10))};
-        auto *const waiter = Thread::spawn("dlpi/urgent-waiter", urgent_waiter_routine, state,
-                                           BaseProfile{urgent_dl});
+        auto *const waiter = threads.spawn("dlpi/urgent-waiter", urgent_waiter_routine,
+                                           state.as_ptr_mut(), BaseProfile{urgent_dl});
         ASSERT_NONNULL(waiter, "spawned urgent waiter");
         waiter->set_cpu_affinity_hard(CpuMask::of(remote));
         _ = waiter->resume();
-        ASSERT_TRUE(wait_until([&] { return waiter->is_state_parked(); }),
+        ASSERT_TRUE(wait_until([&] { return OwnedWaitQueueTestAccess::has_parked(*waiter); }),
                     "urgent waiter parked on mutex");
 
         EXPECT_EQ(OwnedWaitQueueTestAccess::profile_of(*owner).effective.discipline,
@@ -376,16 +399,9 @@ namespace {
         EXPECT_EQ(OwnedWaitQueueTestAccess::profile_of(*owner).effective.discipline,
                   Discipline::Normal, "owner restored Discipline::Normal after releasing mutex");
 
-        hog_flag.stop.store(true, std::memory_order_release);
-        auto const join_dl = time::Deadline::at(time::SteadyClock::now() + TIMEOUT);
-        EXPECT_EQ(hog->join(nullptr, join_dl), Status::Ok, "hog joined");
-        EXPECT_EQ(waiter->join(nullptr, join_dl), Status::Ok, "waiter joined");
-        EXPECT_EQ(owner->join(nullptr, join_dl), Status::Ok, "owner joined");
+        threads.finish();
         EXPECT_TRUE(SchedulerTestAccess::accounting_matches(remote),
                     "remote CPU accounting clean after cross-discipline PI");
-
-        delete state;
-        self->set_cpu_affinity_hard(cpu_all_mask());
     }
 
     KTEST(DeadlinePi, SplitDeductsOwnerConsumedBudgetFromWaiterSlice) {
@@ -397,11 +413,13 @@ namespace {
         auto *const self = Thread::Current::get();
         self->set_cpu_affinity_hard(CpuMask::of(here));
 
-        auto *const state = new (mm::ALLOC_KERNEL) BudgetConservationCase{};
-        ASSERT_NONNULL(state, "allocated budget case");
+        auto state = ustl::Box<BudgetConservationCase>::adopt(new (mm::ALLOC_KERNEL)
+                                                                  BudgetConservationCase{});
+        ASSERT_TRUE(state != nullptr, "allocated budget case");
         state->waiter_initial_capacity = to_sched_duration(Milliseconds(14));
+        ktest::ThreadGroup threads{[&] { state->burn_now.store(true, std::memory_order_release); }};
 
-        auto *const owner = Thread::spawn("dlpi/burn-owner", burn_owner_routine, state,
+        auto *const owner = threads.spawn("dlpi/burn-owner", burn_owner_routine, state.as_ptr_mut(),
                                           BaseProfile{static_cast<i32>(task::DEFAULT_PRIORITY)});
         ASSERT_NONNULL(owner, "spawned owner");
         owner->set_cpu_affinity_hard(CpuMask::of(remote));
@@ -411,18 +429,15 @@ namespace {
 
         DeadlineParams const w_params{state->waiter_initial_capacity,
                                       to_sched_duration(Milliseconds(100))};
-        auto *const waiter = Thread::spawn("dlpi/budget-waiter", budget_waiter_routine, state,
-                                           BaseProfile{w_params});
+        auto *const waiter = threads.spawn("dlpi/budget-waiter", budget_waiter_routine,
+                                           state.as_ptr_mut(), BaseProfile{w_params});
         ASSERT_NONNULL(waiter, "spawned deadline waiter");
         waiter->set_cpu_affinity_hard(CpuMask::of(remote));
         _ = waiter->resume();
-        ASSERT_TRUE(wait_until([&] { return waiter->is_state_parked(); }),
+        ASSERT_TRUE(wait_until([&] { return OwnedWaitQueueTestAccess::has_parked(*waiter); }),
                     "deadline waiter blocked on mutex");
 
-        state->burn_now.store(true, std::memory_order_release);
-        auto const join_dl = time::Deadline::at(time::SteadyClock::now() + TIMEOUT);
-        EXPECT_EQ(owner->join(nullptr, join_dl), Status::Ok, "owner joined");
-        EXPECT_EQ(waiter->join(nullptr, join_dl), Status::Ok, "waiter joined");
+        threads.finish();
 
         // Owner burned ~5 ms of waiter's 14 ms capacity before split; waiter must receive strictly
         // less than 11 ms rather than an uncharged 14 ms replenishment.
@@ -431,20 +446,26 @@ namespace {
         EXPECT_LT(state->waiter_slice_after_acquire.raw(),
                   to_sched_duration(Milliseconds(11)).raw(),
                   "owner's 5 ms CPU execution was deducted from waiter's slice upon split");
-
-        delete state;
-        self->set_cpu_affinity_hard(cpu_all_mask());
     }
 
     KTEST(DeadlinePi, MultiWaiterMinDeadlineTightensOnJoinAndLoosensOnTimeout) {
         if (Cpu::num_online_cpus() < 2) {
             KTEST_SKIP("needs two online CPUs to run beside an owner spinning as Deadline");
         }
-        auto *const queue = new (mm::ALLOC_KERNEL) OwnedWaitQueue{};
-        ASSERT_NONNULL(queue, "allocated owned wait queue");
+        auto queue = ustl::Box<OwnedWaitQueue>::adopt(new (mm::ALLOC_KERNEL) OwnedWaitQueue{});
+        ASSERT_TRUE(queue != nullptr, "allocated owned wait queue");
 
         SpinFlag owner_spin{};
-        auto *const owner = Thread::spawn("dlpi/min-owner", spin_worker, &owner_spin,
+        TimedQueueWaiter w_loose{.queue = queue.as_ptr_mut(), .timeout = Seconds(5)};
+        TimedQueueWaiter w_tight{.queue = queue.as_ptr_mut(), .timeout = Milliseconds(15)};
+        ktest::ThreadGroup threads{[&] { owner_spin.stop.store(true, std::memory_order_release); }};
+        // Apart from the owner, which has to outlive every wait on its queue.
+        ktest::ThreadGroup waiters{[&] {
+            auto _ = queue->wake_threads(2, OwnedWaitQueue::default_wake_hook(),
+                                         OwnedWaitQueue::WakeOption::None);
+        }};
+
+        auto *const owner = threads.spawn("dlpi/min-owner", spin_worker, &owner_spin,
                                           BaseProfile{static_cast<i32>(task::DEFAULT_PRIORITY)});
         ASSERT_NONNULL(owner, "spawned owner");
         auto _ = owner->resume();
@@ -456,22 +477,23 @@ namespace {
         DeadlineParams const tight_dl{to_sched_duration(Milliseconds(2)),
                                       to_sched_duration(Milliseconds(12))};
 
-        TimedQueueWaiter w_loose{.queue = queue, .owner = owner, .timeout = Seconds(5)};
-        TimedQueueWaiter w_tight{.queue = queue, .owner = owner, .timeout = Milliseconds(15)};
-
+        w_loose.owner = owner;
+        w_tight.owner = owner;
         auto *const t_loose =
-            Thread::spawn("dlpi/w-loose", timed_owq_routine, &w_loose, BaseProfile{loose_dl});
+            waiters.spawn("dlpi/w-loose", timed_owq_routine, &w_loose, BaseProfile{loose_dl});
         auto *const t_tight =
-            Thread::spawn("dlpi/w-tight", timed_owq_routine, &w_tight, BaseProfile{tight_dl});
+            waiters.spawn("dlpi/w-tight", timed_owq_routine, &w_tight, BaseProfile{tight_dl});
         ASSERT_TRUE(t_loose != nullptr && t_tight != nullptr, "spawned waiters");
 
         _ = t_loose->resume();
-        ASSERT_TRUE(wait_until([&] { return t_loose->is_state_parked(); }), "loose waiter parked");
+        ASSERT_TRUE(wait_until([&] { return OwnedWaitQueueTestAccess::has_parked(*t_loose); }),
+                    "loose waiter parked");
         EXPECT_EQ(OwnedWaitQueueTestAccess::profile_of(*owner).effective.deadline.deadline,
                   loose_dl.deadline, "owner inherited 80 ms deadline");
 
         _ = t_tight->resume();
-        ASSERT_TRUE(wait_until([&] { return t_tight->is_state_parked(); }), "tight waiter parked");
+        ASSERT_TRUE(wait_until([&] { return OwnedWaitQueueTestAccess::has_parked(*t_tight); }),
+                    "tight waiter parked");
         EXPECT_EQ(OwnedWaitQueueTestAccess::profile_of(*owner).effective.deadline.deadline,
                   tight_dl.deadline, "owner tightened to 12 ms min_deadline");
         EXPECT_EQ(OwnedWaitQueueTestAccess::profile_of(*owner).inherited.uncapped_utilization,
@@ -496,25 +518,25 @@ namespace {
         EXPECT_EQ(OwnedWaitQueueTestAccess::profile_of(*owner).effective.discipline,
                   Discipline::Normal, "owner demoted back to Normal");
 
-        owner_spin.stop.store(true, std::memory_order_release);
-        auto const join_dl = time::Deadline::at(time::SteadyClock::now() + TIMEOUT);
-        EXPECT_EQ(t_tight->join(nullptr, join_dl), Status::Ok, "tight waiter joined");
-        EXPECT_EQ(t_loose->join(nullptr, join_dl), Status::Ok, "loose waiter joined");
-        EXPECT_EQ(owner->join(nullptr, join_dl), Status::Ok, "owner joined");
-        delete queue;
+        waiters.finish();
+        threads.finish();
     }
 
     KTEST(DeadlinePi, UpstreamBaseProfileOverridePropagatesAcrossThreeHopChain) {
-        auto *const c = new (mm::ALLOC_KERNEL) ThreeHopCase{};
-        ASSERT_NONNULL(c, "allocated 3-hop case");
+        auto c = ustl::Box<ThreeHopCase>::adopt(new (mm::ALLOC_KERNEL) ThreeHopCase{});
+        ASSERT_TRUE(c != nullptr, "allocated 3-hop case");
+        ktest::ThreadGroup threads{[&] { c->m1_release.signal(); }};
 
         auto const p_t2 = static_cast<i32>(task::DEFAULT_PRIORITY);
         auto const p_t1 = static_cast<i32>(task::DEFAULT_PRIORITY + 2);
         auto const p_w0 = static_cast<i32>(task::DEFAULT_PRIORITY + 4);
 
-        auto *const t2 = Thread::spawn("dlpi/hop-t2", hop_t2_routine, c, BaseProfile{p_t2});
-        auto *const t1 = Thread::spawn("dlpi/hop-t1", hop_t1_routine, c, BaseProfile{p_t1});
-        auto *const w0 = Thread::spawn("dlpi/hop-w0", hop_w0_routine, c, BaseProfile{p_w0});
+        auto *const t2 =
+            threads.spawn("dlpi/hop-t2", hop_t2_routine, c.as_ptr_mut(), BaseProfile{p_t2});
+        auto *const t1 =
+            threads.spawn("dlpi/hop-t1", hop_t1_routine, c.as_ptr_mut(), BaseProfile{p_t1});
+        auto *const w0 =
+            threads.spawn("dlpi/hop-w0", hop_w0_routine, c.as_ptr_mut(), BaseProfile{p_w0});
         ASSERT_TRUE(t2 != nullptr && t1 != nullptr && w0 != nullptr, "spawned 3-hop threads");
 
         auto _ = t2->resume();
@@ -523,11 +545,12 @@ namespace {
         _ = t1->resume();
         ASSERT_TRUE(wait_until([&] {
                         return c->t1_holds_m0.load(std::memory_order_acquire) &&
-                               t1->is_state_parked();
+                               OwnedWaitQueueTestAccess::has_parked(*t1);
                     }),
                     "T1 holds M0 and waits on M1");
         _ = w0->resume();
-        ASSERT_TRUE(wait_until([&] { return w0->is_state_parked(); }), "W0 waits on M0");
+        ASSERT_TRUE(wait_until([&] { return OwnedWaitQueueTestAccess::has_parked(*w0); }),
+                    "W0 waits on M0");
 
         // Override W0 at head of W0 -> M0 -> T1 -> M1 -> T2 to Deadline(3ms, 18ms).
         DeadlineParams const dl_a{to_sched_duration(Milliseconds(3)),
@@ -563,28 +586,31 @@ namespace {
                       task::priority_to_weight(static_cast<usize>(p_w0)),
                   "sink T2 restored exact three-thread Normal weight sum");
 
-        c->m1_release.signal();
-        auto const join_dl = time::Deadline::at(time::SteadyClock::now() + TIMEOUT);
-        EXPECT_EQ(t2->join(nullptr, join_dl), Status::Ok, "T2 joined");
-        EXPECT_EQ(t1->join(nullptr, join_dl), Status::Ok, "T1 joined");
-        EXPECT_EQ(w0->join(nullptr, join_dl), Status::Ok, "W0 joined");
-        delete c;
+        threads.finish();
     }
 
     KTEST(DeadlinePi, UnownedQueueConservesWaiterLagUntilOwnerAssigned) {
         if (Cpu::num_online_cpus() < 2) {
             KTEST_SKIP("needs two online CPUs to run beside an owner spinning as Deadline");
         }
-        auto *const c = new (mm::ALLOC_KERNEL) UnownedQueueCase{};
-        ASSERT_NONNULL(c, "allocated unowned queue case");
+        auto c = ustl::Box<UnownedQueueCase>::adopt(new (mm::ALLOC_KERNEL) UnownedQueueCase{});
+        ASSERT_TRUE(c != nullptr, "allocated unowned queue case");
+        SpinFlag owner_spin{};
+        ktest::ThreadGroup threads{[&] { owner_spin.stop.store(true, std::memory_order_release); }};
+        // Apart from the owner, which has to outlive every wait on its queue.
+        ktest::ThreadGroup waiters{[&] {
+            auto _ = c->queue.assign_owner(nullptr);
+            auto _ = c->queue.wake_threads(1, OwnedWaitQueue::default_wake_hook(),
+                                           OwnedWaitQueue::WakeOption::None);
+        }};
 
         DeadlineParams const w_dl{to_sched_duration(Milliseconds(6)),
                                   to_sched_duration(Milliseconds(60))};
-        auto *const waiter =
-            Thread::spawn("dlpi/unowned-w", unowned_waiter_routine, c, BaseProfile{w_dl});
+        auto *const waiter = waiters.spawn("dlpi/unowned-w", unowned_waiter_routine, c.as_ptr_mut(),
+                                           BaseProfile{w_dl});
         ASSERT_NONNULL(waiter, "spawned deadline waiter");
         auto _ = waiter->resume();
-        ASSERT_TRUE(wait_until([&] { return waiter->is_state_parked(); }),
+        ASSERT_TRUE(wait_until([&] { return OwnedWaitQueueTestAccess::has_parked(*waiter); }),
                     "waiter parked on unowned queue");
         EXPECT_EQ(OwnedWaitQueueTestAccess::effective_profile(c->queue).discipline,
                   Discipline::Deadline,
@@ -596,8 +622,7 @@ namespace {
         // deadline and positive budget conserved by the unowned queue sink.
         _ = Thread::Current::sleep_for(Milliseconds(8), task::Interruptible::No);
 
-        SpinFlag owner_spin{};
-        auto *const owner = Thread::spawn("dlpi/late-owner", spin_worker, &owner_spin,
+        auto *const owner = threads.spawn("dlpi/late-owner", spin_worker, &owner_spin,
                                           BaseProfile{static_cast<i32>(task::DEFAULT_PRIORITY)});
         ASSERT_NONNULL(owner, "spawned late owner");
         _ = owner->resume();
@@ -620,30 +645,31 @@ namespace {
         auto const woke = c->queue.wake_threads(1, OwnedWaitQueue::default_wake_hook(),
                                                 OwnedWaitQueue::WakeOption::None);
         EXPECT_EQ(woke, 1u, "woke waiter");
-        owner_spin.stop.store(true, std::memory_order_release);
-        auto const join_dl = time::Deadline::at(time::SteadyClock::now() + TIMEOUT);
-        EXPECT_EQ(waiter->join(nullptr, join_dl), Status::Ok, "waiter joined");
-        EXPECT_EQ(owner->join(nullptr, join_dl), Status::Ok, "owner joined");
-        delete c;
+        waiters.finish();
+        threads.finish();
     }
 
     KTEST(DeadlinePi, WaitQueueOrdersDeadlineWaitersAheadOfNormalAndByEdf) {
-        auto *const queue = new (mm::ALLOC_KERNEL) task::WaitQueue{};
-        ASSERT_NONNULL(queue, "allocated plain WaitQueue");
+        auto queue = ustl::Box<task::WaitQueue>::adopt(new (mm::ALLOC_KERNEL) task::WaitQueue{});
+        ASSERT_TRUE(queue != nullptr, "allocated plain WaitQueue");
 
         std::atomic<u32> seq{0};
-        WaitOrderEntry norm_entry{.queue = queue, .counter = &seq};
-        WaitOrderEntry slow_dl_entry{.queue = queue, .counter = &seq};
-        WaitOrderEntry fast_dl_entry{.queue = queue, .counter = &seq};
+        WaitOrderEntry norm_entry{.queue = queue.as_ptr_mut(), .counter = &seq};
+        WaitOrderEntry slow_dl_entry{.queue = queue.as_ptr_mut(), .counter = &seq};
+        WaitOrderEntry fast_dl_entry{.queue = queue.as_ptr_mut(), .counter = &seq};
+        ktest::ThreadGroup threads{[&] {
+            while (wake_first(*queue)) {
+            }
+        }};
 
-        auto *const t_norm = Thread::spawn("dlpi/wq-norm", wait_order_routine, &norm_entry,
+        auto *const t_norm = threads.spawn("dlpi/wq-norm", wait_order_routine, &norm_entry,
                                            BaseProfile{static_cast<i32>(task::HIGHEST_PRIORITY)});
         auto *const t_slow_dl =
-            Thread::spawn("dlpi/wq-dl80", wait_order_routine, &slow_dl_entry,
+            threads.spawn("dlpi/wq-dl80", wait_order_routine, &slow_dl_entry,
                           BaseProfile{DeadlineParams{to_sched_duration(Milliseconds(2)),
                                                      to_sched_duration(Milliseconds(80))}});
         auto *const t_fast_dl =
-            Thread::spawn("dlpi/wq-dl15", wait_order_routine, &fast_dl_entry,
+            threads.spawn("dlpi/wq-dl15", wait_order_routine, &fast_dl_entry,
                           BaseProfile{DeadlineParams{to_sched_duration(Milliseconds(2)),
                                                      to_sched_duration(Milliseconds(15))}});
         ASSERT_TRUE(t_norm != nullptr && t_slow_dl != nullptr && t_fast_dl != nullptr,
@@ -651,29 +677,22 @@ namespace {
 
         // Park HIGHEST_PRIORITY Normal first, 80 ms Deadline second, 15 ms Deadline third.
         auto _ = t_norm->resume();
-        ASSERT_TRUE(wait_until([&] { return t_norm->is_state_parked(); }), "Normal parked");
+        ASSERT_TRUE(wait_until([&] { return OwnedWaitQueueTestAccess::has_parked(*t_norm); }),
+                    "Normal parked");
         _ = t_slow_dl->resume();
-        ASSERT_TRUE(wait_until([&] { return t_slow_dl->is_state_parked(); }), "80 ms DL parked");
+        ASSERT_TRUE(wait_until([&] { return OwnedWaitQueueTestAccess::has_parked(*t_slow_dl); }),
+                    "80 ms DL parked");
         _ = t_fast_dl->resume();
-        ASSERT_TRUE(wait_until([&] { return t_fast_dl->is_state_parked(); }), "15 ms DL parked");
+        ASSERT_TRUE(wait_until([&] { return OwnedWaitQueueTestAccess::has_parked(*t_fast_dl); }),
+                    "15 ms DL parked");
 
         for (usize i = 0; i < 3; ++i) {
-            ustl::Option<Thread::UnparkList> batch;
-            {
-                Guard<sync::ChainSpinLock, lockdep::IrqSave> guard{queue->get_lock()};
-                batch = queue->lock_for_notify_one<Thread::UnparkList>(Status::Ok);
-            }
-            if (batch) {
-                Scheduler::unpark_thread(ustl::move(*batch));
-            }
+            EXPECT_TRUE(wake_first(*queue), "a waiter to wake");
             ASSERT_TRUE(wait_until([&] { return seq.load(std::memory_order_acquire) == i + 1; }),
                         "waiter woke in sequence");
         }
 
-        auto const join_dl = time::Deadline::at(time::SteadyClock::now() + TIMEOUT);
-        EXPECT_EQ(t_fast_dl->join(nullptr, join_dl), Status::Ok, "fast DL joined");
-        EXPECT_EQ(t_slow_dl->join(nullptr, join_dl), Status::Ok, "slow DL joined");
-        EXPECT_EQ(t_norm->join(nullptr, join_dl), Status::Ok, "normal joined");
+        threads.finish();
 
         EXPECT_EQ(fast_dl_entry.woke_order.load(std::memory_order_acquire), 1u,
                   "15 ms Deadline waiter wakes first despite arriving last");
@@ -681,14 +700,14 @@ namespace {
                   "80 ms Deadline waiter wakes second ahead of HIGHEST_PRIORITY Normal");
         EXPECT_EQ(norm_entry.woke_order.load(std::memory_order_acquire), 3u,
                   "HIGHEST_PRIORITY Normal waiter wakes after all Deadline waiters");
-        delete queue;
     }
 
     KTEST(DeadlinePi, RwLockWriterInheritsDeadlineFromReaderAndWriterWaiters) {
-        auto *const c = new (mm::ALLOC_KERNEL) RwLockPiCase{};
-        ASSERT_NONNULL(c, "allocated RwLock PI case");
+        auto c = ustl::Box<RwLockPiCase>::adopt(new (mm::ALLOC_KERNEL) RwLockPiCase{});
+        ASSERT_TRUE(c != nullptr, "allocated RwLock PI case");
+        ktest::ThreadGroup threads{[&] { c->release_writer.signal(); }};
 
-        auto *const owner = Thread::spawn("dlpi/rw-owner", rw_writer_owner_routine, c,
+        auto *const owner = threads.spawn("dlpi/rw-owner", rw_writer_owner_routine, c.as_ptr_mut(),
                                           BaseProfile{static_cast<i32>(task::DEFAULT_PRIORITY)});
         ASSERT_NONNULL(owner, "spawned rwlock writer owner");
         auto _ = owner->resume();
@@ -700,14 +719,14 @@ namespace {
         DeadlineParams const writer_dl{to_sched_duration(Milliseconds(2)),
                                        to_sched_duration(Milliseconds(10))};
 
-        auto *const reader =
-            Thread::spawn("dlpi/rw-reader", rw_reader_contender_routine, c, BaseProfile{reader_dl});
-        auto *const contender =
-            Thread::spawn("dlpi/rw-writer", rw_writer_contender_routine, c, BaseProfile{writer_dl});
+        auto *const reader = threads.spawn("dlpi/rw-reader", rw_reader_contender_routine,
+                                           c.as_ptr_mut(), BaseProfile{reader_dl});
+        auto *const contender = threads.spawn("dlpi/rw-writer", rw_writer_contender_routine,
+                                              c.as_ptr_mut(), BaseProfile{writer_dl});
         ASSERT_TRUE(reader != nullptr && contender != nullptr, "spawned rwlock contenders");
 
         _ = reader->resume();
-        ASSERT_TRUE(wait_until([&] { return reader->is_state_parked(); }),
+        ASSERT_TRUE(wait_until([&] { return OwnedWaitQueueTestAccess::has_parked(*reader); }),
                     "deadline reader parked on RwLock");
         EXPECT_EQ(OwnedWaitQueueTestAccess::profile_of(*owner).effective.discipline,
                   Discipline::Deadline, "RwLock writer inherited Deadline from shared reader");
@@ -715,17 +734,12 @@ namespace {
                   reader_dl.deadline, "RwLock writer inherited 30 ms deadline");
 
         _ = contender->resume();
-        ASSERT_TRUE(wait_until([&] { return contender->is_state_parked(); }),
+        ASSERT_TRUE(wait_until([&] { return OwnedWaitQueueTestAccess::has_parked(*contender); }),
                     "deadline writer contender parked on RwLock");
         EXPECT_EQ(OwnedWaitQueueTestAccess::profile_of(*owner).effective.deadline.deadline,
                   writer_dl.deadline, "RwLock writer tightened to 10 ms deadline");
 
-        c->release_writer.signal();
-        auto const join_dl = time::Deadline::at(time::SteadyClock::now() + TIMEOUT);
-        EXPECT_EQ(owner->join(nullptr, join_dl), Status::Ok, "owner joined");
-        EXPECT_EQ(reader->join(nullptr, join_dl), Status::Ok, "reader joined");
-        EXPECT_EQ(contender->join(nullptr, join_dl), Status::Ok, "contender joined");
-        delete c;
+        threads.finish();
     }
 } // namespace
 } // namespace ours

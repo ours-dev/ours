@@ -64,8 +64,10 @@
 #include <arch/spin_hint.hpp>
 #include <heap/new.hpp>
 #include <ktest/ktest.hpp>
+#include <ktest/thread_group.hpp>
 #include <lockup_detector/lockup_detector.hpp>
 #include <logz4/log.hpp>
+#include <ustl/box.hpp>
 #include <ustl/option.hpp>
 
 namespace ours {
@@ -119,7 +121,6 @@ namespace {
         std::atomic<bool> offline{false};
         usize num_spinners = 0;
         Spinner spinners[MAX_SPINNERS];
-        Thread *spinner_threads[MAX_SPINNERS]{};
 
         /// The sleeper: asleep on the target, with its timer there.
         std::atomic<bool> asleep_there{false};
@@ -204,9 +205,9 @@ namespace {
         return 0;
     }
 
-    auto spawn(char const *const name, Thread::StartRoutine const routine, void *const arg,
-               ustl::Option<CpuNum> const pinned) -> Thread * {
-        auto *const thread = Thread::spawn(name, routine, arg, task::DEFAULT_PRIORITY);
+    auto start(auto &threads, char const *const name, Thread::StartRoutine const routine,
+               void *const arg, ustl::Option<CpuNum> const pinned) -> Thread * {
+        auto *const thread = threads.spawn(name, routine, arg, task::DEFAULT_PRIORITY);
         if (thread == nullptr) {
             return nullptr;
         }
@@ -217,8 +218,8 @@ namespace {
         return thread;
     }
 
-    auto join(Thread *const thread, i32 *const retcode = nullptr) -> bool {
-        return thread != nullptr && thread->join(retcode, deadline_after(LOST_AFTER)) == Status::Ok;
+    auto join(auto &threads, Thread *const thread) -> bool {
+        return thread != nullptr && threads.join(thread, nullptr, LOST_AFTER) == Status::Ok;
     }
 
     auto count_task(void *const context) -> void {
@@ -233,13 +234,11 @@ namespace {
         state.dpc_runs.store(0, std::memory_order_relaxed);
         auto *const dpc = new (mm::ALLOC_KERNEL) Dpc(dpc_routine, &state);
         auto arg = PinnedArg{&state, dpc};
-        Thread *pinned = nullptr;
-        if (dpc != nullptr) {
-            pinned =
-                spawn("hotplug.test/pinned", pinned_routine, &arg, ustl::Option<CpuNum>(target));
-        }
-        auto const joined = join(pinned);
-        EXPECT_TRUE(joined && state.pinned_ran_on.load(std::memory_order_relaxed) == target &&
+        ktest::ThreadGroup threads;
+        auto const ran = dpc != nullptr && start(threads, "hotplug.test/pinned", pinned_routine,
+                                                 &arg, ustl::Option<CpuNum>(target)) != nullptr;
+        threads.finish();
+        EXPECT_TRUE(ran && state.pinned_ran_on.load(std::memory_order_relaxed) == target &&
                         state.pinned_woke_on.load(std::memory_order_relaxed) == target,
                     "a thread pinned to it runs there, and wakes there from a sleep");
         auto const dpc_ran =
@@ -259,8 +258,9 @@ namespace {
 
         state.asleep_there.store(false, std::memory_order_relaxed);
         state.woke.store(false, std::memory_order_relaxed);
-        auto *const sleeper =
-            spawn("hotplug.test/sleeper", sleeper_routine, &state, ustl::Option<CpuNum>(target));
+        ktest::ThreadGroup threads;
+        auto *const sleeper = start(threads, "hotplug.test/sleeper", sleeper_routine, &state,
+                                    ustl::Option<CpuNum>(target));
         EXPECT_TRUE(sleeper != nullptr && poll_until([&state] {
                         return state.asleep_there.load(std::memory_order_acquire);
                     }),
@@ -278,7 +278,8 @@ namespace {
                 IdlePowerThread::Current::get(target).has_halted(),
             "and is neither online nor active, and its idle thread says Offline and halted");
 
-        EXPECT_TRUE(join(sleeper) && state.woke_on.load(std::memory_order_relaxed) != target &&
+        EXPECT_TRUE(join(threads, sleeper) &&
+                        state.woke_on.load(std::memory_order_relaxed) != target &&
                         state.woke_at - state.slept_at >= SLEEP_FOR &&
                         state.woke_at - state.slept_at < SLEEP_FOR + WAKE_LATE_BY,
                     "the thread asleep there wakes on time, elsewhere");
@@ -388,7 +389,10 @@ namespace {
         MOVER.target = target;
         MOVER.on_target.store(false, std::memory_order_relaxed);
         MOVER.elsewhere.store(INVALID_CPU_NUM, std::memory_order_relaxed);
-        auto *const mover = spawn("hotplug.test/move", mover_routine, &MOVER, target);
+        Thread *mover = nullptr;
+        // It ends once it runs elsewhere.
+        ktest::ThreadGroup threads{[&] { mover->set_cpu_affinity_hard(CpuMask::of(helper)); }};
+        mover = start(threads, "hotplug.test/move", mover_routine, &MOVER, target);
         auto const there = mover != nullptr && poll_until([] {
                                return MOVER.on_target.load(std::memory_order_acquire);
                            });
@@ -412,7 +416,7 @@ namespace {
         EXPECT_TRUE(moved && MOVER.elsewhere.load(std::memory_order_relaxed) == helper &&
                         waited <= MOVED_RUNS_WITHIN,
                     "the CPU goes offline, and the thread runs on the idle CPU at once");
-        EXPECT_TRUE(join(mover), "the moved thread is joined");
+        EXPECT_TRUE(join(threads, mover), "the moved thread is joined");
         EXPECT_OK(task::bring_cpu_online(target), "the CPU comes back");
     }
 
@@ -488,15 +492,14 @@ namespace {
         auto const target = state.target;
         BLOCKER.holding.store(false, std::memory_order_relaxed);
         BLOCKER.release.store(false, std::memory_order_relaxed);
-        auto *const blocker =
-            spawn("hotplug.test/block", blocker_routine, &BLOCKER, ustl::Option<CpuNum>(target));
+        ktest::ThreadGroup threads{[] { BLOCKER.release.store(true, std::memory_order_release); }};
+        auto *const blocker = start(threads, "hotplug.test/block", blocker_routine, &BLOCKER,
+                                    ustl::Option<CpuNum>(target));
         auto const holding = blocker != nullptr && poll_until([] {
                                  return BLOCKER.holding.load(std::memory_order_acquire);
                              });
         EXPECT_TRUE(holding, "a thread holds the CPU with preemption off");
         if (!holding) {
-            BLOCKER.release.store(true, std::memory_order_release);
-            join(blocker);
             return;
         }
 
@@ -513,8 +516,7 @@ namespace {
                         task::Scheduler::peek_active_mask().test(target),
                     "and the transition is withdrawn: online, active, and asked nothing");
 
-        BLOCKER.release.store(true, std::memory_order_release);
-        EXPECT_TRUE(join(blocker), "the thread that held it is joined");
+        threads.finish();
         check_runs_there(state);
     }
 
@@ -595,16 +597,16 @@ namespace {
         EXPECT_TRUE(task::bring_cpu_online(target) == Status::BadState,
                     "bringing back a CPU that is online is BadState");
 
-        auto *const state = new (mm::ALLOC_KERNEL) State();
-        ASSERT_NONNULL(state, "allocate the test's state");
+        auto state = ustl::Box<State>::adopt(new (mm::ALLOC_KERNEL) State());
+        ASSERT_TRUE(state != nullptr, "allocate the test's state");
         state->target = target;
         state->num_spinners = SPINNERS_PER_CPU * Cpu::online_mask().count();
+        ktest::ThreadGroup spinners{[&] { state->stop.store(true, std::memory_order_release); }};
         auto spawned = true;
         for (usize i = 0; i < state->num_spinners; ++i) {
-            SPINNER_ARGS[i] = SpinnerArg{state, &state->spinners[i]};
-            state->spinner_threads[i] =
-                spawn("hotplug.test/spin", spinner_routine, &SPINNER_ARGS[i], ustl::NONE);
-            spawned &= state->spinner_threads[i] != nullptr;
+            SPINNER_ARGS[i] = SpinnerArg{state.as_ptr_mut(), &state->spinners[i]};
+            spawned &= start(spinners, "hotplug.test/spin", spinner_routine, &SPINNER_ARGS[i],
+                             ustl::NONE) != nullptr;
         }
         EXPECT_TRUE(spawned, "spinners start on every CPU");
         auto _ = Thread::Current::sleep_for(OFFLINE_FOR, task::Interruptible::No);
@@ -619,12 +621,7 @@ namespace {
             back = round_trip(*state, 2);
         }
 
-        state->stop.store(true, std::memory_order_release);
-        auto joined = true;
-        for (usize i = 0; i < state->num_spinners; ++i) {
-            joined &= join(state->spinner_threads[i]);
-        }
-        EXPECT_TRUE(joined, "the spinners are joined");
+        spinners.finish();
         // With nothing else running: the CPU moved to has to be idle, and the
         // offline and back fit in one sampling period.
         if (back) {
@@ -633,9 +630,23 @@ namespace {
             check_offline_withdrawn(*state);
             check_start_withdrawn(*state);
         }
-
-        delete state;
     }
+
+    /// Brings a CPU back that is offline when the scope ends.
+    class BackOnline {
+      public:
+        explicit BackOnline(CpuNum const cpu) : m_cpu(cpu) {}
+        BackOnline(BackOnline const &) = delete;
+        auto operator=(BackOnline const &) -> BackOnline & = delete;
+        ~BackOnline() {
+            if (!Cpu::is_online(m_cpu)) {
+                EXPECT_OK(task::bring_cpu_online(m_cpu), "the CPU is back for the next test");
+            }
+        }
+
+      private:
+        CpuNum m_cpu;
+    };
 
     /// A CPU that is never online for a whole heartbeat period still beats
     /// each time it comes back, so the checks that find it online do not add
@@ -653,6 +664,7 @@ namespace {
             KTEST_SKIP("the lockup detector is off");
         }
 
+        BackOnline const back_online{target};
         for (u32 round = 0; round < ROUNDS; ++round) {
             ASSERT_OK(task::take_cpu_offline(target, deadline_after(LOST_AFTER)),
                       "the CPU goes offline");
@@ -679,8 +691,7 @@ namespace {
         }
     };
 
-    /// What the threads of ARequestAsTheCpuComesBackIsAnswered share. Static: a
-    /// request that is never answered leaves its thread behind, still using it.
+    /// What the threads of ARequestAsTheCpuComesBackIsAnswered share.
     struct Arrival {
         CpuNum target = INVALID_CPU_NUM;
         Thread *worker = nullptr;
@@ -750,33 +761,38 @@ namespace {
             ARRIVAL.works.store(false, std::memory_order_relaxed);
             ARRIVAL.watched.store(false, std::memory_order_relaxed);
             ARRIVAL.answered.store(false, std::memory_order_relaxed);
-            ARRIVAL.worker = Thread::spawn("hotplug.test/work", work_until_stopped, nullptr,
+            // In this order: the thread pinned to the CPU ends only once the CPU
+            // is back, and the CPU is not touched while the other two work on it.
+            ktest::ThreadGroup workers{[] { ARRIVAL.stop.store(true, std::memory_order_relaxed); }};
+            BackOnline const back_online{target};
+            ktest::ThreadGroup helpers;
+            ARRIVAL.worker = workers.spawn("hotplug.test/work", work_until_stopped, nullptr,
                                            task::DEFAULT_PRIORITY);
             ASSERT_NONNULL(ARRIVAL.worker, "spawn the thread to be queued");
             ARRIVAL.worker->set_cpu_affinity_hard(CpuMask::of(target));
 
             ASSERT_OK(task::take_cpu_offline(target, deadline_after(LOST_AFTER)),
                       "the CPU goes offline");
-            auto *const watcher = spawn("hotplug.test/watch", queue_on_arrival, nullptr,
+            auto *const watcher = start(helpers, "hotplug.test/watch", queue_on_arrival, nullptr,
                                         ustl::Option<CpuNum>(watcher_cpu));
             ASSERT_TRUE(poll_until([] { return ARRIVAL.watched.load(std::memory_order_acquire); }),
                         "a thread watches for the CPU");
             ASSERT_OK(task::bring_cpu_online(target), "the CPU comes back");
-            ASSERT_TRUE(join(watcher), "the watching thread is joined");
+            ASSERT_TRUE(join(helpers, watcher), "the watching thread is joined");
             ASSERT_TRUE(poll_until([] { return ARRIVAL.works.load(std::memory_order_relaxed); }),
                         "the CPU runs what was queued as it came back");
 
-            auto *const asker =
-                spawn("hotplug.test/ask", ask_offline, nullptr, ustl::Option<CpuNum>(watcher_cpu));
+            auto *const asker = start(helpers, "hotplug.test/ask", ask_offline, nullptr,
+                                      ustl::Option<CpuNum>(watcher_cpu));
             auto const answered =
                 poll_until([] { return ARRIVAL.answered.load(std::memory_order_acquire); });
             ARRIVAL.stop.store(true, std::memory_order_relaxed);
             ASSERT_TRUE(answered, "a request to go offline is answered");
-            ASSERT_TRUE(join(asker), "the asking thread is joined");
+            ASSERT_TRUE(join(helpers, asker), "the asking thread is joined");
             ASSERT_OK(ARRIVAL.answer.load(std::memory_order_relaxed),
                       "and the CPU goes offline, its thread left in the queue");
             ASSERT_OK(task::bring_cpu_online(target), "the CPU comes back again");
-            ASSERT_TRUE(join(ARRIVAL.worker), "and the thread left there runs to its end");
+            ASSERT_TRUE(join(workers, ARRIVAL.worker), "and the thread left there runs to its end");
         }
     }
 } // namespace

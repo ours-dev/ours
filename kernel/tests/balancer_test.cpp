@@ -17,6 +17,7 @@
 #include "scheduler_test_access.hpp"
 #include <arch/spin_hint.hpp>
 #include <ktest/ktest.hpp>
+#include <ktest/scoped_knob.hpp>
 
 namespace ours {
 namespace {
@@ -302,8 +303,8 @@ namespace {
 
         STOP.store(false, std::memory_order_relaxed);
         // Off, so that |quiet| cannot take the thread from |busy| before it is looked at.
-        auto const stealing = task::StealPolicy::get(task::Knob::Enabled);
-        ASSERT_TRUE(task::StealPolicy::set(task::Knob::Enabled, 0), "stealing off");
+        ktest::ScopedKnob const no_stealing{task::Knob::Enabled, 0};
+        ASSERT_TRUE(no_stealing.took(), "stealing off");
         auto *const self = Thread::Current::get();
         self->set_cpu_affinity_hard(CpuMask::of(busy));
 
@@ -330,7 +331,6 @@ namespace {
             joined &= finish(loader);
         }
         self->set_cpu_affinity_hard(cpu_all_mask());
-        EXPECT_TRUE(task::StealPolicy::set(task::Knob::Enabled, stealing), "restored");
 
         ASSERT_TRUE(thread != nullptr, "a thread to place");
         EXPECT_EQ(placed, quiet, "placed on the CPU that holds less");
@@ -361,19 +361,17 @@ namespace {
     /// places.
     class Still {
       public:
-        explicit Still(CpuNum const cpu) : m_stealing(task::StealPolicy::get(task::Knob::Enabled)) {
-            auto _ = task::StealPolicy::set(task::Knob::Enabled, 0);
+        explicit Still(CpuNum const cpu) {
             Thread::Current::get()->set_cpu_affinity_hard(CpuMask::of(cpu));
         }
         Still(Still const &) = delete;
         auto operator=(Still const &) -> Still & = delete;
         ~Still() {
             Thread::Current::get()->set_cpu_affinity_hard(cpu_all_mask());
-            auto _ = task::StealPolicy::set(task::Knob::Enabled, m_stealing);
         }
 
       private:
-        usize m_stealing;
+        ktest::ScopedKnob m_no_stealing{task::Knob::Enabled, 0};
     };
 
     /// Spinning threads, each pinned to one CPU, ended when it goes.

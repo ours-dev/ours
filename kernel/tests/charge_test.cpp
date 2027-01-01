@@ -14,6 +14,7 @@
 #include "scheduler_test_access.hpp"
 #include <arch/spin_hint.hpp>
 #include <ktest/ktest.hpp>
+#include <ktest/thread_group.hpp>
 
 namespace ours {
 namespace {
@@ -43,8 +44,9 @@ namespace {
     }
 
     KTEST(Charge, SwitchesCountAgainstTheThreadThatLeavesTheCpu) {
+        ktest::ThreadGroup threads;
         auto *const next =
-            Thread::spawn("charge/next", do_nothing, nullptr, task::DEFAULT_PRIORITY);
+            threads.spawn("charge/next", do_nothing, nullptr, task::DEFAULT_PRIORITY);
         ASSERT_NONNULL(next, "a thread to yield to");
         bool counted_yield = false;
         {
@@ -58,8 +60,7 @@ namespace {
             counted_yield = status == Status::Ok && after.blocking == before.blocking &&
                             after.nonblocking == before.nonblocking + 1;
         }
-        auto const deadline = time::Deadline::at(time::SteadyClock::now() + LOST_AFTER);
-        EXPECT_TRUE(next->join(nullptr, deadline) == Status::Ok, "the target finishes");
+        EXPECT_EQ(threads.join(next, nullptr, LOST_AFTER), Status::Ok, "the target finishes");
         EXPECT_TRUE(counted_yield, "yielding keeps the caller runnable and counts one switch");
 
         auto const before = SchedulerTestAccess::current_switches();
@@ -87,10 +88,11 @@ namespace {
 
     KTEST(Charge, TimeRunWithAReschedulePendingIsChargedToTheRunner) {
         auto const cpu = CpuMask::of(Cpu::id());
+        ktest::ThreadGroup threads;
         auto *const waker =
-            Thread::spawn("charge/waker", wake_and_run_on, nullptr, task::DEFAULT_PRIORITY);
+            threads.spawn("charge/waker", wake_and_run_on, nullptr, task::DEFAULT_PRIORITY);
         auto *const woken =
-            Thread::spawn("charge/woken", do_nothing, nullptr, task::DEFAULT_PRIORITY);
+            threads.spawn("charge/woken", do_nothing, nullptr, task::DEFAULT_PRIORITY);
         ASSERT_TRUE(waker != nullptr && woken != nullptr, "two threads on one CPU");
         waker->set_cpu_affinity_hard(cpu);
         woken->set_cpu_affinity_hard(cpu);
@@ -99,9 +101,8 @@ namespace {
         CHARGED_NS.store(0, std::memory_order_relaxed);
 
         auto _ = waker->resume();
-        auto const deadline = time::Deadline::at(time::SteadyClock::now() + LOST_AFTER);
-        EXPECT_TRUE(waker->join(nullptr, deadline) == Status::Ok, "the waker finishes");
-        EXPECT_TRUE(woken->join(nullptr, deadline) == Status::Ok, "and the woken thread");
+        EXPECT_EQ(threads.join(waker, nullptr, LOST_AFTER), Status::Ok, "the waker finishes");
+        EXPECT_EQ(threads.join(woken, nullptr, LOST_AFTER), Status::Ok, "and the woken thread");
 
         auto const charged = task::SchedDuration{CHARGED_NS.load(std::memory_order_acquire)};
         EXPECT_TRUE(charged >= task::to_sched_duration(BEFORE_THE_WAKE + AFTER_THE_WAKE),
@@ -170,7 +171,8 @@ namespace {
         }
 
         RemotePreemptProbe probe{};
-        auto *const worker = Thread::spawn("charge/remote-preempt", remote_preempt_worker, &probe,
+        ktest::ThreadGroup threads{[&] { probe.marked.store(true, std::memory_order_release); }};
+        auto *const worker = threads.spawn("charge/remote-preempt", remote_preempt_worker, &probe,
                                            task::DEFAULT_PRIORITY);
         ASSERT_NONNULL(worker, "spawn remote worker");
         worker->set_cpu_affinity_hard(CpuMask::of(target));
@@ -184,10 +186,7 @@ namespace {
         ASSERT_TRUE(probe.running.load(std::memory_order_acquire), "worker is running on target");
 
         SchedulerTestAccess::mark_preempt_pending(target);
-        probe.marked.store(true, std::memory_order_release);
-
-        auto const deadline = time::Deadline::at(time::SteadyClock::now() + LOST_AFTER);
-        EXPECT_EQ(worker->join(nullptr, deadline), Status::Ok, "worker finishes");
+        threads.finish();
         EXPECT_TRUE(probe.visible.load(std::memory_order_acquire),
                     "remote mark_preempt_pending makes has_preempt_request() true on target CPU");
     }

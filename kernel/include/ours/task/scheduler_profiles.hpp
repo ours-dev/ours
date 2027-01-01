@@ -117,6 +117,8 @@ struct BaseProfile {
 
     ~BaseProfile() = default;
 
+    constexpr auto operator==(BaseProfile const &) const -> bool = default;
+
     Weight weight{};
     DeadlineParams deadline{};
     Discipline discipline{Discipline::Normal};

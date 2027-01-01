@@ -28,15 +28,14 @@
 ///
 /// The record lands in `.hsien.tests`, the section the runtime's section
 /// reader already bounds, so no registration runs and no dynamic
-/// initialization is needed. The adapter binds the runtime's Context to the
-/// state the assertion macros read; it is one function call around the body.
+/// initialization is needed. The adapter ignores the runtime's Context: the
+/// assertion macros record into the active test, which any thread reaches.
 #define KTEST_JOIN(left, right) left##right
 
 #define KTEST_DEFINE(suite_token, name_token, line_number)                                         \
     class suite_token##_##name_token##_Test {                                                      \
       public:                                                                                      \
-        static auto invoke(::hsien::Context &context) -> void {                                    \
-            ::ktest::internal::BindScope const scope(context);                                     \
+        static auto invoke(::hsien::Context &) -> void {                                           \
             body();                                                                                \
         }                                                                                          \
         static void body();                                                                        \
@@ -60,8 +59,8 @@
 /// ends the machine, which is why the host drives one death test per fresh
 /// boot and reads the list off `ktest list`'s `ktest: DEATH` lines.
 ///
-/// The expansion is the `KTEST` one: a static body, an adapter that binds the
-/// runtime's Context, and a record. Assertions inside are pointless but
+/// The expansion is the `KTEST` one: a static body, an adapter and a record.
+/// Assertions inside are pointless but
 /// harmless — the body's whole report is the panic — and a body that returns
 /// without panicking is reported FAILED by the runner, since a death test
 /// that leaves the machine alive is what failed.
@@ -70,8 +69,7 @@
 #define KTEST_DEATH_DEFINE(suite_token, name_token, line_number)                                   \
     class suite_token##_##name_token##_DeathTest {                                                 \
       public:                                                                                      \
-        static auto invoke(::hsien::Context &context) -> void {                                    \
-            ::ktest::internal::BindScope const scope(context);                                     \
+        static auto invoke(::hsien::Context &) -> void {                                           \
             body();                                                                                \
         }                                                                                          \
         static void body();                                                                        \

@@ -13,14 +13,15 @@
 //
 // The values themselves are not compared with the defaults: an image may have
 // set a knob on its command line (kernel.sched.steal.<name>), and a test of
-// the knob must not fail on that. What is checked is the contract, and each
-// knob is put back as the test found it.
+// the knob must not fail on that. What is checked is the contract, and every
+// knob is put back as the test found it, by the test or by the runner.
 #include <ours/boot/options.hpp>
 #include <ours/task/steal_policy.hpp>
 
 #include <string_view>
 
 #include <ktest/ktest.hpp>
+#include <ktest/scoped_knob.hpp>
 #include <obi/command_line_view.hpp>
 
 namespace ours {
@@ -30,23 +31,6 @@ namespace {
     using task::knob_info;
     using task::NUM_KNOBS;
     using task::StealPolicy;
-
-    /// Puts a knob back as it was when the test is done with it, however the
-    /// test ends.
-    class Restore {
-      public:
-        explicit Restore(Knob const knob) : m_knob(knob), m_value(StealPolicy::get(knob)) {}
-        Restore(Restore const &) = delete;
-        auto operator=(Restore const &) -> Restore & = delete;
-        ~Restore() {
-            // The value saved was one the knob held, so the knob takes it.
-            auto _ = StealPolicy::set(m_knob, m_value);
-        }
-
-      private:
-        Knob m_knob;
-        usize m_value;
-    };
 
     /// What |text| says of the |index|-th steal option, or 0xFFFFFFFF for none.
     auto steal_option_of(std::string_view const text, usize const index) -> u32 {
@@ -94,9 +78,9 @@ namespace {
         for (usize i = 0; i < NUM_KNOBS; ++i) {
             auto const knob = static_cast<Knob>(i);
             auto const info = knob_info(knob);
-            Restore const restore{knob};
+            ktest::ScopedKnob const highest{knob, info.highest};
 
-            EXPECT_TRUE(StealPolicy::set(knob, info.highest), "the highest value is accepted");
+            EXPECT_TRUE(highest.took(), "the highest value is accepted");
             EXPECT_EQ(StealPolicy::get(knob), info.highest, "and read back");
             EXPECT_TRUE(StealPolicy::set(knob, info.lowest), "the lowest value is accepted");
             EXPECT_EQ(StealPolicy::get(knob), info.lowest, "and read back");
@@ -111,12 +95,6 @@ namespace {
     }
 
     KTEST(StealPolicy, TheAccessorsReadTheKnobsOfTheirKind) {
-        Restore const same_min{Knob::MinRunnableSameNode};
-        Restore const other_min{Knob::MinRunnableOtherNode};
-        Restore const same_batch{Knob::MaxBatchSameNode};
-        Restore const other_batch{Knob::MaxBatchOtherNode};
-        Restore const enabled{Knob::Enabled};
-
         EXPECT_TRUE(StealPolicy::set(Knob::MinRunnableSameNode, 5), "set");
         EXPECT_TRUE(StealPolicy::set(Knob::MinRunnableOtherNode, 6), "set");
         EXPECT_TRUE(StealPolicy::set(Knob::MaxBatchSameNode, 2), "set");

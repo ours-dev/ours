@@ -16,6 +16,7 @@
 #include <arch/spin_hint.hpp>
 #include <kconcurrent/chain_lock_transaction.hpp>
 #include <ktest/ktest.hpp>
+#include <ktest/thread_group.hpp>
 
 namespace ours {
 namespace {
@@ -28,7 +29,6 @@ namespace {
     constexpr auto HELD_AT_MOST = Milliseconds(500);
     constexpr usize SPINNERS = 2;
 
-    // Static, so that a thread a failed join() left behind has nothing freed to read.
     std::atomic<bool> STOP{false};
     std::atomic<usize> STARTED{0};
 
@@ -57,9 +57,10 @@ namespace {
         STOP.store(false, std::memory_order_relaxed);
         STARTED.store(0, std::memory_order_relaxed);
 
+        ktest::ThreadGroup threads{[] { STOP.store(true, std::memory_order_release); }};
         Thread *spinner[SPINNERS]{};
         for (auto &thread: spinner) {
-            thread = Thread::spawn("handoff/spinner", spin, nullptr, task::DEFAULT_PRIORITY);
+            thread = threads.spawn("handoff/spinner", spin, nullptr, task::DEFAULT_PRIORITY);
             ASSERT_TRUE(thread != nullptr, "a spinner");
             thread->set_cpu_affinity_hard(CpuMask::of(there));
             auto _ = thread->resume();
@@ -92,12 +93,7 @@ namespace {
         // Twice, so that each spinner has been switched out with its lock held.
         EXPECT_TRUE(switches >= 2, "the CPU switches from one to the other and back");
 
-        STOP.store(true, std::memory_order_release);
-        for (auto *const thread: spinner) {
-            auto const deadline = time::Deadline::at(time::SteadyClock::now() + LOST_AFTER);
-            EXPECT_TRUE(thread->join(nullptr, deadline) == Status::Ok, "a spinner finishes");
-        }
-        Thread::Current::get()->set_cpu_affinity_hard(cpu_all_mask());
+        threads.finish();
     }
 } // namespace
 } // namespace ours

@@ -16,6 +16,7 @@
 #include <ktest/run_plan.hpp>
 #include <ktest/session.hpp>
 #include <ktest/summary.hpp>
+#include <ktest/test_environment_guard.hpp>
 
 #include <span>
 #include <string_view>
@@ -68,6 +69,11 @@ struct KernelServices {
         ::arch::AutoInterruptDisabler const no_interrupts;
         return {.spin_locks_held = ::ours::sync::SpinLock::num_held_cpu(),
                 .irqs_disabled = irqs_off};
+    }
+
+    [[nodiscard]]
+    auto preserve_environment() const -> TestEnvironmentGuard {
+        return TestEnvironmentGuard{};
     }
 };
 

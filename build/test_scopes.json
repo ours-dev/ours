@@ -290,10 +290,14 @@
       ],
       "suites": [
         "Ktest",
+        "KtestEnvironment",
         "KtestFixture",
+        "KtestFreshFixture",
         "KtestParam",
         "KtestParamFixture",
-        "KtestTyped"
+        "KtestThreadGroup",
+        "KtestTyped",
+        "KtestWorkers"
       ]
     }
   ]

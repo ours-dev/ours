@@ -129,17 +129,14 @@ namespace internal {
     }
 
 /// The machinery one `KTEST_P`/`KTEST_F_P` expands into beside its test class:
-/// the object storage, one invoke per instantiation, and the constexpr records
-/// block. |test_class| is the generated class, |param_base| the suite's
+/// one invoke per instantiation, and the constexpr records block. |test_class| is the generated class, |param_base| the suite's
 /// `KTEST_VALUE_PARAM` base, and the two tokens are stringified into the
 /// records' `Suite.Name` prefix. Sharing the expansion is what makes the
 /// fixture combination one line rather than a second machinery.
 #define KTEST_P_INSTANTIATE(test_class, param_base, suite_token, name_token)                       \
     template <usize Index>                                                                         \
-    auto test_class::invoke(::hsien::Context &context) -> void {                                   \
-        ::ktest::internal::run_fixture<test_class>(                                                \
-            context, test_class::storage, [](test_class &test) { test.ktest_body(); },             \
-            param_base::VALUES[Index]);                                                            \
+    auto test_class::invoke(::hsien::Context &) -> void {                                          \
+        ::ktest::internal::run_fixture<test_class>(param_base::VALUES[Index]);                     \
     }                                                                                              \
     struct test_class::Records {                                                                   \
         static constexpr char PREFIX[] = #suite_token "." #name_token;                             \
@@ -159,7 +156,6 @@ namespace internal {
             return {{Holder<Indices>::RECORD...}};                                                 \
         }                                                                                          \
     };                                                                                             \
-    alignas(test_class) unsigned char test_class::storage[sizeof(test_class)];                     \
     KTEST_RECORD_SECTION(".hsien.tests")                                                           \
     FORCE_USED inline ::ktest::internal::RecordBlock<param_base::COUNT> const                      \
         test_class::records =                                                                      \
@@ -179,9 +175,8 @@ namespace internal {
         using suite##_ParamBase::suite##_ParamBase;                                                \
         void ktest_body();                                                                         \
         template <usize Index>                                                                     \
-        static auto invoke(::hsien::Context &context) -> void;                                     \
+        static auto invoke(::hsien::Context &) -> void;                                            \
         struct Records;                                                                            \
-        static unsigned char storage[];                                                            \
         static ::ktest::internal::RecordBlock<suite##_ParamBase::COUNT> const records;             \
     };                                                                                             \
     KTEST_P_INSTANTIATE(suite##_##name##_Test, suite##_ParamBase, suite, name)                     \
@@ -198,9 +193,8 @@ namespace internal {
         using fixture_class##_ParamBase::fixture_class##_ParamBase;                                \
         void ktest_body();                                                                         \
         template <usize Index>                                                                     \
-        static auto invoke(::hsien::Context &context) -> void;                                     \
+        static auto invoke(::hsien::Context &) -> void;                                            \
         struct Records;                                                                            \
-        static unsigned char storage[];                                                            \
         static ::ktest::internal::RecordBlock<fixture_class##_ParamBase::COUNT> const records;     \
     };                                                                                             \
     KTEST_P_INSTANTIATE(fixture_class##_##name##_Test, fixture_class##_ParamBase, fixture_class,   \
@@ -229,8 +223,7 @@ namespace internal {
         template <typename T>                                                                      \
         static void body();                                                                        \
         template <typename T>                                                                      \
-        static auto invoke(::hsien::Context &context) -> void {                                    \
-            ::ktest::internal::BindScope const scope(context);                                     \
+        static auto invoke(::hsien::Context &) -> void {                                           \
             body<T>();                                                                             \
         }                                                                                          \
         struct Records;                                                                            \
