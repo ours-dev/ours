@@ -53,56 +53,8 @@ auto note_lock_taken() -> void;
 ```
 
 Moves this CPU's count of spin locks held (SpinLock::num_held_cpu()), for a lock
-held like a spin lock without being one (ChainSpinLock), so that the page fault
-path and the lockup report see it.
-
-## ours::sync::spinlock::NoIrqSave
-
-```cpp
-struct NoIrqSave final
-```
-
-Option tag for taking a SpinLock when interrupts are already disabled.
-
-## ours::sync::spinlock::NoIrqSavePolicy
-
-```cpp
-template <typename LockType>
-struct NoIrqSavePolicy
-```
-
-Policy for acquiring a SpinLock when interrupts are already disabled.
-
-## ours::sync::spinlock::IrqSavePolicy
-
-```cpp
-template <typename LockType>
-struct IrqSavePolicy
-```
-
-Policy for acquiring a SpinLock while saving and disabling interrupts.
-
-## ours::sync::spinlock::PreemptDisablePolicy
-
-```cpp
-template <typename LockType>
-struct PreemptDisablePolicy
-```
-
-Policy for acquiring a SpinLock with preemption disabled and interrupts enabled.
-ValidationGuard disables interrupts around held-list updates so an interrupt
-taking an irq-safe lock cannot observe the CPU's held list mid-mutation.
-
-## ours::sync::spinlock::IrqSaveAndPreemptDisablePolicy
-
-```cpp
-template <typename LockType>
-struct IrqSaveAndPreemptDisablePolicy
-```
-
-Policy for acquiring a SpinLock with both interrupts saved/disabled and
-preemption disabled. Re-enables preemption before restoring interrupts so any
-flushed local reschedule enters `reschedule_common()` with interrupts off.
+held like a spin lock without being one (ChainLock), so that the page fault path
+and the lockup report see it.
 
 ## ours::sync::spinlock::lockdep_option_required
 
@@ -112,13 +64,14 @@ auto lockdep_option_required(SpinLock<Options> *) -> void;
 ```
 
 Makes `Guard guard{lock}` on any SpinLock a compile error (see
-lockdep::OptionRequired): acquire() touches neither interrupts nor preemption,
-so an option-less Guard would hold the lock with both enabled. Write
-`Guard<SpinLock, IrqSave>` (every spin lock held with interrupts off), or
-`Guard<SpinLock, IrqSaveAndPreemptDisable>` where the scope reaches
-reschedule_common() or wakes a thread, so the reschedule a wake asks for waits
-until the lock is dropped.
+lockdep::OptionRequired).
 
-DEFAULT_OPTIONS is not honoured as a default: preemption alone is wrong for
-locks also taken from interrupt context, and a thread's PreemptionState does not
-exist yet for the locks the boot takes first.
+**Behavior**
+
+acquire() touches neither interrupts nor preemption, so a Guard without an
+option would hold the lock with both enabled. `Guard guard{lock, IrqSave}` is
+for every spin lock, and `Guard guard{lock, IrqSaveAndPreemptDisable}` for a
+scope that reaches reschedule_common() or wakes a thread, so that the reschedule
+waits until the lock is dropped. DEFAULT_OPTIONS is no default here: preemption
+alone is wrong for a lock taken from interrupt context, and the locks the boot
+takes first come before any PreemptionState.

@@ -37,7 +37,7 @@ auto TimerDispatcher::arm_ring(time::Deadline const deadline, RingSink const sin
     RingSink old_sink{};
     bool closed = false;
     {
-        Guard<sync::SpinLock, IrqSaveAndPreemptDisable> const guard{m_state_lock};
+        Guard const guard{m_state_lock, IrqSaveAndPreemptDisable};
         old_sink = m_sink;
         m_sink = {};
         closed = !!(m_flags & Flags::Closed);
@@ -51,7 +51,7 @@ auto TimerDispatcher::arm_ring(time::Deadline const deadline, RingSink const sin
 
     update_state(Signals::Signaled, Signals::None);
     {
-        Guard<sync::SpinLock, IrqSaveAndPreemptDisable> const guard{m_state_lock};
+        Guard const guard{m_state_lock, IrqSaveAndPreemptDisable};
         m_sink = sink;
     }
     m_timer.activate(deadline, &Self::on_timer_expired, this);
@@ -65,7 +65,7 @@ auto TimerDispatcher::cancel() -> void {
 
     RingSink old_sink{};
     {
-        Guard<sync::SpinLock, IrqSaveAndPreemptDisable> const guard{m_state_lock};
+        Guard const guard{m_state_lock, IrqSaveAndPreemptDisable};
         old_sink = m_sink;
         m_sink = {};
     }
@@ -78,7 +78,7 @@ auto TimerDispatcher::cancel() -> void {
 auto TimerDispatcher::on_zero_handles() -> void {
     Guard op_guard{m_op_lock};
     {
-        Guard<sync::SpinLock, IrqSaveAndPreemptDisable> const guard{m_state_lock};
+        Guard const guard{m_state_lock, IrqSaveAndPreemptDisable};
         m_flags |= Flags::Closed;
         m_flags &= ~Flags::SignalOwed;
     }
@@ -86,7 +86,7 @@ auto TimerDispatcher::on_zero_handles() -> void {
 
     RingSink old_sink{};
     {
-        Guard<sync::SpinLock, IrqSaveAndPreemptDisable> const guard{m_state_lock};
+        Guard const guard{m_state_lock, IrqSaveAndPreemptDisable};
         old_sink = m_sink;
         m_sink = {};
     }
@@ -103,7 +103,7 @@ auto TimerDispatcher::on_timer_expired(Self *const self, time::Timer *const /*ti
     RingSink sink{};
     bool queue_dpc = false;
     {
-        Guard<sync::SpinLock, IrqSaveAndPreemptDisable> const guard{self->m_state_lock};
+        Guard const guard{self->m_state_lock, IrqSaveAndPreemptDisable};
         sink = self->m_sink;
         self->m_sink = {};
         if (!(self->m_flags & Flags::Closed)) {
@@ -137,7 +137,7 @@ auto TimerDispatcher::on_signal_dpc(Dpc *const dpc) -> void {
     // Declared before the guard: dropping it may destroy the object, its lock included.
     ustl::Arc<Self> ref;
     {
-        Guard<sync::SpinLock, IrqSaveAndPreemptDisable> const guard{self.m_state_lock};
+        Guard const guard{self.m_state_lock, IrqSaveAndPreemptDisable};
         ref = ustl::move(self.m_signal_dpc_ref);
     }
     Guard op_guard{self.m_op_lock};
@@ -146,7 +146,7 @@ auto TimerDispatcher::on_signal_dpc(Dpc *const dpc) -> void {
 
 auto TimerDispatcher::raise_owed_signal() -> void {
     {
-        Guard<sync::SpinLock, IrqSaveAndPreemptDisable> const guard{m_state_lock};
+        Guard const guard{m_state_lock, IrqSaveAndPreemptDisable};
         if (!(m_flags & Flags::SignalOwed)) {
             return;
         }

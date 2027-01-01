@@ -179,7 +179,7 @@ class PageTable final: public ::page_tables::X86PageTableImpl<PageTable> {
     /// could be held off. Holding it with interrupts on anywhere else would
     /// let a holder be preempted, and the next thread on this CPU to map or
     /// fault in the same address space spin on a lock its own CPU holds.
-    lockdep::Lock<sync::SpinLock> m_lock{lockdep::lock_class<struct PageTableLock>()};
+    lockdep::Lock<sync::SpinLock> m_lock{lockdep::lock_class<struct PageTableLock>};
     PhysAddr m_pgd_phys{};
     Flags m_flags = Flags::None;
 };

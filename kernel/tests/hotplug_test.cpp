@@ -515,7 +515,7 @@ namespace {
         auto &idler = IdlePowerThread::Current::get(target);
         auto asked = Status::Ok;
         {
-            Guard<sync::Mutex> guard{task::cpu_hotplug_lock()};
+            Guard guard{task::cpu_hotplug_lock()};
             asked =
                 idler.transition(IdlePowerThread::State::Offline, deadline_after(WITHDRAW_AFTER));
         }
@@ -544,7 +544,7 @@ namespace {
         auto &idler = IdlePowerThread::Current::get(target);
         auto started = Status::Ok;
         {
-            Guard<sync::Mutex> guard{task::cpu_hotplug_lock()};
+            Guard guard{task::cpu_hotplug_lock()};
             started = idler.transition(IdlePowerThread::State::Running,
                                        time::Deadline::at(time::SteadyClock::now()));
         }

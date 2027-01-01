@@ -17,7 +17,7 @@ The environment derives from it and supplies:
 
 - `static auto active() -> Derived *` and `static auto set_active(Derived *)`:
   the slot of the CPU the caller runs on.
-- `template <typename Tag> struct StateSaver`: saves what |Tag| names when
+- `template <auto Option> struct StateSaver`: saves what |Option| names when
   constructed and restores it when destroyed; `relax()` restores it, waits once
   and saves it again.
 - `struct Relax`: one turn of a spin loop.
@@ -111,8 +111,8 @@ Runs |attempt| under one transaction until it returns a value.
 **Behavior**
 
 |attempt| returns a Result and is run again, under the same token, each time it
-returns Action::Backoff. What |Tag| names is saved around each run and restored
-between two.
+returns Action::Backoff. What the option of type |Tag| names is saved around
+each run and restored between two.
 
 **Returns**
 

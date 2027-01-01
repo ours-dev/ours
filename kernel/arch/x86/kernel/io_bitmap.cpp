@@ -84,7 +84,7 @@ auto IoBitmap::change(u32 const base, u32 const count, Change const change,
     }
     RunList freed;
     {
-        Guard<sync::SpinLock, IrqSave> guard{m_lock};
+        Guard guard{m_lock, IrqSave};
         if (change == Change::Open) {
             open_runs(base, end, spare, freed);
         } else {
@@ -198,7 +198,7 @@ auto IoBitmap::load(IoBitmap &next) -> void {
     auto &tss = this_tss();
 
     if (auto *const previous = loaded.bitmap; previous != nullptr) {
-        Guard<sync::SpinLock, IrqSave> guard{previous->m_lock};
+        Guard guard{previous->m_lock, sync::NoIrqSave};
         if (loaded.version == previous->m_version) {
             previous->close_in(tss);
         } else {
@@ -208,7 +208,7 @@ auto IoBitmap::load(IoBitmap &next) -> void {
         }
     }
 
-    Guard<sync::SpinLock, IrqSave> guard{next.m_lock};
+    Guard guard{next.m_lock, sync::NoIrqSave};
     next.open_in(tss);
     loaded = Loaded{.bitmap = &next, .version = next.m_version};
 }
@@ -227,7 +227,7 @@ auto IoBitmap::stale_here() -> bool {
     if (bitmap == nullptr) {
         return false;
     }
-    Guard<sync::SpinLock, IrqSave> guard{bitmap->m_lock};
+    Guard guard{bitmap->m_lock, sync::NoIrqSave};
     return loaded.version != bitmap->m_version;
 }
 
@@ -244,7 +244,7 @@ auto IoBitmap::reload(void *const context) -> void {
         return;
     }
 
-    Guard<sync::SpinLock, IrqSave> guard{bitmap.m_lock};
+    Guard guard{bitmap.m_lock, IrqSave};
     if (loaded.version == bitmap.m_version) {
         // Switched away and back since the change, loading it then.
         return;

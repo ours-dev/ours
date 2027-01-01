@@ -113,6 +113,21 @@ static auto init_percpu(CpuNum cpu) -> void;
 Installs `cpu`'s unit on the CPU that calls it. Each secondary CPU runs this
 once, on itself, during bring-up.
 
+## ours::mm::CpuLocal::Pinned
+
+```cpp
+template <typename T, lockdep::OptionTagType Tag>
+[[maybe_unused]]
+Pinned(T &, Tag) -> Pinned<T, Tag;
+```
+
+Lets `CpuLocal::Pinned pinned{var, IrqSave}` name neither type.
+
+**Behavior**
+
+a PerCpu matches both guides, and the second is the closer one. Marked unused
+because Clang reports them in every file that pins nothing.
+
 ## ours::mm::CpuLocal::read
 
 ```cpp
@@ -289,7 +304,7 @@ Destroys every CPU's copy and releases the reservation.
 ## ours::mm::CpuLocal::Pinned
 
 ```cpp
-template <typename T, typename Option>
+template <typename T, auto Option>
 class CpuLocal::Pinned final
 ```
 
@@ -308,8 +323,8 @@ destroyed last, once the reference is gone. There is no way to get the reference
 without the protection.
 
 |Options| are the tags a lock's Guard takes (&lt;ours/lockdep.hpp>), meaning
-what they mean on a spin lock; at least one is required, as Guard&lt;SpinLock>
-requires one:
+what they mean on a spin lock; at least one is required, as a Guard on a spin
+lock requires one:
 
 - PreemptDisable: only threads touch the object. Other threads on this CPU are
   held off; interrupts still arrive. It goes through the current thread's
@@ -334,7 +349,7 @@ register. Pinning is for a copy the caller goes on using.
 
 ```cpp
 FORCE_INLINE
-explicit Pinned(T &var);
+Pinned(T &var, lockdep::OptionTag<Option>);
 ```
 
 The calling CPU's copy of a CPU_LOCAL variable.
@@ -343,7 +358,7 @@ The calling CPU's copy of a CPU_LOCAL variable.
 
 ```cpp
 FORCE_INLINE
-explicit Pinned(PerCpu<T> &percpu);
+Pinned(PerCpu<T> &percpu, lockdep::OptionTag<Option>);
 ```
 
 The calling CPU's copy of a dynamic allocation.
@@ -377,14 +392,14 @@ template <>
 struct CpuLocal::PinnedSaver<IrqSave>
 ```
 
-The savers a CpuLocal::Pinned holds for each option: the same types a
-Guard&lt;SpinLock, ...> holds for the same tag (see spin_lock.hpp), so an option
-means one thing whether it guards a lock or pins a CPU. Spelled out here rather
-than taken from lockdep's own lookup, which is that library's machinery for its
-Guard. task::AutoPreemptDisabler is incomplete here and cannot be completed (its
-header includes thread.hpp, which includes this one): naming it in an alias
-needs only the declaration in &lt;ours/task/types.hpp>, and a Pinned&lt;T,
-PreemptDisable> needs &lt;ours/task/auto_preempt_disabler.hpp> where it is used.
+The savers a CpuLocal::Pinned holds for each option: the same types a spin
+lock's Guard holds for the same tag (see spin_lock.hpp), so an option means one
+thing whether it guards a lock or pins a CPU. Spelled out here rather than taken
+from lockdep's own lookup, which is that library's machinery for its Guard.
+task::AutoPreemptDisabler is incomplete here and cannot be completed (its header
+includes thread.hpp, which includes this one): naming it in an alias needs only
+the declaration in &lt;ours/task/types.hpp>, and a Pinned&lt;T, PreemptDisable>
+needs &lt;ours/task/auto_preempt_disabler.hpp> where it is used.
 IrqSaveAndPreemptDisable is an explicit two-member struct rather than
 std::tuple, so member declaration order guarantees construction and destruction
 order across standard libraries: interrupts disable first and restore last,

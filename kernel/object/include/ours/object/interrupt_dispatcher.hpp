@@ -382,7 +382,7 @@ class InterruptDispatcher: public InterruptDispatcherBase {
     auto deliver_ring_locked() -> bool;
 
     sync::Event m_event;
-    lockdep::Lock<sync::SpinLock> m_spinlock{lockdep::lock_class<struct InterruptDispatcherLock>()};
+    lockdep::Lock<sync::SpinLock> m_spinlock{lockdep::lock_class<struct InterruptDispatcherLock>};
     /// Fixed when the object is made, so read without m_spinlock.
     Flags const m_flags;
     BackendOps const *const m_ops;

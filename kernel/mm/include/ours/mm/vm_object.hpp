@@ -209,7 +209,7 @@ class VmObject: public ustl::RefCounted<VmObject, ustl::sync::ThreadSafePolicy> 
     std::atomic<CachePolicy> m_cache_policy;
 
     mutable lockdep::Lock<sync::Mutex> m_mappings_lock{
-        lockdep::lock_class<struct VmObjectMappingsLock>()};
+        lockdep::lock_class<struct VmObjectMappingsLock>};
     VmMapping::List m_mappings TA_GUARDED(m_mappings_lock);
     ktl::Name<MAX_NAME_LEN> m_name;
     std::atomic<u64> m_user_id{0};

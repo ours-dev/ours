@@ -53,7 +53,7 @@ namespace {
     constexpr usize STARVE_LATE_AFTER = 4;
 
     struct RwState final {
-        lockdep::Lock<sync::RwLock> lock{lockdep::lock_class<struct RwLockStressLock>()};
+        lockdep::Lock<sync::RwLock> lock{lockdep::lock_class<struct RwLockStressLock>};
         usize value_a = 0;
         usize value_b = 0;
         std::atomic<usize> active_readers{0};
@@ -103,7 +103,7 @@ namespace {
     }
 
     struct StarveState final {
-        lockdep::Lock<sync::RwLock> lock{lockdep::lock_class<struct RwLockStarveLock>()};
+        lockdep::Lock<sync::RwLock> lock{lockdep::lock_class<struct RwLockStarveLock>};
         std::atomic<usize> holds{0};
         std::atomic<usize> late{0};
         std::atomic<usize> finished{0};

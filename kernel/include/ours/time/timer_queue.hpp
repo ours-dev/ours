@@ -188,7 +188,7 @@ class TimerQueue: public mm::CpuLocal::Current<TimerQueue> {
             }
 
             {
-                Guard<sync::SpinLock, IrqSave> guard(queue->m_lock);
+                Guard guard{queue->m_lock, IrqSave};
                 if (queue == timer.m_queue.load(std::memory_order_relaxed)) {
                     fn(*queue);
                     return;
@@ -249,7 +249,7 @@ class TimerQueue: public mm::CpuLocal::Current<TimerQueue> {
     gktl::Canary m_canary;
     CpuNum m_cpunum;
 
-    Lock<sync::SpinLock> m_lock{lock_class<struct TimerQueueLock>()};
+    Lock<sync::SpinLock> m_lock{lock_class<struct TimerQueueLock>};
 
     /// The timer whose handler this CPU is executing right now, or null: set by
     /// run_expired_timers() in the critical section that hands the timer out and cleared in the one

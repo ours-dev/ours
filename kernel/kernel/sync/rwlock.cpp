@@ -107,9 +107,8 @@ auto RwLock::acquire_slowpath(WaitMode const mode) -> void {
         [&]() TA_NO_THREAD_SAFETY_ANALYSIS -> Transaction::Result<ustl::Option<Status>> {
         ChainGuard const pi_guard{curr->get_pi_lock().lock()};
         auto &queue_lock = m_waiters.get_lock().lock();
-        if (auto const result = queue_lock.acquire_in_chain();
-            result != ChainSpinLock::Result::Ok) {
-            DEBUG_ASSERT(result == ChainSpinLock::Result::Backoff,
+        if (auto const result = queue_lock.acquire_in_chain(); result != ChainLock::Result::Ok) {
+            DEBUG_ASSERT(result == ChainLock::Result::Backoff,
                          "a thread does not park in a queue it holds");
             return Transaction::Action::Backoff;
         }
@@ -229,7 +228,7 @@ auto RwLock::serve_waiters(WaitMode const released) -> void {
         m_waiters.wake_threads_locked(ustl::move(*threads), hook, option);
         return Transaction::Done{};
     };
-    Transaction::until_done(lockdep::IrqSaveAndPreemptDisable{}, attempt);
+    Transaction::until_done(lockdep::IrqSaveAndPreemptDisable, attempt);
 }
 
 auto RwLock::assert_held() const -> void {

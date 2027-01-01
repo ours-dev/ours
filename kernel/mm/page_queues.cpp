@@ -53,7 +53,7 @@ auto PageQueues::start_aging(Duration const period) -> Status {
     }
 
     {
-        Guard<sync::Mutex> guard{m_aging_lock};
+        Guard guard{m_aging_lock};
         m_aging_period = period;
         // The first rotation one period from now, not at once: a page filed
         // during boot is as young as the clock says.
@@ -175,7 +175,7 @@ auto PageQueues::oldest_reclaimable_batch(usize const max_items, CandidateBatch 
                     continue;
                 }
 
-                Guard<sync::SpinLock, IrqSave> guard{shard.lock};
+                Guard guard{shard.lock, IrqSave};
                 auto const cur_lru = m_lrugen.load(std::memory_order_acquire);
                 if (gen < cur_lru) {
                     // A concurrent rotation folded this generation forward.
@@ -283,7 +283,7 @@ auto PageQueues::oldest_zero_fork_batch(usize const max_items, CandidateBatch *c
         if (shard.sizes[ZERO_IDX].load(std::memory_order_acquire) == 0) {
             continue;
         }
-        Guard<sync::SpinLock, IrqSave> guard{shard.lock};
+        Guard guard{shard.lock, IrqSave};
         if (adopt_batch_locked(shard.queues[ZERO_IDX], max_items, out)) {
             m_zero_fork_cursor.store((shard_idx + 1) % NUM_SHARDS, std::memory_order_relaxed);
             return true;
@@ -390,7 +390,7 @@ auto PageQueues::take_accessed(PhysAddr const pa, usize const size) -> bool {
 }
 
 auto PageQueues::age_of(VmPage const &page) const -> usize {
-    Guard<sync::Mutex> guard{m_aging_lock};
+    Guard guard{m_aging_lock};
     auto const raw = load_logical(page.as<page::VmmBody>());
     DEBUG_ASSERT(decode_kind(raw) == PageKind::Reclaimable,
                  "the age of a page that is not reclaimable");
@@ -401,7 +401,7 @@ auto PageQueues::age_of(VmPage const &page) const -> usize {
 }
 
 auto PageQueues::next_rotation_due() const -> TimePoint<> {
-    Guard<sync::Mutex> guard{m_aging_lock};
+    Guard guard{m_aging_lock};
     return m_last_age_time + m_aging_period;
 }
 
@@ -440,7 +440,7 @@ auto PageQueues::set_owner(VmPage *page, VmCowPages *object, PgOff pgoff) -> voi
         return;
     }
     auto &shard = m_shards[shard_tag - 1];
-    Guard<sync::SpinLock, IrqSave> guard{shard.lock};
+    Guard guard{shard.lock, IrqSave};
     if (QueueType::None == QueueType(vmm.list_queue)) {
         return;
     }
@@ -489,7 +489,7 @@ auto PageQueues::generation_count(usize const age) const -> usize {
     if (age >= NUM_RECLAIMABLE) {
         return 0;
     }
-    Guard<sync::Mutex> guard{m_aging_lock};
+    Guard guard{m_aging_lock};
     auto const lru = m_lrugen.load(std::memory_order_relaxed);
     auto const mru = m_mrugen.load(std::memory_order_relaxed);
     if (age > mru - lru) {
@@ -512,7 +512,7 @@ auto PageQueues::remove(VmPage *page) -> void {
     }
 
     auto &shard = m_shards[shard_tag - 1];
-    Guard<sync::SpinLock, IrqSave> guard{shard.lock};
+    Guard guard{shard.lock, IrqSave};
 
     // Clear logical_queue first so any concurrent lock-free mark_accessed()
     // stops immediately and cannot revive a frame that is leaving the queues.
@@ -541,7 +541,7 @@ auto PageQueues::remove_batch(ustl::views::Span<VmPage *const> const pages) -> v
         }
 
         auto &shard = m_shards[shard_tag - 1];
-        Guard<sync::SpinLock, IrqSave> guard{shard.lock};
+        Guard guard{shard.lock, IrqSave};
         std::array<usize, NUM_QUEUES> removed_counts{};
 
         while (i < pages.size()) {
@@ -582,7 +582,7 @@ auto PageQueues::set_queue_backlink(VmPage *page, VmCowPages *object, PgOff pgof
     }
     auto &shard = m_shards[shard_idx];
 
-    Guard<sync::SpinLock, IrqSave> guard{shard.lock};
+    Guard guard{shard.lock, IrqSave};
     // Vacate the hook first using list_queue (not logical_queue), so any
     // concurrent lock-free generation bump never corrupts shard.sizes[].
     dequeue_locked(shard, page);
@@ -656,7 +656,7 @@ auto PageQueues::mark_accessed(VmPage *const page) -> void {
 
 auto PageQueues::rotate_reclaimable_queues(AgeReason const reason) -> void {
     constexpr auto RECLAIM_BASE = queue_index(QueueType::ReclaimableStart);
-    Guard<sync::Mutex> aging_guard{m_aging_lock};
+    Guard aging_guard{m_aging_lock};
 
     auto const lru = m_lrugen.load(std::memory_order_relaxed);
     auto const mru = m_mrugen.load(std::memory_order_relaxed);
@@ -680,7 +680,7 @@ auto PageQueues::rotate_reclaimable_queues(AgeReason const reason) -> void {
 
     for (auto &shard: m_shards) {
         while (shard.sizes[from].load(std::memory_order_acquire) != 0) {
-            Guard<sync::SpinLock, IrqSave> guard{shard.lock};
+            Guard guard{shard.lock, IrqSave};
             auto &source = shard.queues[from];
             auto &target_next = shard.queues[to_next];
 

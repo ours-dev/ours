@@ -469,26 +469,3 @@ scheduling.
 **Preconditions**
 
 - Called once at InitLevel::Threading before secondary CPUs enter the scheduler.
-
-## ours::task::RunQueueGuard
-
-```cpp
-template <typename Option>
-class RunQueueGuard
-```
-
-Scoped run-queue lock holder that advances the CPU clock and charges the running
-thread on entry so every operation under the lock observes a single instant.
-
-## ours::task::RunQueueGuard::unguard
-
-```cpp
-auto unguard() -> void;
-```
-
-Transfers lock ownership to a caller that releases it manually across a context
-switch.
-
-**Postconditions**
-
-- `TA_RELEASE()`

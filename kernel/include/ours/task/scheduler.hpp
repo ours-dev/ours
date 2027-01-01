@@ -33,9 +33,6 @@ class SchedDomain;
 } // namespace sched_domain
 
 namespace ours::task {
-template <typename Option = IrqSave>
-class RunQueueGuard;
-
 /// The root of one CPU's scheduling.
 ///
 /// Owns the CPU's run queue lock, monotonic queue clock, running/idle thread slots, topology
@@ -339,8 +336,6 @@ class Scheduler {
     friend class ISchedule::Puller;
     friend class Thread::Current;
     friend class IdlePowerThread;
-    template <typename>
-    friend class RunQueueGuard;
     friend struct SchedulerTestAccess;
 
     /// The adapters more than one of the scheduler's sources calls, in its private
@@ -394,6 +389,11 @@ class Scheduler {
         return elapsed;
     }
 
+    /// Moves the queue's clock to now, and charges the running thread up to it.
+    ///
+    /// Behavior: comes right after the lock, in a scope that queues, dequeues or picks a thread or
+    /// reads |m_clock|, so that the whole scope sees one instant. enqueue_thread() and
+    /// dequeue_thread() assert it. A scope that only reads or sets up the queue leaves it out.
     TA_REQUIRES(get_lock())
     auto update_runtime() -> void;
 
@@ -468,7 +468,7 @@ class Scheduler {
     gktl::Canary m_canary{this};
 
     /// Held with interrupts off by every holder because timer interrupt handlers also wake threads.
-    lockdep::Lock<sync::SpinLock> m_rqlock{lockdep::lock_class<struct RunQueueLock>()};
+    lockdep::Lock<sync::SpinLock> m_rqlock{lockdep::lock_class<struct RunQueueLock>};
 
     CpuNum m_which_cpu{};
     SchedTime m_clock TA_GUARDED(m_rqlock){};
@@ -499,7 +499,7 @@ class Scheduler {
     /// Held with interrupts off, like m_rqlock. Guards running threads that left this CPU and wait
     /// until switch_context() switches off their stacks before drain_migrations() re-places them.
     lockdep::Lock<sync::SpinLock> m_migrating_threads_lock{
-        lockdep::lock_class<struct MigratingThreadsLock>()};
+        lockdep::lock_class<struct MigratingThreadsLock>};
     Thread::MigratingList m_migrating_threads;
 
     static constexpr auto NUM_STATE = std::to_underlying(State::Count);
@@ -517,38 +517,6 @@ FORCE_INLINE
 inline auto Scheduler::of(CpuNum cpu) -> Scheduler & {
     return mm::CpuLocal::Current<Scheduler>::get(cpu);
 }
-
-/// Scoped run-queue lock holder that advances the CPU clock and charges the running thread on
-/// entry so every operation under the lock observes a single instant.
-template <typename Option>
-class TA_SCOPED_CAPABILITY RunQueueGuard {
-  public:
-    TA_NO_THREAD_SAFETY_ANALYSIS
-    explicit RunQueueGuard(Scheduler &scheduler) TA_ACQUIRE(scheduler.get_lock())
-        : m_scheduler(scheduler), m_guard{scheduler.get_lock()} {
-        scheduler.update_runtime();
-    }
-
-    TA_RELEASE() ~RunQueueGuard() {}
-
-    [[nodiscard]]
-    auto scheduler() const -> Scheduler & {
-        return m_scheduler;
-    }
-
-    /// Transfers lock ownership to a caller that releases it manually across a context switch.
-    TA_RELEASE() TA_NO_THREAD_SAFETY_ANALYSIS auto unguard() -> void {
-        m_guard.unguard();
-    }
-
-  private:
-    USTL_NO_MOVEABLE_AND_COPYABLE(RunQueueGuard);
-
-    Scheduler &m_scheduler;
-    Guard<sync::SpinLock, Option> m_guard;
-};
-
-RunQueueGuard(Scheduler &) -> RunQueueGuard<IrqSave>;
 
 } // namespace ours::task
 

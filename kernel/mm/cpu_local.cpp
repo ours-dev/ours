@@ -590,7 +590,7 @@ class CpuLocal::Dyn final {
         m_num_extents.store(index + 1, std::memory_order_release);
     }
 
-    mutable lockdep::Lock<sync::SpinLock> m_lock{lockdep::lock_class<struct CpuLocalDynLock>()};
+    mutable lockdep::Lock<sync::SpinLock> m_lock{lockdep::lock_class<struct CpuLocalDynLock>};
     Mapper *m_mapper = nullptr;
     ustl::collections::intrusive::List<DynChunk> m_dynchunks TA_GUARDED(m_lock);
     DynChunk m_first_chunk;
@@ -602,7 +602,7 @@ class CpuLocal::Dyn final {
 };
 
 auto CpuLocal::Dyn::init(Mapper &mapper) -> void {
-    Guard<sync::SpinLock, IrqSave> guard{m_lock};
+    Guard guard{m_lock, IrqSave};
     m_mapper = &mapper;
 
     for (auto &word: m_first_bitmap) {
@@ -724,7 +724,7 @@ auto CpuLocal::Dyn::allocate(usize size, usize align) -> VirtAddr {
     for (;;) {
         usize slot_idx = 0;
         {
-            Guard<sync::SpinLock, IrqSave> guard{m_lock};
+            Guard guard{m_lock, IrqSave};
             if (auto const found = allocate_locked(cells, align_bytes); found != NOWHERE) {
                 return found;
             }
@@ -740,12 +740,12 @@ auto CpuLocal::Dyn::allocate(usize size, usize align) -> VirtAddr {
 
         auto *const chunk = prepare_chunk(slot_idx);
         if (chunk == nullptr) {
-            Guard<sync::SpinLock, IrqSave> guard{m_lock};
+            Guard guard{m_lock, IrqSave};
             m_mapper->release_slot(slot_idx);
             return allocate_locked(cells, align_bytes);
         }
 
-        Guard<sync::SpinLock, IrqSave> guard{m_lock};
+        Guard guard{m_lock, IrqSave};
         m_dynchunks.push_back(*chunk);
         publish_locked(*chunk);
         if (auto const found = allocate_locked(cells, align_bytes); found != NOWHERE) {
@@ -761,7 +761,7 @@ auto CpuLocal::Dyn::deallocate(VirtAddr handle, usize size) -> void {
 
     auto const cells = round_up(size, DYN_CELL_SIZE) / DYN_CELL_SIZE;
 
-    Guard<sync::SpinLock, IrqSave> guard{m_lock};
+    Guard guard{m_lock, IrqSave};
 
     for (auto &chunk: m_dynchunks) {
         if (handle < chunk.base || handle >= chunk.base + chunk.size) {

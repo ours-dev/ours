@@ -279,7 +279,7 @@ namespace {
             return (SteadyClock::now() - epoch).count();
         }
 
-        lockdep::Lock<sync::Mutex> mutex{lockdep::lock_class<struct InversionBenchLock>()};
+        lockdep::Lock<sync::Mutex> mutex{lockdep::lock_class<struct InversionBenchLock>};
         TimePoint const epoch = SteadyClock::now();
         u64 const cs_chunks;
         std::atomic<bool> stop{false};

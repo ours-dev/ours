@@ -4,6 +4,7 @@
 #define OURS_SYNC_RWLOCK_HPP 1
 
 #include <ours/compiler.hpp>
+#include <ours/sync/basic_lock_policy.hpp>
 #include <ours/sync/spin_lock.hpp>
 #include <ours/sync/types.hpp>
 #include <ours/task/owned_wait_queue.hpp>
@@ -11,10 +12,8 @@
 
 #include <atomic>
 
-#include <arch/auto_interrupt_disabler.hpp>
 #include <gktl/canary.hpp>
 #include <lockdep/lock_class.hpp>
-#include <lockdep/lock_policy.hpp>
 #include <lockdep/lock_traits.hpp>
 #include <ustl/util/noncopyable.hpp>
 
@@ -123,27 +122,9 @@ class TA_CAPABILITY("RwLock") RwLock final {
     TA_GUARDED(m_waiters.get_lock()) usize m_queued_writers = 0;
 };
 
-struct RwLockPolicy {
-    struct State {};
-
-    using ValidationGuard = ::arch::AutoInterruptDisabler;
-
-    static auto pre_validate(RwLock &, State &) -> void {}
-
-    TA_ACQUIRE(lock)
-    TA_NO_THREAD_SAFETY_ANALYSIS static auto acquire(RwLock &lock, State &) -> bool {
-        lock.acquire();
-        return true;
-    }
-
-    TA_RELEASE(lock)
-    TA_NO_THREAD_SAFETY_ANALYSIS static auto release(RwLock &lock, State &) -> void {
-        lock.release();
-    }
-};
-
 LOCK_DEP_TRAITS(RwLock, lockdep::ValidationOptions::None)
-auto lockdep_policy(RwLock *, lockdep::NoOption *) -> RwLockPolicy;
+auto lockdep_policy(RwLock *, lockdep::OptionTag<lockdep::NoOption> *)
+    -> BasicLockPolicy<RwLock, lockdep::NoOption>;
 
 } // namespace ours::sync
 

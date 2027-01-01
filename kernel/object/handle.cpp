@@ -149,7 +149,7 @@ namespace {
       private:
         using Slot = std::byte[sizeof(Handle)];
 
-        lockdep::Lock<sync::Mutex> m_lock{lockdep::lock_class<struct HandleArenaLock>()};
+        lockdep::Lock<sync::Mutex> m_lock{lockdep::lock_class<struct HandleArenaLock>};
 
         /// Slots at and above this index have never been handed out.
         u32 m_never_used TA_GUARDED(m_lock);

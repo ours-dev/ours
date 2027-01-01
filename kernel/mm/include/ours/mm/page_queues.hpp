@@ -229,7 +229,7 @@ class PageQueues final {
     struct alignas(PageFrame::ALIGNMENT) Shard {
         Shard() = default;
         mutable lockdep::Lock<sync::SpinLock> lock{
-            lockdep::lock_class<struct PageQueuesShardLock, lockdep::ValidationOptions::Leaf>()};
+            lockdep::lock_class<struct PageQueuesShardLock, lockdep::ValidationOptions::Leaf>};
         std::array<VmPage::List, NUM_QUEUES> queues TA_GUARDED(lock);
         std::array<std::atomic<usize>, NUM_QUEUES> sizes{};
     };
@@ -295,7 +295,7 @@ class PageQueues final {
     /// Serializes rotations and guards m_last_age_time / m_aging_period.
     /// Lock order: m_aging_lock -> m_shards[s].lock (never two shards at once).
     mutable lockdep::Lock<sync::Mutex> m_aging_lock{
-        lockdep::lock_class<struct PageQueuesAgingLock>()};
+        lockdep::lock_class<struct PageQueuesAgingLock>};
 
     std::array<Shard, NUM_SHARDS> m_shards;
 

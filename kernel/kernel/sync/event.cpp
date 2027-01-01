@@ -29,7 +29,7 @@ auto Event::wait_etc(time::Deadline deadline, task::Interruptible interruptible,
 /// holder of a wait queue's lock: a timeout that fires on this CPU wakes its waiter through the
 /// same lock and would spin on it for ever under a holder it interrupted.
 auto Event::unsignal() -> void {
-    Guard<sync::ChainSpinLock, IrqSave> guard{m_wq.get_lock()};
+    Guard guard{m_wq.get_lock(), IrqSave};
     m_result.reset();
 }
 

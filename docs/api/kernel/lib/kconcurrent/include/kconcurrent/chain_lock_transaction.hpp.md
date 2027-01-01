@@ -12,7 +12,7 @@ class ChainLockTransaction: public concurrent::ChainLockTransaction<ChainLockTra
 The kernel's chain lock transaction: the active one of each CPU, and what of the
 CPU's state an operation holds while it runs.
 
-A state saver is named by the tag a Guard of the same lock would be written
+A state saver is named by the option a Guard of the same lock would be written
 with:
 
 - lockdep::IrqSave: interrupts off.
@@ -38,18 +38,9 @@ The transaction active on this CPU, or null.
 ## kconcurrent::ChainLockTransaction::StateSaver
 
 ```cpp
-template <>
-struct ChainLockTransaction::StateSaver<ours::sync::NoIrqSave>
+template <auto Option>
+struct ChainLockTransaction::StateSaver
 ```
 
-Each saver saves when constructed and restores when destroyed; relax() is what
-happens between two attempts.
-
-## kconcurrent::ChainLockTransaction::StateSaver::restore
-
-```cpp
-auto restore() -> void;
-```
-
-Preemption first, so that a reschedule that waited for it runs with interrupts
-still off.
+Saves the CPU's state when constructed and restores it when destroyed; relax()
+is what happens between two attempts.

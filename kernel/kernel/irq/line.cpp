@@ -26,7 +26,7 @@ auto Line::init(ControllerOps const &controller, void *const context) -> Status 
     m_source.controller = &controller;
     m_source.context = context;
 
-    Guard<sync::SpinLock, IrqSave> const guard{m_lock};
+    Guard const guard{m_lock, IrqSave};
     // A controller that cannot say how its pins signal gets the edge flow.
     auto trigger = TriggerMode::Edge;
     if (controller.trigger_mode) {
@@ -52,7 +52,7 @@ auto Line::attach(Registration &registration) -> Status {
         return Status::NotSupported;
     }
 
-    Guard<sync::SpinLock, IrqSave> const guard{m_lock};
+    Guard const guard{m_lock, IrqSave};
     // A line the kernel is taking away takes nobody new.
     if (is_dying_locked()) {
         return Status::NoResource;
@@ -101,7 +101,7 @@ auto Line::attach(Registration &registration, ustl::Option<LineMode> const mode)
         return ustl::err(Status::NotSupported);
     }
 
-    Guard<sync::SpinLock, IrqSave> const guard{m_lock};
+    Guard const guard{m_lock, IrqSave};
     // Before the controller is touched: the mode of a line being taken away is
     // not ours to set.
     if (is_dying_locked()) {
@@ -189,7 +189,7 @@ auto Line::link_locked(Registration &registration, LineFlags flags) -> void {
 /// last registration goes, the line is masked under the same hold, so a level pin whose device
 /// still asserts it raises nothing until the next owner, having attached, unmasks it.
 auto Line::detach(Registration &registration) -> Status {
-    Guard<sync::SpinLock, IrqSave> const guard{m_lock};
+    Guard const guard{m_lock, IrqSave};
     // erase() trusts that the registration is in this very list.
     if (registration.line_id() != m_source.id) {
         return Status::NotFound;
@@ -236,7 +236,7 @@ auto Line::detach(Registration &registration) -> Status {
 /// removal is then refused and the mark taken off, and if the removal goes through, revoke() clears
 /// held and masks the line last, under this lock.
 auto Line::finalize_oneshot(Registration const &registration) -> void {
-    Guard<sync::SpinLock, IrqSave> const guard{m_lock};
+    Guard const guard{m_lock, IrqSave};
     if (registration.line_id() != m_source.id || !is_oneshot_locked()) {
         return;
     }
@@ -299,7 +299,7 @@ auto Line::notify_locked() -> IrqReturn {
 /// The Guard serializes state and callback lifetime on every line. Preemption
 /// stays off through callbacks even when a test dispatches from thread context.
 auto Line::handle_irq(Eoi const eoi) -> IrqReturn {
-    Guard<sync::SpinLock, IrqSaveAndPreemptDisable> const guard{m_lock};
+    Guard const guard{m_lock, IrqSaveAndPreemptDisable};
     auto const result = dispatch_locked(eoi);
 
     // An interrupt no registration claimed is counted per line (WakeThread claims it as Handled
@@ -374,7 +374,7 @@ auto Line::mask() -> Status {
     if (!controller || !controller->mask) {
         return Status::NotSupported;
     }
-    Guard<sync::SpinLock, IrqSave> const guard{m_lock};
+    Guard const guard{m_lock, IrqSave};
     controller->mask(m_source);
     return Status::Ok;
 }
@@ -389,7 +389,7 @@ auto Line::unmask() -> Status {
     if (!controller || !controller->unmask) {
         return Status::NotSupported;
     }
-    Guard<sync::SpinLock, IrqSave> const guard{m_lock};
+    Guard const guard{m_lock, IrqSave};
     // A line being taken away is not started, held or not.
     if (is_dying_locked()) {
         return Status::NoResource;
@@ -411,7 +411,7 @@ auto Line::configure(TriggerMode const trigger, Polarity const polarity) -> Stat
         return Status::NotSupported;
     }
 
-    Guard<sync::SpinLock, IrqSave> const guard{m_lock};
+    Guard const guard{m_lock, IrqSave};
     if (is_dying_locked()) {
         return Status::NoResource;
     }
@@ -465,14 +465,14 @@ auto Line::revocable_locked() const -> Status {
 }
 
 auto Line::check_revocable() -> Status {
-    Guard<sync::SpinLock, IrqSave> const guard{m_lock};
+    Guard const guard{m_lock, IrqSave};
     return revocable_locked();
 }
 
 /// The check and the mark are one hold of L1, so an attach landing between a check_revocable() and
 /// this cannot make the removal take a registration that was not there to be asked.
 auto Line::mark_dying() -> Status {
-    Guard<sync::SpinLock, IrqSave> const guard{m_lock};
+    Guard const guard{m_lock, IrqSave};
     if (auto const status = revocable_locked(); status != Status::Ok) {
         return status;
     }
@@ -481,12 +481,12 @@ auto Line::mark_dying() -> Status {
 }
 
 auto Line::has_registrations() -> bool {
-    Guard<sync::SpinLock, IrqSave> const guard{m_lock};
+    Guard const guard{m_lock, IrqSave};
     return !m_registrations.empty();
 }
 
 auto Line::unmark_dying() -> void {
-    Guard<sync::SpinLock, IrqSave> const guard{m_lock};
+    Guard const guard{m_lock, IrqSave};
     m_flags &= ~LineFlags::Dying;
 }
 
@@ -499,7 +499,7 @@ auto Line::unmark_dying() -> void {
 /// it means this is done with the registration and its owner. Held goes with the registrations, as
 /// in detach(). The line is masked last, through the controller, which the table's lines all have.
 auto Line::revoke() -> void {
-    Guard<sync::SpinLock, IrqSaveAndPreemptDisable> const guard{m_lock};
+    Guard const guard{m_lock, IrqSaveAndPreemptDisable};
     auto flags = m_flags;
     // Revocation is only valid after every registration agreed to it.
     ASSERT(!!(flags & LineFlags::Dying), "line {} revoked before it was marked",
@@ -529,12 +529,12 @@ auto Line::revoke() -> void {
 }
 
 auto Line::is_kernel_owned() -> bool {
-    Guard<sync::SpinLock, IrqSave> const guard{m_lock};
+    Guard const guard{m_lock, IrqSave};
     return !!(m_flags & LineFlags::Permanent);
 }
 
 auto Line::dispatch_trigger() -> TriggerMode {
-    Guard<sync::SpinLock, IrqSave> const guard{m_lock};
+    Guard const guard{m_lock, IrqSave};
     return m_trigger;
 }
 

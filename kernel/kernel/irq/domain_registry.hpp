@@ -68,7 +68,7 @@ class DomainRegistry final {
     [[nodiscard]]
     TA_REQUIRES(m_lock) auto claim_locked(DomainId id, usize *index) const -> Status;
 
-    lockdep::Lock<sync::SpinLock> m_lock{lockdep::lock_class<struct IrqDomainRegistryLock>()};
+    lockdep::Lock<sync::SpinLock> m_lock{lockdep::lock_class<struct IrqDomainRegistryLock>};
     Slot m_slots[CAPACITY] TA_GUARDED(m_lock);
     VIrqNum m_next_id TA_GUARDED(m_lock) = VIrqNum{0};
     task::IrqRcuPointer<Entry> m_published[CAPACITY];

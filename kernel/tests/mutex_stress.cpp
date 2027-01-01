@@ -56,7 +56,7 @@ namespace {
     constexpr auto POLL_INTERVAL = Milliseconds(10);
 
     struct StressState {
-        lockdep::Lock<sync::Mutex> mutex{lockdep::lock_class<struct MutexStressLock>()};
+        lockdep::Lock<sync::Mutex> mutex{lockdep::lock_class<struct MutexStressLock>};
         /// Guarded by |mutex|. Deliberately not atomic -- see the file note.
         usize counter = 0;
         usize rounds = 0;

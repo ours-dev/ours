@@ -31,7 +31,7 @@ auto irq_rcu_synchronize() -> void {
 
     // The CPUs that go or come with the lock held stay as they are until the end
     // (cpu_hotplug_lock()).
-    Guard<sync::Mutex> hotplug{cpu_hotplug_lock()};
+    Guard hotplug{cpu_hotplug_lock()};
 
     // The writer retracted what it is about to free with a store, and the loop below starts with a
     // load of the online mask; a CPU that joins without the lock stores its bit and then loads what

@@ -104,7 +104,7 @@ namespace {
         /// wake can be a stale one, and the caller looks again.
         TA_REQUIRES(m_lock) auto wait_for_byte() -> Status;
 
-        lockdep::Lock<sync::Mutex> m_lock{lockdep::lock_class<struct ConsoleInputLock>()};
+        lockdep::Lock<sync::Mutex> m_lock{lockdep::lock_class<struct ConsoleInputLock>};
         sync::Event m_received{sync::Event::Options::AutoUnsignal};
         irq::Registration m_registration;
 
@@ -164,7 +164,7 @@ namespace {
             return Status::Ok;
         }
 
-        Guard<sync::Mutex> guard{m_lock};
+        Guard guard{m_lock};
         while (!receive_ready()) {
             // An interrupted wait is the reader's thread being killed or
             // suspended; nothing was read.

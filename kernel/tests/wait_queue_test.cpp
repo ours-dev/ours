@@ -42,7 +42,7 @@
 #include <ours/cpu.hpp>
 #include <ours/lockdep.hpp>
 #include <ours/mm/alloc_flags.hpp>
-#include <ours/sync/chain_spin_lock.hpp>
+#include <ours/sync/chain_lock.hpp>
 #include <ours/sync/event.hpp>
 #include <ours/task/auto_preempt_disabler.hpp>
 #include <ours/task/owned_wait_queue.hpp>
@@ -153,7 +153,7 @@ namespace {
 
         EXPECT_EQ(status, Status::TimeOut, "the owned wait ends at its deadline");
         EXPECT_TRUE(current->waiter_state().wait_queue() == nullptr, "the back-pointer is clear");
-        Guard<sync::ChainSpinLock, lockdep::IrqSave> const guard{queue.get_lock()};
+        Guard const guard{queue.get_lock(), IrqSave};
         EXPECT_TRUE(queue.is_empty(), "the timer removed the waiter from the owned queue");
     }
 
@@ -191,7 +191,7 @@ namespace {
     /// Whether |thread| is parked, interruptibly, in a wait queue. Read
     /// under its PI lock, which is what suspend_or_kill() decides by.
     auto is_parked_interruptibly(task::Thread *const thread) -> bool {
-        Guard<sync::ChainSpinLock, lockdep::IrqSave> const guard{thread->get_pi_lock()};
+        Guard const guard{thread->get_pi_lock(), IrqSave};
         auto &waiter = thread->waiter_state();
         return thread->is_state_parked() && waiter.wait_queue() != nullptr &&
                waiter.is_interruptible();
@@ -247,7 +247,7 @@ namespace {
         delete c;
     }
 
-    using Result = sync::ChainSpinLock::Result;
+    using Result = sync::ChainLock::Result;
 
     /// How long the walk waits for the wake to meet the lock it holds. The
     /// wake needs a timer or a thread to be scheduled, which under QEMU's TCG
@@ -309,7 +309,7 @@ namespace {
     }
 
     TA_NO_THREAD_SAFETY_ANALYSIS
-    auto release_lock(sync::ChainSpinLock &lock) -> void {
+    auto release_lock(sync::ChainLock &lock) -> void {
         lock.release();
     }
 
@@ -367,7 +367,7 @@ namespace {
 
     /// Whether |thread| is parked in a queue, however it waits.
     auto is_parked_in_a_queue(task::Thread *const thread) -> bool {
-        Guard<sync::ChainSpinLock, lockdep::IrqSave> const guard{thread->get_pi_lock()};
+        Guard const guard{thread->get_pi_lock(), IrqSave};
         return thread->is_state_parked() && thread->waiter_state().wait_queue() != nullptr;
     }
 
@@ -581,7 +581,7 @@ namespace {
             task::AutoPreemptDisabler const no_preemption;
 
             auto _ = kconcurrent::ChainLockTransaction::until_done(
-                ours::sync::NoIrqSave{}, [&park] { return queue_current(park.queue); });
+                ours::sync::NoIrqSave, [&park] { return queue_current(park.queue); });
             park.queued.store(true, std::memory_order_release);
 
             auto const &pi_lock = current->get_pi_lock().lock();

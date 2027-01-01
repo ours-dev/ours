@@ -31,7 +31,7 @@
 #include <ours/cpu_mask.hpp>
 #include <ours/lockdep.hpp>
 #include <ours/mm/alloc_flags.hpp>
-#include <ours/sync/chain_spin_lock.hpp>
+#include <ours/sync/chain_lock.hpp>
 #include <ours/sync/mutex.hpp>
 #include <ours/task/auto_preempt_disabler.hpp>
 #include <ours/task/scheduler_common.hpp>
@@ -101,7 +101,7 @@ namespace {
 
     auto queued(sync::Mutex &mutex) -> usize {
         auto &queue = MutexTestAccess::queue(mutex);
-        Guard<sync::ChainSpinLock, lockdep::IrqSave> const guard{queue.get_lock()};
+        Guard const guard{queue.get_lock(), IrqSave};
         return queue.size();
     }
 

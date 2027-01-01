@@ -104,7 +104,7 @@ class PagerDispatcher final: public PagerDispatcherBase {
     /// lock held.
     auto release_proxy(PagerProxy *proxy) -> ustl::Arc<PagerProxy>;
 
-    lockdep::Lock<sync::Mutex> m_list_lock{lockdep::lock_class<struct PagerDispatcherListLock>()};
+    lockdep::Lock<sync::Mutex> m_list_lock{lockdep::lock_class<struct PagerDispatcherListLock>};
     PagerProxy::PagerList m_proxies TA_GUARDED(m_list_lock);
     bool m_zero_handles TA_GUARDED(m_list_lock) = false;
 };

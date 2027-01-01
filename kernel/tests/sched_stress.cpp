@@ -119,12 +119,12 @@ namespace {
     /// What the workers share. On the heap, and freed only once every one is
     /// joined.
     struct State {
-        lockdep::Lock<sync::Mutex> mutex{lockdep::lock_class<struct SchedStressLock>()};
+        lockdep::Lock<sync::Mutex> mutex{lockdep::lock_class<struct SchedStressLock>};
         /// Guarded by |mutex|, and not atomic, so that two holders lose a bump.
         usize counter = 0;
         /// Taken before |mutex|, never after it: what waits here waits, through
         /// the holder, for whoever holds |mutex|.
-        lockdep::Lock<sync::Mutex> outer{lockdep::lock_class<struct SchedStressOuterLock>()};
+        lockdep::Lock<sync::Mutex> outer{lockdep::lock_class<struct SchedStressOuterLock>};
         /// Guarded by |outer|, as |counter| is by |mutex|.
         usize nested = 0;
 

@@ -230,9 +230,8 @@ namespace {
                 time_calls(out, "now()", [&sink](usize) { sink = SteadyClock::now(); });
             }
             if (run.measures("lock", bench::Needs::Hardware)) {
-                Lock<sync::SpinLock> lock{lock_class<struct PreemptionDeadlineBenchLock>()};
-                time_calls(out, "lock",
-                           [&lock](usize) { Guard<sync::SpinLock, IrqSave> const guard(lock); });
+                Lock<sync::SpinLock> lock{lock_class<struct PreemptionDeadlineBenchLock>};
+                time_calls(out, "lock", [&lock](usize) { Guard const guard{lock, IrqSave}; });
             }
             if (run.measures("set same", bench::Needs::Hardware)) {
                 auto const deadline = SteadyClock::now() + NEAR;

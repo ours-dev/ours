@@ -172,7 +172,7 @@ auto IdlePowerThread::init(CpuNum cpunum) -> void {
     // Nobody else can see the thread yet, so the lock orders nothing; it is taken because the flag
     // setters require it.
     {
-        Guard<sync::ChainSpinLock, IrqSave> guard{m_thread->get_pi_lock()};
+        Guard guard{m_thread->get_pi_lock(), IrqSave};
         m_thread->set_flag_idle();
         m_thread->set_flag_nofree();
     }

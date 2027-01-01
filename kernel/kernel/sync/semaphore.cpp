@@ -48,12 +48,12 @@ auto Semaphore::wait_etc(time::Deadline const deadline, task::Interruptible cons
 }
 
 auto Semaphore::count() -> u64 {
-    Guard<sync::ChainSpinLock, IrqSave> guard{m_wq.get_lock()};
+    Guard guard{m_wq.get_lock(), IrqSave};
     return m_count;
 }
 
 auto Semaphore::num_waiters() -> usize {
-    Guard<sync::ChainSpinLock, IrqSave> guard{m_wq.get_lock()};
+    Guard guard{m_wq.get_lock(), IrqSave};
     return m_wq.size();
 }
 } // namespace ours::sync

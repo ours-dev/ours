@@ -17,7 +17,7 @@
 #include <ours/mm/stack.hpp>
 #include <ours/mm/types.hpp>
 #include <ours/mm/vm_fault.hpp>
-#include <ours/sync/chain_spin_lock.hpp>
+#include <ours/sync/chain_lock.hpp>
 #include <ours/sync/event.hpp>
 #include <ours/sync/spin_lock.hpp>
 #include <ours/task/config.hpp>
@@ -410,7 +410,7 @@ namespace task {
         }
 
         TA_RETURN_CAPABILITY(m_pi_lock)
-        FORCE_INLINE auto get_pi_lock() -> lockdep::Lock<sync::ChainSpinLock> & {
+        FORCE_INLINE auto get_pi_lock() -> lockdep::Lock<sync::ChainLock> & {
             return m_pi_lock;
         }
 
@@ -658,7 +658,7 @@ namespace task {
         /// of its holders, mm's thread_policy(), runs on the frame-allocation path, which the page
         /// fault path reaches with interrupts already off.
         lockdep::Lock<sync::SpinLock> m_resource_lock{
-            lockdep::lock_class<struct ThreadResourceLock>()};
+            lockdep::lock_class<struct ThreadResourceLock>};
 
         /// Under the PI lock: every path that changes the thread's fate already holds it (detach(),
         /// Current::exit(), suspend_or_kill(), resume()), and Detached is the only bit that changes
@@ -679,9 +679,9 @@ namespace task {
         /// CPU for a reschedule under the lock, holds preemption off as well
         /// (IrqSaveAndPreemptDisable), so that request waits until the lock is dropped; one for
         /// another CPU is sent at once, or when eager reschedules are back on.
-        lockdep::Lock<sync::ChainSpinLock> m_pi_lock{
+        lockdep::Lock<sync::ChainLock> m_pi_lock{
             lockdep::lock_class<struct ThreadPiLock,
-                                lockdep::ValidationOptions::ActiveListDisabled>()};
+                                lockdep::ValidationOptions::ActiveListDisabled>};
 
         /// Written under two locks. What the scheduler queues, picks and charges by is the run
         /// queue lock's of the CPU the thread is on (`Scheduler::get_lock()` on
@@ -739,7 +739,7 @@ namespace task {
 
         static SpawnedList SPAWNED_THREADS;
 
-        /// Always taken with interrupts off (`Guard<SpinLock, IrqSave>`), because
+        /// Always taken with interrupts off (`Guard guard{lock, IrqSave}`), because
         /// Thread::Current::exit() takes it with interrupts off: a dying Detached thread (every
         /// user thread is one) unlinks itself from inside exit()'s interrupts-off, preemption-off,
         /// PI-locked section. If spawn_etc() on the same CPU held this lock with interrupts on, a

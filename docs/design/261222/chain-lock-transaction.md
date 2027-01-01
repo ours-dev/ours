@@ -6,7 +6,7 @@
 ## Problem
 
 `kconcurrent::ChainLockTransaction` has no caller: it locks a bare `concurrent::ChainLock`, while
-the kernel locks `sync::ChainSpinLock`. So every user of the protocol writes it out by hand.
+the kernel locks `sync::ChainLock`. So every user of the protocol writes it out by hand.
 
 - Six retry loops draw `concurrent::ChainLockTokenGenerator::next()` themselves: four in
   `owned_wait_queue.cpp`, two in `mutex.cpp`. A token is then passed around as `held_token()`.
@@ -42,14 +42,14 @@ repair item 2 (the shared token counter). Fair is not touched.
 | `concurrent::ChainLockTransaction<D>` (CRTP) | token, locks held, finalized flag, the generator | one token from construction to destruction; no acquire after `finalize()` until `restart()`; 0 locks at destruction and at back-off | knows the CPU or interrupts |
 | `concurrent::ChainLockGuard<T>` | one acquisition inside a transaction | releases what it acquired | starts a transaction |
 | `kconcurrent::ChainLockTransaction` | the per-CPU active slot, the state savers | at most one active per CPU; interrupts off while active | decides what to lock |
-| `sync::ChainSpinLock` | a `ChainLock` and the holder CPU | counts as a spin lock held; `release()` is checked by CPU and by token | draws a token |
+| `sync::ChainLock` | a `concurrent::ChainLock` and the holder CPU | counts as a spin lock held; `release()` is checked by CPU and by token | draws a token |
 
 Zircon counterparts: `concurrent::ChainLock`, `concurrent::ChainLockTransaction::UntilDone()`,
 `ChainLockGuard`, `::ChainLockTransaction` with its `StateSaver`s, `SingleChainLockGuard`.
 
 ### The two ways to hold a chain lock
 
-One lock, nothing else: `Guard<sync::ChainSpinLock, IrqSave...>`, unchanged at the call site. The
+One lock, nothing else: `Guard<sync::ChainLock, IrqSave...>`, unchanged at the call site. The
 lock policy's `State` holds the saved interrupt state and a transaction, built in place before the
 acquire, finalized after it and destroyed after the release. It waits for any holder. This is `SingleChainLockGuard`.
 
@@ -154,13 +154,13 @@ the write is the same on every attempt.
 
 `system/lib/concurrent` (submodule) gets `chain_lock.hpp`
 (templated), `chain_lock_transaction.hpp` and `chain_lock_guard.hpp`, tested on the host with a
-fake environment. `kernel/lib/kconcurrent` gets the specialization. `ChainSpinLock` stays in
+fake environment. `kernel/lib/kconcurrent` gets the specialization. `sync::ChainLock` stays in
 `ours/sync`. The preemption saver uses `spinlock::priv`, so `kconcurrent` does not depend on
 `Thread`.
 
 ## Alternatives considered
 
-- **Keep the lock explicit about tokens and add `until_done` over `ChainSpinLock`.** Much smaller:
+- **Keep the lock explicit about tokens and add `until_done` over `sync::ChainLock`.** Much smaller:
   no per-CPU slot, no change to the scheduler or to nested Guards. Rejected on 2026-12-22 in favour
   of following Zircon: tokens stay threaded by hand and a `Guard` lock is not accounted for.
 - **A second Guard joins the active transaction** instead of asserting. Nested sites need no edit.
