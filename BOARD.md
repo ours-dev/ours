@@ -45,7 +45,7 @@ Written by `./ours ticket`; do not edit.
 | T-0039 | Low | done | 2027-02-28 | agents/claude/merge-check | tools/ours | The checks before a merge are done by hand |
 | T-0040 | Low | open | 2027-02-28 | - | kernel/mm | A program that runs out of memory is ended by a page fault and cannot be told: VmoOp::Commit is not built |
 | T-0041 | Medium | done | 2027-01-13 | agents/claude/fix-T-0041 | tools/ours/emu | A volume-group disk image loses its PV header at the first write to its volume |
-| T-0042 | Low | claimed | 2027-02-28 | agents/claude/kernel-refactor | kernel/mm | Hardly any small object is allocated without the node's lock while programs exchange messages |
+| T-0042 | Low | done | 2027-02-28 | agents/claude/kernel-refactor | kernel/mm | Hardly any small object is allocated without the node's lock while programs exchange messages |
 | T-0043 | Medium | done | 2027-01-13 | agents/claude/t-0043 | kernel/tests | Two DeadlinePi tests cannot run on one CPU: one fails, one hangs, so the verify profile fails |
 | T-0044 | Medium | open | 2027-01-13 | - | kernel/tests | DeadlinePi tests read an owner's inherited profile before the parked waiter has lent it, and fail now and then |
 | T-0045 | Low | open | 2027-02-28 | - | system/lib/volume | A striped volume larger than its legs maps past them, into other volumes |
