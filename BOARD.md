@@ -61,3 +61,4 @@ Written by `./ours ticket`; do not edit.
 | T-0055 | Medium | open | 2027-01-14 | - | kernel/mm | Frames in per-CPU caches can leave a waiting allocation asleep with nothing bound to end its wait |
 | T-0056 | Medium | open | 2027-01-14 | - | kernel/mm | Draining a per-CPU cache can bring a zone back above Low without waking the waiter |
 | T-0057 | Medium | open | 2027-01-14 | - | kernel/arch/x86 | InvariantTsc is never set, so the TSC clock source is never enrolled |
+| T-0058 | Medium | open | 2027-01-14 | - | kernel/lib/libc | In the kernel, a pure virtual call returns instead of stopping |
