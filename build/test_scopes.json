@@ -239,7 +239,8 @@
       ],
       "suites": [
         "EventRing",
-        "HandleRevoke"
+        "HandleRevoke",
+        "RingWaiters"
       ]
     },
     {

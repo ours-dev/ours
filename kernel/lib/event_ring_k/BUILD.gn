@@ -5,6 +5,7 @@ cpp_interface("headers") {
   public = [
     "include/event_ring_k/cap_uandle.hpp",
     "include/event_ring_k/event_broker.hpp",
+    "include/event_ring_k/ring_waiters.hpp",
   ]
   public_deps = [
     "//kernel/mm:headers",
@@ -17,7 +18,10 @@ cpp_interface("headers") {
 
 if (toolchain_environment == "kernel") {
   source_set("event_ring_k") {
-    sources = [ "src/event_broker.cpp" ]
+    sources = [
+      "src/event_broker.cpp",
+      "src/ring_waiters.cpp",
+    ]
     public_deps = [ ":headers" ]
     deps = [
       "//kernel/lib/gktl",

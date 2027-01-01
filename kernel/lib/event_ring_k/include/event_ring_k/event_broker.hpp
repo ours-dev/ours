@@ -16,7 +16,6 @@
 #include <ours/object/vmo_dispatcher.hpp>
 #include <ours/rights.hpp>
 #include <ours/status.hpp>
-#include <ours/sync/event.hpp>
 #include <ours/sync/mutex.hpp>
 #include <ours/sync/spin_lock.hpp>
 #include <ours/syscall.hpp>
@@ -28,6 +27,7 @@
 #include <span>
 
 #include <event_ring_k/cap_uandle.hpp>
+#include <event_ring_k/ring_waiters.hpp>
 #include <ustl/box.hpp>
 #include <ustl/option.hpp>
 #include <ustl/rc.hpp>
@@ -217,7 +217,6 @@ class EventBroker final {
         mutable lockdep::Lock<sync::Mutex> sq_lock{lockdep::lock_class<struct EventRingSqMutex>()};
         std::atomic<u32> fast_generation{0};
         std::atomic<KoId> receiver_table_koid{0};
-        std::atomic<u32> space_waiters{0};
         void *sq_base TA_GUARDED(sq_lock) = nullptr;
         u32 sq_capacity TA_GUARDED(sq_lock) = 0;
         ustl::Arc<object::HandleTable> receiver_table{};
@@ -230,13 +229,14 @@ class EventBroker final {
         /// Slots set aside for completions that come later: one for each armed InterruptDispatcher
         /// or TimerDispatcher bound here, and one for each call awaiting its answer here.
         u32 reserved_async_slots TA_GUARDED(cq_lock) = 0;
-        u32 cq_waiters TA_GUARDED(cq_lock) = 0;
         u64 reply_used_mask TA_GUARDED(cq_lock) = 0;
         std::array<u32, LOCAL_REPLIES_PER_RING> reply_gens TA_GUARDED(cq_lock){};
         std::array<LocalReplyEntry, LOCAL_REPLIES_PER_RING> reply_entries TA_GUARDED(cq_lock){};
 
-        sync::Event wake_event{};
-        sync::Event space_wake_event{};
+        /// Threads in `enter_ring(Wait)` at this ring, for a completion.
+        RingWaiters cq_waiters{};
+        /// Threads in `enter_ring(WaitSend)` at another ring, for room on this one's queue.
+        RingWaiters space_waiters{};
     };
 
     struct DelegatedPayloadCleanup {
@@ -382,6 +382,15 @@ class EventBroker final {
 
     [[nodiscard]]
     auto ring_unreserved_free(RingId ring_id) const noexcept -> u32;
+
+    /// Waits until |ring_id| may have room for a message.
+    ///
+    /// Returns:
+    ///   - Ok: there is room, or a wakeup came and the caller tries again.
+    ///   - PeerClosed: the ring is gone.
+    ///   - TimeOut, or the status of the signal that ended the wait.
+    [[nodiscard]]
+    auto wait_for_space(RingId ring_id, time::Deadline const &deadline) noexcept -> Status;
 
     [[nodiscard]]
     auto select_endpoint_worker_fast(object::EndpointDispatcher &endpoint, u64 badge,
