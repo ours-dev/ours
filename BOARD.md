@@ -101,3 +101,4 @@ Written by `./ours ticket`; do not edit.
 | T-0095 | Low | claimed | 2027-03-02 | agents/claude/guard-option-values | system/lib/lockdep | A lock's class is named by a value, not by a call |
 | T-0096 | Low | claimed | 2027-03-02 | agents/claude/guard-option-values | kernel/task | A PI lock guard repeats the state its caller has saved already |
 | T-0097 | Low | open | 2027-03-02 | - | tools/ours/monitor | The monitor finds no NODES symbol in the dbg image, so it reads no runtime structures |
+| T-0098 | Low | open | 2027-03-02 | - | kernel/sync | Every lock writes out how the CPU's state is saved around it |
