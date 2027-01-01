@@ -525,7 +525,7 @@ namespace {
     /// runs under the address space's lock.
     auto keep(MapsPass &pass, InfoMaps const &record) -> void {
         if (pass.records != nullptr && pass.records->size() < pass.records->capacity()) {
-            auto _ = pass.records->push_back(record); // within capacity, so it cannot fail
+            auto _ = pass.records->try_push_back(record); // within capacity, so it cannot fail
         }
         ++pass.count;
     }
@@ -593,7 +593,7 @@ auto ProcessDispatcher::get_maps(usize const max, ktl::Vec<InfoMaps> *const reco
         status != Status::Ok) {
         return status;
     }
-    if (records->reserve(std::min(max, counting.count)).is_err()) {
+    if (records->try_reserve(std::min(max, counting.count)).is_err()) {
         return Status::NoMemory;
     }
 

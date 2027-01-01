@@ -168,7 +168,7 @@ namespace xarray {
         };
         typedef Node *NodePtrMut;
         typedef Node const *NodePtr;
-        typedef typename A::template RebindT<Node> Allocator;
+        typedef typename A::template Rebind<Node> Allocator;
 
         auto make_cursor(usize index, usize shift) -> Cursor {
             return Cursor(this, index, shift, 0, 0, Cursor::ROOT_TAG, 0);

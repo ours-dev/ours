@@ -192,7 +192,7 @@ namespace {
 
         // More than two slabs hold, so that nothing below grows it.
         ktl::Vec<void *> objects;
-        ASSERT_FALSE(objects.reserve(128).is_err());
+        ASSERT_FALSE(objects.try_reserve(128).is_err());
 
         arch::AutoInterruptDisabler const irq;
         auto const made_before = made.get();
@@ -205,7 +205,7 @@ namespace {
         while (true) {
             auto *const object = cache->allocate(mm::ALLOC_ATOMIC);
             ASSERT_NE(object, nullptr);
-            ASSERT_FALSE(objects.push_back(object).is_err());
+            ASSERT_FALSE(objects.try_push_back(object).is_err());
             if (mm::virt_to_folio(object) != host) {
                 break;
             }
@@ -220,7 +220,7 @@ namespace {
         while (again != first) {
             again = cache->allocate(mm::ALLOC_ATOMIC);
             ASSERT_NE(again, nullptr);
-            ASSERT_FALSE(objects.push_back(again).is_err());
+            ASSERT_FALSE(objects.try_push_back(again).is_err());
         }
         EXPECT_EQ(partial.get() - partial_before, isize(1));
         EXPECT_EQ(made.get() - made_before, isize(2));
@@ -260,20 +260,20 @@ namespace {
 
     KTEST(Heap, MoreThan256VmallocBuffersLiveAtOnce) {
         constexpr auto COUNT = usize{300};
-        ktl::Vec<ustl::Option<heap::VmBuffer>> buffers;
-        ASSERT_FALSE(buffers.reserve(COUNT).is_err());
+        ktl::Vec<heap::VmBuffer> buffers;
+        ASSERT_FALSE(buffers.try_reserve(COUNT).is_err());
         for (usize i = 0; i < COUNT; ++i) {
             auto buffer = heap::vmalloc(PAGE_SIZE, mm::ALLOC_KERNEL);
             ASSERT_TRUE(buffer.is_some());
             std::ranges::fill(buffer->bytes(), static_cast<std::byte>(i));
-            ASSERT_FALSE(buffers.push_back(ustl::move(buffer)).is_err());
+            ASSERT_FALSE(buffers.try_push_back(ustl::move(*buffer)).is_err());
         }
 
         // Each holds what was written to it, and each is followed by a page nothing maps.
         auto kept = usize{0};
         auto guarded = usize{0};
         for (usize i = 0; i < COUNT; ++i) {
-            auto const bytes = buffers[i]->bytes();
+            auto const bytes = buffers[i].bytes();
             kept += std::ranges::all_of(
                 bytes, [i](auto const byte) { return byte == static_cast<std::byte>(i); });
             guarded += !is_mapped(address_of(bytes.data()) + PAGE_SIZE);

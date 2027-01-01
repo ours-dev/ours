@@ -53,6 +53,7 @@
       "paths": [
         "kernel/arch/x86/mm/",
         "kernel/lib/heap/",
+        "kernel/lib/ktl/",
         "kernel/lib/numa/",
         "kernel/mm/"
       ],
@@ -62,6 +63,7 @@
         "BtiStress",
         "Heap",
         "KernelStack",
+        "KtlVec",
         "LargePage",
         "MemoryPressure",
         "PageQueues",

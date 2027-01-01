@@ -4,10 +4,12 @@
 #ifndef USTL_IO_CIRCULAR_BUFFER_HPP
 #define USTL_IO_CIRCULAR_BUFFER_HPP 1
 
+#include <ustl/collections/allocator.hpp>
 #include <ustl/collections/error.hpp>
 #include <ustl/option.hpp>
 #include <ustl/result.hpp>
 
+#include <memory>
 #include <type_traits>
 #include <utility>
 
@@ -24,19 +26,15 @@ namespace ustl::io {
 /// allocator is up to give it capacity. Until then the buffer holds
 /// nothing and every push is discarded.
 ///
-/// Like ustl::collections::Vec, this follows the kernel allocator contract
-/// rather than the standard one: `A::allocate(n)` returns `n` already
-/// value-initialized elements, so slots are live objects assigned into,
-/// never raw storage placement-newed over. Hence the element type must be
-/// default constructible and move assignable.
-template <typename T, typename A>
+/// As in ustl::collections::Vec, only the elements the ring holds exist; the
+/// storage around them is raw.
+template <typename T, collections::AllocatorFor<T> A = collections::Allocator<T>>
 class CircularBuffer final {
     static_assert(std::is_object_v<T>, "CircularBuffer values must be object types.");
-    static_assert(std::is_default_constructible_v<T>,
-                  "CircularBuffer values must be default constructible; its allocator "
-                  "value-initializes.");
-    static_assert(std::is_nothrow_move_assignable_v<T>,
-                  "CircularBuffer values must be nothrow move assignable.");
+    static_assert(std::is_nothrow_destructible_v<T>,
+                  "CircularBuffer values must be nothrow destructible.");
+    static_assert(std::is_nothrow_move_constructible_v<T>,
+                  "CircularBuffer values must be nothrow move constructible.");
 
   public:
     using value_type = T;
@@ -52,7 +50,8 @@ class CircularBuffer final {
     auto operator=(CircularBuffer const &) -> CircularBuffer & = delete;
 
     CircularBuffer(CircularBuffer &&other) noexcept
-        : m_data(std::exchange(other.m_data, nullptr))
+        : m_allocator(other.m_allocator)
+        , m_data(std::exchange(other.m_data, nullptr))
         , m_capacity(std::exchange(other.m_capacity, 0U))
         , m_head(std::exchange(other.m_head, 0U))
         , m_size(std::exchange(other.m_size, 0U)) {}
@@ -60,6 +59,7 @@ class CircularBuffer final {
     auto operator=(CircularBuffer &&other) noexcept -> CircularBuffer & {
         if (this != std::addressof(other)) {
             release();
+            m_allocator = other.m_allocator;
             m_data = std::exchange(other.m_data, nullptr);
             m_capacity = std::exchange(other.m_capacity, 0U);
             m_head = std::exchange(other.m_head, 0U);
@@ -102,13 +102,13 @@ class CircularBuffer final {
             return ok();
         }
 
-        auto *const buffer = allocator_type::allocate(capacity);
-        if (!buffer) {
-            return err(collections::Error::OutOfMemory);
+        auto fresh = m_allocator.try_allocate(capacity);
+        if (fresh.is_err()) {
+            return err(fresh.unwrap_err());
         }
 
         release();
-        m_data = buffer;
+        m_data = fresh.unwrap();
         m_capacity = capacity;
         return ok();
     }
@@ -122,12 +122,16 @@ class CircularBuffer final {
             return;
         }
 
-        m_data[(m_head + m_size) % m_capacity] = value;
+        auto *const slot = m_data + (m_head + m_size) % m_capacity;
         if (m_size == m_capacity) {
-            // Full: the write above landed on the oldest slot, so the head
-            // follows it round.
+            // Full: the slot is the oldest element's, so that one goes first and the head follows
+            // it round. Copied before, since |value| may be that element.
+            auto copy = value;
+            std::destroy_at(slot);
+            std::construct_at(slot, std::move(copy));
             m_head = (m_head + 1U) % m_capacity;
         } else {
+            std::construct_at(slot, value);
             m_size += 1U;
         }
     }
@@ -139,6 +143,7 @@ class CircularBuffer final {
         }
 
         auto result = Option<value_type>(std::move(m_data[m_head]));
+        std::destroy_at(m_data + m_head);
         m_head = (m_head + 1U) % m_capacity;
         m_size -= 1U;
         return result;
@@ -155,21 +160,22 @@ class CircularBuffer final {
     }
 
     auto clear() noexcept -> void {
+        while (!empty()) {
+            std::destroy_at(m_data + m_head);
+            m_head = (m_head + 1U) % m_capacity;
+            m_size -= 1U;
+        }
         m_head = 0U;
-        m_size = 0U;
     }
 
   private:
     auto release() noexcept -> void {
-        if (m_data) {
-            allocator_type::deallocate(m_data, m_capacity);
-            m_data = nullptr;
-        }
-        m_capacity = 0U;
-        m_head = 0U;
-        m_size = 0U;
+        clear();
+        m_allocator.deallocate(std::exchange(m_data, nullptr), std::exchange(m_capacity, 0U));
     }
 
+    [[no_unique_address]]
+    allocator_type m_allocator{};
     pointer m_data = nullptr;
     size_type m_capacity = 0U;
     /// Index of the oldest element; the ring runs forward from here.

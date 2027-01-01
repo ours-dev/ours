@@ -38,6 +38,7 @@ if (toolchain_environment == "kernel") {
     public_deps = [
       ":core.headers",
       ":request",
+      "//kernel/lib/heap:headers",
       "//kernel/mm:headers",
       "//system/lib/lockdep",
       "//system/public",

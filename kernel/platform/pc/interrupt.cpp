@@ -98,7 +98,7 @@ namespace {
 
         ktl::Vec<arch::IoApic> io_apics;
         for (auto const &entry: acpi::entries<acpi::madt::IoApicEntry>(*madt)) {
-            auto slot = io_apics.emplace_back();
+            auto slot = io_apics.try_emplace_back();
             ASSERT(slot, "Out of memory while collecting IO-APICs from the MADT");
             slot.unwrap()->init(PhysAddr{entry.io_apic_address}, VirtAddr{}, entry.global_irq_base);
             platform::reserve_kernel_mmio(PhysAddr{entry.io_apic_address}, PAGE_SIZE);
@@ -106,7 +106,7 @@ namespace {
 
         ktl::Vec<arch::IoApicIsaOverride> io_apic_isa_overrides;
         for (auto const &entry: acpi::entries<acpi::madt::InterruptSourceOverrideEntry>(*madt)) {
-            auto slot = io_apic_isa_overrides.emplace_back(parse_io_apic_isa_overrides(entry));
+            auto slot = io_apic_isa_overrides.try_emplace_back(parse_io_apic_isa_overrides(entry));
             ASSERT(slot, "Out of memory while collecting IO-APIC ISA overrides from the MADT");
         }
 
@@ -143,7 +143,7 @@ namespace {
             return std::ranges::find(taken, gsi) != taken.end();
         };
         auto const remember = [&gsis](HIrqNum const gsi) -> void {
-            auto slot = gsis.emplace_back(gsi);
+            auto slot = gsis.try_push_back(gsi);
             ASSERT(slot, "Out of memory while collecting the GSIs of the IO-APIC pins");
         };
         for (auto isa = IsaIrqNum{0}; isa < NUM_ISA_IRQS; ++isa) {

@@ -375,7 +375,7 @@ namespace {
             return {};
         }
         auto bytes = ktl::Vec<u8>{};
-        if (bytes.resize(layout.size).is_err()) {
+        if (bytes.try_resize(layout.size).is_err()) {
             log::warn("userabi: no memory to lay out the ACPI tables ({} bytes)", layout.size);
             return {};
         }

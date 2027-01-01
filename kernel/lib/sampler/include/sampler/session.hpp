@@ -11,6 +11,7 @@
 #include <atomic>
 
 #include <arch/stack_root.hpp>
+#include <heap/vmalloc.hpp>
 #include <ktl/vec.hpp>
 #include <ours/chrono.hpp>
 #include <ours/lockdep.hpp>
@@ -20,6 +21,7 @@
 #include <ours/sync/mutex.hpp>
 #include <ours/time/timer.hpp>
 #include <ustl/box.hpp>
+#include <ustl/option.hpp>
 
 /// The kernel half of the sampling profiler: what makes a sample happen, and what a session owns.
 ///
@@ -258,10 +260,11 @@ class Session final {
     /// refusing.
     u32 m_readers TA_GUARDED(LOCK) = 0;
 
-    /// The per-CPU buffer headers, and the slots they borrow: one block,
-    /// records_per_cpu for each possible CPU in turn.
+    /// The per-CPU buffer headers, and the SampleRecords they borrow: one
+    /// buffer, records_per_cpu for each possible CPU in turn. From vmalloc,
+    /// since it may be MAX_BUFFER_SIZE times the CPUs.
     ours::mm::CpuLocal::PerCpu<SampleBuffer> m_buffers;
-    ktl::Vec<SampleRecord> m_slots;
+    ustl::Option<heap::VmBuffer> m_slots;
 
     /// The kernel's FDEs, sorted by start address, for the unwinder; empty
     /// when the index could not be built.
