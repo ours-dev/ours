@@ -65,7 +65,7 @@ Written by `./ours ticket`; do not edit.
 | T-0059 | Medium | open | 2027-01-14 | - | kernel/arch/x86/phys | A firmware memory map that already reserves the VGA hole panics the boot |
 | T-0060 | Low | open | 2027-03-01 | - | kernel/lib/gktl | Counter::max_across_all_cpus() and min_across_all_cpus() answer 0 or 1 |
 | T-0061 | Low | open | 2027-03-01 | - | kernel/mm | Filling a 2 MiB block leaves old shared-zero-page mappings in place |
-| T-0062 | Medium | open | 2027-01-14 | - | kernel/tests | A failed check returns while a live thread still reads the test's stack frame |
+| T-0062 | Medium | claimed | 2027-01-14 | agents/claude/kernel-refactor | kernel/tests | A failed check returns while a live thread still reads the test's stack frame |
 | T-0063 | Medium | open | 2027-01-14 | - | kernel/tests | A failed check leaves the shell thread pinned, or a scheduler knob changed, for every later test |
 | T-0064 | Low | done | 2027-03-01 | agents/claude/syscall-publish | kernel/lib/syscall | Every creating system call writes out by hand how a new handle reaches the program |
 | T-0065 | Low | open | 2027-03-01 | - | kernel/kernel/task | DpcRunner::cancel() answers NotFound for a running Dpc where its header promises BadState |
