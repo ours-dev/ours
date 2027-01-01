@@ -1,13 +1,9 @@
 #include <ours/lockdep.hpp>
 #include <ours/sync/event.hpp>
-#include <ours/task/auto_preempt_disabler.hpp>
-#include <ours/task/scheduler.hpp>
+#include <ours/task/thread.hpp>
 #include <ours/time/clock.hpp>
 
-#include <arch/auto_interrupt_disabler.hpp>
-
 namespace ours::sync {
-using task::Scheduler;
 using task::Thread;
 
 /// Blocks until the event is signalled, or returns at once if it already is. An auto-unsignal event
@@ -37,40 +33,23 @@ auto Event::unsignal() -> void {
     m_result.reset();
 }
 
-/// Signals the event, waking waiters and, unless exactly one waiter consumed it, latching the
-/// result so a later wait() returns at once: a manual-reset event always latches, an auto-unsignal
-/// event only when there was nobody to hand the signal to (lock_for_notify_one/all answer none()
-/// for an empty queue).
+/// Latches the result, so that a later wait() returns at once, unless one waiter consumes it: an
+/// auto-unsignal event with somebody in its queue hands the signal over.
 auto Event::signal(Status status) -> void {
-    // Interrupts off for all of it: the queue lock here, and the PI and run-queue locks
-    // Scheduler::unpark_thread() takes below, are spin locks an interrupt on this CPU can want too
-    // (the tick takes the run-queue lock), and object::wait_one's observer signals from system call
-    // context, which runs with interrupts on. The disabler outlasts the guard's unlock():
-    // unpark_thread() runs after the queue lock is dropped and still needs interrupts off.
-    arch::AutoInterruptDisabler const irq_disabler;
-    Guard<sync::ChainSpinLock, IrqSave> guard{m_wq.get_lock()};
-
-    // Already signalled and not yet consumed: a second signal has nothing to add, and no one can be
-    // parked, since wait_etc() returns without parking while the result stands.
-    if (m_result.is_some()) {
-        return;
-    }
-
-    ustl::Option<Thread::UnparkList> unpark_threads;
+    auto const latch = [this, status]() TA_REQUIRES(m_wq.get_lock()) -> void {
+        // A second signal has nothing to add to one that stands, and wakes nobody: wait_etc() does
+        // not park while the result is there.
+        if (m_result.is_some()) {
+            return;
+        }
+        if (!(m_options & Options::AutoUnsignal) || m_wq.is_empty()) {
+            m_result = status;
+        }
+    };
     if (!!(m_options & Options::AutoUnsignal)) {
-        unpark_threads = m_wq.lock_for_notify_one<Thread::UnparkList>(status);
+        m_wq.notify_one_with(status, latch);
     } else {
-        unpark_threads = m_wq.lock_for_notify_all<Thread::UnparkList>(status);
-    }
-
-    auto const need_unpark = unpark_threads && !unpark_threads->empty();
-    if (!(m_options & Options::AutoUnsignal) || !need_unpark) {
-        m_result = status;
-    }
-
-    if (need_unpark) {
-        guard.unlock();
-        Scheduler::unpark_thread(ustl::move(*unpark_threads));
+        m_wq.notify_all_with(status, latch);
     }
 }
 } // namespace ours::sync

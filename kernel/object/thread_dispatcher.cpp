@@ -205,7 +205,7 @@ auto ThreadDispatcher::trampoline(Self *self) -> i32 {
     // after it was started but before it first ran would otherwise begin its
     // program at the entry point, and die only at its first interrupt or
     // system call, having run user code in a process that is already dying.
-    task::Thread::Current::process_pending_signals();
+    task::Thread::Current::process_pending_work();
     arch_enter_uspace(&frame);
 }
 

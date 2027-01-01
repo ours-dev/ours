@@ -507,6 +507,26 @@ def _thread_summary(target: lldb.SBTarget, address: int) -> str:
             f"{state.GetValue() or '?'} [{flags.GetValue() or '?'}]")
 
 
+CPU_MASKS = "ours::Cpu::STATES"
+CPU_STATE = "ours::Cpu::State"
+
+
+def _possible_cpus(target: lldb.SBTarget) -> int | None:
+    """The kernel's mask of the CPUs this machine can have, or None if it cannot
+    be read. It decides, and not what the unit holds: every CPU has a unit, and
+    one that is never used may still carry a Scheduler copied from the template."""
+    masks = _find_global(target, CPU_MASKS)
+    states = target.FindFirstType(CPU_STATE)
+    if masks is None or not states.IsValid():
+        return None
+    at = {state.GetName(): state.GetValueAsUnsigned() for state in states.GetEnumMembers()}
+    size = masks.GetByteSize() // at["Count"]
+    error = lldb.SBError()
+    mask = target.GetProcess().ReadUnsignedFromMemory(
+        masks.GetLoadAddress() + at["Possible"] * size, size, error)
+    return None if error.Fail() else mask
+
+
 def cpus(debugger: lldb.SBDebugger, command: str, exe_ctx: lldb.SBExecutionContext,
          result: lldb.SBCommandReturnObject, _internal) -> None:
     """What each CPU is running, from two independent places."""
@@ -525,8 +545,13 @@ def cpus(debugger: lldb.SBDebugger, command: str, exe_ctx: lldb.SBExecutionConte
     # disagree is a trap.
     lines = [f"{'cpu':>3}  {'running':<44} {'queued':>6} {'rqweight':>9}  note"]
     seen = 0
-    offline: list[int] = []
+    possible = _possible_cpus(target)
+    if possible is None:
+        result.SetError(f"cpus: {CPU_MASKS} cannot be read")
+        return
     for cpu in range(count):
+        if not possible >> cpu & 1:
+            continue
         offset, _ = _offset_for_cpu(target, cpu)
         if offset is None:
             continue
@@ -543,13 +568,6 @@ def cpus(debugger: lldb.SBDebugger, command: str, exe_ctx: lldb.SBExecutionConte
             notes.append("no scheduler")
         else:
             bad = _canary(sched, "ours::task::Scheduler")
-            # A unit exists for every possible CPU, but only the onlined ones
-            # ever construct a Scheduler in it. Listing the other twelve as
-            # errors buries the four lines that matter, so they are counted and
-            # summarised under the table instead.
-            if bad == "unconstructed" and via_cpulocal == 0:
-                offline.append(cpu)
-                continue
             if bad:
                 notes.append(f"scheduler {bad}")
             fair_q = _word(_child(sched, "m_fair", "m_queue", "m_num_queued"))
@@ -582,10 +600,6 @@ def cpus(debugger: lldb.SBDebugger, command: str, exe_ctx: lldb.SBExecutionConte
     if seen == 0:
         result.SetError("cpus: no CPU has a per-CPU unit yet")
         return
-    if offline:
-        lines.append(f"     ({len(offline)} more with a unit but no scheduler "
-                     f"-- never onlined: "
-                     f"{', '.join(str(c) for c in offline)})")
     result.AppendMessage("\n".join(lines))
 
 

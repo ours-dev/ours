@@ -176,9 +176,15 @@ class Scheduler {
     TA_REQUIRES(thread->get_pi_lock())
     static auto unpark_thread(Thread *thread, UnparkOptions = UnparkOptions::None) -> CpuNum;
 
-    /// Makes each thread ready and requests rescheduling once for the batch.
+    /// Makes the threads of a wait queue's batch ready, and then asks each CPU that has to
+    /// reschedule once.
     ///
-    /// Behavior: takes and releases each thread's PI lock separately.
+    /// Behavior: takes and releases each thread's PI lock separately, and ends its wait under it. A
+    /// woken thread that outranks the caller on this CPU runs before this returns, unless the
+    /// caller holds preemption off or is in an interrupt handler: then it runs when that ends.
+    ///
+    /// Pre:
+    ///   - A caller that holds a spin lock holds preemption off too.
     static auto unpark_thread(Thread::UnparkList, UnparkOptions = UnparkOptions::None) -> void;
 
     /// Prompts |thread| to check pending signals before returning to user space.
@@ -389,6 +395,10 @@ class Scheduler {
 
     TA_REQUIRES(get_lock())
     auto update_runtime() -> void;
+
+    /// Asks this CPU to pick a thread anew: in place, or by an IPI from another CPU.
+    TA_REQUIRES(get_lock())
+    auto request_reschedule() -> void;
 
     TA_NO_THREAD_SAFETY_ANALYSIS
     auto switch_context(Thread *curr, Thread *next) -> void;

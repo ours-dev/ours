@@ -49,8 +49,13 @@ auto WaiterState::prepare_sleep(Thread *thread, Interruptible interruptible, Sta
 auto WaiterState::unsleep(Thread *thread, Status status) -> CpuNum {
     thread->get_pi_lock().assert_held();
     m_blocked_status = status;
-    m_interruptible = Interruptible::No;
+    end_wait(thread);
     return Scheduler::unpark_thread(thread);
+}
+
+auto WaiterState::end_wait(Thread *thread) -> void {
+    thread->get_pi_lock().assert_held();
+    m_interruptible = Interruptible::No;
 }
 
 WaitQueueBase::WaitQueueBase(Type const type)
@@ -119,12 +124,8 @@ auto WaitQueueBase::park_queued(Thread *thread, time::Deadline deadline) -> Stat
 
 TA_NO_THREAD_SAFETY_ANALYSIS
 auto WaitQueueBase::try_unpark_thread(Thread *thread, Status status) -> bool {
-    // Both callers come here holding |thread|'s PI lock, and this used to
-    // end in wake_dequeued_thread(), which takes that lock again. SpinLock
-    // does not nest: in dbg_1 that is SpinLock::acquire()'s !is_held()
-    // assertion, and without assertions the CPU spins for good, interrupts
-    // off, on a lock it holds itself. See the note above
-    // WaiterState::prepare_sleep() for why this is an assert and not TA_REQUIRES.
+    // See the note above WaiterState::prepare_sleep() for why this is an assert
+    // and not TA_REQUIRES.
     thread->get_pi_lock().assert_held();
     DEBUG_ASSERT(!!(thread->state() & Thread::State::Parked));
 

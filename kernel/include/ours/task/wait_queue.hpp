@@ -13,6 +13,9 @@ namespace ours::task {
 /// when there is nothing to wait for, or nothing.
 using ParkCheck = ustl::function::Function<auto()->ustl::Option<Status>>;
 
+/// What a notify does under the queue's lock before it takes the waiters off, or nothing.
+using NotifyStep = ustl::function::Function<auto()->void>;
+
 class WaitQueue final: public WaitQueueBase {
   public:
     WaitQueue() : WaitQueueBase(Type::Plain) {}
@@ -37,30 +40,47 @@ class WaitQueue final: public WaitQueueBase {
                      ThreadSignals = ThreadSignals::None, Interruptible = Interruptible::Yes,
                      ParkCheck const &check = {}) -> Status;
 
-    /// Collects waiters without waking them, so the caller can act while they are committed but not
-    /// yet running: Mutex::release_slowpath publishes the new owner between the two, Event::signal
-    /// records its result. The queue lock is the caller's: "lock_for" names the phase, not an
-    /// acquisition, and Event::signal already holds it when it calls in. Returns nothing for an
-    /// empty queue, so a caller can tell "nobody was waiting" from "somebody was".
-    template <typename UnparkThreads> // Thread::UnparkList
-    TA_REQUIRES(get_lock()) auto lock_for_notify_one(Status) -> ustl::Option<UnparkThreads>;
+    /// Asserts that a thread may be woken here: a caller that holds a spin lock holds preemption
+    /// off too.
+    ///
+    /// Behavior: for code that wakes a thread only on some calls, so that every call checks its
+    /// caller, and not the rare one alone that finds somebody waiting.
+    static auto assert_may_notify() -> void;
 
-    template <typename UnparkThreads> // Thread::UnparkList
-    TA_REQUIRES(get_lock()) auto lock_for_notify_all(Status) -> ustl::Option<UnparkThreads>;
+    /// Wakes the waiter the scheduler would run first, if there is one, with |status|.
+    ///
+    /// Behavior: as notify_all_with(), for one waiter.
+    auto notify_one_with(Status status, NotifyStep const &step) -> void;
 
-    auto notify_one(Status) -> void;
+    /// Wakes every waiter, each with |status|.
+    ///
+    /// Behavior: |step| runs first, under the queue's lock, which the waiters are taken off under
+    /// too: what it reads or writes changes together with who waits. All of them are made ready
+    /// before any of them can run on this CPU, and a CPU that has to reschedule is asked once. One
+    /// that outranks the caller runs before this returns, unless the caller holds preemption off or
+    /// is in an interrupt handler. The queue is not touched once the first waiter is made ready, so
+    /// its owner may be one of them and free it.
+    ///
+    /// Pre:
+    ///   - |step| does not block or wake a thread.
+    ///   - A caller that holds a spin lock holds preemption off too, or it would be switched away
+    ///     from with the lock.
+    auto notify_all_with(Status status, NotifyStep const &step) -> void;
 
-    auto notify_all(Status) -> void;
+    auto notify_one(Status const status) -> void {
+        notify_one_with(status, {});
+    }
+
+    auto notify_all(Status const status) -> void {
+        notify_all_with(status, {});
+    }
 
   private:
-    /// Removes the head waiter and returns its thread; notify_one/notify_all and the two-phase
-    /// lock_for_notify_* pair differ only in what they do after this.
+    auto notify_up_to(usize max_wake, Status status, NotifyStep const &step) -> void;
+
+    /// Takes the head waiter off the queue and returns its thread.
     TA_REQUIRES(get_lock())
     auto dequeue_front_locked(Status status) -> Thread *;
-
-    /// Second half of a wake: resumes a thread this queue has dequeued. Called with the queue lock
-    /// dropped, since it takes |thread|'s PI lock itself (the outer lock).
-    auto wake_dequeued_thread(Thread *thread, Status status) -> void;
 };
 
 } // namespace ours::task

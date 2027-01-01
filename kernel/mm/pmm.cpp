@@ -16,6 +16,7 @@
 #include <ours/sync/event.hpp>
 #include <ours/sync/spin_lock.hpp>
 #include <ours/task/thread.hpp>
+#include <ours/task/wait_queue.hpp>
 #include <ours/time/timer.hpp>
 
 #include <algorithm>
@@ -383,6 +384,7 @@ namespace {
     /// records a zone an allocation found short on its node, signalling the
     /// event the reclaimer registered on the node's first mark.
     auto observe_pressure(ustl::Option<PmZone const &> depleted_zone = ustl::NONE) -> void {
+        task::WaitQueue::assert_may_notify();
         GATE.check_signal();
         if (!depleted_zone) {
             return;

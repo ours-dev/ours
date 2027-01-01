@@ -30,8 +30,8 @@
 **现象**：潜伏。需要在 `Guard<SpinLock, IrqSave>` 的临界区里触发一个会返回的同步异常
 （内核 `#PF` 被解决、`#BP`、`#DB`），并且该临界区里刚好设了本地调度请求。
 
-**原因**：`irq::handle_irq_postamble()`（`kernel/kernel/irq/mod.cpp:85-93`）只看
-`PreemptionState::is_preemption_enabled() && take_pending_local()`，不看被打断的 `frame` 里的 IF。
+**原因**：`irq::leave_trap()`（`kernel/kernel/irq/entry.cpp`）只看
+`PreemptionState::should_preempt()`，不看被打断的 `frame` 里的 IF。
 只用 `IrqSave`（不带 `PreemptDisable`）的临界区里抢占计数是 0、中断关着，可屏蔽中断进不来，
 但同步异常能进来；如果临界区里的唤醒（`reschedule_mask()`，`scheduler.cpp:293-322`）设了本地
 挂起位，异常收尾就会在持着自旋锁的情况下 `Thread::Current::preempt()`。
@@ -39,25 +39,6 @@
 **照谁改**：Linux `irqentry_exit()` 只在 `!regs_irqs_disabled(regs)` 时才考虑
 `preempt_schedule_irq()`（`kernel/entry/common.c`）。这里在 `arch_handle_exception()`
 （`faults.cpp:433`）或 postamble 里加上「被打断时中断是开着的」这个条件。
-
-## 4. `PreemptionState` 的标志位在线程上下文里做非原子读-改-写，会被中断里的更新覆盖
-
-**现象**：只影响 `NoReschedPreempt` 这个提示位，计数和抢占的实际投递不受影响。
-
-**原因**：中断的 preamble/postamble 改的是被打断线程的同一个 `m_counter`
-（`irq/mod.cpp:62-64, 88-92`），而线程上下文里的读-改-写是开着中断做的：独立使用的
-`AutoPreemptDisabler`（`object_cache.cpp:706`、`cpu_stopper.cpp:75/101/138`、`mutex.cpp:75/282`）、
-`LocalLock`（`local_lock.cpp:15-19`）、`set_timeslice_extension`（`mutex.cpp:47/112/196`）、
-`init_percpu`（`init.cpp:74`）。两个计数能保住，因为中断对它们的净改变是 0；标志位保不住：
-线程在 `enable_preemption` 里读了 `m_counter`，时钟中断里 `mark_preempt_pending -> add_pending`
-把 NRP 置 false，postamble 因为计数还是 1 不抢占，线程随后写回旧的 NRP=true。
-`take_pending_local()` 看的是 `m_pendings` 而不是 NRP（`preemption_state.hpp:132-141`），
-所以抢占照样送达；NRP 只被 `unpark_preempt`（提示）和 Mutex 自旋循环（`mutex.cpp:133`）读，
-丢了只会让让出推迟到自旋超时或下一个 tick。
-
-**照谁改**：Linux 的 `preempt_count` 是 per-CPU 的，用一条中断原子的 `incl %gs:__preempt_count`
-修改。这里 `preemption_state.hpp:20` 已经有 `TODO: From per thread to per scheduler`；
-在那之前，至少让线程上下文的读-改-写对中断原子（关中断，或把标志位移出与中断共享的字）。
 
 ## 5. `CpuStopper` 的 `stop_cpus` 只等到第一个 CPU 完成就返回，且不加锁重写别的 CPU 仍在队列里的节点
 

@@ -128,6 +128,13 @@
   `zircon/kernel/lib/kconcurrent/docs/chainlock.md`). The
   `OwnedWaitQueue::lock_pi_chain_*` stubs are reserved for it, and the empty
   `system/lib/concurrent` exists to hold it.
+- A CPU's request to pick a thread again is the CPU's (`RescheduleRequest`), not
+  the running thread's; `PreemptionState` holds only what keeps preemption off
+  (T-0071, 2026-12-31). A wake goes through `WaitQueue::notify_one_with()` or
+  `notify_all_with()`, which own the order of locks and carry the request out
+  before they return. So whoever wakes under a spin lock, or allocates or frees
+  frames under one, takes it `IrqSaveAndPreemptDisable`;
+  `WaitQueue::assert_may_notify()` checks it.
 - A chain lock is taken and released only in the transaction active on the CPU
   (`kconcurrent::ChainLockTransaction`), which gives it its token and counts
   it, after Zircon (the user's decision of 2026-12-22, over call sites that pass

@@ -244,8 +244,8 @@ auto Scheduler::trampoline_handoff() -> void {
     self.m_canary.verify<Self>();
 
     // Completing the switch may wake a thread that should run before this one. As the scope ends,
-    // with interrupts on, that request is taken; a thread resumed in reschedule_common() has its
-    // caller's scope to do it.
+    // with interrupts on, that request is taken; a thread resumed in reschedule_common() takes it
+    // in Thread::Current, which called that.
     AutoPreemptDisabler const no_preemption;
 
     // Complete the switch before interrupts are enabled: the outgoing thread keeps on_cpu set
@@ -353,6 +353,7 @@ auto Scheduler::unpark_thread(Thread *thread, UnparkOptions const options) -> Cp
 }
 
 auto Scheduler::unpark_thread(Thread::UnparkList threads, UnparkOptions const options) -> void {
+    AutoEagerReschedDisabler const until_all_are_queued;
     CpuMask pending;
     while (!threads.empty()) {
         auto *const thread = &threads.front().value();
@@ -360,6 +361,7 @@ auto Scheduler::unpark_thread(Thread::UnparkList threads, UnparkOptions const op
         thread->m_canary.verify<Thread>();
 
         Guard<sync::ChainSpinLock, IrqSave> const thread_guard{thread->get_pi_lock()};
+        thread->waiter_state().end_wait(thread);
         place_woken_thread(thread, options, pending);
     }
     Impl::reschedule_mask(pending);
@@ -370,30 +372,22 @@ auto Scheduler::Impl::reschedule_mask(CpuMask const &mask) -> void {
         return;
     }
 
-    auto const cpu = mm::CpuLocal::current_cpu();
-    auto const need_preempt = mask.test(cpu);
-
     auto *const current_thread = Thread::Current::get();
     current_thread->m_canary.verify<Thread>();
-
     auto &preemption_state = current_thread->preemption_state();
-    if (preemption_state.eager_resched_disabled_count() == 0) {
-        auto remote = mask;
-        remote.set(cpu, false);
-        if (remote.any()) {
-            IpiService::send_resched(remote);
-        }
-    } else {
-        preemption_state.add_pending(mask);
+    auto const cpu = mm::CpuLocal::current_cpu();
+    auto remote = mask;
+    remote.set(cpu, false);
+    if (remote.any()) {
+        preemption_state.request_remote(remote);
     }
-
-    if (!need_preempt) {
-        return;
+    if (mask.test(cpu)) {
+        // The caller holds PI locks or is in an interrupt handler, so this CPU switches when
+        // preemption comes back on, and only that makes sure that it does.
+        DEBUG_ASSERT(preemption_state.is_held_off_by_scope(),
+                     "a reschedule is asked for with nothing ahead that would carry it out");
+        RescheduleRequest::raise();
     }
-
-    // Defer local switch until the next preemption point because callers may hold PI locks or run
-    // inside an interrupt handler.
-    preemption_state.add_pending(cpu);
 }
 
 INIT_CODE
@@ -792,10 +786,18 @@ auto Scheduler::update_runtime() -> void {
 
     if (curr != m_idle_thread) {
         if (Impl::schedule_of(*this, ctx.discipline()).update_thread(*curr, elapsed)) {
-            // Pass m_which_cpu explicitly because a remote CPU may charge this queue under
-            // RunQueueGuard.
-            curr->preemption_state().add_pending(m_which_cpu);
+            request_reschedule();
         }
+    }
+}
+
+/// Under the run queue lock, whether the charge came from this CPU or another: the asked CPU only
+/// notes the request in its interrupt, and takes the lock afterwards.
+auto Scheduler::request_reschedule() -> void {
+    if (m_which_cpu == mm::CpuLocal::current_cpu()) {
+        RescheduleRequest::raise();
+    } else {
+        Thread::Current::preemption_state().request_remote(CpuMask::of(m_which_cpu));
     }
 }
 
@@ -836,7 +838,8 @@ auto Scheduler::reschedule_common(Thread *curr, Mode mode) -> void {
 
     auto const next = prepare_next_thread(curr, mode);
 
-    auto _ = curr->preemption_state().take_pending_local();
+    // Answered by this pick. Interrupts are off and the lock is held, so none was raised since.
+    RescheduleRequest::clear();
 
     if (next == curr) [[unlikely]] {
         return;
@@ -1079,7 +1082,7 @@ auto Scheduler::yield_to_thread(Thread *curr, Thread *next) -> Status {
 }
 
 auto Scheduler::on_preemption_deadline() -> void {
-    Thread::Current::preemption_state().add_pending();
+    RescheduleRequest::raise();
 }
 
 auto Timeslice::evaluate() -> bool {

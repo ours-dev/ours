@@ -62,6 +62,12 @@ class WaiterState {
     /// Answers the CPU the thread was put on (Scheduler::unpark_thread()).
     auto unsleep(Thread *, Status status) -> CpuNum;
 
+    /// Ends the wait of a thread about to be made ready: no signal can interrupt it any more.
+    ///
+    /// Pre:
+    ///   - The caller holds the thread's PI lock.
+    auto end_wait(Thread *) -> void;
+
     auto wait_queue() -> WaitQueueBase * {
         return m_waitqueue;
     }
@@ -281,10 +287,9 @@ class WaitQueueBase {
     TA_REQUIRES(get_lock())
     auto dequeue_waiter_locked(WaiterState &waiter, Status status) -> bool;
 
-    /// Resumes a thread taken off this queue, for a caller that holds its PI lock:
-    /// try_unpark_thread() comes with it, and WaitQueue::wake_dequeued_thread() takes it. The hold
-    /// is with interrupts and preemption off: suspend_or_kill() takes it
-    /// IrqSaveAndPreemptDisable, and handle_timeout() runs in the timer interrupt.
+    /// Resumes a thread taken off this queue, for a caller that holds its PI lock with interrupts
+    /// and preemption off: suspend_or_kill() takes it IrqSaveAndPreemptDisable, and
+    /// handle_timeout() runs in the timer interrupt.
     auto wake_dequeued_thread_locked(Thread *thread, Status status) -> void;
 
     /// Handler for time counted tasks.

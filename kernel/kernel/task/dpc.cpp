@@ -49,13 +49,11 @@ auto DpcQueue::start(CpuNum const cpu) -> void {
     auto _ = m_thread->resume();
 }
 
-/// Interrupts stay off for the whole critical section, as in every other queue in the tree
-/// (TimerQueue takes its own lock this way): with a plain Guard the tick could land inside the
-/// section and switch the holder away, and a spin lock is not released by a context switch, so the
-/// next thread on this CPU to reach the queue (a switch off an exiting thread, which queues the Dpc
-/// that frees it) would find the lock held by a thread no longer running.
+/// Interrupts stay off for the whole critical section, since an interrupt handler enqueues Dpcs,
+/// and preemption as well wherever the lock is held over a wake: the woken thread may outrank this
+/// one, and a switch would leave the lock with a thread that does not run.
 auto DpcQueue::enqueue(Dpc &dpc) -> void {
-    Guard<sync::SpinLock, IrqSave> guard{m_lock};
+    Guard<sync::SpinLock, IrqSaveAndPreemptDisable> guard{m_lock};
 
     DEBUG_ASSERT(Dpc::State::Idle == dpc.state(), "Dpc is already queued or running");
 
@@ -72,7 +70,7 @@ auto DpcQueue::with_queue_of(Dpc &dpc, Operation &&operation) -> Status {
         if (queue == nullptr) {
             return Status::NotFound;
         }
-        Guard<sync::SpinLock, IrqSave> guard{queue->m_lock};
+        Guard<sync::SpinLock, IrqSaveAndPreemptDisable> guard{queue->m_lock};
         // take_over() may have moved it between the read and the lock.
         if (dpc.m_queue.load(std::memory_order_relaxed) == queue) {
             return operation(*queue);
@@ -126,7 +124,7 @@ auto DpcQueue::finish_running() -> void {
 /// The request is made and the worker woken in one critical section, the one the worker reads it
 /// and pops a Dpc in (next()), so no Dpc is lost and none runs twice.
 auto DpcQueue::ask_to_stop() -> void {
-    Guard<sync::SpinLock, IrqSave> guard{m_lock};
+    Guard<sync::SpinLock, IrqSaveAndPreemptDisable> guard{m_lock};
     DEBUG_ASSERT(m_worker == Worker::Serving, "Dpc worker asked to stop twice");
     m_worker = Worker::Stopping;
     m_event.signal();
@@ -159,7 +157,7 @@ auto DpcQueue::keep_serving(CpuNum const cpu) -> void {
 /// |from|'s lock, then this queue's. Nothing else holds two queue locks at
 /// once, so the order cannot meet its reverse.
 auto DpcQueue::take_over(DpcQueue &from) -> void {
-    ScopedGuard guard{IRQ_SAVE, from.m_lock, m_lock};
+    ScopedGuard guard{IRQ_SAVE_AND_PREEMPT_DISABLE, from.m_lock, m_lock};
     from.m_lock.assert_held();
     m_lock.assert_held();
     DEBUG_ASSERT(from.m_running == nullptr, "Dpcs taken over from a queue still served");
@@ -210,7 +208,7 @@ auto DpcQueue::run() -> i32 {
         dpc->m_func(dpc);
 
         // By m_running, not |dpc|: the callback may have released the Dpc and freed it.
-        Guard<sync::SpinLock, IrqSave> guard{m_lock};
+        Guard<sync::SpinLock, IrqSaveAndPreemptDisable> guard{m_lock};
         if (m_running != nullptr) {
             finish_running();
         }

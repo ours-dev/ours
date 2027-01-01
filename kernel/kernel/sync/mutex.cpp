@@ -147,10 +147,10 @@ Mutex::acquire_slowpath(Duration spining_duration, task::Thread *current_thread,
         preempt_disabler.disable();
     }
 
+    // False: the caller need not try again (acquire()).
     auto const acquired = [&]() -> bool {
         if constexpr (TimesliceExtensionEnabled) {
-            return current_thread->preemption_state().set_timeslice_extension(
-                timeslice_extension.value);
+            current_thread->preemption_state().set_timeslice_extension(timeslice_extension.value);
         }
         return false;
     };
@@ -201,7 +201,7 @@ Mutex::acquire_slowpath(Duration spining_duration, task::Thread *current_thread,
             }
 
             if constexpr (TimesliceExtensionEnabled) {
-                if (current_thread->preemption_state().has_preempt_request()) {
+                if (task::RescheduleRequest::is_raised()) {
                     preempt_disabler.enable();
                     preempt_disabler.disable();
                 }

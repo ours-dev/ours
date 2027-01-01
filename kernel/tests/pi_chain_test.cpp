@@ -1159,12 +1159,10 @@ namespace {
             arch::spin_hint();
         }
 
-        ustl::Option<Thread::UnparkList> batch;
-        {
-            // A lone acquisition's transaction begins now, after the walk's: the
-            // walk is the older, and waits for this lock rather than giving
-            // way.
-            Guard<sync::ChainSpinLock, lockdep::IrqSave> guard{race.queue.get_lock()};
+        // A lone acquisition's transaction begins with the notify, after the walk's: the walk is the
+        // older, and waits for the queue's lock rather than giving way. The wake then waits for the
+        // thread's PI lock, which the walk holds until it is done.
+        race.queue.notify_one_with(Status::Ok, [&race] {
             race.queue_held.store(true, std::memory_order_release);
             auto const started = time::SteadyClock::now();
             while (!race.walking.load(std::memory_order_acquire) && !timed_out(started)) {
@@ -1174,13 +1172,7 @@ namespace {
             while (time::SteadyClock::now() < walking_since + WAKE_DELAY) {
                 arch::spin_hint();
             }
-            batch = race.queue.lock_for_notify_one<Thread::UnparkList>(Status::Ok);
-        }
-        // As an event wakes what it collected: this waits for the thread's PI
-        // lock, which the walk holds until it is done.
-        if (batch) {
-            task::Scheduler::unpark_thread(ustl::move(*batch));
-        }
+        });
 
         race.finished.fetch_add(1, std::memory_order_release);
         return 0;

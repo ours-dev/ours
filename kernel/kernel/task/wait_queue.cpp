@@ -1,8 +1,12 @@
 #include <ours/lockdep.hpp>
+#include <ours/sync/spin_lock.hpp>
+#include <ours/task/auto_preempt_disabler.hpp>
+#include <ours/task/scheduler.hpp>
 #include <ours/task/thread.hpp>
 #include <ours/task/wait_queue.hpp>
 
 #include <kconcurrent/chain_lock_transaction.hpp>
+#include <ustl/limits.hpp>
 
 namespace ours::task {
 
@@ -40,8 +44,6 @@ auto WaitQueue::park_thread(Thread *thread, time::Deadline deadline, ThreadSigna
     return park(thread, deadline, attempt);
 }
 
-/// Removes the head waiter and returns its thread. The queue lock is already
-/// held; the four callers differ only in what they do afterwards.
 auto WaitQueue::dequeue_front_locked(Status status) -> Thread * {
     auto &waiter = *m_waiters.begin();
 
@@ -51,98 +53,41 @@ auto WaitQueue::dequeue_front_locked(Status status) -> Thread * {
     return Thread::of(&waiter);
 }
 
-auto WaitQueue::wake_dequeued_thread(Thread *thread, Status status) -> void {
-    // The waker takes the woken thread's PI lock: unsleep() ends in
-    // Scheduler::unpark_thread(), which requires it (it changes the thread's
-    // state and queues it, reading its scheduling context, which that lock
-    // guards). Until this Guard
-    // existed the wake ran with no lock on |thread| at all, racing a
-    // suspend_or_kill() that reads state() under the same lock.
-    //
-    // Lock order: PI lock outside, queue lock inside -- the queue lock was
-    // dropped by the caller before it got here, so nothing is inverted.
-    // Preemption is disabled as well as interrupts, as every other holder of
-    // a PI lock around the unpark does (Thread::resume()): the thread being
-    // woken must not preempt us while we still hold its lock.
-    Guard<sync::ChainSpinLock, IrqSaveAndPreemptDisable> guard{thread->get_pi_lock()};
-    wake_dequeued_thread_locked(thread, status);
+auto WaitQueue::assert_may_notify() -> void {
+    DEBUG_ASSERT(sync::SpinLock::num_held_cpu() == 0 ||
+                     Thread::Current::preemption_state().is_held_off_by_scope(),
+                 "a thread is woken under a spin lock with preemption on");
 }
 
-auto WaitQueue::notify_one(Status status) -> void {
+/// Two halves. Under the queue's lock the waiters are committed: off the queue, with their status,
+/// so that no timeout can still claim one. They are woken with the lock dropped, because a wake
+/// takes the thread's PI lock, which is the outer of the two.
+auto WaitQueue::notify_up_to(usize const max_wake, Status const status, NotifyStep const &step)
+    -> void {
     verify_type(Type::Plain);
+    assert_may_notify();
 
-    Thread *thread = nullptr;
+    // From before the lock to after the last wake: the thread keeps the CPU while it has waiters
+    // that are neither queued nor ready.
+    AutoEagerReschedDisabler const until_all_are_ready;
+    Thread::UnparkList woken;
     {
-        Guard<sync::ChainSpinLock, IrqSave> guard{get_lock()};
-        if (is_empty()) {
-            return;
+        Guard<sync::ChainSpinLock, IrqSave> const guard{get_lock()};
+        if (step) {
+            step();
         }
-
-        thread = dequeue_front_locked(status);
-    }
-
-    // Dequeued under the lock above, so no timeout can still be holding a
-    // claim on it; the wake itself runs with the queue lock dropped.
-    wake_dequeued_thread(thread, status);
-}
-
-auto WaitQueue::notify_all(Status status) -> void {
-    verify_type(Type::Plain);
-
-    for (;;) {
-        Thread *thread = nullptr;
-        {
-            Guard<sync::ChainSpinLock, IrqSave> guard{get_lock()};
-            if (is_empty()) {
-                return;
-            }
-
-            thread = dequeue_front_locked(status);
+        for (usize i = 0; i < max_wake && !is_empty(); ++i) {
+            woken.push_back(*dequeue_front_locked(status));
         }
-
-        wake_dequeued_thread(thread, status);
     }
+    Scheduler::unpark_thread(ustl::move(woken));
 }
 
-/// Takes waiters off the queue without waking them, so the caller can act in between: the two-phase
-/// form of notify_one()/notify_all(), for when something has to happen while the waiters are
-/// committed but not yet running (Mutex::release_slowpath publishes the new owner into m_state
-/// between the two, Event::signal records the result before dropping its guard). The caller already
-/// holds m_lock: "lock_for" names the phase, not an acquisition, and taking it here would deadlock
-/// on the non-recursive SpinLock. Nothing is returned when the queue is empty, so the caller can
-/// tell "nobody was waiting" from "somebody was".
-template <typename UnparkThreads>
-auto WaitQueue::lock_for_notify_one(Status status) -> ustl::Option<UnparkThreads> {
-    verify_type(Type::Plain);
-    get_lock().assert_held();
-
-    if (is_empty()) {
-        return ustl::none();
-    }
-
-    // begin() is the earliest virtual deadline: the waiter the scheduler would have run first.
-    UnparkThreads threads;
-    threads.push_back(*dequeue_front_locked(status));
-    return ustl::some(ustl::move(threads));
+auto WaitQueue::notify_one_with(Status const status, NotifyStep const &step) -> void {
+    notify_up_to(1, status, step);
 }
 
-template <typename UnparkThreads>
-auto WaitQueue::lock_for_notify_all(Status status) -> ustl::Option<UnparkThreads> {
-    verify_type(Type::Plain);
-    get_lock().assert_held();
-
-    if (is_empty()) {
-        return ustl::none();
-    }
-
-    UnparkThreads threads;
-    while (!is_empty()) {
-        threads.push_back(*dequeue_front_locked(status));
-    }
-    return ustl::some(ustl::move(threads));
+auto WaitQueue::notify_all_with(Status const status, NotifyStep const &step) -> void {
+    notify_up_to(ustl::NumericLimits<usize>::max(), status, step);
 }
-
-template auto WaitQueue::lock_for_notify_one(Status) -> ustl::Option<Thread::UnparkList>;
-template auto WaitQueue::lock_for_notify_all(Status) -> ustl::Option<Thread::UnparkList>;
-
 } // namespace ours::task

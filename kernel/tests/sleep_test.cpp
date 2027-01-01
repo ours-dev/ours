@@ -103,7 +103,7 @@ namespace {
         c.woken.store(true, std::memory_order_release);
 
         // Not interruptible: the Suspend signal is still pending -- a kernel
-        // thread never reaches process_pending_signals() to act on it -- and
+        // thread never reaches process_pending_work() to act on it -- and
         // an interruptible wait would return at once on it.
         auto _ = c.release.wait();
 

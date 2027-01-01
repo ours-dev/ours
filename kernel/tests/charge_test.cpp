@@ -130,35 +130,34 @@ namespace {
             EXPECT_TRUE(after > before, "idle CPU still accrues real execution runtime");
             EXPECT_EQ(SchedulerTestAccess::vruntime(idle), task::SchedDuration{0},
                       "remote charge of an idle CPU accrues no Fair virtual runtime");
-            EXPECT_FALSE(idle.preemption_state().has_pending(cpu),
-                         "charging an idle CPU does not mark its idle thread preempt-pending");
+            EXPECT_FALSE(task::RescheduleRequest::is_raised(cpu),
+                         "charging an idle CPU does not ask it to reschedule");
         });
     }
 
     struct RemotePreemptProbe {
         std::atomic<bool> running{false};
-        std::atomic<bool> marked{false};
+        std::atomic<bool> stop{false};
         std::atomic<bool> visible{false};
     };
 
     auto remote_preempt_worker(void *const arg) -> i32 {
         auto &probe = *static_cast<RemotePreemptProbe *>(arg);
-        auto &self = *Thread::Current::get();
         {
             task::AutoPreemptDisabler const no_preemption;
             probe.running.store(true, std::memory_order_release);
             auto const until = time::SteadyClock::now() + LOST_AFTER;
-            while (!probe.marked.load(std::memory_order_acquire) &&
+            while (!task::RescheduleRequest::is_raised() &&
+                   !probe.stop.load(std::memory_order_acquire) &&
                    time::SteadyClock::now() < until) {
                 arch::spin_hint();
             }
-            probe.visible.store(self.preemption_state().has_preempt_request(),
-                                std::memory_order_release);
+            probe.visible.store(task::RescheduleRequest::is_raised(), std::memory_order_release);
         }
         return 0;
     }
 
-    KTEST(Charge, RemotePreemptMarkIsVisibleToRunningThread) {
+    KTEST(Charge, ARequestFromAnotherCpuIsRaisedOnTheTarget) {
         auto const here = Cpu::id();
         auto target = INVALID_CPU_NUM;
         Cpu::online_mask().for_each([here, &target](CpuNum const cpu) {
@@ -171,7 +170,7 @@ namespace {
         }
 
         RemotePreemptProbe probe{};
-        ktest::ThreadGroup threads{[&] { probe.marked.store(true, std::memory_order_release); }};
+        ktest::ThreadGroup threads{[&] { probe.stop.store(true, std::memory_order_release); }};
         auto *const worker = threads.spawn("charge/remote-preempt", remote_preempt_worker, &probe,
                                            task::DEFAULT_PRIORITY);
         ASSERT_NONNULL(worker, "spawn remote worker");
@@ -185,10 +184,10 @@ namespace {
         }
         ASSERT_TRUE(probe.running.load(std::memory_order_acquire), "worker is running on target");
 
-        SchedulerTestAccess::mark_preempt_pending(target);
-        threads.finish();
+        SchedulerTestAccess::request_reschedule(target);
+        EXPECT_EQ(threads.join(worker), Status::Ok, "the worker sees the request and ends");
         EXPECT_TRUE(probe.visible.load(std::memory_order_acquire),
-                    "remote mark_preempt_pending makes has_preempt_request() true on target CPU");
+                    "a request made on another CPU is raised on the target");
     }
 } // namespace
 } // namespace ours

@@ -76,10 +76,10 @@ struct SchedulerTestAccess {
         task::RunQueueGuard guard{scheduler};
     }
 
-    static auto mark_preempt_pending(CpuNum const cpu) -> void {
+    static auto request_reschedule(CpuNum const cpu) -> void {
         auto &scheduler = Scheduler::of(cpu);
         Guard<sync::SpinLock, IrqSave> guard{scheduler.get_lock()};
-        scheduler.m_curr_thread->preemption_state().add_pending(scheduler.m_which_cpu);
+        scheduler.request_reschedule();
     }
 
     static auto nominate_fair(CpuNum const cpu, Thread &curr, Thread &next) -> bool {

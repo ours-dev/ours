@@ -11,8 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from ours.test.debugger import judge, judge_breakpoint  # noqa: E402
 
 CPUS = ("cpu  running                      queued  rqweight  note\n"
-        "  0  'Idle/0' tid=3 Running [Idle]       0    0.0000  \n"
-        "     (15 more with a unit but no scheduler -- never onlined: 1)")
+        "  0  'Idle/0' tid=3 Running [Idle]       0    0.0000  \n")
 NODES = "node 0 @ 0xffff\n    zone Dma32    @ 0xffff  present=125699 (491 MiB)  free=1 (0 MiB)"
 KTHREAD = "'Idle/0' tid=3\n  cpu      on=0 (Running) last=0 wake=0\n  locks    resource=free"
 CPUNUM = "cpu0  (ours::CpuNum) ours::mm::CpuLocal::CURRENT_CPUNUM = 0\n  template 0x1"

@@ -198,11 +198,19 @@ CPU may take the thread from the selected queue before it runs.
 static auto unpark_thread(Thread::UnparkList, UnparkOptions = UnparkOptions::None) -> void;
 ```
 
-Makes each thread ready and requests rescheduling once for the batch.
+Makes the threads of a wait queue's batch ready, and then asks each CPU that has
+to reschedule once.
 
 **Behavior**
 
-takes and releases each thread's PI lock separately.
+takes and releases each thread's PI lock separately, and ends its wait under it.
+A woken thread that outranks the caller on this CPU runs before this returns,
+unless the caller holds preemption off or is in an interrupt handler: then it
+runs when that ends.
+
+**Preconditions**
+
+- A caller that holds a spin lock holds preemption off too.
 
 ## ours::task::Scheduler::kick_thread
 

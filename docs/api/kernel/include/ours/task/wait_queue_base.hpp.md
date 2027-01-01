@@ -64,6 +64,19 @@ auto unsleep(Thread *, Status status) -> CpuNum;
 
 Answers the CPU the thread was put on (Scheduler::unpark_thread()).
 
+## ours::task::WaiterState::end_wait
+
+```cpp
+auto end_wait(Thread *) -> void;
+```
+
+Ends the wait of a thread about to be made ready: no signal can interrupt it any
+more.
+
+**Preconditions**
+
+- The caller holds the thread's PI lock.
+
 ## ours::task::WaiterState::QueueKey
 
 ```cpp

@@ -229,9 +229,10 @@ namespace {
         return 0;
     }
 
-    /// Two switches a round trip, each one pick and so one deadline set; a
-    /// tenth more for whatever else the CPU picks meanwhile. A request left
-    /// set by a switch would double it.
+    /// A round trip has two switches and two wakes, each one pick and so one
+    /// deadline set; fewer where the wake's pick is the switch. A tenth more
+    /// for whatever else the CPU picks meanwhile. A request left set by a
+    /// switch would add a pick to each of them.
     auto check_hand_off(CpuNum const cpu) -> void {
         HAND_OFF.cpu = cpu;
         Thread *threads[2]{};
@@ -251,11 +252,11 @@ namespace {
                 thread->join(nullptr, time::Deadline::at(time::SteadyClock::now() + LOST_AFTER)) ==
                     Status::Ok;
         }
-        auto const switches = 2 * HAND_OFFS;
-        log::info("preempt: a hand-off of {} switches set the deadline {} times", switches,
+        auto const picks = 2 * HAND_OFFS + 2 * HAND_OFFS;
+        log::info("preempt: {} hand-offs there and back set the deadline {} times", HAND_OFFS,
                   HAND_OFF.resets);
-        EXPECT_TRUE(joined && HAND_OFF.resets <= switches + switches / 10,
-                    "a hand-off sets the deadline once per switch, not twice");
+        EXPECT_TRUE(joined && HAND_OFF.resets <= picks + picks / 10,
+                    "a hand-off sets the deadline once per wake and once per switch");
     }
 
     KTEST(Preempt, SlicesEndAtTheDeadline) {

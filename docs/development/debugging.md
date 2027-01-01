@@ -224,7 +224,6 @@ cpu  running                                      queued  weight  note
   1  'userboot' tid=18 Running [Detached]              1    2549
   2  'Sample1' tid=19 Running [Detached]               1    2549
   3  'Sample2' tid=20 Running [Detached]               1    2549
-     (12 more with a unit but no scheduler -- never onlined: 4, 5, ...)
 ```
 
 `running` 那一列来自 per-CPU 的 `Current<Thread*>`，`queued`/`weight` 来自该 CPU 的
@@ -232,8 +231,9 @@ cpu  running                                      queued  weight  note
 和 per-CPU 指针不一致时，note 列会写出来（可能是正好停在上下文切换中间，也可能是 bug，
 两种都值得先看这一条）；调度器记录的 `which_cpu` 和我们用来找到它的 offset 对不上时同理。
 
-MAX_CPU 是 16，每个可能的 CPU 都有 unit，但只有上线过的才构造过 `Scheduler`。
-把那十二行都当错误列出来会把真正要看的四行埋掉，所以它们被折成一行。
+MAX_CPU 是 16，每个编号都有 unit，这台机器可能有的 CPU 却只有几个。列哪些由内核自己的
+掩码 `Cpu::possible_mask()` 决定，不看 unit 里的内容：没用到的 unit 里可能有一个从模板
+拷来的 `Scheduler`，canary 也是对的。
 
 ### `kthread` —— 一个线程为什么没在跑
 

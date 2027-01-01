@@ -136,11 +136,13 @@ If the interrupt makes a higher-priority thread runnable -- the timer tick
 deciding a timeslice is over, say -- the switch that would normally happen on
 interrupt return is deferred instead. In this kernel:
 
-- `PreemptionState::add_pending()` records the request;
-- `irq::handle_irq_postamble()` reports that a switch is needed only when
-  `is_preemption_enabled()` is true;
-- `PreemptionState::enable_preemption()` calls `flush_pending_local()`, which
-  takes the switch that was owed.
+- `RescheduleRequest::raise()` records the request in a flag of the CPU, which
+  the next pick of a thread clears;
+- `irq::leave_trap()` reports that a switch is needed only when
+  `PreemptionState::should_preempt()` says so: a request stands and nothing
+  holds preemption off;
+- `PreemptionState::enable_preemption()` asks the same once the last count is
+  dropped, and takes the switch that was owed.
 
 ## How this kernel implements the four conditions
 
