@@ -72,10 +72,10 @@ class HpetClockSource {
         m_canary.verify<Self>();
 
         u64 const oldvalue = m_cache;
-        if (::arch::AutoInterruptDisabler guard; m_spinlock.lock().try_acquire()) {
+        if (::arch::AutoInterruptDisabler guard; m_spinlock.try_acquire()) {
             auto const value = HPET_MMIO->main_counter_value;
             m_cache = value;
-            m_spinlock.lock().release();
+            m_spinlock.release();
             return value;
         }
 

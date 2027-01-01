@@ -176,7 +176,7 @@ auto WaitQueueBase::try_unpark_thread(Thread *thread, Status status) -> bool {
                                         chain.cycle_at);
         OwnedWaitQueue::unlock_pi_chain_common(owq, chain.stop_point());
     }
-    m_lock.lock().release();
+    m_lock.release();
 
     wake_dequeued_thread_locked(thread, status);
     return true;
