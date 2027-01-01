@@ -739,7 +739,7 @@ namespace task {
 
         static SpawnedList SPAWNED_THREADS;
 
-        /// Always taken with interrupts off (`Guard<SpinLock, IrqSave>`), because
+        /// Always taken with interrupts off (`Guard guard{lock, IrqSave}`), because
         /// Thread::Current::exit() takes it with interrupts off: a dying Detached thread (every
         /// user thread is one) unlinks itself from inside exit()'s interrupts-off, preemption-off,
         /// PI-locked section. If spawn_etc() on the same CPU held this lock with interrupts on, a

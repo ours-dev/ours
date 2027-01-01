@@ -91,7 +91,7 @@ auto EventBroker::reserve_async_slots(RingId const ring_id, u32 const want) noex
         return 0u;
     }
     auto &rt = m_ring_runtimes[ring_id.index];
-    Guard<sync::SpinLock, IrqSave> const guard{rt.cq_lock};
+    Guard const guard{rt.cq_lock, IrqSave};
     if (rt.live_generation != ring_id.generation || !rt.view.valid()) {
         return 0u;
     }
@@ -115,7 +115,7 @@ auto EventBroker::release_async_slots(RingId const ring_id, u32 const count) noe
     }
     auto &rt = m_ring_runtimes[ring_id.index];
     {
-        Guard<sync::SpinLock, IrqSaveAndPreemptDisable> const guard{rt.cq_lock};
+        Guard const guard{rt.cq_lock, IrqSaveAndPreemptDisable};
         if (rt.live_generation != ring_id.generation) {
             return;
         }
@@ -153,7 +153,7 @@ auto EventBroker::claim_reply(RingId const server, u32 const slot, u32 const gen
         return false;
     }
     auto &rt = m_ring_runtimes[server.index];
-    Guard<sync::SpinLock, IrqSave> const guard{rt.cq_lock};
+    Guard const guard{rt.cq_lock, IrqSave};
     auto const bit = u64{1} << slot;
     if (rt.live_generation != server.generation || (rt.reply_used_mask & bit) == 0u ||
         rt.reply_gens[slot] != gen) {
@@ -181,7 +181,7 @@ auto EventBroker::fail_revoked_replies_locked(u64 const revoked_badge) noexcept 
             LocalReplyEntry call{};
             bool found = false;
             {
-                Guard<sync::SpinLock, IrqSave> const guard{rt.cq_lock};
+                Guard const guard{rt.cq_lock, IrqSave};
                 for (u64 bits = rt.reply_used_mask; bits != 0u && !found; bits &= (bits - 1u)) {
                     auto const s = static_cast<u32>(std::countr_zero(bits));
                     if (rt.reply_entries[s].badge_serial == revoked_badge) {
@@ -282,7 +282,7 @@ auto EventBroker::ring_unreserved_free(RingId const ring_id) const noexcept -> u
         return 0u;
     }
     auto const &rt = m_ring_runtimes[ring_id.index];
-    Guard<sync::SpinLock, IrqSave> const guard{rt.cq_lock};
+    Guard const guard{rt.cq_lock, IrqSave};
     if (rt.live_generation != ring_id.generation || !rt.view.valid()) {
         return 0u;
     }
@@ -308,7 +308,7 @@ auto EventBroker::cqe_unread(RingId const ring_id, u32 const position) const noe
         return false;
     }
     auto const &rt = m_ring_runtimes[ring_id.index];
-    Guard<sync::SpinLock, IrqSave> const guard{rt.cq_lock};
+    Guard const guard{rt.cq_lock, IrqSave};
     if (rt.live_generation != ring_id.generation || !rt.view.valid()) {
         return false;
     }
@@ -325,7 +325,7 @@ auto EventBroker::place_cqe(RingId const ring_id, CompletionEntry const &cqe,
         return std::unexpected(Status::BadHandle);
     }
     auto &rt = m_ring_runtimes[ring_id.index];
-    Guard<sync::SpinLock, IrqSaveAndPreemptDisable> const guard{rt.cq_lock};
+    Guard const guard{rt.cq_lock, IrqSaveAndPreemptDisable};
     if (rt.live_generation != ring_id.generation || !rt.view.valid()) {
         return std::unexpected(Status::PeerClosed);
     }
@@ -513,7 +513,7 @@ auto EventBroker::activate_ring_runtime(RingId const ring_id, void *const base,
         rt.sq_capacity = capacity;
     }
     {
-        Guard<sync::SpinLock, IrqSave> const guard{rt.cq_lock};
+        Guard const guard{rt.cq_lock, IrqSave};
         rt.live_generation = ring_id.generation;
         rt.view = DynamicRingView{base, capacity};
         rt.kernel_cq_tail = 0;
@@ -537,7 +537,7 @@ auto EventBroker::teardown_ring_runtime(u32 const ring_index) noexcept -> void {
     rt.fast_generation.store(0u, std::memory_order_release);
     u64 orphaned = 0;
     {
-        Guard<sync::SpinLock, IrqSaveAndPreemptDisable> const guard{rt.cq_lock};
+        Guard const guard{rt.cq_lock, IrqSaveAndPreemptDisable};
         rt.live_generation = 0;
         rt.view = DynamicRingView{};
         rt.kernel_cq_tail = 0;
@@ -559,7 +559,7 @@ auto EventBroker::teardown_ring_runtime(u32 const ring_index) noexcept -> void {
     for (; orphaned != 0u; orphaned &= (orphaned - 1u)) {
         LocalReplyEntry call{};
         {
-            Guard<sync::SpinLock, IrqSave> const guard{rt.cq_lock};
+            Guard const guard{rt.cq_lock, IrqSave};
             call = rt.reply_entries[static_cast<u32>(std::countr_zero(orphaned))];
         }
         fail_call(call, Status::PeerClosed);
@@ -742,7 +742,7 @@ auto EventBroker::cancel_reply_handle(object::HandleTable const &caller_table,
     }
     LocalReplyEntry call{};
     {
-        Guard<sync::SpinLock, IrqSave> const guard{rt.cq_lock};
+        Guard const guard{rt.cq_lock, IrqSave};
         auto const bit = u64{1} << slot_idx;
         if (rt.live_generation == 0u || (rt.reply_used_mask & bit) == 0u ||
             rt.reply_gens[slot_idx] != expected_gen) {
@@ -852,7 +852,7 @@ auto EventBroker::commit_fast_inline_run(object::HandleTable &caller_table,
         auto &src_rt = m_ring_runtimes[source_ring.index];
 
         {
-            Guard<sync::SpinLock, IrqSave> const src_guard{src_rt.cq_lock};
+            Guard const src_guard{src_rt.cq_lock, IrqSave};
             if (src_rt.live_generation != source_ring.generation) {
                 return RouteOutcome::Rejected;
             }
@@ -904,7 +904,7 @@ auto EventBroker::commit_fast_inline_run(object::HandleTable &caller_table,
         *committed_out = static_cast<u32>(run_len);
 
         auto &dst_rt = m_ring_runtimes[common_dst.index];
-        Guard<sync::SpinLock, IrqSaveAndPreemptDisable> const dst_guard{dst_rt.cq_lock};
+        Guard const dst_guard{dst_rt.cq_lock, IrqSaveAndPreemptDisable};
         if (dst_rt.live_generation != common_dst.generation || !dst_rt.view.valid()) {
             return RouteOutcome::Rejected;
         }
@@ -1140,7 +1140,7 @@ auto EventBroker::commit_fast_inline_run(object::HandleTable &caller_table,
     auto const outcome = [&]() noexcept -> RouteOutcome {
         // Single coalesced lock hold on `common_dst`: mints all local reply handles + commits CQEs.
         auto &dst_rt = m_ring_runtimes[common_dst.index];
-        Guard<sync::SpinLock, IrqSaveAndPreemptDisable> const dst_guard{dst_rt.cq_lock};
+        Guard const dst_guard{dst_rt.cq_lock, IrqSaveAndPreemptDisable};
         if (dst_rt.live_generation != common_dst.generation || !dst_rt.view.valid()) {
             return RouteOutcome::Rejected;
         }
@@ -1451,7 +1451,7 @@ auto EventBroker::commit_chain_transaction(ustl::Arc<object::HandleTable> caller
             bool pending = false;
             {
                 auto &src_rt = m_ring_runtimes[source_ring.index];
-                Guard<sync::SpinLock, IrqSave> const guard{src_rt.cq_lock};
+                Guard const guard{src_rt.cq_lock, IrqSave};
                 if (src_rt.live_generation == source_ring.generation &&
                     (src_rt.reply_used_mask & (u64{1} << slot_idx)) != 0u &&
                     src_rt.reply_gens[slot_idx] == expected_gen) {
@@ -1565,7 +1565,7 @@ auto EventBroker::commit_chain_transaction(ustl::Arc<object::HandleTable> caller
             auto refused = RouteOutcome::Delivered;
             {
                 auto &dst_rt = m_ring_runtimes[step.dst_ring.index];
-                Guard<sync::SpinLock, IrqSave> const guard{dst_rt.cq_lock};
+                Guard const guard{dst_rt.cq_lock, IrqSave};
                 u64 const free_replies = ~dst_rt.reply_used_mask;
                 if (dst_rt.live_generation != step.dst_ring.generation ||
                     (endpoint.badge && endpoint.badge->is_revoked())) {
@@ -1667,7 +1667,7 @@ auto EventBroker::wait_for_space(RingId const ring_id, time::Deadline const &dea
     // whoever is waiting.
     auto const waiting = rt.space_waiters.enter();
     {
-        Guard<sync::SpinLock, IrqSave> const guard{rt.cq_lock};
+        Guard const guard{rt.cq_lock, IrqSave};
         if (rt.live_generation != ring_id.generation || !rt.view.valid()) {
             return Status::PeerClosed;
         }
@@ -1907,7 +1907,7 @@ auto EventBroker::enter_ring(ustl::Arc<object::HandleTable> caller_table,
     bool const wait_cq =
         !!(options & EventRingEnterOptions::Wait) && (!out_of_slots || blocked_dst == ring_id);
     for (;;) {
-        Guard<sync::SpinLock, IrqSave> cq_guard{rt.cq_lock};
+        Guard cq_guard{rt.cq_lock, IrqSave};
         if (rt.live_generation != ring_id.generation || !rt.view.valid()) {
             return Status::Cancelled;
         }
@@ -2163,7 +2163,7 @@ auto EventBroker::drop_replies_for_ring_locked(RingId const dead_ring) noexcept 
         if (rt.fast_generation.load(std::memory_order_acquire) == 0u) {
             continue;
         }
-        Guard<sync::SpinLock, IrqSave> const guard{rt.cq_lock};
+        Guard const guard{rt.cq_lock, IrqSave};
         u64 bits = rt.reply_used_mask;
         while (bits != 0u) {
             auto const s = static_cast<u32>(std::countr_zero(bits));

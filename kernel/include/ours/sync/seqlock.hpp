@@ -155,7 +155,7 @@ class SeqLock {
         requires ustl::traits::Invocable<F>
     auto write(F &&fn) -> void {
         // Interrupts stay off for the whole write, not merely for the lock (rule 3).
-        Guard<SpinLock, IrqSave> guard{m_lock};
+        Guard guard{m_lock, IrqSave};
 
         m_seq.write(static_cast<F &&>(fn));
     }

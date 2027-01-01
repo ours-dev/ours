@@ -32,7 +32,7 @@ auto InterruptDispatcher::run_interleave_hook(InterleavePoint const point) -> vo
 }
 
 auto InterruptDispatcher::deferred_work_complete() -> bool {
-    Guard<sync::SpinLock, IrqSave> const guard{m_spinlock};
+    Guard const guard{m_spinlock, IrqSave};
     return m_state == State::Idle || m_state == State::Waiting;
 }
 
@@ -80,7 +80,7 @@ auto InterruptDispatcher::wait(Instant *const out_timestamp) -> Status {
 auto InterruptDispatcher::begin_wait(Instant *const out_timestamp) -> WaitStart {
     // IrqSave alone: nothing here wakes a thread, so no reschedule can be
     // asked for under the lock. unsignal() only takes the event's queue lock.
-    Guard<sync::SpinLock, IrqSave> const guard{m_spinlock};
+    Guard const guard{m_spinlock, IrqSave};
     if (m_port || m_ring_sink.bound()) {
         return {.answer = Status::BadState};
     }
@@ -144,7 +144,7 @@ auto InterruptDispatcher::begin_wait(Instant *const out_timestamp) -> WaitStart 
 /// way one thread at most is parked.
 auto InterruptDispatcher::park() -> Status {
     auto const status = m_event.wait(time::Deadline::infinite());
-    Guard<sync::SpinLock, IrqSave> const guard{m_spinlock};
+    Guard const guard{m_spinlock, IrqSave};
     DEBUG_ASSERT(m_waiter == task::Thread::Current::get(),
                  "a thread parked on an interrupt it was not the waiter of");
     m_waiter = nullptr;
@@ -178,7 +178,7 @@ auto InterruptDispatcher::trigger(Instant const timestamp) -> Status {
     {
         // Preemption off: the signal may wake a thread, and the reschedule that
         // asks for has to wait until the lock is dropped.
-        Guard<sync::SpinLock, IrqSaveAndPreemptDisable> const guard{m_spinlock};
+        Guard const guard{m_spinlock, IrqSaveAndPreemptDisable};
         if (m_state == State::Destroyed) {
             status = Status::Cancelled;
         } else {
@@ -200,7 +200,7 @@ auto InterruptDispatcher::sync_signals() -> void {
     }
 
     auto const owed = [this]() -> bool {
-        Guard<sync::SpinLock, IrqSave> const guard{m_spinlock};
+        Guard const guard{m_spinlock, IrqSave};
         return m_state == State::Triggered || m_state == State::NeedAck;
     };
 
@@ -237,7 +237,7 @@ auto InterruptDispatcher::sync_signals() -> void {
 auto InterruptDispatcher::handle_interrupt() -> void {
     m_canary.verify<Self>();
 
-    Guard<sync::SpinLock, IrqSaveAndPreemptDisable> const guard{m_spinlock};
+    Guard const guard{m_spinlock, IrqSaveAndPreemptDisable};
     if (m_state == State::Destroyed) {
         return;
     }
@@ -316,7 +316,7 @@ auto InterruptDispatcher::destroy() -> Status {
 
     auto old_state = State::Destroyed;
     {
-        Guard<sync::SpinLock, IrqSave> const guard{m_spinlock};
+        Guard const guard{m_spinlock, IrqSave};
         old_state = std::exchange(m_state, State::Destroyed);
     }
     if (old_state == State::Destroyed) {
@@ -340,7 +340,7 @@ auto InterruptDispatcher::destroy() -> Status {
     void *ring_context = nullptr;
     u64 ring_id = 0;
     {
-        Guard<sync::SpinLock, IrqSaveAndPreemptDisable> const guard{m_spinlock};
+        Guard const guard{m_spinlock, IrqSaveAndPreemptDisable};
 
         // Bound: no thread is parked to wake, since a bind refuses an interrupt
         // a thread waits on (m_waiter) and a wait refuses a bound one. The packet
@@ -379,7 +379,7 @@ auto InterruptDispatcher::line_revoked() -> void {
     // through a mutex that cannot be taken under L2.
     DEBUG_ASSERT(!(m_flags & Flags::Virtual), "a virtual interrupt's line was taken away");
 
-    Guard<sync::SpinLock, IrqSaveAndPreemptDisable> const guard{m_spinlock};
+    Guard const guard{m_spinlock, IrqSaveAndPreemptDisable};
     auto const old_state = std::exchange(m_state, State::Destroyed);
     if (old_state == State::Destroyed) {
         return;
@@ -409,7 +409,7 @@ auto InterruptDispatcher::bind(ustl::Arc<PortDispatcher> port, u64 const key) ->
 
     // Preemption off: a packet sent here posts the port's semaphore, which
     // may wake a thread.
-    Guard<sync::SpinLock, IrqSaveAndPreemptDisable> const guard{m_spinlock};
+    Guard const guard{m_spinlock, IrqSaveAndPreemptDisable};
     if (m_state == State::Destroyed) {
         return Status::Cancelled;
     }
@@ -450,7 +450,7 @@ auto InterruptDispatcher::unbind(ustl::Arc<PortDispatcher> const &port) -> Statu
     m_canary.verify<Self>();
 
     ustl::Arc<PortDispatcher> unbound;
-    Guard<sync::SpinLock, IrqSave> const guard{m_spinlock};
+    Guard const guard{m_spinlock, IrqSave};
     if (m_port != port) {
         return Status::NotFound;
     }
@@ -483,7 +483,7 @@ auto InterruptDispatcher::bind_ring(RingSink const sink) -> Status {
         return Status::InvArgs;
     }
 
-    Guard<sync::SpinLock, IrqSaveAndPreemptDisable> const guard{m_spinlock};
+    Guard const guard{m_spinlock, IrqSaveAndPreemptDisable};
     if (m_state == State::Destroyed) {
         return Status::Cancelled;
     }
@@ -512,7 +512,7 @@ auto InterruptDispatcher::unbind_ring() -> Status {
     void *context = nullptr;
     u64 ring_id = 0;
     {
-        Guard<sync::SpinLock, IrqSave> const guard{m_spinlock};
+        Guard const guard{m_spinlock, IrqSave};
         if (!m_ring_sink.bound()) {
             return Status::NotFound;
         }
@@ -542,7 +542,7 @@ auto InterruptDispatcher::ack() -> Status {
 
     {
         // Preemption off: the next packet, if one goes out, may wake a thread.
-        Guard<sync::SpinLock, IrqSaveAndPreemptDisable> const guard{m_spinlock};
+        Guard const guard{m_spinlock, IrqSaveAndPreemptDisable};
         if (!m_port && !m_ring_sink.bound()) {
             return Status::BadState;
         }

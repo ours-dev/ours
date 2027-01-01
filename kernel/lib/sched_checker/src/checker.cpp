@@ -82,8 +82,8 @@ namespace {
     class Checker {
       public:
         auto turn_on() -> void {
-            ours::Guard<ours::sync::Mutex> serial{m_switch};
-            ours::Guard<ours::sync::SpinLock, ours::IrqSave> guard{m_lock};
+            ours::Guard serial{m_switch};
+            ours::Guard guard{m_lock, ours::IrqSave};
             if (m_state != State::Off) {
                 return;
             }
@@ -92,9 +92,9 @@ namespace {
         }
 
         auto turn_off() -> void {
-            ours::Guard<ours::sync::Mutex> serial{m_switch};
+            ours::Guard serial{m_switch};
             {
-                ours::Guard<ours::sync::SpinLock, ours::IrqSave> guard{m_lock};
+                ours::Guard guard{m_lock, ours::IrqSave};
                 if (m_state == State::Off) {
                     return;
                 }
@@ -104,14 +104,14 @@ namespace {
             // Without m_lock: a handler already running waits for it, and cancel() for the handler.
             auto _ = m_timer.cancel();
 
-            ours::Guard<ours::sync::SpinLock, ours::IrqSave> guard{m_lock};
+            ours::Guard guard{m_lock, ours::IrqSave};
             m_counters.abandoned += m_suspects.size();
             m_suspects.clear();
             end_watches();
         }
 
         auto status() -> Status {
-            ours::Guard<ours::sync::SpinLock, ours::IrqSave> guard{m_lock};
+            ours::Guard guard{m_lock, ours::IrqSave};
             return Status{.state = m_state, .counters = m_counters, .last = m_last};
         }
 
@@ -128,7 +128,7 @@ namespace {
         }
 
         auto on_timer() -> ours::time::Timer::HandlerResult {
-            ours::Guard<ours::sync::SpinLock, ours::IrqSave> guard{m_lock};
+            ours::Guard guard{m_lock, ours::IrqSave};
             switch (m_state) {
                 case State::Off:
                     // turn_off() came while this handler was on its way.

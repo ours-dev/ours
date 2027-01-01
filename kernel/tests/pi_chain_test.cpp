@@ -138,8 +138,7 @@ namespace {
         for (usize i = 0; i < LENGTH; ++i) {
             while (true) {
                 {
-                    Guard<sync::ChainSpinLock, lockdep::IrqSave> const guard{
-                        fixture.queue[i].get_lock()};
+                    Guard const guard{fixture.queue[i].get_lock(), IrqSave};
                     if (!fixture.queue[i].is_empty()) {
                         break;
                     }
@@ -152,8 +151,7 @@ namespace {
 
             // It is in the queue, and holds its PI lock until the attempt that queued it ends.
             // A walk that met the lock before then would be told to back off.
-            Guard<sync::ChainSpinLock, lockdep::IrqSave> const unlocked{
-                fixture.thread[i]->get_pi_lock()};
+            Guard const unlocked{fixture.thread[i]->get_pi_lock(), IrqSave};
         }
 
         // Queue i is owned by thread i + 1: the chain runs through all of them.
@@ -1230,7 +1228,7 @@ namespace {
         auto started = time::SteadyClock::now();
         while (true) {
             {
-                Guard<sync::ChainSpinLock, lockdep::IrqSave> const guard{race->queue.get_lock()};
+                Guard const guard{race->queue.get_lock(), IrqSave};
                 if (!race->queue.is_empty()) {
                     break;
                 }
@@ -1340,7 +1338,7 @@ namespace {
     /// Whether |thread| is in |queue|, read under the queue's lock: what the
     /// park writes, it writes before it lets go of that lock.
     auto waits_in(Thread &thread, OwnedWaitQueue &queue) -> bool {
-        Guard<sync::ChainSpinLock, lockdep::IrqSave> const guard{queue.get_lock()};
+        Guard const guard{queue.get_lock(), IrqSave};
         return thread.waiter_state().wait_queue() == &queue;
     }
 

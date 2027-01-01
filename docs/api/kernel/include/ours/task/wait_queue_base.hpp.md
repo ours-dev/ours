@@ -207,8 +207,8 @@ FORCE_INLINE auto get_lock() -> lockdep::Lock<sync::ChainSpinLock> &;
 ```
 
 TA_RETURN_CAPABILITY lets `TA_REQUIRES(get_lock())` on a method be satisfied by
-a `Guard<sync::ChainSpinLock, IrqSave> guard{m_lock}` in its caller: the
-analysis matches capabilities by expression.
+a `Guard guard{m_lock, IrqSave}` in its caller: the analysis matches
+capabilities by expression.
 
 **Postconditions**
 

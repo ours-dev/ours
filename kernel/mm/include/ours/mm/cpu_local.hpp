@@ -113,6 +113,18 @@ class CpuLocal {
     template <typename T, auto Option>
     class Pinned;
 
+    /// Lets `CpuLocal::Pinned pinned{var, IrqSave}` name neither type.
+    ///
+    /// Behavior: a PerCpu matches both guides, and the second is the closer one. Marked unused
+    /// because Clang reports them in every file that pins nothing.
+    template <typename T, lockdep::OptionTagType Tag>
+    [[maybe_unused]]
+    Pinned(T &, Tag) -> Pinned<T, Tag{}>;
+
+    template <typename T, lockdep::OptionTagType Tag>
+    [[maybe_unused]]
+    Pinned(PerCpu<T> &, Tag) -> Pinned<T, Tag{}>;
+
     /// The two below take a CPU_LOCAL variable and reach this CPU's copy. %gs holds `offset(cpu)`,
     /// so the displacement is the variable's own address, its handle, and nothing has to be
     /// subtracted first.
@@ -473,7 +485,7 @@ auto CpuLocal::allocate(usize n, usize align) -> PerCpu<T> {
 /// last, once the reference is gone. There is no way to get the reference without the protection.
 ///
 /// |Options| are the tags a lock's Guard takes (<ours/lockdep.hpp>), meaning what they mean on a
-/// spin lock; at least one is required, as Guard<SpinLock> requires one:
+/// spin lock; at least one is required, as a Guard on a spin lock requires one:
 ///
 ///   - PreemptDisable: only threads touch the object. Other threads on this CPU are held off;
 ///     interrupts still arrive. It goes through the current thread's PreemptionState, so it
@@ -497,12 +509,12 @@ class CpuLocal::Pinned final {
   public:
     /// The calling CPU's copy of a CPU_LOCAL variable.
     FORCE_INLINE
-    explicit Pinned(T &var)
+    Pinned(T &var, lockdep::OptionTag<Option>)
         : m_saver(), m_cpu(CpuLocal::current_cpu()), m_object(&CpuLocal::access(var, m_cpu)) {}
 
     /// The calling CPU's copy of a dynamic allocation.
     FORCE_INLINE
-    explicit Pinned(PerCpu<T> &percpu)
+    Pinned(PerCpu<T> &percpu, lockdep::OptionTag<Option>)
         : m_saver(), m_cpu(CpuLocal::current_cpu()), m_object(&percpu.ref_mut(m_cpu)) {}
 
     /// The body runs before any member is destroyed, so the check is made
@@ -546,7 +558,7 @@ class CpuLocal::Pinned final {
     T *m_object;
 };
 
-/// The savers a CpuLocal::Pinned holds for each option: the same types a Guard<SpinLock, ...> holds
+/// The savers a CpuLocal::Pinned holds for each option: the same types a spin lock's Guard holds
 /// for the same tag (see spin_lock.hpp), so an option means one thing whether it guards a lock or
 /// pins a CPU. Spelled out here rather than taken from lockdep's own lookup, which is that
 /// library's machinery for its Guard. task::AutoPreemptDisabler is incomplete here and cannot be

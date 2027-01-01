@@ -188,7 +188,7 @@ class TimerQueue: public mm::CpuLocal::Current<TimerQueue> {
             }
 
             {
-                Guard<sync::SpinLock, IrqSave> guard(queue->m_lock);
+                Guard guard{queue->m_lock, IrqSave};
                 if (queue == timer.m_queue.load(std::memory_order_relaxed)) {
                     fn(*queue);
                     return;

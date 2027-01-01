@@ -189,7 +189,7 @@ auto IpiService::sync_exec(CpuMask targets, SyncTask task, void *context) -> voi
         slots[cpu].call = &call;
 
         auto &mailbox = CurrentMailbox::get(cpu);
-        Guard<sync::SpinLock, IrqSave> guard{mailbox.lock};
+        Guard guard{mailbox.lock, IrqSave};
         if (mailbox.closed) {
             answer(call, cpu);
             queued.set(cpu, false);
@@ -223,7 +223,7 @@ auto IpiService::handle_generic() -> void {
         {
             // Interrupts are already off in the handler; IrqSave states the lock's rule here as
             // well (see Mailbox).
-            Guard<sync::SpinLock, IrqSave> guard{mailbox.lock};
+            Guard guard{mailbox.lock, IrqSave};
             if (mailbox.calls.empty()) {
                 return;
             }
@@ -247,7 +247,7 @@ auto IpiService::close_mailbox() -> void {
     auto &mailbox = CurrentMailbox::get();
     auto const self = mm::CpuLocal::current_cpu();
 
-    Guard<sync::SpinLock, IrqSave> guard{mailbox.lock};
+    Guard guard{mailbox.lock, IrqSave};
     mailbox.closed = true;
     while (!mailbox.calls.empty()) {
         auto *const call = mailbox.calls.front().value().call;
@@ -260,7 +260,7 @@ auto IpiService::close_mailbox() -> void {
 auto IpiService::open_mailbox() -> Status {
     DEBUG_ASSERT(arch::irqs_disabled());
     auto &mailbox = CurrentMailbox::get();
-    Guard<sync::SpinLock, IrqSave> guard{mailbox.lock};
+    Guard guard{mailbox.lock, IrqSave};
     mailbox.closed = false;
     return Status::Ok;
 }

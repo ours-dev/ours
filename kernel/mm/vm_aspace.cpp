@@ -51,7 +51,7 @@ VmAspace::~VmAspace() {
     DEBUG_ASSERT(!m_root_vma,
                  "aspace '{}' destroyed without destroy() -- or a reference cycle broke", name());
     {
-        Guard<sync::SpinLock, IrqSave> guard{ALL_ASPACE_LIST_LOCK};
+        Guard guard{ALL_ASPACE_LIST_LOCK, IrqSave};
         if (m_managed_hook.is_linked()) {
             auto _ = ALL_ASPACE_LIST.erase(ALL_ASPACE_LIST.iterator_to(*this));
         }
@@ -123,7 +123,7 @@ auto VmAspace::create(VirtAddr base, usize size, Kind kind, Flags flags, char co
         return status;
     }
     {
-        Guard<sync::SpinLock, IrqSave> guard{ALL_ASPACE_LIST_LOCK};
+        Guard guard{ALL_ASPACE_LIST_LOCK, IrqSave};
         ALL_ASPACE_LIST.push_back(*aspace);
     }
     *out = ustl::move(owned);

@@ -236,7 +236,7 @@ class PmNode {
     /// (CpuNodeMap::move()), so a reference could be rewritten under the caller, and a copy is the
     /// only thing that can be handed out without the lock.
     auto work_cpus() -> CpuMask {
-        Guard<sync::SpinLock, IrqSave> guard{get_lock()};
+        Guard guard{get_lock(), IrqSave};
         return m_work_cpus;
     }
 
@@ -299,8 +299,8 @@ class PmNode {
     auto take_reclaim_target() -> usize;
 
     /// TA_RETURN_CAPABILITY ties the accessor to the member for the thread-safety analysis, so
-    /// `TA_GUARDED(get_lock())` on the masks below and a `Guard<sync::SpinLock, IrqSave>
-    /// guard{node->get_lock()}` at a call site name the same lock.
+    /// `TA_GUARDED(get_lock())` on the masks below and a
+    /// `Guard guard{node->get_lock(), IrqSave}` at a call site name the same lock.
     TA_RETURN_CAPABILITY(m_lock)
     FORCE_INLINE constexpr auto get_lock() -> lockdep::Lock<sync::SpinLock> & {
         return m_lock;

@@ -71,7 +71,7 @@ namespace {
 
     /// Whether |thread| is in a wait queue.
     auto waits(Thread &thread) -> bool {
-        Guard<sync::ChainSpinLock, lockdep::IrqSave> const guard{thread.get_pi_lock()};
+        Guard const guard{thread.get_pi_lock(), IrqSave};
         return thread.waiter_state().wait_queue() != nullptr;
     }
 

@@ -57,7 +57,7 @@ MemoryReclaimer::Pause::Pause(MemoryReclaimer &reclaimer) : m_reclaimer(reclaime
     // Waits out a take that read paused() before the count above: once this
     // returns, every take that starts sees the Pause. A take that finished
     // first has its walk to run, which goes on (see reclaim_node_requests()).
-    Guard<sync::SpinLock, IrqSave> guard{m_reclaimer.m_take_lock};
+    Guard guard{m_reclaimer.m_take_lock, IrqSave};
 }
 
 MemoryReclaimer::Pause::~Pause() {
@@ -67,7 +67,7 @@ MemoryReclaimer::Pause::~Pause() {
 }
 
 auto MemoryReclaimer::take_node_target(PmNode &node) -> usize {
-    Guard<sync::SpinLock, IrqSave> guard{m_take_lock};
+    Guard guard{m_take_lock, IrqSave};
     if (paused()) {
         return 0;
     }

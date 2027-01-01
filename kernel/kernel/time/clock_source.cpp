@@ -50,7 +50,7 @@ auto ClockSource::enroll(Self *self, usize hz, Rating rating) -> Status {
 
     Self *best = nullptr;
     {
-        Guard<sync::Mutex> guard(REGISTERED_SOURCES_MUTEX);
+        Guard guard{REGISTERED_SOURCES_MUTEX};
 
         if (self->m_managed_hook.is_linked()) {
             log::error("ClockSource {} was already enrolled.", self->m_name);

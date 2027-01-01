@@ -171,7 +171,7 @@ auto PmNode::add_cpu(CpuNum const cpu, CpuPlacementKey) -> void {
     m_canary.verify<Self>();
     DEBUG_ASSERT(cpu < MAX_CPU);
 
-    Guard<sync::SpinLock, IrqSave> guard{get_lock()};
+    Guard guard{get_lock(), IrqSave};
     m_work_cpus.set(cpu);
 }
 
@@ -179,7 +179,7 @@ auto PmNode::remove_cpu(CpuNum const cpu, CpuPlacementKey) -> void {
     m_canary.verify<Self>();
     DEBUG_ASSERT(cpu < MAX_CPU);
 
-    Guard<sync::SpinLock, IrqSave> guard{get_lock()};
+    Guard guard{get_lock(), IrqSave};
     m_work_cpus.set(cpu, 0);
 }
 

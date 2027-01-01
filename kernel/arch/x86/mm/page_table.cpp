@@ -52,7 +52,7 @@ auto PageTable::alias_to(Self &other, VirtAddr base, usize n) -> Status {
     // tables for that range, so a mapping either one makes later is visible
     // to both -- exactly what aliasing the kernel range into every new
     // address space needs, without walking or duplicating anything below.
-    Guard<sync::SpinLock, IrqSave> guard(m_lock);
+    Guard guard{m_lock, IrqSave};
     for (auto idx = start_idx; idx <= end_idx; ++idx) {
         dst[idx] = src[idx];
     }
@@ -94,7 +94,7 @@ auto PageTable::map_pages(VirtAddr va, PhysAddr pa, usize n, MmuFlags flags, Arc
             return *fast;
         }
     }
-    Guard<sync::SpinLock, IrqSaveAndPreemptDisable> guard(m_lock);
+    Guard guard{m_lock, IrqSaveAndPreemptDisable};
     return map(va, pa, n, flags, options, mapped);
 }
 
@@ -110,7 +110,7 @@ auto PageTable::remap_page(VirtAddr const va, PhysAddr const pa, MmuFlags const 
             return *fast;
         }
     }
-    Guard<sync::SpinLock, IrqSaveAndPreemptDisable> guard(m_lock);
+    Guard guard{m_lock, IrqSaveAndPreemptDisable};
     auto const status = remap_one(va, pa, flags, out_flush);
     if (status == Status::Ok && *out_flush == RemapFlush::LocalOnly) {
         arch::x86_invlpg(va);
@@ -130,7 +130,7 @@ auto PageTable::map_pages_bulk(VirtAddr va, PhysAddr *pa, usize n, MmuFlags flag
             return *fast;
         }
     }
-    Guard<sync::SpinLock, IrqSaveAndPreemptDisable> guard(m_lock);
+    Guard guard{m_lock, IrqSaveAndPreemptDisable};
     return map_frames(va, pa, n, flags, options, mapped);
 }
 
@@ -144,7 +144,7 @@ auto PageTable::unmap_pages(VirtAddr va, usize n, UnmapOptions options, usize *u
                 return *fast;
             }
         }
-        Guard<sync::SpinLock, IrqSaveAndPreemptDisable> guard(m_lock);
+        Guard guard{m_lock, IrqSaveAndPreemptDisable};
         return unmap(va, n);
     }();
 
@@ -172,7 +172,7 @@ auto PageTable::protect_pages(VirtAddr va, usize n, MmuFlags flags) -> Status {
             return *fast;
         }
     }
-    Guard<sync::SpinLock, IrqSaveAndPreemptDisable> guard(m_lock);
+    Guard guard{m_lock, IrqSaveAndPreemptDisable};
     return protect(va, n, flags);
 }
 
@@ -190,7 +190,7 @@ auto PageTable::harvest_accessed_pages(VirtAddr const va, usize const n, bool co
             return *fast;
         }
     }
-    Guard<sync::SpinLock, IrqSave> guard(m_lock);
+    Guard guard{m_lock, IrqSave};
     return harvest_accessed(va, n, ask, cleared, runs);
 }
 
@@ -199,7 +199,7 @@ auto PageTable::second_level_empty(VirtAddr const va) -> bool {
         find_leaf_table_lockless(va, nullptr) == LeafTableLookup::FoundPt) {
         return false;
     }
-    Guard<sync::SpinLock, IrqSave> guard(m_lock);
+    Guard guard{m_lock, IrqSave};
     return Base::second_level_empty(va);
 }
 
@@ -234,7 +234,7 @@ auto PageTable::query_mapping(VirtAddr va, PhysAddr *pa, MmuFlags *flags, usize 
                 return *fast;
             }
         }
-        Guard<sync::SpinLock, IrqSave> guard(m_lock);
+        Guard guard{m_lock, IrqSave};
         return query(va);
     }();
 
@@ -275,7 +275,7 @@ auto PageTable::destroy(VirtAddr const base, VirtAddr const end) -> TableTeardow
     ASSERT(last < ::page_tables::index(top_level(), KERNEL_ASPACE_BASE),
            "top-level entries {}..{} reach the kernel's, which are shared", first, last);
 
-    Guard<sync::SpinLock, IrqSaveAndPreemptDisable> guard(m_lock);
+    Guard guard{m_lock, IrqSaveAndPreemptDisable};
     auto result = free_tables(first, last);
     free_table(m_pgd_phys);
     result.tables += 1;

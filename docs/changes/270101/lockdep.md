@@ -55,3 +55,54 @@ None. The design is the user's.
 1. Why can an alias `IrqSave` and a variable `IrqSave` not both exist, so that the change could be made in two steps?
 2. Why does `lockdep_policy` take `OptionTag<IrqSave> *` and not the value?
 3. What stops `Guard guard{lock}` on a spin lock, and what would happen at run time if nothing did?
+
+## Title: the kernel's guards name neither the lock's type nor, twice, the option (T-0091, second part) (2027-01-01)
+
+**Files**
+- 62 files under `kernel/` and `benches/`: 274 `Guard`s
+- `kernel/mm/include/ours/mm/cpu_local.hpp`: `CpuLocal::Pinned`, with its 10 uses
+- `kernel/include/ours/task/scheduler.hpp`: `RunQueueGuard`, with the 5 uses that name an option
+
+**Symptom**
+A guard's type repeated what its arguments say.
+
+**Cause**
+See the first part: until then a guard with an option could not be written otherwise without a second name for the option.
+
+**Change**
+
+```cpp
+// before
+Guard<sync::ChainSpinLock, lockdep::IrqSaveAndPreemptDisable> guard{thread->get_pi_lock()};
+CpuLocal::Pinned<CpuCache, IrqSave> pcpu{m_cpu_caches};
+RunQueueGuard<sync::NoIrqSave> guard{self};
+
+// after
+Guard guard{thread->get_pi_lock(), IrqSaveAndPreemptDisable};
+CpuLocal::Pinned pcpu{m_cpu_caches, IrqSave};
+RunQueueGuard guard{self, sync::NoIrqSave};
+```
+
+The types are the ones they were, so nothing changes at run time. 237 of the 274 name an option; the rest are guards on a mutex or an rwlock, which need none.
+
+Still written out, because there is no argument to deduce from: a guard that is a member (`RunQueueGuard::m_guard`, `MemoryWatchdog`'s), `Guard<sync::Mutex>::Adoptable`, and the alias `ZoneGuard` in `pm_zone.cpp`.
+
+**Reference**
+`std::scoped_lock lock{mutex}`.
+
+**Verification**
+`./ours commit` ran the checks, the host tests, both boots and the kernel tests of the files changed. `-Wthread-safety -Werror` follows the short form.
+
+**Deliberately not done**
+Which of these guards are needed at all is a separate change (`kernel-guards.md`).
+
+**How it was found**
+None.
+
+**The user's prediction**
+None.
+
+**Three questions you should be able to answer**
+1. Why do `Pinned`'s deduction guides stand inside `CpuLocal`, and `Guard`'s outside any class?
+2. Both of `Pinned`'s guides match a `PerCpu<T>`. Which one is taken, and why?
+3. Why can `RunQueueGuard::m_guard` not be written as `Guard m_guard`?

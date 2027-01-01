@@ -74,7 +74,7 @@ auto CpuStopper::queue_work(Work &work) -> bool {
     bool is_enabled;
     task::AutoPreemptDisabler preemption_disabler{};
     {
-        Guard<sync::SpinLock, IrqSave> guard{m_lock};
+        Guard guard{m_lock, IrqSave};
         is_enabled = m_state == State::Enabled;
         if (is_enabled) {
             m_works.push_back(work);
@@ -126,7 +126,7 @@ auto CpuStopper::worker_thread() -> void {
         {
             // IrqSave, as queue_work() takes it: queue_work() may run in any
             // context, so the lock is only ever held with interrupts off.
-            Guard<sync::SpinLock, IrqSave> guard{m_lock};
+            Guard guard{m_lock, IrqSave};
             if (!m_works.empty()) {
                 work = &*m_works.front();
                 m_works.pop_front();

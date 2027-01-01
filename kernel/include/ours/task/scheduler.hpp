@@ -529,6 +529,11 @@ class TA_SCOPED_CAPABILITY RunQueueGuard {
         scheduler.update_runtime();
     }
 
+    /// Tag-object form, `RunQueueGuard guard{scheduler, sync::NoIrqSave}`, as for a Guard.
+    TA_NO_THREAD_SAFETY_ANALYSIS
+    RunQueueGuard(Scheduler &scheduler, lockdep::OptionTag<Option>) TA_ACQUIRE(scheduler.get_lock())
+        : RunQueueGuard(scheduler) {}
+
     TA_RELEASE() ~RunQueueGuard() {}
 
     [[nodiscard]]
@@ -549,6 +554,9 @@ class TA_SCOPED_CAPABILITY RunQueueGuard {
 };
 
 RunQueueGuard(Scheduler &) -> RunQueueGuard<IrqSave>;
+
+template <lockdep::OptionTagType Tag>
+RunQueueGuard(Scheduler &, Tag) -> RunQueueGuard<Tag{}>;
 
 } // namespace ours::task
 

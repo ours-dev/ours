@@ -145,7 +145,7 @@ namespace {
                 lockdep::lock_class<struct UserCopyTestLock>()};
             UserCopyCaptureResult r{.status = Status::Ok, .fault = {}};
             {
-                Guard<sync::SpinLock, IrqSave> guard{LOCK};
+                Guard guard{LOCK, IrqSave};
                 r = user_copy::copy_to_user_capture_faults(p1, &PATTERN, 8);
             }
             show("write to absent P1 under a spin lock, interrupts off", r);

@@ -119,7 +119,7 @@ auto ClockEventDevice::enroll(Self &self, usize freq, Ticks min_delta, Ticks max
         // back. The tag used to be written here and did nothing -- Guard
         // ignored its options -- so removing it changes no behaviour today
         // and keeps it that way now that the options are live.
-        Guard<sync::Mutex> guard{GCED_MUTEX};
+        Guard guard{GCED_MUTEX};
         GCED.push_back(self);
 
         // The same devices again, in an array that can be read without the

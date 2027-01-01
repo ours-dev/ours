@@ -41,7 +41,7 @@ auto DpcQueue::start(CpuNum const cpu) -> void {
     DEBUG_ASSERT(m_thread == nullptr, "Dpc queue started while it has a worker");
     DEBUG_ASSERT(m_spare != nullptr, "Dpc queue started without a thread to start");
     {
-        Guard<sync::SpinLock, IrqSave> guard{m_lock};
+        Guard guard{m_lock, IrqSave};
         m_worker = Worker::Serving;
     }
     m_thread = std::exchange(m_spare, nullptr);
@@ -53,7 +53,7 @@ auto DpcQueue::start(CpuNum const cpu) -> void {
 /// and preemption as well wherever the lock is held over a wake: the woken thread may outrank this
 /// one, and a switch would leave the lock with a thread that does not run.
 auto DpcQueue::enqueue(Dpc &dpc) -> void {
-    Guard<sync::SpinLock, IrqSaveAndPreemptDisable> guard{m_lock};
+    Guard guard{m_lock, IrqSaveAndPreemptDisable};
 
     DEBUG_ASSERT(Dpc::State::Idle == dpc.state(), "Dpc is already queued or running");
 
@@ -70,7 +70,7 @@ auto DpcQueue::with_queue_of(Dpc &dpc, Operation &&operation) -> Status {
         if (queue == nullptr) {
             return Status::NotFound;
         }
-        Guard<sync::SpinLock, IrqSaveAndPreemptDisable> guard{queue->m_lock};
+        Guard guard{queue->m_lock, IrqSaveAndPreemptDisable};
         // take_over() may have moved it between the read and the lock.
         if (dpc.m_queue.load(std::memory_order_relaxed) == queue) {
             return operation(*queue);
@@ -124,7 +124,7 @@ auto DpcQueue::finish_running() -> void {
 /// The request is made and the worker woken in one critical section, the one the worker reads it
 /// and pops a Dpc in (next()), so no Dpc is lost and none runs twice.
 auto DpcQueue::ask_to_stop() -> void {
-    Guard<sync::SpinLock, IrqSaveAndPreemptDisable> guard{m_lock};
+    Guard guard{m_lock, IrqSaveAndPreemptDisable};
     DEBUG_ASSERT(m_worker == Worker::Serving, "Dpc worker asked to stop twice");
     m_worker = Worker::Stopping;
     m_event.signal();
@@ -141,7 +141,7 @@ auto DpcQueue::join(time::Deadline const deadline) -> Status {
 auto DpcQueue::keep_serving(CpuNum const cpu) -> void {
     if (m_thread != nullptr) {
         {
-            Guard<sync::SpinLock, IrqSave> guard{m_lock};
+            Guard guard{m_lock, IrqSave};
             if (m_worker == Worker::Stopping) {
                 m_worker = Worker::Serving;
                 return;
@@ -180,7 +180,7 @@ auto DpcQueue::next() -> Dpc * {
         auto const status = m_event.wait();
         DEBUG_ASSERT(Status::Ok == status);
 
-        Guard<sync::SpinLock, IrqSave> guard{m_lock};
+        Guard guard{m_lock, IrqSave};
 
         // Read where a Dpc is popped, under the lock enqueue() and ask_to_stop() take: a Dpc
         // already popped runs, once, on this worker; one still in the list stays for the next
@@ -208,7 +208,7 @@ auto DpcQueue::run() -> i32 {
         dpc->m_func(dpc);
 
         // By m_running, not |dpc|: the callback may have released the Dpc and freed it.
-        Guard<sync::SpinLock, IrqSaveAndPreemptDisable> guard{m_lock};
+        Guard guard{m_lock, IrqSaveAndPreemptDisable};
         if (m_running != nullptr) {
             finish_running();
         }

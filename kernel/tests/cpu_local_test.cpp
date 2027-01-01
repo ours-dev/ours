@@ -82,12 +82,12 @@ namespace {
 
         // Verify Pinned with both single saver and ordered two-member pair.
         {
-            mm::CpuLocal::Pinned<PageBlock, IrqSave> pinned{blocks};
+            mm::CpuLocal::Pinned pinned{blocks, IrqSave};
             auto const expected = (u64{pinned.cpu()} << 32) | u64{1};
             EXPECT_EQ(pinned->tag, expected);
         }
         {
-            mm::CpuLocal::Pinned<PageBlock, IrqSaveAndPreemptDisable> pinned{blocks};
+            mm::CpuLocal::Pinned pinned{blocks, IrqSaveAndPreemptDisable};
             auto const expected = (u64{pinned.cpu()} << 32) | u64{1};
             EXPECT_EQ(pinned->tag, expected);
         }

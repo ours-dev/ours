@@ -164,7 +164,7 @@ namespace {
             return false;
         }
         return poll_until([&key_case, count] {
-            Guard<sync::ChainSpinLock, lockdep::IrqSave> guard{key_case.queue.get_lock()};
+            Guard guard{key_case.queue.get_lock(), IrqSave};
             return key_case.queue.size() == count;
         });
     }

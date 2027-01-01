@@ -225,7 +225,7 @@ namespace {
     auto FreeMemoryGate::shut() -> Status {
         auto notify = false;
         {
-            Guard<sync::SpinLock, IrqSave> guard{m_watcher_lock};
+            Guard guard{m_watcher_lock, IrqSave};
             auto const state = m_state.load(std::memory_order_relaxed);
             if (state == State::Shut) {
                 return Status::ShouldWait;
@@ -284,7 +284,7 @@ namespace {
             state = State::Refusing;
         }
         {
-            Guard<sync::SpinLock, IrqSave> guard{m_watcher_lock};
+            Guard guard{m_watcher_lock, IrqSave};
             if (watch == WatchSignal::Arm) {
                 if (outside(approx_free_frame_count(), lower, upper)) {
                     return false;
@@ -423,7 +423,7 @@ namespace {
         if (!thread->alloc_state().has_policy()) {
             return {};
         }
-        Guard<sync::SpinLock, IrqSave> guard{thread->get_resource_lock()};
+        Guard guard{thread->get_resource_lock(), IrqSave};
         return thread->alloc_state().policy();
     }
 
@@ -787,7 +787,7 @@ auto set_thread_policy(ustl::Arc<AllocPolicy> policy) -> ustl::Arc<AllocPolicy> 
     auto &state = thread->alloc_state();
     ustl::Arc<AllocPolicy> replaced;
     {
-        Guard<sync::SpinLock, IrqSave> guard{thread->get_resource_lock()};
+        Guard guard{thread->get_resource_lock(), IrqSave};
         replaced = state.replace_policy(ustl::move(policy));
     }
     // Handed back rather than dropped here: the last reference frees the

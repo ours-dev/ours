@@ -164,7 +164,7 @@ namespace {
             return Status::Ok;
         }
 
-        Guard<sync::Mutex> guard{m_lock};
+        Guard guard{m_lock};
         while (!receive_ready()) {
             // An interrupted wait is the reader's thread being killed or
             // suspended; nothing was read.

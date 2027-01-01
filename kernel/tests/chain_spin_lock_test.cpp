@@ -64,7 +64,7 @@ namespace {
         EXPECT_FALSE(lock.lock().is_locked(), "a new lock is free");
 
         {
-            Guard<sync::ChainSpinLock, IrqSave> const guard{lock};
+            Guard const guard{lock, IrqSave};
             EXPECT_TRUE(lock.lock().is_locked(), "a held lock is locked");
             EXPECT_TRUE(lock.lock().is_held(), "and this CPU is its holder");
             EXPECT_EQ(sync::SpinLock::num_held_cpu(), held_before + 1,
@@ -105,7 +105,7 @@ namespace {
         auto &state = *static_cast<StressState *>(arg);
 
         for (usize i = 0; i < ROUNDS; ++i) {
-            Guard<sync::ChainSpinLock, IrqSave> const guard{state.lock};
+            Guard const guard{state.lock, IrqSave};
             if (!state.lock.lock().is_held()) {
                 state.not_held.fetch_add(1, std::memory_order_relaxed);
             }
@@ -307,7 +307,7 @@ namespace {
                     readers.num_misread.fetch_add(1, std::memory_order_relaxed);
                 }
             }
-            Guard<sync::ChainSpinLock, IrqSave> const guard{own};
+            Guard const guard{own, IrqSave};
             for (auto i = 0; i < 64; ++i) {
                 arch::spin_hint();
             }

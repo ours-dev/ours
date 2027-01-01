@@ -14,7 +14,7 @@ struct TimerQueueTestAccess {
     /// When the slice of the thread that runs on |cpu| ends, INFINITE_TIME if none is set there.
     static auto preemption_deadline(CpuNum const cpu) -> TimePoint<> {
         auto &queue = TimerQueue::get(cpu);
-        Guard<sync::SpinLock, IrqSave> guard(queue.m_lock);
+        Guard guard{queue.m_lock, IrqSave};
         return queue.m_preemption_deadline;
     }
 
@@ -28,7 +28,7 @@ struct TimerQueueTestAccess {
 
     static auto arming_of(CpuNum const cpu) -> Arming {
         auto &queue = TimerQueue::get(cpu);
-        Guard<sync::SpinLock, IrqSave> guard(queue.m_lock);
+        Guard guard{queue.m_lock, IrqSave};
         Arming arming{.armed_for = ustl::NONE, .held_off_until = queue.m_hold_off_until};
         if (queue.m_armed_deadline != TimerQueue::UNKNOWN_DEADLINE) {
             arming.armed_for = queue.m_armed_deadline;

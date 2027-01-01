@@ -167,7 +167,7 @@ auto TimerQueue::set_preemption_deadline(TimePoint<> const deadline, TimePoint<>
 
     TIMER_QUEUE_PREEMPTION_DEADLINE_SETS.add(1);
     {
-        Guard<sync::SpinLock, sync::NoIrqSave> guard(m_lock);
+        Guard guard{m_lock, sync::NoIrqSave};
         m_preemption_deadline = deadline;
         reprogram_locked(reading);
     }
@@ -188,7 +188,7 @@ auto TimerQueue::armed_deadline() -> TimePoint<> {
     m_canary.verify<Self>();
     DEBUG_ASSERT(this == &TimerQueue::get(), "Asking another CPU's queue what its device holds");
 
-    Guard<sync::SpinLock, IrqSave> guard(m_lock);
+    Guard guard{m_lock, IrqSave};
     return m_armed_deadline;
 }
 
@@ -196,7 +196,7 @@ auto TimerQueue::rearm_device() -> void {
     m_canary.verify<Self>();
 
     {
-        Guard<sync::SpinLock, IrqSave> guard(m_lock);
+        Guard guard{m_lock, IrqSave};
         m_armed_deadline = UNKNOWN_DEADLINE;
         reprogram_locked();
     }
@@ -206,7 +206,7 @@ auto TimerQueue::rearm_device() -> void {
 auto TimerQueue::try_rearm_device() -> bool {
     m_canary.verify<Self>();
 
-    Guard<sync::SpinLock, IrqSave> guard(m_lock);
+    Guard guard{m_lock, IrqSave};
     m_armed_deadline = UNKNOWN_DEADLINE;
     reprogram_locked();
     // Taken back here and not left for notify_refusal(): the caller has the
@@ -290,7 +290,7 @@ auto TimerQueue::activate_timer(Timer &timer, Deadline deadline, Timer::Handler 
     self.m_canary.verify<Self>();
 
     {
-        Guard<sync::SpinLock, IrqSave> guard(self.m_lock);
+        Guard guard{self.m_lock, IrqSave};
 
         ASSERT(!timer.is_linked(), "Timer activated while still queued");
 
@@ -365,7 +365,7 @@ auto TimerQueue::run_expired_timers() -> usize {
 
     auto slice_over = false;
     {
-        Guard<sync::SpinLock, IrqSave> guard(m_lock);
+        Guard guard{m_lock, IrqSave};
         // The device has fired, so nothing is armed any more; whatever is
         // left after this pass gets programmed afresh at the end.
         m_armed_deadline = INFINITE_TIME;
@@ -386,7 +386,7 @@ auto TimerQueue::run_expired_timers() -> usize {
     for (;;) {
         Timer *timer = nullptr;
         {
-            Guard<sync::SpinLock, IrqSave> guard(m_lock);
+            Guard guard{m_lock, IrqSave};
             timer = pop_expired_locked(now);
             if (!timer) {
                 break;
@@ -403,7 +403,7 @@ auto TimerQueue::run_expired_timers() -> usize {
         auto const result = timer->on_expired();
 
         {
-            Guard<sync::SpinLock, IrqSave> guard(m_lock);
+            Guard guard{m_lock, IrqSave};
             m_running = nullptr;
 
             if (result == Timer::HandlerResult::Restart && !timer->is_cancelled()) {
@@ -437,7 +437,7 @@ auto TimerQueue::run_expired_timers() -> usize {
     }
 
     {
-        Guard<sync::SpinLock, IrqSave> guard(m_lock);
+        Guard guard{m_lock, IrqSave};
         if (num_expired != 0) {
             m_hold_off_until = hold_off_until;
         }

@@ -480,6 +480,19 @@ class RunQueueGuard
 Scoped run-queue lock holder that advances the CPU clock and charges the running
 thread on entry so every operation under the lock observes a single instant.
 
+## ours::task::RunQueueGuard::RunQueueGuard
+
+```cpp
+RunQueueGuard(Scheduler &scheduler, lockdep::OptionTag<Option>);
+```
+
+Tag-object form, `RunQueueGuard guard{scheduler, sync::NoIrqSave}`, as for a
+Guard.
+
+**Postconditions**
+
+- `TA_ACQUIRE(scheduler.get_lock())`
+
 ## ours::task::RunQueueGuard::unguard
 
 ```cpp

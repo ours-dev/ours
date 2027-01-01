@@ -15,7 +15,7 @@ namespace ours::task {
 struct OwnedWaitQueueTestAccess {
     /// |thread|'s PI lock is taken for the call, as set_owner() asks.
     static auto set_owner(OwnedWaitQueue &queue, Thread *thread) -> void {
-        Guard<sync::ChainSpinLock, lockdep::IrqSave> const guard{thread->get_pi_lock()};
+        Guard const guard{thread->get_pi_lock(), IrqSave};
         queue.set_owner(thread);
     }
 
@@ -24,7 +24,7 @@ struct OwnedWaitQueueTestAccess {
         if (owner == nullptr) {
             return;
         }
-        Guard<sync::ChainSpinLock, lockdep::IrqSave> const guard{owner->get_pi_lock()};
+        Guard const guard{owner->get_pi_lock(), IrqSave};
         queue.reset_owner();
     }
 
@@ -63,7 +63,7 @@ struct OwnedWaitQueueTestAccess {
     static auto has_parked(Thread &thread) -> bool {
         // A parking thread holds this lock from before it reads as parked
         // until the owner has its weight.
-        Guard<sync::ChainSpinLock, lockdep::IrqSave> const guard{thread.get_pi_lock()};
+        Guard const guard{thread.get_pi_lock(), IrqSave};
         return thread.is_state_parked();
     }
 

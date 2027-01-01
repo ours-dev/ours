@@ -365,7 +365,7 @@ class MemCache::NodeCache final {
 MemCache::NodeCache MemCache::NodeCache::BOOTSTRAP[MAX_NODES];
 
 auto MemCache::NodeCache::harvest_active(Slab *slab, void **out_head, u16 *out_count) -> void * {
-    Guard<sync::SpinLock, IrqSave> guard{m_lock};
+    Guard guard{m_lock, IrqSave};
 
     DEBUG_ASSERT(SlabHandle::node_cache(slab) == this, "slab locked under wrong NodeCache");
     DEBUG_ASSERT(SlabHandle::state(slab) == page::SlabState::Active,
@@ -388,7 +388,7 @@ auto MemCache::NodeCache::harvest_active(Slab *slab, void **out_head, u16 *out_c
 
 auto MemCache::NodeCache::take_partial_detached(Slab **out_slab, void **out_head, u16 *out_count)
     -> void * {
-    Guard<sync::SpinLock, IrqSave> guard{m_lock};
+    Guard guard{m_lock, IrqSave};
 
     auto front = m_partials.front();
     if (!front) {
@@ -424,7 +424,7 @@ auto MemCache::NodeCache::take_partial_detached(Slab **out_slab, void **out_head
 }
 
 auto MemCache::NodeCache::take_object_direct() -> void * {
-    Guard<sync::SpinLock, IrqSave> guard{m_lock};
+    Guard guard{m_lock, IrqSave};
 
     auto front = m_partials.front();
     if (!front) {
@@ -450,7 +450,7 @@ auto MemCache::NodeCache::take_object_direct() -> void * {
 
 auto MemCache::NodeCache::park_active(Slab *slab, void *freelist, u16 const num_free,
                                       u32 const min_partial) -> Slab * {
-    Guard<sync::SpinLock, IrqSave> guard{m_lock};
+    Guard guard{m_lock, IrqSave};
 
     DEBUG_ASSERT(SlabHandle::node_cache(slab) == this, "parking slab onto wrong NodeCache");
     DEBUG_ASSERT(SlabHandle::state(slab) == page::SlabState::Active,
@@ -474,7 +474,7 @@ auto MemCache::NodeCache::park_active(Slab *slab, void *freelist, u16 const num_
 }
 
 auto MemCache::NodeCache::return_object(Slab *host, void *object, u32 const min_partial) -> Slab * {
-    Guard<sync::SpinLock, IrqSave> guard{m_lock};
+    Guard guard{m_lock, IrqSave};
 
     DEBUG_ASSERT(SlabHandle::node_cache(host) == this, "freeing slab under wrong NodeCache");
 
@@ -514,7 +514,7 @@ auto MemCache::NodeCache::return_object(Slab *host, void *object, u32 const min_
 }
 
 auto MemCache::NodeCache::drain_one_partial() -> Slab * {
-    Guard<sync::SpinLock, IrqSave> guard{m_lock};
+    Guard guard{m_lock, IrqSave};
 
     auto front = m_partials.front();
     if (!front) {
@@ -876,7 +876,7 @@ auto MemCache::allocate_local(Gaf alloc_flags, NodeId nid, CpuCache &) -> void *
     // 1. Harvest remotely freed objects on this CPU's active slab (or take from
     //    local freelist if an IRQ refilled it before we got here).
     {
-        CpuLocal::Pinned<CpuCache, IrqSave> pcpu{m_cpu_caches};
+        CpuLocal::Pinned pcpu{m_cpu_caches, IrqSave};
         if (auto *const object = pcpu->allocate_or_harvest(m_next_offset)) {
             return object;
         }
@@ -920,7 +920,7 @@ auto MemCache::allocate_local(Gaf alloc_flags, NodeId nid, CpuCache &) -> void *
     if (slab) {
         CpuCache::Detached displaced{};
         {
-            CpuLocal::Pinned<CpuCache, IrqSave> pcpu{m_cpu_caches};
+            CpuLocal::Pinned pcpu{m_cpu_caches, IrqSave};
             displaced = pcpu->install_active(slab, freelist, num_free);
         }
         if (displaced.slab) {
@@ -983,7 +983,7 @@ auto MemCache::take_object(Gaf alloc_flags, NodeId nid) -> void * {
     // Fast path: default local-node allocation pops straight from this CPU's
     // detached freelist under IRQ-off without touching NodeCache::m_lock.
     if (nid >= MAX_NODES) [[likely]] {
-        CpuLocal::Pinned<CpuCache, IrqSave> pcpu{m_cpu_caches};
+        CpuLocal::Pinned pcpu{m_cpu_caches, IrqSave};
         if (auto *const object = pcpu->pop_local(m_next_offset)) [[likely]]
         {
             OBJECT_CACHE_ALLOCATE_FAST_PATH.add(1);
@@ -1022,7 +1022,7 @@ auto MemCache::free(void *object) -> void {
     // Fast path: freeing back into this CPU's active slab touches only the
     // CPU-exclusive detached freelist under IRQ-off, with zero spinlocks.
     {
-        CpuLocal::Pinned<CpuCache, IrqSave> pcpu{m_cpu_caches};
+        CpuLocal::Pinned pcpu{m_cpu_caches, IrqSave};
         if (pcpu->try_push_local(host, object, m_next_offset)) [[likely]] {
             OBJECT_CACHE_FREE_FAST_PATH.add(1);
             return;

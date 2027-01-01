@@ -52,7 +52,7 @@ auto Scheduler::Impl::with_thread_rq(Thread &thread, F f) -> void {
         auto const cpu = state.curr_cpu();
         auto &self = of(cpu);
         {
-            RunQueueGuard<Option> guard{self};
+            RunQueueGuard guard{self, Option};
             // A Migrating thread sits between two run queue locks and still names the source CPU;
             // spin with the lock dropped until attach_thread() lands it.
             auto const at = state.placement();

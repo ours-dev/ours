@@ -195,7 +195,7 @@ Session::Session(Duration const period, SamplerTargets const targets)
 /// free too. Not nested in another hold of the control lock: the destructor's
 /// release() has dropped it by now.
 Session::Claim::~Claim() {
-    Guard<sync::Mutex> guard(LOCK);
+    Guard guard{LOCK};
     CLAIMED = false;
 }
 
@@ -218,7 +218,7 @@ auto Session::create(Config const &config, ustl::Box<Session> *const out) -> Sta
     // retries instead of failing. So a create that finds the claim taken, by
     // a session or by another create still building one, answers at once.
     {
-        Guard<sync::Mutex> guard(LOCK);
+        Guard guard{LOCK};
         if (CLAIMED) {
             return Status::AlreadyExists;
         }
@@ -234,7 +234,7 @@ auto Session::create(Config const &config, ustl::Box<Session> *const out) -> Sta
     auto session =
         ustl::Box<Session>::adopt(new (mm::ALLOC_KERNEL) Session(config.period, config.targets));
     if (!session) {
-        Guard<sync::Mutex> guard(LOCK);
+        Guard guard{LOCK};
         CLAIMED = false;
         return Status::NoMemory;
     }
@@ -242,7 +242,7 @@ auto Session::create(Config const &config, ustl::Box<Session> *const out) -> Sta
         return status;
     }
     {
-        Guard<sync::Mutex> guard(LOCK);
+        Guard guard{LOCK};
         session->m_state = State::Configured;
     }
     *out = ustl::move(session);
@@ -314,8 +314,8 @@ Session::~Session() {
 auto Session::start() -> Status {
     // The CPU hotplug lock first, so that no CPU goes or comes while every
     // online CPU is armed or disarmed; see on_cpu_offline().
-    Guard<sync::Mutex> hotplug(task::cpu_hotplug_lock());
-    Guard<sync::Mutex> guard(LOCK);
+    Guard hotplug{task::cpu_hotplug_lock()};
+    Guard guard{LOCK};
     // Starting empties the buffers, which a read in flight is copying from.
     if (m_state != State::Configured || m_readers != 0) {
         return Status::BadState;
@@ -349,8 +349,8 @@ auto Session::start() -> Status {
 auto Session::stop() -> Status {
     // The CPU hotplug lock first, so that no CPU goes or comes while every
     // online CPU is armed or disarmed; see on_cpu_offline().
-    Guard<sync::Mutex> hotplug(task::cpu_hotplug_lock());
-    Guard<sync::Mutex> guard(LOCK);
+    Guard hotplug{task::cpu_hotplug_lock()};
+    Guard guard{LOCK};
     if (m_state != State::Running) {
         return Status::BadState;
     }
@@ -378,8 +378,8 @@ auto Session::stop_locked() -> void {
 auto Session::release() -> void {
     // The CPU hotplug lock first, so that no CPU goes or comes while every
     // online CPU is armed or disarmed; see on_cpu_offline().
-    Guard<sync::Mutex> hotplug(task::cpu_hotplug_lock());
-    Guard<sync::Mutex> guard(LOCK);
+    Guard hotplug{task::cpu_hotplug_lock()};
+    Guard guard{LOCK};
     if (m_state == State::Released) {
         return;
     }
@@ -390,7 +390,7 @@ auto Session::release() -> void {
 }
 
 auto Session::dump_size(usize *const out) -> Status {
-    Guard<sync::Mutex> guard(LOCK);
+    Guard guard{LOCK};
     if (m_state != State::Configured) {
         return Status::BadState;
     }
@@ -401,7 +401,7 @@ auto Session::dump_size(usize *const out) -> Status {
 auto Session::read(Recorder::ByteWriter const &writer, usize const capacity, usize *const actual)
     -> Status {
     {
-        Guard<sync::Mutex> guard(LOCK);
+        Guard guard{LOCK};
         if (m_state != State::Configured) {
             return Status::BadState;
         }
@@ -432,7 +432,7 @@ auto Session::read(Recorder::ByteWriter const &writer, usize const capacity, usi
     auto const status = m_recorder.copy_dump({&progress, counting}, kernel_load_base());
     *actual = progress.written;
 
-    Guard<sync::Mutex> guard(LOCK);
+    Guard guard{LOCK};
     --m_readers;
     return status;
 }

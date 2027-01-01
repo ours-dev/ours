@@ -307,7 +307,7 @@ auto PmZone::drain_local_pcpu() -> bool {
         return false;
     }
 
-    CpuLocal::Pinned<PcpuCache, IrqSave> pcpu{m_frame_cache};
+    CpuLocal::Pinned pcpu{m_frame_cache, IrqSave};
     if (pcpu->cached_frames() == 0) {
         return false;
     }
@@ -336,7 +336,7 @@ auto PmZone::alloc_frames(usize order) -> ustl::Option<PmFrame &> {
     // Low-order fast path: serve from this CPU's LIFO cache under local IRQ
     // disable without touching m_lock or shared counters.
     if (order <= MAX_PCPU_CACHE_ORDER && m_pcpu_ready.load(std::memory_order_acquire)) {
-        CpuLocal::Pinned<PcpuCache, IrqSave> pcpu{m_frame_cache};
+        CpuLocal::Pinned pcpu{m_frame_cache, IrqSave};
         if (auto taken = pcpu->pop_front(order)) {
             return taken;
         }
@@ -451,7 +451,7 @@ auto PmZone::free_block_profile() -> FreeBlockProfile {
 
 auto PmZone::contains(usize order) -> bool {
     if (order <= MAX_PCPU_CACHE_ORDER && m_pcpu_ready.load(std::memory_order_acquire)) {
-        CpuLocal::Pinned<PcpuCache, IrqSave> pcpu{m_frame_cache};
+        CpuLocal::Pinned pcpu{m_frame_cache, IrqSave};
         if (pcpu->count(order) > 0) {
             return true;
         }
@@ -480,7 +480,7 @@ auto PmZone::free_frames(PmFrame &frame) -> bool {
         if (frame.role() != page::Role::None) {
             frame.clear_role();
         }
-        CpuLocal::Pinned<PcpuCache, IrqSave> pcpu{m_frame_cache};
+        CpuLocal::Pinned pcpu{m_frame_cache, IrqSave};
         pcpu->push_front(order, frame);
         if (pcpu->count(order) <= pcpu_high_blocks(order)) {
             return false;

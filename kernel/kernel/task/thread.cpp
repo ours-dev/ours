@@ -118,7 +118,7 @@ auto Thread::create_first(KoId tid, char const *name, BaseProfile const &profile
     self->m_preemption_state.disable_preemption();
 
     // IrqSave, as every holder of this lock must: see its declaration.
-    Guard<SpinLock, lockdep::IrqSave> guard{SPAWNED_THREADS_LOCK};
+    Guard guard{SPAWNED_THREADS_LOCK, IrqSave};
     SPAWNED_THREADS.push_back(*self);
 }
 
@@ -157,7 +157,7 @@ auto Thread::spawn_etc(KoId tid, char const *name, StartRoutine entry, void *arg
         // held by a thread parked in this CPU's run queue -- and exit() on
         // this CPU then spins on it with interrupts off, for good. See the
         // lock's declaration.
-        Guard<SpinLock, lockdep::IrqSave> guard{SPAWNED_THREADS_LOCK};
+        Guard guard{SPAWNED_THREADS_LOCK, IrqSave};
         SPAWNED_THREADS.push_back(*self);
     }
 
@@ -202,7 +202,7 @@ auto Thread::switch_thread(Self *curr, Self *next) -> void {
 auto Thread::resume() -> Status {
     m_canary.verify<Self>();
 
-    Guard<sync::ChainSpinLock, lockdep::IrqSaveAndPreemptDisable> guard{get_pi_lock()};
+    Guard guard{get_pi_lock(), IrqSaveAndPreemptDisable};
     switch (state()) {
         case State::Initial:
             // A suspend asked for before the start stays pending: the thread meets it ahead of its
@@ -373,7 +373,7 @@ auto Thread::join(i32 *retcode, time::Deadline deadline) -> Status {
     // detach() are refused. That is what makes it safe to touch the thread
     // again after the wait -- whether to reap it or to give the claim back.
     {
-        Guard<sync::ChainSpinLock, lockdep::IrqSave> guard{get_pi_lock()};
+        Guard guard{get_pi_lock(), IrqSave};
         if (!!(m_flags & (Flags::Detached | Flags::Joined))) {
             return Status::BadState;
         }
@@ -389,7 +389,7 @@ auto Thread::join(i32 *retcode, time::Deadline deadline) -> Status {
         // TimeOut: give the claim back and leave the thread as it was. It
         // may have exited since the wait gave up; then it stays Dead and
         // joinable, and the next join() or detach() reaps it.
-        Guard<sync::ChainSpinLock, lockdep::IrqSave> guard{get_pi_lock()};
+        Guard guard{get_pi_lock(), IrqSave};
         m_flags &= ~Flags::Joined;
         return status;
     }
@@ -412,7 +412,7 @@ auto Thread::detach() -> Status {
     m_canary.verify<Self>();
 
     {
-        Guard<sync::ChainSpinLock, lockdep::IrqSave> guard{get_pi_lock()};
+        Guard guard{get_pi_lock(), IrqSave};
 
         // A join() has the claim, and with it the duty to free the thread.
         // Waking the joiner with BadState instead would mean signalling an
@@ -455,7 +455,7 @@ auto Thread::override_base_profile(BaseProfile const &profile) -> void {
 auto Thread::attach_user_thread(UserThreadCallbacks &callbacks, mm::VmAspace &aspace) -> void {
     m_canary.verify<Self>();
 
-    Guard<sync::ChainSpinLock, lockdep::IrqSave> guard{get_pi_lock()};
+    Guard guard{get_pi_lock(), IrqSave};
     DEBUG_ASSERT(state() == State::Initial && !is_user_thread());
     m_user_callbacks = &callbacks;
     m_aspace = &aspace;
@@ -468,7 +468,7 @@ auto Thread::destroy() -> void {
     // Read before the destructor runs: they are members of what it tears down.
     auto nofree = false;
     {
-        Guard<sync::ChainSpinLock, lockdep::IrqSave> guard{get_pi_lock()};
+        Guard guard{get_pi_lock(), IrqSave};
         DEBUG_ASSERT(state() == State::Dead, "thread {} is freed in state {}", name(),
                      to_string(state()));
         DEBUG_ASSERT(m_owned_wait_queues.empty(), "thread {} is freed while it owns a wait queue",
@@ -494,7 +494,7 @@ auto Thread::let_go_after_exit() -> void {
 
     auto flags = Flags::None;
     {
-        Guard<sync::ChainSpinLock, lockdep::IrqSave> guard{get_pi_lock()};
+        Guard guard{get_pi_lock(), IrqSave};
         flags = m_flags;
     }
     if (!(flags & Flags::Detached)) {
@@ -545,7 +545,7 @@ auto Thread::erase_from_global_list() -> void {
     // exit() calls this with interrupts already off, where saving and
     // restoring them is a no-op; the option is for the rule, not for this
     // caller -- see the lock's declaration.
-    Guard<SpinLock, lockdep::IrqSave> guard{SPAWNED_THREADS_LOCK};
+    Guard guard{SPAWNED_THREADS_LOCK, IrqSave};
     return erase_from_global_list_locked();
 }
 
@@ -628,8 +628,7 @@ auto Thread::Current::become_idle() -> void {
     // and the stack not yet of one thread.
     arch::local_irq_disable();
     {
-        Guard<sync::ChainSpinLock, lockdep::IrqSaveAndPreemptDisable> const guard{
-            boot_thread->get_pi_lock()};
+        Guard const guard{boot_thread->get_pi_lock(), IrqSaveAndPreemptDisable};
         DEBUG_ASSERT(boot_thread->m_owned_wait_queues.empty());
         boot_thread->set_state_dead();
         boot_thread->erase_from_global_list();
@@ -661,8 +660,7 @@ auto Thread::Current::sleep_etc(time::Deadline const &deadline, Interruptible in
         arch::AutoInterruptDisabler const no_interrupts;
         AutoPreemptDisabler const no_preemption;
         {
-            Guard<sync::ChainSpinLock, lockdep::IrqSaveAndPreemptDisable> const guard{
-                current_thread->get_pi_lock()};
+            Guard const guard{current_thread->get_pi_lock(), IrqSaveAndPreemptDisable};
             DEBUG_ASSERT(current_thread->state() == Thread::State::Running);
 
             if (Interruptible::Yes == interruptible &&
@@ -743,8 +741,7 @@ auto Thread::Current::do_suspend() -> void {
 
         auto parks = false;
         {
-            Guard<sync::ChainSpinLock, lockdep::IrqSaveAndPreemptDisable> const guard{
-                current_thread->get_pi_lock()};
+            Guard const guard{current_thread->get_pi_lock(), IrqSaveAndPreemptDisable};
 
             if (current_thread->check_kill_signal()) {
                 need_exit = true;
@@ -758,8 +755,7 @@ auto Thread::Current::do_suspend() -> void {
         if (parks) {
             Scheduler::park_thread(current_thread);
 
-            Guard<sync::ChainSpinLock, lockdep::IrqSaveAndPreemptDisable> const guard{
-                current_thread->get_pi_lock()};
+            Guard const guard{current_thread->get_pi_lock(), IrqSaveAndPreemptDisable};
             need_exit = current_thread->check_kill_signal();
         }
     }
@@ -825,8 +821,7 @@ auto Thread::Current::process_pending_work() -> void {
         if (!!(signals & ThreadSignals::SampleStack)) {
             auto request = sampler::StackSampleRequest{};
             {
-                Guard<sync::ChainSpinLock, lockdep::IrqSaveAndPreemptDisable> guard{
-                    current_thread->get_pi_lock()};
+                Guard guard{current_thread->get_pi_lock(), IrqSaveAndPreemptDisable};
                 current_thread->clear_signal(ThreadSignals::SampleStack);
                 request = current_thread->m_stack_sample;
             }
@@ -853,8 +848,7 @@ auto Thread::Current::request_stack_sample(sampler::StackSampleRequest const req
     // may be raising Kill or Suspend on this thread at the same moment. This
     // CPU cannot hold it already -- the tick interrupted user space -- and
     // every holder keeps interrupts off, so the interrupt never meets it here.
-    Guard<sync::ChainSpinLock, lockdep::IrqSaveAndPreemptDisable> guard{
-        current_thread->get_pi_lock()};
+    Guard guard{current_thread->get_pi_lock(), IrqSaveAndPreemptDisable};
     current_thread->raise_signal(ThreadSignals::SampleStack);
 }
 
@@ -920,8 +914,7 @@ auto Thread::Current::exit(i32 retcode) -> void {
     // another state over Dying. Dying first, so that no queue is given to it after the last it owns
     // is taken back.
     {
-        Guard<sync::ChainSpinLock, lockdep::IrqSaveAndPreemptDisable> const guard{
-            current_thread->get_pi_lock()};
+        Guard const guard{current_thread->get_pi_lock(), IrqSaveAndPreemptDisable};
         current_thread->set_state_dying();
     }
     OwnedWaitQueue::disown_all_queues(current_thread);
@@ -929,8 +922,7 @@ auto Thread::Current::exit(i32 retcode) -> void {
     {
         // Ends with this block: no lock goes into the scheduler. The disablers above keep
         // interrupts and preemption off from here to the switch.
-        Guard<sync::ChainSpinLock, lockdep::IrqSaveAndPreemptDisable> guard{
-            current_thread->get_pi_lock()};
+        Guard guard{current_thread->get_pi_lock(), IrqSaveAndPreemptDisable};
         DEBUG_ASSERT(current_thread->m_owned_wait_queues.empty());
         current_thread->set_state_dead();
         current_thread->m_task_state.set_retcode(retcode);

@@ -111,7 +111,7 @@ auto VmCowPages::file_dirty_locked(VmPage *const page, PgOff const index) -> voi
 }
 
 auto VmCowPages::reclaim_page(PgOff const index, VmPage *const page) -> ReclaimResult {
-    Guard<sync::Mutex> guard{m_lock, lock_order()};
+    Guard guard{m_lock, lock_order()};
 
     auto const *const slot = m_pages.lookup(index);
     if (!slot || !slot->is_page() || slot->page() != page) {
@@ -145,7 +145,7 @@ auto VmCowPages::reclaim_page(PgOff const index, VmPage *const page) -> ReclaimR
 }
 
 auto VmCowPages::dedup_zero_page(PgOff const index, VmPage *const page) -> ReclaimResult {
-    Guard<sync::Mutex> guard{m_lock, lock_order()};
+    Guard guard{m_lock, lock_order()};
 
     auto const *const slot = m_pages.lookup(index);
     if (!slot || !slot->is_page() || slot->page() != page) {
@@ -195,7 +195,7 @@ auto VmCowPages::reclaim_pages(ustl::views::Span<ReclaimItem const> const items)
     if (items.empty()) {
         return 0;
     }
-    Guard<sync::Mutex> guard{m_lock, lock_order()};
+    Guard guard{m_lock, lock_order()};
 
     std::array<ReclaimItem, PageQueues::RECLAIM_BATCH_SIZE> valid{};
     usize valid_count = 0;
@@ -258,7 +258,7 @@ auto VmCowPages::dedup_zero_pages(ustl::views::Span<ReclaimItem const> const ite
     if (items.empty()) {
         return 0;
     }
-    Guard<sync::Mutex> guard{m_lock, lock_order()};
+    Guard guard{m_lock, lock_order()};
 
     std::array<ReclaimItem, PageQueues::RECLAIM_BATCH_SIZE> candidates{};
     usize cand_count = 0;
@@ -380,7 +380,7 @@ VmCowPages::~VmCowPages() {
     // Off the list only now, not at death: the harvest walk holds a reference
     // to the node it stands on and steps from it to the next.
     if (m_source_list_hook.is_linked()) {
-        Guard<sync::SpinLock, IrqSave> guard{SOURCE_COW_LIST_LOCK};
+        Guard guard{SOURCE_COW_LIST_LOCK, IrqSave};
         auto _ = SOURCE_COW_LIST.erase(SOURCE_COW_LIST.iterator_to(*this));
     }
 
@@ -442,7 +442,7 @@ TA_NO_THREAD_SAFETY_ANALYSIS
 auto VmCowPages::LockedNode::reset() -> void {
     if (m_node) {
         // Adopted by a guard that ends here, which releases it.
-        Guard<sync::Mutex> guard{lockdep::ADOPT_LOCK, m_node->m_lock, ustl::move(m_held)};
+        Guard guard{lockdep::ADOPT_LOCK, m_node->m_lock, ustl::move(m_held)};
         m_node = nullptr;
     }
 }
@@ -463,7 +463,7 @@ TA_NO_THREAD_SAFETY_ANALYSIS
 VmCowPages::LockedChain::~LockedChain() {
     for (auto *node = m_first; node;) {
         auto *const next = node->m_chain_next;
-        Guard<sync::Mutex> guard{lockdep::ADOPT_LOCK, node->m_lock, ustl::move(node->m_chain_held)};
+        Guard guard{lockdep::ADOPT_LOCK, node->m_lock, ustl::move(node->m_chain_held)};
         node = next;
     }
 }
@@ -472,7 +472,7 @@ TA_NO_THREAD_SAFETY_ANALYSIS
 VmCowPages::LockedPath::~LockedPath() {
     for (auto *node = m_first; node;) {
         auto *const next = node->m_chain_next;
-        Guard<sync::Mutex> guard{lockdep::ADOPT_LOCK, node->m_lock, ustl::move(node->m_chain_held)};
+        Guard guard{lockdep::ADOPT_LOCK, node->m_lock, ustl::move(node->m_chain_held)};
         node = next;
     }
 }
@@ -713,7 +713,7 @@ auto VmCowPages::harvest_all_reclaimable_accessed(AccessedVisitor const visit, v
     while (true) {
         ustl::Arc<Self> next;
         {
-            Guard<sync::SpinLock, IrqSave> guard{SOURCE_COW_LIST_LOCK};
+            Guard guard{SOURCE_COW_LIST_LOCK, IrqSave};
             auto at = SOURCE_COW_LIST.begin();
             if (current) {
                 at = SOURCE_COW_LIST.iterator_to(*current);
@@ -1039,7 +1039,7 @@ auto VmCowPages::with_source(ustl::Arc<PageSource> src, Gaf const alloc_flags, u
     // live reference so ~VmCowPages() is guaranteed to unlink it.
     node->m_page_source = ustl::move(src);
     {
-        Guard<sync::SpinLock, IrqSave> guard{SOURCE_COW_LIST_LOCK};
+        Guard guard{SOURCE_COW_LIST_LOCK, IrqSave};
         SOURCE_COW_LIST.push_back(*node);
     }
     *out = ustl::move(node);

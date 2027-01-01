@@ -133,7 +133,7 @@ struct Scheduler::Local {
             auto &self = of(cpu);
             self.m_canary.verify<Scheduler>();
 
-            RunQueueGuard<Option> guard{self};
+            RunQueueGuard guard{self, Option};
             // Refused only while some active CPU can run the thread, which the retry then names.
             if (self.is_state_active() ||
                 !thread->scheduler_state().cpu_affinity().hard_intersects(peek_active_mask())) {
@@ -214,7 +214,7 @@ auto ISchedule::Puller::pull_from(CpuNum const victim_cpu, SelectFn const &selec
 auto Scheduler::waiter_for(CpuNum const thief) -> ustl::Option<Waiter> {
     m_canary.verify<Self>();
 
-    Guard<sync::SpinLock, IrqSave> guard{get_lock()};
+    Guard guard{get_lock(), IrqSave};
     if (!is_state_active()) {
         return ustl::NONE;
     }
@@ -267,7 +267,7 @@ auto Scheduler::on_thread_init(Thread *thread, [[maybe_unused]] BaseProfile cons
                                CpuNum target_cpu) -> void {
     auto &context = thread->scheduler_state();
 
-    Guard<sync::ChainSpinLock, IrqSave> thread_guard{thread->get_pi_lock()};
+    Guard thread_guard{thread->get_pi_lock(), IrqSave};
 
     // Install affinity before select_cpu_for() filters candidates through it.
     if (INVALID_CPU_NUM == target_cpu) {
@@ -281,7 +281,7 @@ auto Scheduler::on_thread_init(Thread *thread, [[maybe_unused]] BaseProfile cons
 
     auto &self = of(target_cpu);
     self.m_canary.verify<Self>();
-    Guard<SpinLock, sync::NoIrqSave> rq_guard{self.get_lock()};
+    Guard rq_guard{self.get_lock(), sync::NoIrqSave};
     Impl::schedule_of(self, context.discipline()).on_thread_init(*thread);
 }
 
@@ -292,8 +292,8 @@ auto Scheduler::init_first_thread(Thread *thread, CpuNum cpunum) -> void {
     self.m_canary.verify<Self>();
 
     auto &context = thread->scheduler_state();
-    Guard<sync::ChainSpinLock, IrqSave> thread_guard{thread->get_pi_lock()};
-    Guard<SpinLock, sync::NoIrqSave> rq_guard{self.get_lock()};
+    Guard thread_guard{thread->get_pi_lock(), IrqSave};
+    Guard rq_guard{self.get_lock(), sync::NoIrqSave};
 
     context.m_affinity.set_affinity_hard(CpuMask::of(cpunum));
     context.m_placement.mark_running(cpunum);
@@ -315,7 +315,7 @@ auto Scheduler::on_thread_dead(Thread *thread) -> void {
 
     auto &self = of(context.curr_cpu());
     self.m_canary.verify<Self>();
-    Guard<SpinLock, IrqSave> rq_guard{self.get_lock()};
+    Guard rq_guard{self.get_lock(), IrqSave};
     Impl::schedule_of(self, context.discipline()).on_thread_dead(*thread);
 }
 
@@ -359,7 +359,7 @@ auto Scheduler::unpark_thread(Thread::UnparkList threads, UnparkOptions const op
         threads.pop_front();
         thread->m_canary.verify<Thread>();
 
-        Guard<sync::ChainSpinLock, IrqSave> const thread_guard{thread->get_pi_lock()};
+        Guard const thread_guard{thread->get_pi_lock(), IrqSave};
         thread->waiter_state().end_wait(thread);
         place_woken_thread(thread, options, pending);
     }
@@ -476,8 +476,7 @@ auto Scheduler::set_cpu_affinity(Thread *thread, CpuMask const &affinity, CpuAff
     DEBUG_ASSERT(CpuAffinity::Kind::Soft == kind || CpuAffinity::Kind::Hard == kind);
 
     {
-        Guard<sync::ChainSpinLock, lockdep::IrqSaveAndPreemptDisable> const guard{
-            thread->get_pi_lock()};
+        Guard const guard{thread->get_pi_lock(), IrqSaveAndPreemptDisable};
 
         auto &so = thread->scheduler_state();
         switch (kind) {
@@ -550,7 +549,7 @@ auto Scheduler::kick_thread(Thread &thread) -> void {
 auto Scheduler::drain_migrations() -> void {
     Thread::MigratingList migrating_threads;
     {
-        Guard<SpinLock, sync::NoIrqSave> guard{m_migrating_threads_lock};
+        Guard guard{m_migrating_threads_lock, sync::NoIrqSave};
         m_migrating_threads.swap(migrating_threads);
     }
 
@@ -659,7 +658,7 @@ auto Scheduler::account_dequeue(DequeueOptions const options) -> void {
 auto Scheduler::watch_count(CountLog &log) -> ustl::Option<CountWatch> {
     m_canary.verify<Self>();
 
-    Guard<sync::SpinLock, IrqSave> guard{get_lock()};
+    Guard guard{get_lock(), IrqSave};
     if (m_count_log != nullptr) {
         return ustl::NONE;
     }
@@ -674,7 +673,7 @@ Scheduler::CountWatch::~CountWatch() {
         return;
     }
     // Under the lock, so that once this returns no CPU is still writing the log.
-    Guard<sync::SpinLock, IrqSave> guard{m_scheduler->get_lock()};
+    Guard guard{m_scheduler->get_lock(), IrqSave};
     m_scheduler->m_count_log = nullptr;
 }
 
@@ -817,7 +816,7 @@ auto Scheduler::reschedule_common(Thread *curr, Mode mode) -> void {
     DEBUG_ASSERT(Transaction::active() == nullptr,
                  "thread {} switches inside a chain lock transaction", curr->name());
 
-    RunQueueGuard<sync::NoIrqSave> guard{*this};
+    RunQueueGuard guard{*this, sync::NoIrqSave};
 
     curr->preemption_state().flush_pending_remote();
 
@@ -831,7 +830,7 @@ auto Scheduler::reschedule_common(Thread *curr, Mode mode) -> void {
     // complete_context_switch() re-places it once off its stack.
     if (!is_blocking && curr != m_idle_thread && is_misplaced(*curr, m_which_cpu)) [[unlikely]] {
         detach_thread(curr);
-        Guard<SpinLock, sync::NoIrqSave> const list_guard{m_migrating_threads_lock};
+        Guard const list_guard{m_migrating_threads_lock, sync::NoIrqSave};
         m_migrating_threads.push_back(*curr);
     }
 
@@ -964,7 +963,7 @@ auto Scheduler::deactivate() -> void {
                  "a CPU is taken offline by its idle thread");
 
     {
-        Guard<SpinLock, sync::NoIrqSave> guard{self.get_lock()};
+        Guard guard{self.get_lock(), sync::NoIrqSave};
         self.set_state(State::Active, false);
         for (auto *const schedule: self.m_schedules) {
             if (schedule != nullptr) {
@@ -977,7 +976,7 @@ auto Scheduler::deactivate() -> void {
     for (;;) {
         Thread *thread = nullptr;
         {
-            RunQueueGuard<sync::NoIrqSave> guard{self};
+            RunQueueGuard guard{self, sync::NoIrqSave};
             Local::for_each_waiting(self, [&thread](Thread &queued) {
                 if (!queued.scheduler_state().cpu_affinity().hard_intersects(peek_active_mask())) {
                     return true;
@@ -1007,7 +1006,7 @@ auto Scheduler::Impl::num_kept(CpuNum const cpu) -> u64 {
 auto Scheduler::reactivate() -> void {
     DEBUG_ASSERT(arch::irqs_disabled());
     auto &self = current();
-    Guard<SpinLock, sync::NoIrqSave> guard{self.get_lock()};
+    Guard guard{self.get_lock(), sync::NoIrqSave};
     self.set_state(State::Active, true);
     for (auto *const schedule: self.m_schedules) {
         if (schedule != nullptr) {
@@ -1055,7 +1054,7 @@ auto Scheduler::yield_to_thread(Thread *curr, Thread *next) -> Status {
 
     Status yielded = Status::BadState;
     {
-        RunQueueGuard<sync::NoIrqSave> guard{self};
+        RunQueueGuard guard{self, sync::NoIrqSave};
         DEBUG_ASSERT(Local::is_current_charged(self));
 
         auto const at = next_so.placement();

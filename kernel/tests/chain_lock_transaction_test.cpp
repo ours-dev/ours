@@ -193,7 +193,7 @@ namespace {
         auto &lock = curr->get_pi_lock();
         EXPECT_FALSE(observe().transaction_active, "none before it");
         {
-            Guard<sync::ChainSpinLock, IrqSaveAndPreemptDisable> const guard{lock};
+            Guard const guard{lock, IrqSaveAndPreemptDisable};
             auto *const transaction = ChainLockTransaction::active();
             ASSERT_NONNULL(transaction, "a guard alone is a transaction");
             auto const token = transaction->token();
@@ -283,7 +283,7 @@ namespace {
     }
 
     auto has_a_waiter(task::WaitQueue &queue) -> bool {
-        Guard<sync::ChainSpinLock, IrqSave> const guard{queue.get_lock()};
+        Guard const guard{queue.get_lock(), IrqSave};
         return !queue.is_empty();
     }
 
