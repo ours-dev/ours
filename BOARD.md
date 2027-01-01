@@ -51,7 +51,7 @@ Written by `./ours ticket`; do not edit.
 | T-0045 | Low | open | 2027-02-28 | - | system/lib/volume | A striped volume larger than its legs maps past them, into other volumes |
 | T-0046 | Low | open | 2027-02-28 | - | tools/ours/tests | The tool tests fail when DISK is set, so a disked ./ours commit does too |
 | T-0047 | Low | open | 2027-03-02 | - | examples/profile | profile with no arguments ends at once: starting the worker = BadPath, so the monitor's demo capture fails |
-| T-0048 | High | open | 2027-01-03 | - | kernel/lib/event_ring_k | A completion slot is set aside without checking that one is free, so answers are dropped and the caller waits for ever |
+| T-0048 | High | claimed | 2027-01-03 | agents/claude/event-ring-credit | kernel/lib/event_ring_k | A completion slot is set aside without checking that one is free, so answers are dropped and the caller waits for ever |
 | T-0049 | High | open | 2027-01-03 | - | kernel/object | An expiring timer object takes a Mutex in interrupt context and can block the thread it interrupted |
 | T-0050 | High | open | 2027-01-03 | - | kernel/lib/event_ring_k | Reusing a ring slot resets waiter counts that threads of the old ring still decrement, so a wakeup is lost |
 | T-0051 | Medium | open | 2027-01-14 | - | kernel/lib/event_ring_k | A sender waiting for space can erase the wakeup meant for it |
