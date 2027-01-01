@@ -9,9 +9,9 @@ COUNTERS = {
 
     "schedule.context_switches": ("上下文切换次数", "CPU 从一个线程换到另一个线程的次数。"),
     "schedule.kept": ("调度后没换人", "调度器看了一遍，决定继续跑原来那个线程。"),
-    "schedule.idle_past": ("空闲时的调度", "CPU 空闲时进入调度器的次数。"),
-    "schedule.preempt_past": ("被抢占的调度", "线程没跑完就被换下的次数。"),
-    "schedule.yield_past": ("主动让出", "线程自己让出 CPU 的次数。"),
+    "schedule.idle_past": ("切到空闲", "没有线程可跑，CPU 换到空闲线程的次数。"),
+    "schedule.preempt_past": ("被抢占", "线程还想接着跑，CPU 却被收走的次数。"),
+    "schedule.yield_past": ("指名让出", "线程把 CPU 让给它指定的那个线程的次数。普通的让出不算。"),
     "schedule.steal_looks": ("找活干的次数", "空闲的 CPU 去看别的 CPU 有没有多余线程的次数。"),
     "schedule.steals": ("拉来的线程数", "从别的 CPU 拉过来运行的线程数。"),
     "schedule.steal_ns": ("找活干花的时间", "空闲 CPU 找可拉线程一共花的时间，单位纳秒。"),
@@ -24,7 +24,7 @@ COUNTERS = {
     "thread.spawn": ("内核线程创建", "内核创建线程的次数，包括用户程序的线程。"),
     "thread.join": ("内核线程回收", "等一个线程结束并收走它的次数。"),
     "thread.resume": ("线程开始运行", "让一个线程开始或继续运行的次数。"),
-    "thread.suspend": ("线程被挂起", "让一个线程暂停的次数。"),
+    "thread.suspend": ("线程被挂起", "线程按要求真的停下来的次数，只提要求不算。"),
     "thread.destroy": ("内核线程销毁", "线程占的内存被收回的次数。"),
 
     "mem.page_faults": ("缺页次数", "访问的内存还没准备好，由内核当场补上的次数。"),
