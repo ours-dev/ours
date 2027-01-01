@@ -83,3 +83,4 @@ Written by `./ours ticket`; do not edit.
 | T-0077 | Medium | open | 2027-01-14 | - | kernel/arch/x86 | [Refactor 11/14] Build early CpuTopology before SRAT, add typed CPU_LOCAL_OBJECT constructors, fix InitHook UB, and unmap boot/init RWX |
 | T-0078 | Medium | open | 2027-01-14 | - | kernel/kernel/time | [Refactor 12/14] Replace userabi HPET mapping with hardware-agnostic VdsoTimePage, single SteadyClock anchor, and atomic ClockEventDevice callbacks |
 | T-0079 | Medium | open | 2027-01-14 | - | kernel/mm | [Refactor 13/14] Support COW clones over PageSource roots, preserve source-dirty frame identity, and reclaim empty user page tables |
+| T-0080 | Medium | open | 2027-01-14 | - | kernel/platform | [Refactor 14/14] Unify Handoff::uart console driver, make logz4 ring preemption/panic-safe, isolate x86 headers, and support sparse HIrqNum |
