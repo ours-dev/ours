@@ -91,3 +91,4 @@ Written by `./ours ticket`; do not edit.
 | T-0085 | Medium | open | 2027-01-15 | - | system/lib/block-server | Count block requests, bytes and busy time (block.read_ops, block.write_ops, block.read_bytes, block.write_bytes, block.io_ns) |
 | T-0086 | Medium | open | 2027-01-14 | - | tools/ours/test | The kernel-ubsan profile never runs the kernel tests: it looks for the kernel of another toolchain |
 | T-0087 | Low | open | 2027-03-01 | - | kernel/tests | An early return leaves threads behind in 17 more kernel test files, and one in the heap test panics |
+| T-0088 | Low | open | 2027-03-01 | - | kernel/tests | Two kernel tests fail whenever they run a second time in one boot |
