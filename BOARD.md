@@ -92,3 +92,4 @@ Written by `./ours ticket`; do not edit.
 | T-0086 | Medium | open | 2027-01-14 | - | tools/ours/test | The kernel-ubsan profile never runs the kernel tests: it looks for the kernel of another toolchain |
 | T-0087 | Low | open | 2027-03-01 | - | kernel/tests | An early return leaves threads behind in 17 more kernel test files, and one in the heap test panics |
 | T-0088 | Low | open | 2027-03-01 | - | kernel/tests | Two kernel tests fail whenever they run a second time in one boot |
+| T-0089 | Medium | open | 2027-01-14 | - | kernel/tests | The build with allocation failures on does not compile, and two of its tests fail |
