@@ -41,14 +41,6 @@ GKTL_COUNTER(SP_SPINLOCK_NUM_HELD, "sync.spinlock.num_held");
 namespace ours::sync {
 namespace spinlock {
     namespace priv {
-        auto disable_preemption() -> void {
-            task::Thread::Current::preemption_state().disable_preemption();
-        }
-
-        auto enable_preemption() -> void {
-            task::Thread::Current::preemption_state().enable_preemption();
-        }
-
         auto note_lock_taken() -> void {
             SP_SPINLOCK_NUM_HELD.add(1);
         }

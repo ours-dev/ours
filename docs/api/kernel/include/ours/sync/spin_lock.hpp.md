@@ -56,54 +56,6 @@ Moves this CPU's count of spin locks held (SpinLock::num_held_cpu()), for a lock
 held like a spin lock without being one (ChainLock), so that the page fault path
 and the lockup report see it.
 
-## ours::sync::spinlock::NoIrqSaveTag
-
-```cpp
-struct NoIrqSaveTag final
-```
-
-Option for taking a SpinLock when interrupts are already disabled.
-
-## ours::sync::spinlock::NoIrqSavePolicy
-
-```cpp
-template <typename LockType>
-struct NoIrqSavePolicy
-```
-
-Policy for acquiring a SpinLock when interrupts are already disabled.
-
-## ours::sync::spinlock::IrqSavePolicy
-
-```cpp
-template <typename LockType>
-struct IrqSavePolicy
-```
-
-Policy for acquiring a SpinLock while saving and disabling interrupts.
-
-## ours::sync::spinlock::PreemptDisablePolicy
-
-```cpp
-template <typename LockType>
-struct PreemptDisablePolicy
-```
-
-Policy for acquiring a SpinLock with preemption disabled and interrupts enabled.
-ValidationGuard disables interrupts around held-list updates so an interrupt
-taking an irq-safe lock cannot observe the CPU's held list mid-mutation.
-
-## ours::sync::spinlock::IrqSaveAndPreemptDisablePolicy
-
-```cpp
-template <typename LockType>
-struct IrqSaveAndPreemptDisablePolicy
-```
-
-Policy for acquiring a SpinLock with both interrupts saved/disabled and
-preemption disabled. Re-enables preemption before restoring interrupts so any
-flushed local reschedule enters `reschedule_common()` with interrupts off.
-
 ## ours::sync::spinlock::lockdep_option_required
 
 ```cpp

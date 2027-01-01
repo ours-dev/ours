@@ -154,6 +154,11 @@ This repo has three library tiers, not one flat "the STL":
    `Guard` cannot meet, and the user's agreement; `ChainGuard`, whose lock may
    be refused, has one.
 
+1. `sync::BasicLockPolicy<Lock, Option>` is the ready-made policy of a lock that
+   is only acquired and released. It is optional: a lock with a state or steps
+   of its own writes its own policy, as `ChainLock` does, and can still save the
+   CPU's state with `sync::CpuState<Option>`.
+
 1. The same goes for every paired state change, not only locks: a stretch with
    interrupts on or off, or preemption off, is a scope with an RAII object --
    `arch::AutoInterruptEnabler`, `arch::AutoInterruptDisabler`,

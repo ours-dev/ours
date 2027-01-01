@@ -38,18 +38,9 @@ The transaction active on this CPU, or null.
 ## kconcurrent::ChainLockTransaction::StateSaver
 
 ```cpp
-template <>
-struct ChainLockTransaction::StateSaver<ours::sync::NoIrqSave>
+template <auto Option>
+struct ChainLockTransaction::StateSaver
 ```
 
-Each saver saves when constructed and restores when destroyed; relax() is what
-happens between two attempts.
-
-## kconcurrent::ChainLockTransaction::StateSaver::restore
-
-```cpp
-auto restore() -> void;
-```
-
-Preemption first, so that a reschedule that waited for it runs with interrupts
-still off.
+Saves the CPU's state when constructed and restores it when destroyed; relax()
+is what happens between two attempts.

@@ -170,3 +170,44 @@ None was asked for.
 1. What does `sync::ChainLock` add to the `concurrent::ChainLock` it holds?
 2. Why does the kernel's lock count among the spin locks held?
 3. How does the monitor tell the two types apart?
+
+## Title: a basic lock policy to build a lock's Guard from (T-0098) (2027-01-01)
+
+**Files**
+- `kernel/include/ours/sync/basic_lock_policy.hpp`, `kernel/kernel/sync/basic_lock_policy.cpp` (new): `CpuState`, `BasicLockPolicy`, and the `NoIrqSave` option, which was in `spin_lock.hpp`
+- `kernel/include/ours/sync/spin_lock.hpp`, `local_lock.hpp`, `mutex.hpp`, `rwlock.hpp`: their eight policies are gone
+- `kernel/lib/kconcurrent/include/kconcurrent/chain_lock_transaction.hpp`: one `StateSaver` for three
+- `kernel/tests/basic_lock_policy_test.cpp` (new)
+- `.agents/skills/language/modern-cpp-development/references/vocabulary.md`: that the template is optional
+
+**Symptom**
+None. Saving interrupts was written out five times, and the order in which preemption and interrupts come back twice.
+
+**Cause**
+Each lock wrote its whole policy. What belongs to the lock and what belongs to the option were not apart.
+
+**Change**
+`CpuState<Option>` saves and restores what an option changes of the CPU. `BasicLockPolicy<Lock, Option>` holds a lock with it, and turns interrupts off to record the lock when the option leaves them on. A lock declares it for each option it allows.
+
+The template is optional. `ChainLock` keeps the policy of its own, which begins a transaction, and its `StateSaver` saves through `CpuState`. An attempt under an option that leaves interrupts on is refused by a `static_assert`; before, it had no `StateSaver` to name.
+
+**Reference**
+The user's design: an optional basic template, with room for a lock to write its own. Zircon also has a policy for each lock and option, with a state the lock chooses.
+
+**Verification**
+The new test holds a lock that writes down the CPU's state when it is acquired and released, once for each option. `./ours commit` ran the checks, the host tests, both boots and the kernel tests of the files changed.
+
+**Deliberately not done**
+- No test shows that preemption comes back before interrupts. The order is in one place now, with its reason.
+- `SpinLock::acquire_irq_save()` keeps its own two calls: it is for a caller that has no Guard.
+
+**How it was found**
+By comparing the policies of the locks while options became values. A design review had listed it as CORE-18.
+
+**The user's prediction**
+None was asked for.
+
+**Three questions you should be able to answer**
+1. Why must `CpuState` have no destructor?
+2. Why does a `Mutex`'s policy turn interrupts off for a moment, and a `SpinLock`'s with `IrqSave` not?
+3. What does a `ChainLock` need that `BasicLockPolicy` does not give it?

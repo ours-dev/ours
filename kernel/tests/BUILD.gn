@@ -197,6 +197,10 @@ _kernel_tests = [
     deps = [ "//kernel/lib/arch:headers" ]
   },
   {
+    name = "basic_lock_policy"
+    deps = [ "//kernel/lib/arch:headers" ]
+  },
+  {
     name = "chain_lock"
     deps = [ "//kernel/lib/arch:headers" ]
   },

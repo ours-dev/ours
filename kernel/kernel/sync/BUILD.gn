@@ -1,5 +1,6 @@
 source_set("sync") {
   sources = [
+    "basic_lock_policy.cpp",
     "chain_lock.cpp",
     "event.cpp",
     "local_lock.cpp",
