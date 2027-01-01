@@ -99,4 +99,4 @@ Written by `./ours ticket`; do not edit.
 | T-0093 | Low | claimed | 2027-03-02 | agents/claude/guard-option-values | kernel | One Guard for every lock: RunQueueGuard and ZoneGuard go |
 | T-0094 | Low | claimed | 2027-03-02 | agents/claude/guard-option-values | system/lib/lockdep | lockdep holds a lock that declares no policy with an unsafe default |
 | T-0095 | Low | claimed | 2027-03-02 | agents/claude/guard-option-values | system/lib/lockdep | A lock's class is named by a value, not by a call |
-| T-0096 | Low | open | 2027-03-02 | - | kernel/task | A PI lock guard repeats the state its caller has saved already |
+| T-0096 | Low | claimed | 2027-03-02 | agents/claude/guard-option-values | kernel/task | A PI lock guard repeats the state its caller has saved already |
