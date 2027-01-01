@@ -55,7 +55,7 @@ Written by `./ours ticket`; do not edit.
 | T-0049 | High | done | 2027-01-03 | agents/claude/timer-expiry-dpc | kernel/object | An expiring timer object takes a Mutex in interrupt context and can block the thread it interrupted |
 | T-0050 | High | done | 2027-01-03 | agents/claude/ring-slot-reuse | kernel/lib/event_ring_k | Reusing a ring slot resets waiter counts that threads of the old ring still decrement, so a wakeup is lost |
 | T-0051 | Medium | done | 2027-01-14 | agents/claude/ring-slot-reuse | kernel/lib/event_ring_k | A sender waiting for space can erase the wakeup meant for it |
-| T-0052 | Medium | claimed | 2027-01-14 | agents/claude/kernel-refactor | kernel/lib/event_ring_k | A rolled-back transfer of a ring leaves the ring delivering handles into the other process |
+| T-0052 | Medium | done | 2027-01-14 | agents/claude/kernel-refactor | kernel/lib/event_ring_k | A rolled-back transfer of a ring leaves the ring delivering handles into the other process |
 | T-0053 | Medium | done | 2027-01-14 | agents/claude/kernel-refactor | kernel/kernel/task | Every freed thread runs ~Thread() twice |
 | T-0054 | Medium | done | 2027-01-14 | agents/claude/kernel-refactor | kernel/kernel/task | A CPU whose Dpc workers do not stop in time stays online without them |
 | T-0055 | Medium | done | 2027-01-14 | agents/claude/kernel-refactor | kernel/mm | Frames in per-CPU caches can leave a waiting allocation asleep with nothing bound to end its wait |
