@@ -97,4 +97,4 @@ Written by `./ours ticket`; do not edit.
 | T-0091 | Low | claimed | 2027-03-02 | agents/claude/guard-option-values | system/lib/lockdep | Guard options are values: Guard guard{lock, IrqSave} |
 | T-0092 | Low | claimed | 2027-03-02 | agents/claude/guard-option-values | kernel | Guards that protect nothing or repeat the enclosing one |
 | T-0093 | Low | claimed | 2027-03-02 | agents/claude/guard-option-values | kernel | One Guard for every lock: RunQueueGuard and ZoneGuard go |
-| T-0094 | Low | open | 2027-03-02 | - | system/lib/lockdep | lockdep holds a lock that declares no policy with an unsafe default |
+| T-0094 | Low | claimed | 2027-03-02 | agents/claude/guard-option-values | system/lib/lockdep | lockdep holds a lock that declares no policy with an unsafe default |
