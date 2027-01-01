@@ -18,7 +18,6 @@
 #include <ustl/collections/allocator.hpp>
 #include <ustl/collections/btree.hpp>
 #include <ustl/option.hpp>
-#include <ustl/util/move.hpp>
 #include <ustl/util/noncopyable.hpp>
 
 namespace ours::mm {

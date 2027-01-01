@@ -9,9 +9,9 @@
 
 #include <atomic>
 #include <limits>
+#include <utility>
 
 #include <ustl/rc.hpp>
-#include <ustl/util/move.hpp>
 
 namespace ours::mm {
 /// Replaces the calling thread's placement policy with |policy|, none when null, and returns the

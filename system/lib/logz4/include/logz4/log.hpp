@@ -7,9 +7,10 @@
 #include <logz4/level.hpp>
 #include <logz4/logger.hpp>
 
+#include <utility>
+
 #include <ours/compiler.hpp>
 #include <ustl/fmt/make_format_args.hpp>
-#include <ustl/util/move.hpp>
 #include <ustl/views/string_view.hpp>
 
 namespace logz4 {

@@ -3,9 +3,10 @@
 #ifndef GKTL_VTABLE_PACKER_HPP
 #define GKTL_VTABLE_PACKER_HPP 1
 
+#include <utility>
+
 #include <ustl/mem/container_of.hpp>
 #include <ustl/traits/invoke_args.hpp>
-#include <ustl/util/move.hpp>
 #include <ustl/util/type_list.hpp>
 
 namespace gktl {

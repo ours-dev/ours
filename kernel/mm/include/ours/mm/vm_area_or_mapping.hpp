@@ -22,7 +22,6 @@
 #include <ustl/option.hpp>
 #include <ustl/rc.hpp>
 #include <ustl/result.hpp>
-#include <ustl/util/move.hpp>
 
 namespace ours::mm {
 class RetiredMappings;

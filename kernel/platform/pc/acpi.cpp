@@ -6,9 +6,10 @@
 #include <ours/platform/acpi.hpp>
 #include <ours/platform/init.hpp>
 
+#include <utility>
+
 #include <logz4/log.hpp>
 #include <ustl/lazy_init.hpp>
-#include <ustl/util/move.hpp>
 
 namespace ours {
 FORCE_USED

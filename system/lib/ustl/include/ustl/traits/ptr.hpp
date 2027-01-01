@@ -8,24 +8,6 @@
 namespace ustl::traits {
 
 template <typename T>
-using IsPtr = std::is_pointer<T>;
-
-template <typename T>
-inline constexpr bool IsPtrV = std::is_pointer_v<T>;
-
-template <typename T>
-using AddPtr = std::add_pointer<T>;
-
-template <typename T>
-using AddPtrT = std::add_pointer_t<T>;
-
-template <typename T>
-using RemovePtr = std::remove_pointer<T>;
-
-template <typename T>
-using RemovePtrT = std::remove_pointer_t<T>;
-
-template <typename T>
 struct PtrDepth: std::integral_constant<int, 0> {};
 
 template <typename T>
@@ -36,7 +18,7 @@ inline constexpr int PtrDepthV = PtrDepth<T>::value;
 
 template <typename T, int Depth>
 struct AddPtrDepth {
-    using Type = AddPtrT<typename AddPtrDepth<T, Depth - 1>::Type>;
+    using Type = std::add_pointer_t<typename AddPtrDepth<T, Depth - 1>::Type>;
 };
 
 template <typename T>
@@ -49,7 +31,7 @@ using AddPtrDepthT = typename AddPtrDepth<T, Depth>::Type;
 
 template <typename T, int Depth>
 struct RemovePtrDepth {
-    using Type = RemovePtrT<typename RemovePtrDepth<T, Depth - 1>::Type>;
+    using Type = std::remove_pointer_t<typename RemovePtrDepth<T, Depth - 1>::Type>;
 };
 
 template <typename T>

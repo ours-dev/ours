@@ -3,8 +3,9 @@
 #ifndef KTL_TIMED_LOOP_HPP
 #define KTL_TIMED_LOOP_HPP 1
 
+#include <utility>
+
 #include <ustl/function/invoke.hpp>
-#include <ustl/util/move.hpp>
 
 namespace ktl {
 template <typename TimeTraits, usize NumIterPerTimeRead>

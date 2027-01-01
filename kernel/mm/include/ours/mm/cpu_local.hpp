@@ -18,7 +18,6 @@
 
 #include <arch/auto_interrupt_disabler.hpp>
 #include <ustl/function/invoke.hpp>
-#include <ustl/util/move.hpp>
 #include <ustl/util/nonconstructible.hpp>
 #include <ustl/util/noncopyable.hpp>
 
