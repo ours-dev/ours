@@ -281,8 +281,7 @@ namespace {
                       to_string(status));
             return {};
         }
-        return object::Handle::make(object::KernelHandle<object::Dispatcher>(ustl::move(vmo)),
-                                    rights & COUNTERS_RIGHTS);
+        return object::Handle::make(ustl::move(vmo), rights & COUNTERS_RIGHTS);
     }
 
     /// The two VMOs a program that reports the kernel's counters needs: the counts of every CPU
@@ -343,8 +342,7 @@ namespace {
         }
         log::info("userabi: {} frames of the boot image handed to userboot, not copied",
                   size / PAGE_SIZE);
-        auto handle = object::Handle::make(
-            object::KernelHandle<object::Dispatcher>(ustl::move(vmo)), rights & BOOT_IMAGE_RIGHTS);
+        auto handle = object::Handle::make(ustl::move(vmo), rights & BOOT_IMAGE_RIGHTS);
         if (!handle) {
             log::error("userabi: could not make a handle to the boot image");
         }
@@ -403,8 +401,7 @@ namespace {
         log::info("userabi: {} ACPI tables, {} bytes, handed to userboot; DSDT {}, {} left out",
                   layout.count, used.unwrap(), layout.has_dsdt ? "found" : "not found",
                   layout.skipped);
-        auto handle = object::Handle::make(
-            object::KernelHandle<object::Dispatcher>(ustl::move(vmo)), rights & ACPI_TABLES_RIGHTS);
+        auto handle = object::Handle::make(ustl::move(vmo), rights & ACPI_TABLES_RIGHTS);
         if (!handle) {
             log::error("userabi: could not make a handle to the ACPI tables");
         }
@@ -425,8 +422,7 @@ namespace {
             log::error("userabi: could not make the bootstrap channel: {}", to_string(status));
             return {};
         }
-        return object::Handle::make(object::KernelHandle<object::Dispatcher>(ustl::move(user_end)),
-                                    channel_rights);
+        return object::Handle::make(ustl::move(user_end), channel_rights);
     }
 
     /// The first process's processargs message (design 3.3), written on
@@ -495,9 +491,8 @@ namespace {
         // runtime keeps (ort::process_self()).
         handles[count] = ustl::move(process);
         infos[count++] = uandle_info(HandleType::ProcSelf, 0);
-        handles[count] =
-            object::Handle::make(ustl::Arc<object::Dispatcher>(object::JobDispatcher::root_job()),
-                                 object::JobDispatcher::default_right());
+        handles[count] = object::Handle::make_from_existing(object::JobDispatcher::root_job(),
+                                                            object::JobDispatcher::default_right());
         if (!handles[count]) {
             log::error("userabi: could not make a handle to the root job");
             return Status::NoResource;
@@ -520,9 +515,9 @@ namespace {
         // process's vDSO range. The rights are the VMO defaults less Write plus Execute (design
         // D3): read, map and execute, never write, which no other object has over the vDSO's pages.
         // Execute is given because the kernel made this VMO itself.
-        handles[count] =
-            object::Handle::make(ustl::Arc<object::Dispatcher>(SHARED_VDSO.image.vmo.dispatcher()),
-                                 (object::RIGHTS_DEFAULT_VMO & ~Rights::Write) | Rights::Execute);
+        handles[count] = object::Handle::make_from_existing(
+            SHARED_VDSO.image.vmo.dispatcher(),
+            (object::RIGHTS_DEFAULT_VMO & ~Rights::Write) | Rights::Execute);
         if (!handles[count]) {
             log::error("userabi: could not make a handle to the vDSO's VMO");
             return Status::NoResource;
@@ -530,8 +525,8 @@ namespace {
         infos[count++] = uandle_info(HandleType::VmoVdso, 0);
 
         if (CLOCK_PAGE_VMO.dispatcher()) {
-            handles[count] = object::Handle::make(
-                ustl::Arc<object::Dispatcher>(CLOCK_PAGE_VMO.dispatcher()), CLOCK_PAGE_RIGHTS);
+            handles[count] =
+                object::Handle::make_from_existing(CLOCK_PAGE_VMO.dispatcher(), CLOCK_PAGE_RIGHTS);
             if (!handles[count]) {
                 log::error("userabi: could not make a handle to the clock page");
                 return Status::NoResource;
@@ -618,9 +613,8 @@ namespace {
         // The previous boot's crash record, when there was one; taken out of
         // crashlog_vmo, so it is handed over once.
         if (CRASHLOG_VMO.dispatcher()) {
-            handles[count] = object::Handle::make(
-                object::KernelHandle<object::Dispatcher>(ustl::move(CRASHLOG_VMO)),
-                CRASHLOG_VMO_RIGHTS & CRASHLOG_RIGHTS);
+            handles[count] = object::Handle::make(ustl::move(CRASHLOG_VMO),
+                                                  CRASHLOG_VMO_RIGHTS & CRASHLOG_RIGHTS);
             if (!handles[count]) {
                 log::error("userabi: could not make a handle to the crash record");
                 return Status::NoResource;
@@ -1135,8 +1129,7 @@ namespace {
         // cannot be made fails the launch rather than leaving a process running
         // that nobody can give its region to.
         if (root_vma_out) {
-            *root_vma_out = object::Handle::make(
-                object::KernelHandle<object::Dispatcher>(ustl::move(root_vma)), root_vma_rights);
+            *root_vma_out = object::Handle::make(ustl::move(root_vma), root_vma_rights);
             if (!*root_vma_out) {
                 return Status::NoResource;
             }
@@ -1147,8 +1140,7 @@ namespace {
         // the user handle is counted, and closing it later leaves a running
         // process running.
         if (process_out) {
-            *process_out = object::Handle::make(ustl::Arc<object::Dispatcher>(process.dispatcher()),
-                                                process_rights);
+            *process_out = object::Handle::make_from_existing(process.dispatcher(), process_rights);
             if (!*process_out) {
                 return Status::NoResource;
             }

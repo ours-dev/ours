@@ -216,18 +216,18 @@ class PortDispatcher final: public PortDispatcherBase {
     /// be allocated.
     auto queue_user(PortPacket const &packet) -> Status;
 
-    /// Takes the first packet into |out|: the first on the interrupt queue
-    /// if there is one, else the first on the other.
+    /// Takes the first packet into |out|: the first on the interrupt queue if there is one, else the
+    /// first on the other.
     ///
-    /// |deadline| is 0 to poll or INSTANT_INFINITE to wait for ever; any other
-    /// value is NotSupported until a program can read a clock, as for
-    /// wait_one(). An empty queue answers TimeOut to a poll. A wait sleeps
-    /// until a packet arrives, interruptibly: a kill or a suspend ends it with
-    /// the status the sleep returned. Each packet queued wakes one waiter; a
-    /// waiter that then finds the queues emptied under it -- by
-    /// on_zero_handles(), or by an interrupt taking its packet back -- goes
-    /// back to sleep.
-    auto dequeue(Instant deadline, PortPacket *out) -> Status;
+    /// Behavior: sleeps until a packet arrives, interruptibly; a |deadline| already past makes it a
+    /// poll. Each packet queued wakes one waiter. A waiter that then finds the queues emptied under
+    /// it -- by on_zero_handles(), or by an interrupt taking its packet back -- goes back to sleep.
+    ///
+    /// Returns:
+    ///   - Ok: |out| has the packet, which is off the queue.
+    ///   - TimeOut: |deadline| passed first.
+    ///   - what the sleep answers when a kill or a suspend ends it.
+    auto dequeue(time::Deadline const &deadline, PortPacket *out) -> Status;
 
     /// Queues |packet|, a Kernel packet that lives in |packet->owner| and goes
     /// back to it through free() once the port is done with it. It must not be

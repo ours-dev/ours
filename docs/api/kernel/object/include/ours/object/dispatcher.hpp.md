@@ -8,10 +8,10 @@
 ```cpp
 [[nodiscard]]
 FORCE_INLINE
-auto kind() const -> u8;
+auto kind() const -> DispatcherKind;
 ```
 
-The dense registry index of this kernel object, fixed at construction.
+The class of this object, fixed at construction.
 
 ## ours::object::Dispatcher::type
 
@@ -21,7 +21,7 @@ FORCE_INLINE
 auto type() const -> ObjectType;
 ```
 
-The ABI kind of this kernel object, fixed at construction.
+The ABI type of this object, which its class decides.
 
 ## ours::object::Dispatcher::is
 
@@ -32,7 +32,7 @@ FORCE_INLINE
 auto is() const -> bool;
 ```
 
-Whether this object is an instance of concrete dispatcher T.
+Whether this object is a T: of that class, or of that family.
 
 ## ours::object::Dispatcher::as
 
@@ -43,7 +43,7 @@ FORCE_INLINE
 auto as() const -> T const *;
 ```
 
-Returns a const pointer to concrete dispatcher T, or nullptr on mismatch.
+Returns this object as a T, or nullptr when it is not one.
 
 ## ours::object::Dispatcher::as_mut
 
@@ -54,7 +54,7 @@ FORCE_INLINE
 auto as_mut() -> T *;
 ```
 
-Returns a mutable pointer to concrete dispatcher T, or nullptr on mismatch.
+Returns this object as a T to change, or nullptr when it is not one.
 
 ## ours::object::Dispatcher::downcast
 
@@ -83,6 +83,29 @@ reference-count changes.
 returns an empty Arc and leaves |dispatcher| untouched when null or another
 kind.
 
+## ours::object::Dispatcher::adopt_new
+
+```cpp
+template <typename T>
+[[nodiscard]]
+static auto adopt_new(ustl::Arc<T> fresh) -> KernelHandle<T>;
+```
+
+Makes the first holder of |fresh|, which nobody holds a handle to.
+
+**Behavior**
+
+a holder is a KernelHandle or a Handle. The object is told when the last one
+goes (on_zero_handles()), and a plain reference to it is no holder.
+
+**Returns**
+
+- the holder; one that is empty when |fresh| is.
+
+**Preconditions**
+
+- the object has no holder.
+
 ## ours::object::Dispatcher::handle_count
 
 ```cpp
@@ -90,38 +113,61 @@ kind.
 auto handle_count() const -> u32;
 ```
 
-How many handles name the object now: a snapshot, which another thread may
-change the moment it is read.
+How many holders the object has, the kernel's own among them.
+
+**Behavior**
+
+a snapshot, which another thread may change the moment it is read.
 
 ## ours::object::Dispatcher::attach_observer
 
 ```cpp
-auto attach_observer(SignalObserver *, void const *handle, Signals, void const *badge = nullptr)
-    -> Status;
+auto attach_observer(SignalObserver *observer, Handle const &handle, Signals signals) -> Status;
 ```
 
-Starts |observer| watching for any of |signals|.
+Starts |observer| watching for any of |signals| through |handle|, until that
+closes or its badge is revoked.
 
-Level-triggered: if one of them is already asserted the observer is told at once
-(on_match) and is never linked. Without that, a waiter that arrives after the
-signal went up would wait for a change that already happened. |handle|
-identifies the handle the observer watches through, for cancel(), and |badge|
-that handle's badge, for cancel_badged().
+**Behavior**
+
+level-triggered: if one of them is already asserted the observer is told at once
+(on_match) and is never linked, or a waiter that came after the signal went up
+would wait for a change that already happened. The badge is asked under this
+object's lock, which a revoker takes after it has set the flag: either it finds
+the observer here and ends it, or the flag is seen here.
+
+**Returns**
+
+- Ok: the observer watches, or has been told.
+- BadHandle: the badge of |handle| is revoked. The observer was told nothing.
 
 ## ours::object::Dispatcher::attach_port_observer
 
 ```cpp
-auto attach_port_observer(PortObserver *observer, PortDispatcher &port, void const *handle,
-                          Signals signals, void const *badge = nullptr) -> Status;
+auto attach_port_observer(PortObserver *observer, PortDispatcher &port, Handle const &handle,
+                          Signals signals) -> Status;
 ```
 
-attach_observer() for an object_wait_async observer, which is first registered
-with |port|, under this object's lock and before the level check. Under the
-lock, because a port closing on another CPU tears its registered observers down
-by taking each off its object: registered and linked in one hold of the lock,
-the observer is either not yet known to the port or already on this object's
-list, never one without the other. Fails as PortDispatcher::register_observer()
-does, and then nothing is attached and the caller still owns |observer|.
+Does attach_observer() for an object_wait_async observer, which is registered
+with |port| first.
+
+**Behavior**
+
+under this object's lock, because a port closing on another CPU tears its
+registered observers down by taking each off its object. Registered and linked
+in one hold of the lock, the observer is either not yet known to the port or
+already on this object's list, never one without the other.
+
+**Returns**
+
+- Ok: the observer watches, or its packet is queued.
+- BadHandle: the badge of |handle| is revoked, or the port has no handles left.
+- NoResource: PORT_MAX_OBSERVERS are live on the port.
+
+**Postconditions**
+
+- After a failure nothing is attached or queued, and the caller still owns
+  |observer|.
 
 ## ours::object::Dispatcher::detach_observer
 
@@ -146,7 +192,7 @@ timer, an interrupt object) is meant to defer to a DPC.
 ## ours::object::Dispatcher::cancel
 
 ```cpp
-auto cancel(void const *handle) -> void;
+auto cancel(Handle const &handle) -> void;
 ```
 
 Ends every observation that was made through |handle|: the handle is leaving its
@@ -160,7 +206,7 @@ cancel.
 ## ours::object::Dispatcher::cancel_badged
 
 ```cpp
-auto cancel_badged(void const *badge) -> void;
+auto cancel_badged(Badge const &badge) -> void;
 ```
 
 cancel() for every handle that carries |badge|, which has been revoked.
@@ -174,14 +220,6 @@ auto signals() const -> Signals;
 
 The signals asserted right now. A snapshot: they may change the moment this
 returns.
-
-## ours::object::Dispatcher::on_zero_handles
-
-```cpp
-auto on_zero_handles() -> void;
-```
-
-Runs the concrete dispatcher's teardown hook when its last handle closes.
 
 ## ours::object::Dispatcher::mint_target
 

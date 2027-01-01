@@ -63,7 +63,7 @@ auto VmaDispatcher::create(ustl::Arc<mm::VmArea> vma, KernelHandle<Self> &handle
         rights |= Rights::Execute;
     }
     rights_out = rights;
-    handle_out = KernelHandle<Self>(ustl::move(self));
+    handle_out = adopt_new(ustl::move(self));
     return Status::Ok;
 }
 

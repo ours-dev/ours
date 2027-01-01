@@ -1107,10 +1107,10 @@ auto check_interrupt_map(Uandle const irq) -> void {
            Status::InvArgs);
     expect("interrupt_map(0xFFFFFFFF, the domain the kernel keeps as none)",
            ours::interrupt_map(irq, 0xFFFF'FFFF, GSI_FREE, &refused), Status::InvArgs);
-    expect("interrupt_map(no handle, the root domain, 0xFFFFFFFF): the source is checked before "
-           "the handle",
+    expect("interrupt_map(no handle, the root domain, 0xFFFFFFFF): the handle is checked before "
+           "the source",
            ours::interrupt_map(Uandle::Invalid, ours::ROOT_INTERRUPT_DOMAIN, 0xFFFF'FFFF, &refused),
-           Status::InvArgs);
+           Status::BadHandle);
     // A domain that names no controller resolves nothing, pins included.
     expect("interrupt_map(domain 7, 3)", ours::interrupt_map(irq, NO_DOMAIN, GSI_FREE, &refused),
            Status::NoResource);

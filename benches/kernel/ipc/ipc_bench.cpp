@@ -447,7 +447,7 @@ namespace {
                 st != Status::Ok) {
                 return st;
             }
-            return port->dequeue(0, out);
+            return port->dequeue(time::Deadline::passed(), out);
         }
 
         auto syscall_wait_async(u32 const session_idx) -> Status {
@@ -527,9 +527,9 @@ namespace {
                 auto _ = server_table->clean();
                 server_table.reset();
             }
-            server_vmo.reset(ustl::Arc<VmoDispatcher>());
-            client_vmo.reset(ustl::Arc<VmoDispatcher>());
-            frame_vmo.reset(ustl::Arc<VmoDispatcher>());
+            server_vmo.reset();
+            client_vmo.reset();
+            frame_vmo.reset();
         }
 
         auto setup(ScopedBenchAspace &aspace, usize const clients, bool const with_frame,
@@ -555,7 +555,8 @@ namespace {
                 st != Status::Ok) {
                 return st;
             }
-            auto server_h = Handle::make_uncharged(server_ring.release(), server_ring_rights);
+            auto server_h =
+                Handle::make(ustl::move(server_ring), server_ring_rights, Handle::Charge::Nobody);
             if (!server_h) {
                 return Status::NoResource;
             }
@@ -570,7 +571,8 @@ namespace {
                 st != Status::Ok) {
                 return st;
             }
-            auto client_h = Handle::make_uncharged(client_ring.release(), client_ring_rights);
+            auto client_h =
+                Handle::make(ustl::move(client_ring), client_ring_rights, Handle::Charge::Nobody);
             if (!client_h) {
                 return Status::NoResource;
             }
@@ -626,7 +628,8 @@ namespace {
                     st != Status::Ok) {
                     return st;
                 }
-                auto frame_h = Handle::make_uncharged(frame_vmo.release(), f_rights);
+                auto frame_h =
+                    Handle::make(ustl::move(frame_vmo), f_rights, Handle::Charge::Nobody);
                 if (!frame_h) {
                     return Status::NoResource;
                 }
@@ -641,7 +644,7 @@ namespace {
                     st != Status::Ok) {
                     return st;
                 }
-                auto irq_h = Handle::make_uncharged(virt_irq.release(), irq_rights);
+                auto irq_h = Handle::make(ustl::move(virt_irq), irq_rights, Handle::Charge::Nobody);
                 if (!irq_h) {
                     return Status::NoResource;
                 }
@@ -1509,7 +1512,8 @@ namespace {
                 st != Status::Ok) {
                 return st;
             }
-            auto handle = object::Handle::make_uncharged(made.release(), rights);
+            auto handle =
+                object::Handle::make(ustl::move(made), rights, object::Handle::Charge::Nobody);
             if (!handle) {
                 return Status::NoResource;
             }
@@ -1716,7 +1720,7 @@ namespace {
             st != Status::Ok) {
             return st;
         }
-        auto w2_h = Handle::make_uncharged(worker2_ring.release(), w2_ring_rights);
+        auto w2_h = Handle::make(ustl::move(worker2_ring), w2_ring_rights, Handle::Charge::Nobody);
         if (!w2_h) {
             return Status::NoResource;
         }
@@ -1830,7 +1834,7 @@ namespace {
         auto const elapsed_ns =
             static_cast<u64>(duration_cast<Nanoseconds>(time::SteadyClock::now() - start).count());
         aspace.unmap_range(worker2_va, EVENT_RING_VMO_BYTES);
-        worker2_vmo.reset(ustl::Arc<VmoDispatcher>());
+        worker2_vmo.reset();
         fx.unmap_all(aspace);
 
         *out = SampleMetrics{

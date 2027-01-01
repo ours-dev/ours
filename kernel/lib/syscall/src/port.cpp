@@ -56,7 +56,8 @@ auto port_wait(ours::Uandle const handle, Instant const deadline,
     }
 
     PortPacket taken;
-    if (auto const status = port->dequeue(deadline, &taken); status != Status::Ok) {
+    if (auto const status = port->dequeue(time::Deadline::from_instant(deadline), &taken);
+        status != Status::Ok) {
         return status;
     }
     return packet.copy_to_user(taken);

@@ -18,9 +18,6 @@
 #include <ustl/util/noncopyable.hpp>
 
 namespace ours::object {
-template <typename KernelObject>
-class KernelHandle;
-
 /// How a handle's base value is laid out (docs/architecture/object/handle-lookup.md).
 ///
 ///   [31..30]  reserved, always 0, so the value can be shifted left by two to make room
@@ -92,21 +89,36 @@ class Handle final {
         auto operator()(Handle *handle) const noexcept -> void;
     };
 
-    /// A new handle to the object |kernel_handle| held, taking over its
-    /// reference, charged to the current process. Empty when that process
-    /// is at its quota or the arena is exhausted.
-    static auto make(KernelHandle<Dispatcher> kernel_handle, Rights rights) -> ustl::Box<Self>;
+    /// Whose quota a new handle counts in.
+    enum class Charge : u8 {
+        /// The calling process's. On a kernel thread there is none, and it counts in nobody's.
+        CurrentProcess,
+        /// Nobody's: for a handle the kernel makes on its own account while it runs on the thread
+        /// of a process that does not get it, as an exception's is made on the faulting thread for
+        /// the handler. That process must not be refused its exception for being at its quota.
+        Nobody,
+    };
 
-    /// A new handle to |dispatcher|, as one more holder of it. Charged, and
-    /// empty, as the one above.
-    static auto make(ustl::Arc<Dispatcher> kernel_handle, Rights rights) -> ustl::Box<Self>;
+    /// Turns the kernel's own holder of an object into a handle.
+    ///
+    /// Returns:
+    ///   - the handle, in |kernel_handle|'s place in the object's count.
+    ///   - an empty box: |kernel_handle| is empty, the process is at its quota, or the arena is
+    ///     full. |kernel_handle| is dropped then, as the holder it is.
+    static auto make(KernelHandle<Dispatcher> kernel_handle, Rights rights,
+                     Charge charge = Charge::CurrentProcess) -> ustl::Box<Self>;
 
-    /// The same, charged to no process: for a handle the kernel makes on its own account while
-    /// running on a process's thread that is not its creator, such as an exception's, minted on the
-    /// faulting thread for the handler to hold (at most one per blocked thread, and the faulting
-    /// process must not be refused its exception for being at its quota). Empty when the arena is
-    /// exhausted.
-    static auto make_uncharged(ustl::Arc<Dispatcher> dispatcher, Rights rights) -> ustl::Box<Self>;
+    /// Makes one more handle to |dispatcher|, an object that others hold.
+    ///
+    /// Behavior: a handle that is dropped again leaves the object as it was: it is told of its last
+    /// holder only.
+    ///
+    /// Returns:
+    ///   - the handle, one more in the object's count.
+    ///   - an empty box: the process is at its quota, the arena is full, or the object has lost its
+    ///     last holder. A task has not: it lives on without one.
+    static auto make_from_existing(ustl::Arc<Dispatcher> dispatcher, Rights rights,
+                                   Charge charge = Charge::CurrentProcess) -> ustl::Box<Self>;
 
     /// A second handle to the object |source| names, with |rights|, which the caller has already
     /// checked are no more than |source| grants, charged to the current process. Empty when that
@@ -115,19 +127,19 @@ class Handle final {
     /// from |source|, and a close in between would give its slot back to the arena, where a new
     /// handle (possibly to another object) may already live, and would have run on_zero_handles()
     /// had |source| been the last handle. HandleTable::duplicate() is the caller that honours this.
-    static auto clone(Self *source, Rights rights) -> ustl::Box<Self>;
+    static auto clone(Self const &source, Rights rights) -> ustl::Box<Self>;
 
     /// Makes a derived handle from |source| pointing to |target| with |rights| and |badge|.
     ///
     /// Behavior: charged to the current process, so objects whose mint yields another object (an
     /// EventRing yielding its endpoint) keep the same quota and badge rules.
-    static auto mint(Self *source, ustl::Arc<Dispatcher> target, Rights rights,
+    static auto mint(Self const &source, ustl::Arc<Dispatcher> target, Rights rights,
                      ustl::Arc<Badge> badge) -> ustl::Box<Self>;
 
     /// The handle that takes |source|'s place, with rights the kernel chooses, which may be more
     /// than |source| grants: the same object under the same badge. |source| is the caller's, out
     /// of its table.
-    static auto replace(Self *source, Rights rights) -> ustl::Box<Self>;
+    static auto replace(Self const &source, Rights rights) -> ustl::Box<Self>;
 
     /// The live handle whose base value is |base_value|, if there is one.
     ///
@@ -202,20 +214,13 @@ class Handle final {
     Handle(ustl::Arc<Dispatcher> dispatcher, Rights rights, u32 base_value,
            ustl::Arc<HandleAccount> account, ustl::Arc<Badge> badge);
 
-    /// Another handle to |dispatcher|, for clone(), mint() and replace().
-    static auto copy_of(ustl::Arc<Dispatcher> dispatcher, Rights rights, ustl::Arc<Badge> badge)
-        -> ustl::Box<Self>;
+    /// What every new handle needs besides its object: a slot of the arena, and room in an account.
+    /// Given back as it goes, unless a handle was built on it.
+    class Reservation;
 
-    /// Claims an arena slot for a new handle; none when the arena is full.
-    static auto reserve_slot() -> ustl::Option<u32>;
-
-    /// Builds the handle for |dispatcher| in the slot |base_value| was
-    /// reserved for. The dispatcher's handle count is raised here, before the
-    /// Handle exists, so that it can never be observed lower than the number
-    /// of handles that name it.
-    static auto emplace(u32 base_value, ustl::Arc<Dispatcher> dispatcher, Rights rights,
-                        ustl::Arc<HandleAccount> account, ustl::Arc<Badge> badge)
-        -> ustl::Box<Self>;
+    /// Makes one more holder of |dispatcher|, for the functions above that do not take one over.
+    static auto make_counted(ustl::Arc<Dispatcher> dispatcher, Rights rights, Charge charge,
+                             ustl::Arc<Badge> badge) -> ustl::Box<Self>;
 
     std::atomic<KoId> m_table_koid;
     ustl::Arc<Dispatcher> m_dispatcher;
@@ -236,68 +241,54 @@ class Handle final {
     USTL_DECLARE_LIST(Self, TableList, TableOption);
 };
 
+/// The kernel's own holder of an object: counted like a handle, in no table,
+/// and with no rights, since no program reaches the object through it.
+///
+/// Dropping the last holder is the object losing it, whether it was this or a
+/// program's handle. So an object that never reached a program (one end of a
+/// channel whose other end was handed out, dropped on an error path) still
+/// tells its peer, which may be waiting on PEER_CLOSED.
+///
+/// Made by Dispatcher::adopt_new() alone. It does not come from a pointer or an
+/// Arc: a plain reference says nothing about who holds the object, and a second
+/// holder made from one would announce an end that has not come.
 template <typename T>
-class KernelHandle {
+class KernelHandle final {
     using Self = KernelHandle;
 
   public:
     KernelHandle() = default;
 
-    FORCE_INLINE
-    KernelHandle(T *object)
-        : m_dispatcher(object) {
-        DEBUG_ASSERT(object);
-    }
-
+    /// Takes over the holder |other| is, which names a more derived class or the same one.
     template <typename U>
+        requires std::convertible_to<U *, T *>
     FORCE_INLINE
-    KernelHandle(ustl::Arc<U> object)
-        : m_dispatcher(ustl::move(object)) {
-        // Checked on the member: the initialiser above moved out of `object`, and ustl::Rc's move
-        // constructor nulls the source.
-        DEBUG_ASSERT(m_dispatcher);
-    }
+    KernelHandle(KernelHandle<U> &&other)
+        : m_dispatcher(other.take()) {}
 
-    /// From a handle to a more derived type, taking over its reference. Goes through release(),
-    /// because the other specialisation's m_dispatcher is private to it; the reference moves, and
-    /// the object must not be told it lost a holder.
-    template <typename U>
     FORCE_INLINE
-    KernelHandle(KernelHandle<U> &&handle)
-        : m_dispatcher(handle.release()) {}
+    KernelHandle(Self &&other)
+        : m_dispatcher(other.take()) {}
 
-    /// Move-assignment, and no copy-assignment. USTL_NOCOPYABLE below deletes the copy operations,
-    /// which suppresses the implicit move ones; this lets a factory report its object through a
-    /// `KernelHandle<T> &` out-parameter the caller declared (ProcessDispatcher::create takes two).
     FORCE_INLINE
-    auto operator=(KernelHandle &&other) -> KernelHandle & {
-        reset(other.release());
+    auto operator=(Self &&other) -> Self & {
+        if (this != &other) {
+            reset();
+            m_dispatcher = other.take();
+        }
         return *this;
     }
 
-    /// A KernelHandle counts as a handle: dropping the last one is the object losing its last
-    /// holder, exactly as closing its last user handle is, so an object that never reached a user
-    /// handle table (one end of a channel pair whose other end was handed out and whose own end was
-    /// dropped on an error path, say) still tells its peer, which may be waiting on PEER_CLOSED.
-    /// Moving a KernelHandle into a user Handle goes through release(), which hands the reference
-    /// over without this notification.
-    ~KernelHandle() {
-        if (m_dispatcher) {
-            m_dispatcher->on_zero_handles();
-        }
-    }
-
-    /// Gives up the object without telling it it lost a holder: the caller
-    /// is taking the reference somewhere that will count it (Handle::make()).
-    [[nodiscard]]
     FORCE_INLINE
-    auto release() -> ustl::Arc<T> {
-        return ustl::move(m_dispatcher);
+    ~KernelHandle() {
+        reset();
     }
 
-    /// Two overloads, because ustl::Rc propagates constness through `operator->` (`Rc<T> const`
-    /// yields `T const *`), unlike std::shared_ptr; every dispatcher method is non-const, so a
-    /// non-const KernelHandle needs the non-const overload to reach them.
+    /// The object, or an empty Arc.
+    ///
+    /// Behavior: a copy of it is a plain reference, and no holder. Two overloads, because ustl::Rc
+    /// passes constness on through `operator->`, and every dispatcher method that matters changes
+    /// the object.
     FORCE_INLINE
     auto dispatcher() const -> ustl::Arc<T> const & {
         return m_dispatcher;
@@ -308,29 +299,45 @@ class KernelHandle {
         return m_dispatcher;
     }
 
-    /// Replaces the object held, by none unless |dispatcher| is given, telling the old one it lost a
-    /// holder.
-    template <std::derived_from<Dispatcher> U = T>
+    /// Lets go of the object, which is told if this was its last holder.
     FORCE_INLINE
-    auto reset(ustl::Arc<U> dispatcher = {}) -> void {
-        if (m_dispatcher) {
-            m_dispatcher->on_zero_handles();
+    auto reset() -> void {
+        if (auto dropped = take()) {
+            static_cast<Dispatcher &>(*dropped).drop_holder();
         }
-
-        m_dispatcher = ustl::move(dispatcher);
     }
 
     USTL_NOCOPYABLE(KernelHandle);
 
   private:
+    friend class Dispatcher;
+    friend class Handle;
+    template <typename U>
+    friend class KernelHandle;
+
+    /// Of an object whose count has this holder in it already.
+    FORCE_INLINE
+    explicit KernelHandle(ustl::Arc<T> counted)
+        : m_dispatcher(ustl::move(counted)) {}
+
+    /// Gives up the object with its place in the count, which the caller takes over.
+    [[nodiscard]]
+    FORCE_INLINE
+    auto take() -> ustl::Arc<T> {
+        return ustl::move(m_dispatcher);
+    }
+
     ustl::Arc<T> m_dispatcher;
 };
 
-template <typename KernelObject>
-KernelHandle(KernelObject *) -> KernelHandle<KernelObject>;
-
-template <typename KernelObject>
-KernelHandle(ustl::Arc<KernelObject>) -> KernelHandle<KernelObject>;
+template <typename T>
+auto Dispatcher::adopt_new(ustl::Arc<T> fresh) -> KernelHandle<T> {
+    static_assert(std::derived_from<T, Dispatcher>, "only a dispatcher has holders");
+    if (fresh) {
+        static_cast<Dispatcher &>(*fresh).take_first_holder();
+    }
+    return KernelHandle<T>(ustl::move(fresh));
+}
 
 } // namespace ours::object
 

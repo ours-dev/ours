@@ -36,7 +36,7 @@ class PagerDispatcher;
 ///     cycle keeps it, and is cut (cut_if_done_locked()) once the source is
 ///     closed and the packet can no longer be out: in on_close(), in free(),
 ///     and when the pager closes (on_pager_close()).
-///   - m_pager, the pager that made this proxy, and m_pager_ref, the pager's
+///   - m_pager, the pager that made this proxy, held weakly, and m_pager_ref, the pager's
 ///     reference to it while it is on the pager's list. The pager lets go of
 ///     it when the cycle is cut, or when it closes.
 ///
@@ -60,20 +60,29 @@ class PagerProxy final: public mm::PageProvider, public PortPacketOwner {
     static constexpr auto DEFAULT_OVERTIME =
         Overtime{.warn_every = Seconds(20), .give_up_after = Seconds(300)};
 
-    /// Makes a proxy that sends its requests to |port| under |key|, and the
-    /// PageSource over it, each holding the other. |owner_id| is what
-    /// owner_id() answers: the pager's koid, so that a VMO made over the
-    /// source can be told to be the pager's own. |pager|, null for a proxy no
-    /// pager keeps, is the pager it goes on the list of.
+    /// Makes a proxy that sends its requests to |port| under |key|, and the PageSource over it, each
+    /// holding the other.
     ///
-    /// Takes no lock of the proxy's: the pager calls this under its list
-    /// lock, which comes after the proxy's, and nothing else can reach the
-    /// proxy until the source is handed out.
+    /// Behavior: |owner_id| is what owner_id() answers: the pager's koid, so that a VMO made over
+    /// the source can be told to be the pager's own. |pager|, empty for a proxy no pager keeps, is
+    /// the pager it goes on the list of. Takes no lock of the proxy's: the pager calls this under
+    /// its list lock, which comes after the proxy's, and nothing else can reach the proxy yet.
+    ///
+    /// Returns:
+    ///   - Ok: both are made.
+    ///   - NoMemory: neither is.
     static auto create(ustl::Arc<PortDispatcher> port, u64 key, u64 owner_id, Overtime overtime,
-                       PagerDispatcher *pager, ustl::Arc<PagerProxy> *proxy_out,
-                       ustl::Arc<mm::PageSource> *source_out) -> Status;
+                       ustl::Weak<PagerDispatcher, ustl::sync::ThreadSafePolicy> pager,
+                       ustl::Arc<PagerProxy> *proxy_out, ustl::Arc<mm::PageSource> *source_out)
+        -> Status;
 
     ~PagerProxy() override;
+
+    /// Says that a program has the VMO, or is about to.
+    ///
+    /// Behavior: from here on the port is owed a Complete when the VMO is done with its source. A
+    /// VMO that no program was handed ends without a word, as its pager was never told of it.
+    auto announce() -> void;
 
     [[nodiscard]]
     auto owner_id() const -> ustl::Option<u64> override {
@@ -88,7 +97,7 @@ class PagerProxy final: public mm::PageProvider, public PortPacketOwner {
     friend class PagerDispatcher;
 
     PagerProxy(ustl::Arc<PortDispatcher> port, u64 key, u64 owner_id, Overtime overtime,
-               PagerDispatcher *pager);
+               ustl::Weak<PagerDispatcher, ustl::sync::ThreadSafePolicy> pager);
 
     // mm::PageProvider, each called under the source's lock.
     auto send_async_request(mm::PageRequest *request) -> void override;
@@ -118,6 +127,7 @@ class PagerProxy final: public mm::PageProvider, public PortPacketOwner {
     struct Cut {
         ustl::Arc<mm::PageSource> source;
         ustl::Arc<PagerProxy> pager_ref;
+        ustl::Arc<PagerDispatcher> pager;
     };
 
     /// Cuts the cycle if the source is closed and the port can no longer have
@@ -138,6 +148,8 @@ class PagerProxy final: public mm::PageProvider, public PortPacketOwner {
         PortGone = 3_bit,
         /// The pager closed. Drop any Complete that has yet to go out.
         PagerClosed = 4_bit,
+        /// A program has the VMO (announce()).
+        Announced = 5_bit,
     };
     USTL_ENABLE_INNER_ENUM_BITMASK(Flags);
 
@@ -160,10 +172,9 @@ class PagerProxy final: public mm::PageProvider, public PortPacketOwner {
     mm::PageRequest m_complete;
     ustl::Arc<mm::PageSource> m_source TA_GUARDED(m_lock);
 
-    /// The pager that keeps this proxy, null once it has closed or let go of
-    /// it. Read under m_lock; the pager outlives every call made through it,
-    /// since it clears this, under this lock, before its own end.
-    PagerDispatcher *m_pager TA_GUARDED(m_lock);
+    /// The pager that keeps this proxy, empty once it has closed or let go of
+    /// it. Weak, as the pager holds this proxy.
+    ustl::Weak<PagerDispatcher, ustl::sync::ThreadSafePolicy> m_pager TA_GUARDED(m_lock);
 
     /// The pager's reference to this proxy while it is on the pager's list:
     /// kept here because an intrusive list holds no references. Guarded by

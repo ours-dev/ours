@@ -6,15 +6,16 @@
 ## ours::object::InterruptDispatcher
 
 ```cpp
-class InterruptDispatcher: public InterruptDispatcherBase
+class InterruptDispatcher: public Dispatcher
 ```
 
 An interrupt as a kernel object: something a thread waits on for an interrupt to
 arrive, and acknowledges once it has dealt with it. The base of a family,
 because what stands behind the interrupt differs: a physical line
 (InterruptEventDispatcher) or nothing at all (VirtualInterruptDispatcher). They
-share the state machine below, entered through handle_interrupt() or trigger();
-each kind supplies the four operations on the hardware.
+share the state machine below, entered through handle_interrupt() or trigger().
+What a kind does to its line when the debt is cleared and when the object is
+destroyed goes through the object's own class (Dispatcher::as()).
 
 The objects:
 
@@ -234,5 +235,9 @@ back when the driver holding it dies. It goes through destroy().
 static auto set_interleave_hook_for_test(InterleaveHook hook) -> void;
 ```
 
-Installs a deterministic scheduling hook for kernel concurrency tests. Both
-points run after L2 is released and before any line lock is taken.
+Installs a deterministic scheduling hook for kernel concurrency tests.
+
+**Behavior**
+
+every point runs after L2 is released. The first two run before any line lock is
+taken; LineRevoked runs with the line's lock held, in the removal.

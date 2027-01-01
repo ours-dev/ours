@@ -125,7 +125,7 @@ namespace {
                 return status;
             }
             m_timer = made.dispatcher();
-            m_handle = Handle::make_uncharged(made.release(), rights);
+            m_handle = Handle::make(ustl::move(made), rights, Handle::Charge::Nobody);
             return m_handle ? Status::Ok : Status::NoResource;
         }
 
@@ -158,6 +158,11 @@ namespace {
 
         auto close_handle() -> void {
             m_handle.reset();
+        }
+
+        [[nodiscard]]
+        auto handle() const -> Handle const & {
+            return *m_handle;
         }
 
         [[nodiscard]]
@@ -247,7 +252,7 @@ namespace {
         ASSERT_OK(timer.open());
         StayOnThisCpu const here;
         CountingObserver observer;
-        ASSERT_OK(timer.object()->attach_observer(&observer, &observer, Signals::Signaled));
+        ASSERT_OK(timer.object()->attach_observer(&observer, timer.handle(), Signals::Signaled));
 
         {
             task::AutoPreemptDisabler const no_preemption;

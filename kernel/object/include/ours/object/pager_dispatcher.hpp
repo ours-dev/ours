@@ -11,6 +11,7 @@
 #include <ours/syscall.hpp>
 #include <ours/vmo.hpp>
 
+#include <ktl/result.hpp>
 #include <lockdep/lock_class.hpp>
 
 namespace ours::object {
@@ -46,6 +47,16 @@ class PagerDispatcher final: public PagerDispatcherBase {
     /// defined yet.
     static auto create(u32 options, KernelHandle<Self> &handle_out, Rights &rights_out) -> Status;
 
+    /// A VMO this pager supplies, which no program has yet. Dropped as it is,
+    /// it leaves nothing behind, and its port hears nothing of it.
+    struct NewVmo {
+        KernelHandle<VmoDispatcher> vmo;
+        Rights rights = Rights::None;
+        /// To be told (PagerProxy::announce()) once nothing can keep the VMO
+        /// from the program any more, and before the program can use it.
+        ustl::Arc<PagerProxy> proxy;
+    };
+
     /// A VMO of |size| bytes, rounded up to a page, whose pages this pager
     /// supplies: its requests go to |port| under |key|.
     ///
@@ -55,8 +66,9 @@ class PagerDispatcher final: public PagerDispatcherBase {
     ///   - BadState once the pager has lost its last handle, which a call
     ///     racing that close can see.
     ///   - The handle's rights are the default VMO rights.
-    auto create_vmo(VmoOptions options, ustl::Arc<PortDispatcher> port, u64 key, u64 size,
-                    KernelHandle<VmoDispatcher> &handle_out, Rights &rights_out) -> Status;
+    [[nodiscard]]
+    auto create_vmo(VmoOptions options, ustl::Arc<PortDispatcher> port, u64 key, u64 size)
+        -> ktl::Result<NewVmo>;
 
     /// Moves [aux_offset, aux_offset + length) of |aux|'s pages into
     /// [offset, offset + length) of |vmo|, which must be one of this pager's

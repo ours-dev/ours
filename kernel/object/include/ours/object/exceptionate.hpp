@@ -57,20 +57,21 @@ class Exceptionate {
     /// on_zero_handles() (hard rule 1, userspace-interface.md 4.8).
     auto shutdown() -> void;
 
-    /// Sends |exception| on the bound channel: an ExceptionInfo, and the
-    /// exception's one handle, which no process is charged for.
+    /// Sends the exception |held| holds on the bound channel: an ExceptionInfo, and a handle which no
+    /// process is charged for.
     ///
-    ///   - Ok: the message is in the channel, and the caller must now
-    ///     wait_for_handle_close();
-    ///   - PeerClosed: either no channel is bound, or its reader has gone;
+    /// Behavior: |held| holds the exception throughout, so a handle that died on the way was not its
+    /// last holder, and is no answer. After Ok the caller lets go of |held|, and the handler's close
+    /// is the last.
+    ///
+    /// Returns:
+    ///   - Ok: the message is in the channel, and the caller must wait_for_handle_close().
+    ///   - PeerClosed: either no channel is bound, or its reader has gone.
     ///   - NoResource, NoMemory: the message could not be made or queued.
     ///
-    /// Every answer but Ok means "try the next handler", and leaves
-    /// |exception| ready for it.
-    ///
-    /// By value: ustl::Rc's constness is deep, so a const reference would
-    /// give only const access to the exception, which a failed send resets.
-    auto send(ustl::Arc<ExceptionDispatcher> exception) -> Status;
+    /// Post:
+    ///   - After a failure the exception is as it was, ready for the next handler.
+    auto send(KernelHandle<ExceptionDispatcher> &held) -> Status;
 
     /// A channel is bound and its reader is still there. A job asks this of
     /// each of its debugger channels to drop the ones nobody reads.

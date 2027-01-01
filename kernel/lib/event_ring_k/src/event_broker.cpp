@@ -26,14 +26,6 @@ namespace {
     }
 
     [[nodiscard]]
-    constexpr auto to_kernel_deadline(Instant const deadline) noexcept -> time::Deadline {
-        if (deadline == INSTANT_INFINITE) {
-            return time::Deadline::infinite();
-        }
-        return time::Deadline::at(TimePoint<>(Nanoseconds(deadline)));
-    }
-
-    [[nodiscard]]
     auto make_irq_cqe(u64 const vector_badge, u64 const timestamp) noexcept -> CompletionEntry {
         CompletionEntry cqe{
             .kind = CompletionKind::IrqFired,
@@ -675,13 +667,12 @@ auto EventBroker::create_ring(ustl::Arc<object::HandleTable> owner_table,
     }
     DynamicRingView{shared_base, static_cast<u32>(capacity)}.reset();
 
-    object::KernelHandle<object::EndpointDispatcher> endpoint_kh;
+    object::KernelHandle<object::EndpointDispatcher> endpoint;
     Rights endpoint_rights = Rights::None;
-    if (auto const st = object::EndpointDispatcher::create(&endpoint_kh, &endpoint_rights);
+    if (auto const st = object::EndpointDispatcher::create(&endpoint, &endpoint_rights);
         st != Status::Ok) {
         return st;
     }
-    auto endpoint = endpoint_kh.release();
 
     RingId ring_id{};
     {
@@ -700,7 +691,7 @@ auto EventBroker::create_ring(ustl::Arc<object::HandleTable> owner_table,
     // Activate outside m_lock to preserve `sq_lock -> m_lock -> cq_lock`.
     activate_ring_runtime(ring_id, shared_base, static_cast<u32>(capacity));
     auto const packed_ring = pack_ring_id(ring_id);
-    if (!endpoint->attach(packed_ring, [this](u64 const raw) noexcept -> bool {
+    if (!endpoint.dispatcher()->attach(packed_ring, [this](u64 const raw) noexcept -> bool {
             return ring_is_live(unpack_ring_id(raw));
         })) {
         destroy_ring(packed_ring);
@@ -1351,7 +1342,8 @@ auto EventBroker::route_timer_op(object::HandleTable &caller_table,
             .ring_id = pack_ring_id(target_ring),
             .key = arm_req->timer_badge,
         };
-        if (timer_disp.arm_ring(to_kernel_deadline(arm_req->deadline), sink) != Status::Ok) {
+        if (timer_disp.arm_ring(time::Deadline::from_instant(arm_req->deadline), sink) !=
+            Status::Ok) {
             release_async_slots(target_ring);
             return RouteOutcome::Rejected;
         }
@@ -1724,7 +1716,7 @@ auto EventBroker::enter_ring(ustl::Arc<object::HandleTable> caller_table,
     // them immediately now that user space has re-entered the kernel.
     rt.space_waiters.wake_all();
 
-    auto const wait_deadline = to_kernel_deadline(deadline);
+    auto const wait_deadline = time::Deadline::from_instant(deadline);
     bool const wait_send = !!(options & EventRingEnterOptions::WaitSend);
 
     u32 total_delivered = 0;
@@ -2100,7 +2092,7 @@ auto EventBroker::prepare_delegated_payload(ustl::Arc<object::HandleTable> src_t
                 return rollback_all();
             }
             if (req_rights != Rights::SameRights && req_rights != held_rights) {
-                auto narrowed = object::Handle::clone(orig.as_ptr_mut(), req_rights);
+                auto narrowed = object::Handle::clone(*orig, req_rights);
                 if (!narrowed) {
                     return rollback_all();
                 }

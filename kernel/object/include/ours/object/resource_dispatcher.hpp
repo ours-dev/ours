@@ -20,7 +20,7 @@ constexpr auto RIGHTS_DEFAULT_RESOURCE =
 
 using ResourceDispatcherBase = SoloDispatcher<ResourceDispatcher, RIGHTS_DEFAULT_RESOURCE>;
 
-class ResourceDispatcher: public ResourceDispatcherBase {
+class ResourceDispatcher final: public ResourceDispatcherBase {
     using Base = ResourceDispatcherBase;
     using Self = ResourceDispatcher;
 

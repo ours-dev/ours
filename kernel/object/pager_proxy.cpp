@@ -17,12 +17,13 @@ namespace {
 } // namespace
 
 PagerProxy::PagerProxy(ustl::Arc<PortDispatcher> port, u64 const key, u64 const owner_id,
-                       Overtime const overtime, PagerDispatcher *const pager)
+                       Overtime const overtime,
+                       ustl::Weak<PagerDispatcher, ustl::sync::ThreadSafePolicy> pager)
     : m_port(ustl::move(port))
     , m_key(key)
     , m_owner_id(owner_id)
     , m_overtime(overtime)
-    , m_pager(pager) {
+    , m_pager(ustl::move(pager)) {
     m_packet.origin = QueuedPacket::Origin::Kernel;
     m_packet.owner = this;
     NR_ALIVE.fetch_add(1, std::memory_order_relaxed);
@@ -31,11 +32,12 @@ PagerProxy::PagerProxy(ustl::Arc<PortDispatcher> port, u64 const key, u64 const 
 /// The cycle is made last, once both halves exist: the source holds the
 /// proxy from its construction, and the proxy the source from here.
 auto PagerProxy::create(ustl::Arc<PortDispatcher> port, u64 const key, u64 const owner_id,
-                        Overtime const overtime, PagerDispatcher *const pager,
+                        Overtime const overtime,
+                        ustl::Weak<PagerDispatcher, ustl::sync::ThreadSafePolicy> pager,
                         ustl::Arc<PagerProxy> *const proxy_out,
                         ustl::Arc<mm::PageSource> *const source_out) -> Status {
-    auto proxy = ustl::Arc<Self>::adopt(new (mm::ALLOC_KERNEL)
-                                            Self(ustl::move(port), key, owner_id, overtime, pager));
+    auto proxy = ustl::Arc<Self>::adopt(
+        new (mm::ALLOC_KERNEL) Self(ustl::move(port), key, owner_id, overtime, ustl::move(pager)));
     if (!proxy) {
         return Status::NoMemory;
     }
@@ -63,6 +65,11 @@ PagerProxy::~PagerProxy() {
     DEBUG_ASSERT(m_pending.empty(), "a pager proxy destroyed with requests to send");
     DEBUG_ASSERT(!m_pager_hook.is_linked(), "a pager proxy destroyed on its pager's list");
     NR_ALIVE.fetch_sub(1, std::memory_order_relaxed);
+}
+
+auto PagerProxy::announce() -> void {
+    Guard guard{m_lock};
+    m_flags |= Flags::Announced;
 }
 
 auto PagerProxy::nr_alive() -> usize {
@@ -151,6 +158,9 @@ auto PagerProxy::wait_on_event(sync::Event *const event, bool const suspendable)
 auto PagerProxy::on_detach() -> void {
     Guard guard{m_lock};
     DEBUG_ASSERT(!(m_flags & Flags::SourceClosed));
+    if (!(m_flags & Flags::Announced)) {
+        return;
+    }
     m_flags |= Flags::CompletePending;
     send_locked(&m_complete);
 }
@@ -198,7 +208,7 @@ auto PagerProxy::on_pager_close() -> void {
     {
         Guard guard{m_lock};
         m_flags |= Flags::PagerClosed;
-        m_pager = nullptr;
+        m_pager = {};
         if (!(m_flags & Flags::SourceClosed)) {
             source = m_source;
         }
@@ -302,10 +312,12 @@ auto PagerProxy::cut_if_done_locked() -> Cut {
     }
     Cut cut;
     cut.source = ustl::move(m_source);
-    if (m_pager != nullptr) {
-        cut.pager_ref = m_pager->release_proxy(this);
-        m_pager = nullptr;
+    // Empty when the pager has gone, which took this proxy off its list first.
+    cut.pager = m_pager.lock();
+    if (cut.pager) {
+        cut.pager_ref = cut.pager->release_proxy(this);
     }
+    m_pager = {};
     return cut;
 }
 } // namespace ours::object

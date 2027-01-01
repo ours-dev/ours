@@ -12,8 +12,8 @@
 
 namespace ours::object {
 auto ExceptionDispatcher::create(ustl::Arc<ThreadDispatcher> thread, ExceptionType const type)
-    -> ustl::Arc<Self> {
-    return ustl::Arc<Self>::adopt(new (mm::ALLOC_KERNEL) Self(ustl::move(thread), type));
+    -> KernelHandle<Self> {
+    return adopt_new(ustl::Arc<Self>::adopt(new (mm::ALLOC_KERNEL) Self(ustl::move(thread), type)));
 }
 
 ExceptionDispatcher::ExceptionDispatcher(ustl::Arc<ThreadDispatcher> thread,
@@ -52,10 +52,7 @@ auto ExceptionDispatcher::make_thread_handle(ustl::Box<Handle> *const out) -> St
     if (rights == Rights::None) {
         return Status::AccessDenied;
     }
-    // Arc<Dispatcher> spelled out: an Arc<ThreadDispatcher> converts to both
-    // of Handle::make()'s first parameters, KernelHandle and Arc, and this is
-    // one more holder of the thread, which is the Arc overload.
-    *out = Handle::make(ustl::Arc<Dispatcher>(m_thread), rights);
+    *out = Handle::make_from_existing(m_thread, rights);
     if (!*out) {
         return Status::NoResource;
     }
@@ -72,7 +69,7 @@ auto ExceptionDispatcher::make_process_handle(ustl::Box<Handle> *const out) -> S
         return Status::AccessDenied;
     }
     // The thread keeps its process alive, and this keeps the thread.
-    *out = Handle::make(ustl::Arc<Dispatcher>(m_thread->process_ref()), rights);
+    *out = Handle::make_from_existing(m_thread->process_ref(), rights);
     if (!*out) {
         return Status::NoResource;
     }
@@ -114,10 +111,4 @@ auto ExceptionDispatcher::wait_for_handle_close() -> Response {
     return Response::TryNext;
 }
 
-auto ExceptionDispatcher::discard_handle_close() -> void {
-    m_canary.verify<Self>();
-    m_response.unsignal();
-    Guard guard{get_lock()};
-    m_state = ExceptionState::TryNext;
-}
 } // namespace ours::object

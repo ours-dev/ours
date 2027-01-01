@@ -13,7 +13,7 @@ auto EndpointDispatcher::create(KernelHandle<EndpointDispatcher> *const out, Rig
         return Status::NoMemory;
     }
     *rights = default_right();
-    *out = KernelHandle<EndpointDispatcher>(ustl::move(self));
+    *out = adopt_new(ustl::move(self));
     return Status::Ok;
 }
 

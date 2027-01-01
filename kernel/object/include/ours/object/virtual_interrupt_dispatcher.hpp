@@ -8,8 +8,8 @@
 #include <ours/object/interrupt_dispatcher.hpp>
 
 namespace ours::object {
-/// An interrupt with no line behind it, raised only by interrupt_trigger. Its
-/// operations on the hardware are empty, but for the one signal it keeps.
+/// An interrupt with no line behind it, raised only by interrupt_trigger. It
+/// touches no hardware; it keeps one signal.
 ///
 /// It is how the state machine and the system calls are tested without a
 /// device, and how one program can hand another an interrupt it raises
@@ -38,10 +38,10 @@ class VirtualInterruptDispatcher final: public InterruptDispatcher {
                        InterruptOptions options) -> Status;
 
   private:
-    VirtualInterruptDispatcher();
-    ~VirtualInterruptDispatcher() = default;
+    friend class Dispatcher;
 
-    static BackendOps const OPS;
+    VirtualInterruptDispatcher() : Base(std::in_place_type<Self>) {}
+    ~VirtualInterruptDispatcher() = default;
 };
 } // namespace ours::object
 

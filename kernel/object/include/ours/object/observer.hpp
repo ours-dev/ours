@@ -9,6 +9,9 @@
 #include <ustl/collections/intrusive/list.hpp>
 
 namespace ours::object {
+class Badge;
+class Handle;
+
 class SignalObserver {
     using Self = SignalObserver;
 
@@ -41,9 +44,10 @@ class SignalObserver {
     virtual ~SignalObserver() = default;
 
     // Dispatcher state, guarded by KernelObject's lock.
-    void const *m_handle;
-    /// The badge of that handle, for cancel_badged(); null for one with none.
-    void const *m_badge;
+    /// The handle the observer watches through, and its badge, null for one
+    /// with none. Compared, never followed: the handle may be on its way out.
+    Handle const *m_handle;
+    Badge const *m_badge;
     Signals m_triggering_signals;
     ustl::collections::intrusive::ListMemberHook<> m_managed_hook;
     USTL_DECLARE_HOOK_OPTION(Self, m_managed_hook, ManagedOption);

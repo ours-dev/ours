@@ -1188,14 +1188,29 @@ auto check_channel_loopback() -> void {
     }
 }
 
+/// Whether |wait|, which waits for what does not come, answers TimeOut once the
+/// deadline it is given has passed, and not before.
+auto times_out_on_time(char const *const what, auto const &wait) -> bool {
+    constexpr ours::Instant WAIT = 2'000'000;
+    auto const deadline = ours::clock_get_monotonic() + WAIT;
+    auto const status = wait(deadline);
+    auto const after = ours::clock_get_monotonic();
+    auto ok = expect(what, status, ours::Status::TimeOut);
+    if (after < deadline) {
+        ok = false;
+        auto _ = ort::debug_line("shell: that wait ended before its deadline");
+    }
+    return ok;
+}
+
 /// A port (port_create, port_queue, port_wait), checked from this one
-/// thread: every wait below is a poll, or one with a packet already queued.
+/// thread: every wait below ends by itself, or has a packet already queued.
 ///
 /// What it checks, in the order the kernel decides it:
 ///   - port_queue keeps what its caller wrote -- key, status, payload -- and
 ///     only forces the type to User;
-///   - an empty port answers a poll with TimeOut, and a deadline other than
-///     0 and INSTANT_INFINITE with NotSupported;
+///   - an empty port answers a poll with TimeOut, and a wait with a deadline
+///     with TimeOut once it has passed, and not before;
 ///   - PORT_MAX_USER_PACKETS fit, and one more answers ShouldWait;
 ///   - a handle to something else is BadType, and a port cannot be waited on
 ///     (no Wait right);
@@ -1245,8 +1260,13 @@ auto check_port() -> void {
 
     ok &=
         expect("shell: port_wait(poll, empty) = ", ours::port_wait(port, 0, &got), Status::TimeOut);
-    ok &= expect("shell: port_wait(deadline 5) = ", ours::port_wait(port, 5, &got),
-                 Status::NotSupported);
+    ok &= expect("shell: port_wait(a deadline long past) = ", ours::port_wait(port, 5, &got),
+                 Status::TimeOut);
+    ok &= expect("shell: port_wait(a negative deadline) = ", ours::port_wait(port, -1, &got),
+                 Status::TimeOut);
+    ok &= times_out_on_time("shell: port_wait(2 ms from now) = ", [&](ours::Instant const at) {
+        return ours::port_wait(port, at, &got);
+    });
 
     auto queued = u32{0};
     for (; queued < ours::PORT_MAX_USER_PACKETS; ++queued) {
@@ -1268,6 +1288,12 @@ auto check_port() -> void {
                ours::channel_create(ours::ChannelCreateOptions::None, &a, &b), Status::Ok)) {
         ok &=
             expect("shell: port_wait(a channel) = ", ours::port_wait(a, 0, &got), Status::BadType);
+        ok &= times_out_on_time("shell: wait_one(2 ms from now) = ", [&](ours::Instant const at) {
+            return ours::object_wait_one(a, ours::Signals::Readable, at, nullptr);
+        });
+        ok &=
+            expect("shell: wait_one(a negative deadline) = ",
+                   ours::object_wait_one(a, ours::Signals::Readable, -1, nullptr), Status::TimeOut);
         ok &= ours::uandle_close(a) == Status::Ok && ours::uandle_close(b) == Status::Ok;
     } else {
         ok = false;
@@ -3224,10 +3250,14 @@ auto check_interrupt(ours::Uandle const irq, ours::Uandle const ioport, bool con
 
     auto ok = true;
     Uandle interrupt = Uandle::Invalid;
-    ok &= expect("shell: interrupt_create(an unknown option) = ",
-                 ours::interrupt_create(Uandle::Invalid, 0, static_cast<InterruptOptions>(0x8000),
-                                        &interrupt),
-                 Status::InvArgs);
+    constexpr auto UNKNOWN = static_cast<InterruptOptions>(0x8000);
+    ok &=
+        expect("shell: interrupt_create(an unknown option, no resource) = ",
+               ours::interrupt_create(Uandle::Invalid, 0, UNKNOWN, &interrupt), Status::BadHandle);
+    ok &= expect(
+        "shell: interrupt_create(Virtual, an unknown option) = ",
+        ours::interrupt_create(Uandle::Invalid, 0, InterruptOptions::Virtual | UNKNOWN, &interrupt),
+        Status::InvArgs);
     ok &= expect("shell: interrupt_create(Virtual, a mode) = ",
                  ours::interrupt_create(Uandle::Invalid, 0,
                                         InterruptOptions::Virtual | InterruptOptions::ModeEdgeHigh,
@@ -7222,7 +7252,8 @@ auto pager_reader(usize const channel, usize const at) -> void {
 ///     resolves both handles before its arguments -- none BadHandle, the
 ///     wrong object BadType, a port without Write AccessDenied -- then
 ///     refuses Resizable (NotSupported), an unknown option (InvArgs) and a
-///     size past the largest (OutOfRange);
+///     size past the largest (OutOfRange); a handle that cannot be written
+///     out (InvArgs) leaves the port empty;
 ///   - the fault: the port gets one Read packet, with the key, for the page
 ///     the thread touched; pager_supply_pages moves a page written into an
 ///     aux VMO there, the thread wakes and reads it, and the aux VMO reads
@@ -7316,6 +7347,14 @@ auto check_pager(ours::Uandle const vma) -> void {
     ok &= expect("shell: pager_create_vmo(the largest size and more) = ",
                  ours::pager_create_vmo(pager, ours::VmoOptions::None, port, KEY, ~u64{0}, &vmo),
                  Status::OutOfRange);
+    // A VMO nobody was handed sends nothing, not even its Complete.
+    ok &= expect("shell: pager_create_vmo(out = kernel half) = ",
+                 ours::pager_create_vmo(pager, ours::VmoOptions::None, port, KEY, VMO_SIZE,
+                                        reinterpret_cast<ours::Uandle *>(KERNEL)),
+                 Status::InvArgs);
+    ours::PortPacket unasked{};
+    ok &= expect("shell: port_wait(poll, after that) = ", ours::port_wait(port, 0, &unasked),
+                 Status::TimeOut);
 
     ours::VirtAddr at{};
     SecondThread second;

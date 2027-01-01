@@ -2,21 +2,10 @@
 /// Copyright (c) 2026 ours Developers
 #include "publish.hpp"
 
-#include <ours/object/handle_table.hpp>
-#include <ours/object/process_dispatcher.hpp>
-
 namespace ours::syscall {
 auto publish(ustl::Box<object::Handle> handle, user_copy::UserOutPtr<ours::Uandle> const out)
     -> Status {
-    if (!handle) {
-        return Status::NoResource;
-    }
-    auto &table = object::ProcessDispatcher::current()->handle_table();
-    if (auto const status = out.copy_to_user(table.value_of(*handle)); status != Status::Ok) {
-        return status;
-    }
-    auto _ = table.add(ustl::move(handle));
-    return Status::Ok;
+    return publish(ustl::move(handle), out, [] { return Status::Ok; });
 }
 
 auto publish(object::KernelHandle<object::Dispatcher> object, Rights const rights,

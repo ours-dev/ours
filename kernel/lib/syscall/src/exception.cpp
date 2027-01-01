@@ -51,11 +51,6 @@ namespace {
 /// that writes one.
 auto task_create_exception_channel(ours::Uandle const handle, ExceptionChannelOptions const options,
                                    user_copy::UserOutPtr<ours::Uandle> const out) -> Status {
-    auto const debugger = options == ExceptionChannelOptions::Debugger;
-    if (options != ExceptionChannelOptions::None && !debugger) {
-        return Status::InvArgs;
-    }
-
     // A process first, then a thread, then a job. Holding the reference to
     // the task is what keeps its exceptionate alive until the bind is done.
     auto &table = ProcessDispatcher::current()->handle_table();
@@ -73,6 +68,10 @@ auto task_create_exception_channel(ours::Uandle const handle, ExceptionChannelOp
     }
     if (status != Status::Ok) {
         return status;
+    }
+    auto const debugger = options == ExceptionChannelOptions::Debugger;
+    if (options != ExceptionChannelOptions::None && !debugger) {
+        return Status::InvArgs;
     }
     if (thread && debugger) {
         return Status::InvArgs;
@@ -107,22 +106,13 @@ auto task_create_exception_channel(ours::Uandle const handle, ExceptionChannelOp
 
     // Charged to the caller, as any handle it is given: it is the caller's
     // to keep or close.
-    auto reading = object::Handle::make(KernelHandle<object::Dispatcher>(ustl::move(reading_end)),
-                                        RIGHTS_OF_THE_READING_END);
-    if (!reading) {
-        return Status::NoResource;
-    }
-    if (auto const copied = out.copy_to_user(table.value_of(*reading)); copied != Status::Ok) {
-        return copied;
-    }
-    auto const bound =
-        slot != nullptr ? slot->set_channel(ustl::move(kernel_end), task_rights, process_rights)
-                        : job->bind_debugger(ustl::move(kernel_end), task_rights, process_rights);
-    if (bound != Status::Ok) {
-        return bound;
-    }
-    auto _ = table.add(ustl::move(reading));
-    return Status::Ok;
+    auto reading = object::Handle::make(ustl::move(reading_end), RIGHTS_OF_THE_READING_END);
+    return publish(ustl::move(reading), out, [&] {
+        if (slot != nullptr) {
+            return slot->set_channel(ustl::move(kernel_end), task_rights, process_rights);
+        }
+        return job->bind_debugger(ustl::move(kernel_end), task_rights, process_rights);
+    });
 }
 
 namespace {

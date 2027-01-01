@@ -18,11 +18,11 @@ namespace {
 
 auto RevocationTarget::revoke() -> Status {
     // The flag first, then the waits: a wait attached after cancel_badged() ran finds the flag set
-    // (HandleTable::attach_observer()).
+    // (Dispatcher::attach_observer()).
     if (!badge->revoke()) {
         return Status::BadHandle;
     }
-    object->cancel_badged(badge.as_ptr());
+    object->cancel_badged(*badge);
     return Status::Ok;
 }
 
@@ -52,7 +52,7 @@ auto HandleTable::clean() -> u32 {
             auto _ = m_handles.erase(m_handles.iterator_to(raw));
             raw.set_table_koid(0);
             m_count -= 1;
-            raw.dispatcher()->cancel(&raw);
+            raw.dispatcher()->cancel(raw);
             handle = ustl::Box<Handle>::from_raw(&raw);
         }
         closed += 1;
@@ -94,7 +94,7 @@ auto HandleTable::unlink_locked(Handle *const handle) -> ustl::Box<Handle> {
     auto _ = m_handles.erase(m_handles.iterator_to(*handle));
     handle->set_table_koid(0);
     m_count -= 1;
-    handle->dispatcher()->cancel(handle);
+    handle->dispatcher()->cancel(*handle);
     return ustl::Box<Handle>::from_raw(handle);
 }
 
@@ -213,7 +213,7 @@ auto HandleTable::duplicate(ours::Uandle const value, Rights rights, ustl::Box<H
     } else if (!source->has_rights(rights)) {
         return Status::InvArgs;
     }
-    *out = Handle::clone(source, rights);
+    *out = Handle::clone(*source, rights);
     if (!*out) {
         return Status::NoResource;
     }
@@ -247,13 +247,13 @@ auto HandleTable::mint(ours::Uandle const value, Rights const mask, u64 const ba
         target = source->dispatcher();
     }
     if (badge == 0u) {
-        *out = Handle::mint(source, ustl::move(target), rights, source->badge());
+        *out = Handle::mint(*source, ustl::move(target), rights, source->badge());
     } else {
         auto made = ustl::Arc<Badge>::adopt(new (mm::ALLOC_KERNEL) Badge(badge));
         if (!made) {
             return Status::NoMemory;
         }
-        *out = Handle::mint(source, ustl::move(target), rights & ~Rights::Mint, ustl::move(made));
+        *out = Handle::mint(*source, ustl::move(target), rights & ~Rights::Mint, ustl::move(made));
     }
     if (!*out) {
         return Status::NoResource;
@@ -290,15 +290,7 @@ auto HandleTable::attach_observer(ours::Uandle const value, SignalObserver *cons
         return Status::AccessDenied;
     }
     *object = handle->dispatcher();
-    auto const status =
-        (*object)->attach_observer(observer, handle, signals, handle->badge().as_ptr());
-    // A revoker does not take this table's lock. If the badge was revoked since the lookup, the
-    // revoker may have looked for waits before this one was there, so end it here. If it looked
-    // after, the object's lock made the flag visible to it and it ended the wait itself.
-    if (status == Status::Ok && handle->is_revoked()) {
-        (*object)->cancel(handle);
-    }
-    return status;
+    return (*object)->attach_observer(observer, *handle, signals);
 }
 
 auto HandleTable::attach_port_observer(ours::Uandle const value, ours::Uandle const port_value,
@@ -346,14 +338,11 @@ auto HandleTable::attach_port_observer(ours::Uandle const value, ours::Uandle co
 
     // Registered with the port, then, level-triggered, either queued at once
     // or linked on the object, all under the object's lock. Refused (the port
-    // is at PORT_MAX_OBSERVERS), it was never attached and is freed here.
-    auto const status =
-        object->attach_port_observer(observer, port_ref, handle, signals, handle->badge().as_ptr());
+    // is at PORT_MAX_OBSERVERS, or the handle was revoked since the lookup),
+    // it was never attached and is freed here.
+    auto const status = object->attach_port_observer(observer, port_ref, *handle, signals);
     if (status != Status::Ok) {
         auto refused = ustl::Box<PortObserver>::from_raw(observer);
-    } else if (handle->is_revoked()) {
-        // As in attach_observer().
-        object->cancel(handle);
     }
     return status;
 }

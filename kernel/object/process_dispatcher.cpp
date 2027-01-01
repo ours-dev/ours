@@ -116,12 +116,11 @@ auto ProcessDispatcher::create(ustl::Arc<JobDispatcher> &job, char const *const 
         return Status::OutOfMem;
     }
 
-    // Listed once whole: nothing above can fail any more. Its job hides it
-    // until it has a handle or has started (is_unpublished()).
-    job->add_process(*self);
-
+    // Listed once whole, and with its creator as its first holder: a debugger that finds it from
+    // here on gets a handle beside that one, and whichever goes last ends the process.
     process_rights = default_right();
-    process_out = KernelHandle<Self>(ustl::move(self));
+    process_out = adopt_new(ustl::move(self));
+    job->add_process(*process_out.dispatcher());
 
     DISPATCHER_PROCESS_CREATE_COUNT.add(1);
     return Status::Ok;
@@ -204,8 +203,11 @@ auto ProcessDispatcher::start(ThreadDispatcher &thread, VirtAddr const entry, Vi
 /// or one that had lost the race -- pass as an ordinary later thread of a
 /// process that is already Running.
 ///
-/// Lock order: this process's lock, then the thread's (activate() takes it).
-auto ProcessDispatcher::attach_thread(ThreadDispatcher &thread, bool const first_thread,
+/// Everything that can take long or fail for want of memory has been done: |kernel_thread| is made.
+///
+/// Lock order: this process's lock, then the thread's (run_as() takes it).
+auto ProcessDispatcher::attach_thread(ThreadDispatcher &thread, task::Thread &kernel_thread,
+                                      bool const first_thread,
                                       ThreadDispatcher::TaskState const &entry) -> Status {
     m_canary.verify<Self>();
 
@@ -218,20 +220,10 @@ auto ProcessDispatcher::attach_thread(ThreadDispatcher &thread, bool const first
     DEBUG_ASSERT(m_thread_list.empty() == first_thread,
                  "a process is Initial exactly while it has no thread");
 
-    // The kernel thread is made here, under the lock and after the state
-    // check, and not when the thread was created: a start that finds the
-    // process Dead has made nothing, so there is nothing to dispose of, and a
-    // failure to make it (no memory for a stack) leaves the state and the
-    // list untouched. The cost is that everything a start does runs inside
-    // this lock, including allocating a kernel stack; how long that takes
-    // and whether anything waits for it is to be measured
-    // (docs/repairs/260928/kernel-object.md).
-    if (auto const status = thread.create_kernel_thread(); Status::Ok != status) {
+    if (auto const status = thread.run_as(kernel_thread, entry, first_thread);
+        Status::Ok != status) {
         return status;
     }
-
-    thread.mark_active();
-    thread.activate(entry, first_thread);
     m_thread_list.push_back(thread);
 
     if (first_thread) {
@@ -610,11 +602,6 @@ auto ProcessDispatcher::get_maps(usize const max, ktl::Vec<InfoMaps> *const reco
     }
     *avail = filling.count;
     return Status::Ok;
-}
-
-auto ProcessDispatcher::is_unpublished() -> bool {
-    Guard guard{get_lock()};
-    return m_state == State::Initial && handle_count() == 0;
 }
 
 auto ProcessDispatcher::lookup_thread(KoId const koid) -> ustl::Arc<ThreadDispatcher> {

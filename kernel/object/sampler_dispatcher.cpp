@@ -49,7 +49,7 @@ auto SamplerDispatcher::create(SamplerConfig const &config, KernelHandle<Sampler
         return Status::NoMemory;
     }
     *rights = default_right();
-    *out = KernelHandle<SamplerDispatcher>(ustl::move(self));
+    *out = adopt_new(ustl::move(self));
     return Status::Ok;
 }
 

@@ -21,7 +21,7 @@ auto TimerDispatcher::create(KernelHandle<TimerDispatcher> *const out, Rights *c
         return Status::NoMemory;
     }
     *rights = default_right();
-    *out = KernelHandle<TimerDispatcher>(ustl::move(self));
+    *out = adopt_new(ustl::move(self));
     return Status::Ok;
 }
 

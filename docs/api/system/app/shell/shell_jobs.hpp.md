@@ -115,13 +115,12 @@ number.
 auto next_ended(ours::Instant deadline) -> ustl::Result<Ended, ours::Status>;
 ```
 
-Takes the job that ended first off the table, waiting for one until |deadline|,
-0 or INSTANT_INFINITE.
+Takes the job that ended first off the table, waiting for one until |deadline|.
 
 **Returns**
 
 - NotFound: no job is on the table, so none will end.
-- TimeOut: |deadline| is 0 and all of them run.
+- TimeOut: |deadline| has passed and all of them run.
 - What port_wait answers when it fails otherwise.
 
 ## shell::JobTable::report_ended

@@ -82,6 +82,11 @@ namespace {
                       "Every registered dispatcher must derive from Dispatcher");
         static_assert(((!std::is_polymorphic_v<typename Entries::Concrete>) && ...),
                       "Dispatcher subclasses must not introduce a vtable");
+        static_assert((std::is_final_v<typename Entries::Concrete> && ...),
+                      "a dispatcher's kind names one class, which nothing may derive from");
+        static_assert(
+            (std::is_base_of_v<typename Entries::Family, typename Entries::Concrete> && ...),
+            "a dispatcher derives from the family its entry names");
         static_assert((is_object_type_registered(Entries::TYPE) && ...),
                       "Every DispatcherRegistry entry must appear in is_object_type_registered");
         return true;
@@ -89,15 +94,11 @@ namespace {
 
     static_assert(!std::is_polymorphic_v<Dispatcher>, "Dispatcher must not have a vtable");
     static_assert(validate_registry(DispatcherRegistry{}));
-    static_assert(!std::is_polymorphic_v<InterruptEventDispatcher>,
-                  "InterruptEventDispatcher must not have a vtable");
-    static_assert(!std::is_polymorphic_v<VirtualInterruptDispatcher>,
-                  "VirtualInterruptDispatcher must not have a vtable");
-
+    // The base's own hook is private, so only a class that has one of its own answers.
     template <typename Concrete>
-    struct HasOwnOnZeroHandles
-        : std::bool_constant<!std::is_same_v<decltype(&Concrete::on_zero_handles),
-                                             decltype(&Dispatcher::on_zero_handles)>> {};
+        struct HasOwnOnZeroHandles: std::bool_constant < requires(Concrete &concrete) {
+        concrete.on_zero_handles();
+    }>{};
 
     template <typename Concrete>
     struct HasOwnRelatedKoid
@@ -119,14 +120,14 @@ namespace {
     template <usize Index, template <typename> typename Predicate, typename Self, typename Fn,
               typename Fallback>
     FORCE_INLINE
-    auto dispatch_matching(u8 const kind, Self &self, Fn &&fn, Fallback &&fallback)
+    auto dispatch_matching(DispatcherKind const kind, Self &self, Fn &&fn, Fallback &&fallback)
         -> decltype(auto) {
         if constexpr (Index == DispatcherRegistry::COUNT) {
             return fallback();
         } else {
             using RawConcrete = DispatcherRegistry::ConcreteAt<Index>;
             if constexpr (Predicate<RawConcrete>::value) {
-                if (kind == static_cast<u8>(Index)) {
+                if (kind == static_cast<DispatcherKind>(Index)) {
                     using Concrete =
                         std::conditional_t<std::is_const_v<Self>, RawConcrete const, RawConcrete>;
                     return fn(static_cast<Concrete &>(self));
@@ -146,6 +147,10 @@ auto Dispatcher::on_zero_handles() -> void {
             concrete.on_zero_handles();
         },
         []() -> void {});
+}
+
+auto Dispatcher::outlives_its_holders() const -> bool {
+    return is<JobDispatcher>() || is<ProcessDispatcher>() || is<ThreadDispatcher>();
 }
 
 auto Dispatcher::related_koid() const -> KoId {
@@ -172,16 +177,11 @@ auto Dispatcher::mint_target() -> ustl::Arc<Dispatcher> {
 
 auto Dispatcher::rc_destroy(Dispatcher *const object) noexcept -> void {
     auto const kind = object->kind();
-    DEBUG_ASSERT(kind < DispatcherRegistry::COUNT, "corrupt dispatcher kind {}", kind);
+    DEBUG_ASSERT(std::to_underlying(kind) < DispatcherRegistry::COUNT, "corrupt dispatcher kind {}",
+                 std::to_underlying(kind));
     dispatch_matching<0, AlwaysMatch>(
         kind, *object,
-        []<typename Concrete>(Concrete &concrete) noexcept -> void {
-            if constexpr (std::is_same_v<Concrete, InterruptDispatcher>) {
-                concrete.destroy_self();
-            } else {
-                concrete.~Concrete();
-            }
-        },
+        []<typename Concrete>(Concrete &concrete) noexcept -> void { concrete.~Concrete(); },
         []() noexcept -> void { std::unreachable(); });
 }
 } // namespace ours::object

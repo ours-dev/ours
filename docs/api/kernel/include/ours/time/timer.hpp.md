@@ -69,6 +69,25 @@ constexpr static auto at(TimePoint<> when, TimeSlack slack = {}) -> Self;
 
 Due at |when|, and no later than |when| plus the slack.
 
+## ours::time::Deadline::passed
+
+```cpp
+FORCE_INLINE
+constexpr static auto passed() -> Self;
+```
+
+Already past: a wait under it only looks.
+
+## ours::time::Deadline::from_instant
+
+```cpp
+FORCE_INLINE
+constexpr static auto from_instant(Instant const instant) -> Self;
+```
+
+The deadline a program gave: INSTANT_INFINITE for none, 0 or less for one
+already past.
+
 ## ours::time::Timer
 
 ```cpp

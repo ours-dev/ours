@@ -57,18 +57,13 @@ auto JobDispatcher::remove_process(ProcessDispatcher &process) -> void {
 /// Two passes under the lock around one allocation without it, as the maps
 /// walk does: the list can change between them, so the second counts again,
 /// and it keeps a koid only while there is room, so it never allocates under
-/// the lock. is_unpublished() takes each process's lock inside this one,
-/// the Job -> Process order.
+/// the lock.
 auto JobDispatcher::get_process_koids(usize const max, ktl::Vec<KoId> *const koids,
                                       usize *const avail) -> Status {
     usize count = 0;
     {
         Guard guard{get_lock()};
-        for (auto &process: m_processes) {
-            if (!process.is_unpublished()) {
-                ++count;
-            }
-        }
+        count = m_processes.size();
     }
     if (koids->try_reserve(std::min(max, count)).is_err()) {
         return Status::NoMemory;
@@ -77,9 +72,6 @@ auto JobDispatcher::get_process_koids(usize const max, ktl::Vec<KoId> *const koi
     count = 0;
     Guard guard{get_lock()};
     for (auto &process: m_processes) {
-        if (process.is_unpublished()) {
-            continue;
-        }
         if (koids->size() < koids->capacity()) {
             auto _ = koids->try_push_back(process.koid()); // within capacity, so it cannot fail
         }

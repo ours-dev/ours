@@ -53,8 +53,8 @@ auto ChannelDispatcher::create(KernelHandle<Self> *const handle0, KernelHandle<S
     end0->update_state(Signals::None, Signals::Writable);
     end1->update_state(Signals::None, Signals::Writable);
 
-    *handle0 = KernelHandle<Self>(ustl::move(end0));
-    *handle1 = KernelHandle<Self>(ustl::move(end1));
+    *handle0 = adopt_new(ustl::move(end0));
+    *handle1 = adopt_new(ustl::move(end1));
     *rights = default_right();
 
     DISPATCHER_CHANNEL_CREATE_COUNT.add(1);

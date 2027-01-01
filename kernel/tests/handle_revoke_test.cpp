@@ -13,6 +13,7 @@
 #include <ours/object/port_dispatcher.hpp>
 #include <ours/object/vmo_dispatcher.hpp>
 #include <ours/port.hpp>
+#include <ours/task/thread.hpp>
 
 #include <heap/new.hpp>
 #include <ktest/ktest.hpp>
@@ -26,6 +27,7 @@ namespace {
     using object::HandleTable;
     using object::KernelHandle;
     using object::PortDispatcher;
+    using object::PortObserver;
     using object::RevocationTarget;
     using object::SignalObserver;
     using object::VmoDispatcher;
@@ -64,7 +66,7 @@ namespace {
                 VmoDispatcher::create_resident(PAGE_SIZE, made, rights) != Status::Ok) {
                 return false;
             }
-            auto handle = Handle::make_uncharged(made.release(), rights);
+            auto handle = Handle::make(ustl::move(made), rights, Handle::Charge::Nobody);
             if (!handle) {
                 return false;
             }
@@ -208,7 +210,7 @@ namespace {
                         Status::Ok,
                     "make a port");
         auto port_ref = port.dispatcher();
-        auto port_handle = Handle::make_uncharged(port.release(), port_rights);
+        auto port_handle = Handle::make(ustl::move(port), port_rights, Handle::Charge::Nobody);
         ASSERT_TRUE(static_cast<bool>(port_handle), "make the port's handle");
         auto const port_value = rig.client->add(ustl::move(port_handle));
 
@@ -233,8 +235,121 @@ namespace {
         EXPECT_TRUE(through_given.matched == 0, "the ended wait hears nothing");
         EXPECT_TRUE(through_source.matched == 1, "the other hears the signal");
         PortPacket packet{};
-        EXPECT_TRUE(port_ref->dequeue(Instant{}, &packet) == Status::TimeOut, "no packet");
+        EXPECT_TRUE(port_ref->dequeue(time::Deadline::passed(), &packet) == Status::TimeOut,
+                    "no packet");
         object->update_state(Signals::User0, Signals::None);
+    }
+
+    KTEST(HandleRevoke, AWaitThroughARevokedHandleIsRefusedThoughTheSignalIsUp) {
+        // The window between a handle's lookup and its wait, in which another thread revokes the
+        // badge: the lookup is behind us, so the object is what has to say no.
+        Rig rig;
+        ASSERT_TRUE(rig.make(), "make two tables and a VMO");
+        KernelHandle<PortDispatcher> port;
+        Rights rights = Rights::None;
+        ASSERT_OK(PortDispatcher::create(PortCreateOptions::None, &port, &rights));
+        auto badged = ours::Uandle::Invalid;
+        ASSERT_OK(rig.mint(rig.vmo, MINTED, 7, &badged));
+        ustl::Box<Handle> looked_up;
+        ASSERT_OK(rig.server->duplicate(badged, Rights::SameRights, &looked_up));
+        auto &object = *looked_up->dispatcher();
+        object.update_state(Signals::None, Signals::User0);
+
+        CountingObserver before;
+        EXPECT_OK(object.attach_observer(&before, *looked_up, Signals::User0));
+        EXPECT_EQ(before.matched, 1u, "the signal is up: a wait is told at once");
+
+        ASSERT_OK(revoke(*rig.server, badged));
+        CountingObserver after;
+        EXPECT_EQ(object.attach_observer(&after, *looked_up, Signals::User0), Status::BadHandle);
+        EXPECT_EQ(after.matched + after.cancelled, 0u, "a refused wait is told nothing");
+
+        auto refused = ustl::Box<PortObserver>::from_raw(
+            new (mm::ALLOC_KERNEL) PortObserver(port.dispatcher(), &object, 1, Signals::User0));
+        ASSERT_TRUE(static_cast<bool>(refused), "make a port's observer");
+        EXPECT_EQ(object.attach_port_observer(refused.as_ptr_mut(), *port.dispatcher(), *looked_up,
+                                              Signals::User0),
+                  Status::BadHandle);
+        PortPacket packet{};
+        EXPECT_EQ(port.dispatcher()->dequeue(time::Deadline::passed(), &packet), Status::TimeOut,
+                  "the port stays empty");
+        object.update_state(Signals::User0, Signals::None);
+    }
+
+    /// Revokes the badge of a handle while another CPU keeps starting waits through it, on an object
+    /// whose signal is up.
+    struct RevokeRace {
+        ustl::Box<Handle> handle;
+        ustl::Arc<PortDispatcher> port;
+        std::atomic<bool> is_running{false};
+        std::atomic<bool> is_revoked{false};
+        /// Waits that were started after the revocation was over, and accepted.
+        std::atomic<u32> late{0};
+    };
+
+    auto waits_routine(void *const arg) -> i32 {
+        auto &race = *static_cast<RevokeRace *>(arg);
+        auto &object = *race.handle->dispatcher();
+        for (;;) {
+            auto const was_revoked = race.is_revoked.load(std::memory_order_acquire);
+            auto *const observer =
+                new (mm::ALLOC_KERNEL) PortObserver(race.port, &object, 1, Signals::User0);
+            if (observer == nullptr) {
+                return -1;
+            }
+            auto const status =
+                object.attach_port_observer(observer, *race.port, *race.handle, Signals::User0);
+            if (status == Status::Ok) {
+                if (was_revoked) {
+                    race.late.fetch_add(1, std::memory_order_relaxed);
+                }
+                // Queued at once, and the observer goes with its packet.
+                PortPacket packet{};
+                auto _ = race.port->dequeue(time::Deadline::passed(), &packet);
+            } else {
+                auto const refused = ustl::Box<PortObserver>::from_raw(observer);
+            }
+            race.is_running.store(true, std::memory_order_release);
+            if (was_revoked) {
+                return status == Status::BadHandle ? 0 : -1;
+            }
+        }
+    }
+
+    KTEST(HandleRevoke, NoWaitGetsThroughOnceARevocationIsOver) {
+        constexpr usize ROUNDS = 100;
+        for (usize round = 0; round < ROUNDS; ++round) {
+            Rig rig;
+            ASSERT_TRUE(rig.make(), "make two tables and a VMO");
+            KernelHandle<PortDispatcher> port;
+            Rights rights = Rights::None;
+            ASSERT_OK(PortDispatcher::create(PortCreateOptions::None, &port, &rights));
+            auto badged = ours::Uandle::Invalid;
+            ASSERT_OK(rig.mint(rig.vmo, MINTED, 7, &badged));
+            RevokeRace race;
+            race.port = port.dispatcher();
+            ASSERT_OK(rig.server->duplicate(badged, Rights::SameRights, &race.handle));
+            race.handle->dispatcher()->update_state(Signals::None, Signals::User0);
+
+            auto *const thread =
+                task::Thread::spawn("revoke-race", waits_routine, &race, task::DEFAULT_PRIORITY);
+            ASSERT_NONNULL(thread, "start the waiting thread");
+            auto _ = thread->resume();
+            while (!race.is_running.load(std::memory_order_acquire)) {
+                task::Thread::Current::yield();
+            }
+            auto const revoked = revoke(*rig.server, badged);
+            race.is_revoked.store(true, std::memory_order_release);
+            i32 answer = -1;
+            auto const joined = thread->join(&answer, time::Deadline::infinite());
+            ASSERT_OK(joined);
+            EXPECT_OK(revoked);
+            EXPECT_EQ(answer, 0, "the first wait started after the revocation is refused");
+            EXPECT_EQ(race.late.load(), 0u);
+            PortPacket packet{};
+            EXPECT_EQ(race.port->dequeue(time::Deadline::passed(), &packet), Status::TimeOut);
+            race.handle->dispatcher()->update_state(Signals::User0, Signals::None);
+        }
     }
 
     KTEST(HandleRevoke, MintingARingYieldsItsEndpointAndClosingRunsTeardown) {
@@ -267,14 +382,14 @@ namespace {
         constexpr u64 RING_ID = 0x1'0000'0003ull;
         KernelHandle<EventRingDispatcher> ring;
         Rights ring_rights = Rights::None;
-        ASSERT_TRUE(EventRingDispatcher::create(RING_ID, endpoint.release(),
+        ASSERT_TRUE(EventRingDispatcher::create(RING_ID, ustl::move(endpoint),
                                                 vmo.dispatcher()->paged(), on_teardown, &state,
                                                 &ring, &ring_rights) == Status::Ok,
                     "make ring dispatcher");
         EXPECT_TRUE(ring.dispatcher()->related_koid() == endpoint_koid,
                     "ring relates to its endpoint");
 
-        auto ring_handle = Handle::make_uncharged(ring.release(), ring_rights);
+        auto ring_handle = Handle::make(ustl::move(ring), ring_rights, Handle::Charge::Nobody);
         ASSERT_TRUE(static_cast<bool>(ring_handle), "make ring handle");
         auto const ring_val = table->add(ustl::move(ring_handle));
 

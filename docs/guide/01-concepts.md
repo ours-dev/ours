@@ -64,7 +64,7 @@ A server has one channel for each client, and it must answer whichever client wr
 
 A *signal* is a flag that a kernel object raises to describe its state. A channel end raises `Readable` while its queue is not empty, `Writable` while its peer is alive, and `PeerClosed` once its peer is gone. A process raises `Terminated` once it is dead. The type is `ours::Signals`, a set of bits.
 
-The simplest wait is `object_wait_one(handle, signals, deadline, &observed)`, which blocks until the object raises one of the signals. The *deadline* is 0, to look without waiting, or `ours::INSTANT_INFINITE`, to wait as long as it takes; the kernel refuses any other. A client that talks to one server can use it. This is `routing_checks` waiting for a reply or for the server to vanish (`system/service/init/test/routing_checks/routing_checks.cpp:347`):
+The simplest wait is `object_wait_one(handle, signals, deadline, &observed)`, which blocks until the object raises one of the signals. The *deadline* is a time on the clock that `clock_get_monotonic()` reads: 0, or any time that has passed, looks without waiting, and `ours::INSTANT_INFINITE` waits as long as it takes. A client that talks to one server can use it. This is `routing_checks` waiting for a reply or for the server to vanish (`system/service/init/test/routing_checks/routing_checks.cpp:347`):
 
 ```cpp
         auto observed = ours::Signals::None;

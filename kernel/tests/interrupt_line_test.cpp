@@ -94,6 +94,7 @@
 
 #include <arch/spin_hint.hpp>
 #include <arch/x86/interrupt.hpp>
+#include <gktl/defer.hpp>
 #include <heap/new.hpp>
 #include <ktest/ktest.hpp>
 #include <logz4/log.hpp>
@@ -359,7 +360,9 @@ namespace {
     /// an interrupt raised by IPI sees, the IPI being taken a few
     /// instructions after it is sent.
     auto read_within(PortDispatcher &port, PortPacket *const packet) -> bool {
-        return poll_until([&port, packet] { return port.dequeue(0, packet) == Status::Ok; });
+        return poll_until([&port, packet] {
+            return port.dequeue(time::Deadline::passed(), packet) == Status::Ok;
+        });
     }
 
     auto is_packet(PortPacket const &packet, Instant const from, Instant const to) -> bool {
@@ -385,7 +388,7 @@ namespace {
         auto const first_from = now();
         auto _ = fire();
         auto const first_to = now();
-        EXPECT_TRUE(queue.dequeue(0, &packet) == Status::Ok &&
+        EXPECT_TRUE(queue.dequeue(time::Deadline::passed(), &packet) == Status::Ok &&
                         is_packet(packet, first_from, first_to),
                     "bound, an interrupt sends a packet with the key and its time");
 
@@ -393,10 +396,10 @@ namespace {
         auto _ = fire();
         auto const fold_to = now();
         auto _ = fire();
-        EXPECT_TRUE(queue.dequeue(0, &packet) == Status::TimeOut,
+        EXPECT_TRUE(queue.dequeue(time::Deadline::passed(), &packet) == Status::TimeOut,
                     "two more before the ack send nothing");
         EXPECT_TRUE(object.ack() == Status::Ok, "the ack");
-        EXPECT_TRUE(queue.dequeue(0, &packet) == Status::Ok &&
+        EXPECT_TRUE(queue.dequeue(time::Deadline::passed(), &packet) == Status::Ok &&
                         is_packet(packet, fold_from, fold_to),
                     "sends them as one packet, with the first one's time");
         EXPECT_TRUE(object.ack() == Status::Ok, "and the next ack has nothing to send");
@@ -408,7 +411,8 @@ namespace {
         EXPECT_TRUE(read && is_packet(packet, raised_from, raised_to),
                     "an interrupt raised through the interrupt entry sends its packet too");
         EXPECT_TRUE(object.ack() == Status::Ok, "which is acked");
-        EXPECT_TRUE(queue.dequeue(0, &packet) == Status::TimeOut, "leaving the port empty");
+        EXPECT_TRUE(queue.dequeue(time::Deadline::passed(), &packet) == Status::TimeOut,
+                    "leaving the port empty");
     }
 
     // A platform vector, and so in the interrupt entry's platform range,
@@ -482,13 +486,13 @@ namespace {
         EXPECT_TRUE(make(&next) == Status::Ok, "a create takes the line again");
         // Closing the destroyed object's last handle destroys nothing more:
         // the new owner keeps its line.
-        interrupt = KernelHandle<InterruptDispatcher>();
+        interrupt.reset();
         KernelHandle<InterruptDispatcher> third;
         EXPECT_TRUE(make(&third) == Status::AlreadyBound,
                     "closing the destroyed object's handle leaves the new owner the line");
 
         // The last handle going destroys the object, which lets the line go.
-        next = KernelHandle<InterruptDispatcher>();
+        next.reset();
         EXPECT_TRUE(make(&third) == Status::Ok, "the last handle going lets the line go");
     }
 
@@ -536,13 +540,130 @@ namespace {
         irq::unmark_dying_for_test(free_line());
         EXPECT_TRUE(make(&other) == Status::Ok, "once unmarked the line takes an object again");
         // Closing the revoked object's handle leaves the new owner the line.
-        interrupt = KernelHandle<InterruptDispatcher>();
+        interrupt.reset();
         KernelHandle<InterruptDispatcher> third;
         EXPECT_TRUE(make(&third) == Status::AlreadyBound,
                     "and closing the revoked object's handle leaves the new owner the line");
-        other = KernelHandle<InterruptDispatcher>();
+        other.reset();
         EXPECT_TRUE(make(&third) == Status::Ok, "which goes when its last handle does");
-        third = KernelHandle<InterruptDispatcher>();
+        third.reset();
+    }
+
+    /// Where the removal below waits, in the middle of telling the object.
+    struct HeldRemoval {
+        std::atomic<InterruptDispatcher *> target{nullptr};
+        std::atomic<bool> reached{false};
+        std::atomic<bool> gate{false};
+        /// The removal's last act before it lets go of the object.
+        std::atomic<bool> is_over{false};
+        std::atomic<bool> was_over_at_return{false};
+        std::atomic<bool> destroy_returned{false};
+        std::atomic<Status> destroy_status{Status::BadState};
+    };
+    HeldRemoval HELD_REMOVAL;
+
+    auto hold_the_removal(InterruptDispatcher &interrupt,
+                          InterruptDispatcher::InterleavePoint const point) -> void {
+        if (point != InterruptDispatcher::InterleavePoint::LineRevoked ||
+            HELD_REMOVAL.target.load(std::memory_order_acquire) != &interrupt) {
+            return;
+        }
+        HELD_REMOVAL.reached.store(true, std::memory_order_release);
+        auto const give_up = time::SteadyClock::now() + Seconds(5);
+        while (!HELD_REMOVAL.gate.load(std::memory_order_acquire) &&
+               time::SteadyClock::now() < give_up) {
+            arch::spin_hint();
+        }
+        HELD_REMOVAL.is_over.store(true, std::memory_order_release);
+    }
+
+    /// The use after free that every destroy() waits for the line against, held still: the removal
+    /// has told the object and is still inside it, with the line's lock held. The owner destroys
+    /// the object meanwhile, on another CPU, and must not get back until the removal is done: if it
+    /// did, it could free the object under the removal. Three CPUs: the removal and the destroy
+    /// spin with interrupts off, so this thread cannot share one with either.
+    auto check_destroy_waits_for_the_removal() -> void {
+        auto const online = Cpu::online_mask();
+        if (online.count() < 3) {
+            log::info("interruptline: fewer than three CPUs, the destroy against a removal held "
+                      "inside the object is skipped");
+            return;
+        }
+        std::array<CpuNum, 3> cpus{};
+        auto found = usize{0};
+        online.for_each([&cpus, &found](CpuNum const cpu) {
+            if (found < cpus.size()) {
+                cpus[found] = cpu;
+                found += 1;
+            }
+        });
+        KernelHandle<InterruptDispatcher> interrupt;
+        ASSERT_OK(make(&interrupt), "take the line for the held removal");
+
+        auto *const self = Thread::Current::get();
+        self->set_cpu_affinity_hard(CpuMask::of(cpus[0]));
+        auto const undo = gktl::defer([self] {
+            InterruptDispatcher::set_interleave_hook_for_test(nullptr);
+            irq::unmark_dying_for_test(free_line());
+            self->set_cpu_affinity_hard(cpu_possible_mask());
+        });
+        // A file-scope object, which the hook can reach, so an earlier run's answers are in it.
+        for (auto *const answer:
+             {&HELD_REMOVAL.reached, &HELD_REMOVAL.gate, &HELD_REMOVAL.is_over,
+              &HELD_REMOVAL.was_over_at_return, &HELD_REMOVAL.destroy_returned}) {
+            answer->store(false, std::memory_order_relaxed);
+        }
+        HELD_REMOVAL.destroy_status.store(Status::BadState, std::memory_order_relaxed);
+        HELD_REMOVAL.target.store(interrupt.dispatcher().as_ptr_mut(), std::memory_order_release);
+        InterruptDispatcher::set_interleave_hook_for_test(hold_the_removal);
+
+        auto const start = [](char const *const name, Thread::StartRoutine const routine,
+                              CpuNum const cpu) {
+            auto *const thread = Thread::spawn(name, routine, nullptr, task::DEFAULT_PRIORITY);
+            if (thread != nullptr) {
+                thread->set_cpu_affinity_hard(CpuMask::of(cpu));
+                auto _ = thread->resume();
+            }
+            return thread;
+        };
+        auto *const remover = start(
+            "interruptline/revoke",
+            [](void *) -> i32 {
+                auto _ = irq::revoke_line_for_test(free_line());
+                return 0;
+            },
+            cpus[1]);
+        ASSERT_NONNULL(remover, "start the removal");
+        auto const reached =
+            poll_until([] { return HELD_REMOVAL.reached.load(std::memory_order_acquire); });
+        EXPECT_TRUE(reached, "the removal tells the object");
+
+        auto *const destroyer = start(
+            "interruptline/destroy",
+            [](void *) -> i32 {
+                auto const status = HELD_REMOVAL.target.load(std::memory_order_acquire)->destroy();
+                HELD_REMOVAL.was_over_at_return.store(
+                    HELD_REMOVAL.is_over.load(std::memory_order_acquire),
+                    std::memory_order_relaxed);
+                HELD_REMOVAL.destroy_status.store(status, std::memory_order_relaxed);
+                HELD_REMOVAL.destroy_returned.store(true, std::memory_order_release);
+                return 0;
+            },
+            cpus[2]);
+
+        // The gate is closed: a destroy that waits for the line cannot have
+        // come back, however long it has had.
+        auto _ = Thread::Current::sleep_for(Milliseconds(50), task::Interruptible::No);
+        auto const returned_early = HELD_REMOVAL.destroy_returned.load(std::memory_order_acquire);
+        HELD_REMOVAL.gate.store(true, std::memory_order_release);
+        auto const all_joined = joined(remover) && destroyer != nullptr && joined(destroyer);
+
+        EXPECT_FALSE(returned_early,
+                     "a destroy of an object whose line is being taken away does not return while "
+                     "the removal is inside it");
+        EXPECT_TRUE(all_joined && HELD_REMOVAL.destroy_status.load() == Status::Ok &&
+                        HELD_REMOVAL.was_over_at_return.load(),
+                    "and returns Ok once the removal is done with the object");
     }
 
     /// Bound to a port, the object has a packet queued that the revoke takes
@@ -564,13 +685,13 @@ namespace {
         EXPECT_TRUE(irq::revoke_line_for_test(free_line()) == Status::Ok,
                     "the kernel takes the line away from a bound object with a packet queued");
         auto packet = PortPacket{};
-        EXPECT_TRUE(queue.dequeue(0, &packet) == Status::TimeOut,
+        EXPECT_TRUE(queue.dequeue(time::Deadline::passed(), &packet) == Status::TimeOut,
                     "the queued packet is taken back from the port");
         EXPECT_TRUE(object.ack() == Status::Cancelled, "and an ack answers Cancelled");
         EXPECT_TRUE(object.destroy() == Status::Ok, "a destroy after the revoke answers Ok");
 
         irq::unmark_dying_for_test(free_line());
-        interrupt = KernelHandle<InterruptDispatcher>();
+        interrupt.reset();
         KernelHandle<InterruptDispatcher> next;
         EXPECT_TRUE(make(&next) == Status::Ok, "the line is free once it is unmarked");
     }
@@ -671,13 +792,14 @@ namespace {
         auto packet = PortPacket{};
 
         auto _ = fire();
-        auto const sent = queue.dequeue(0, &packet) == Status::Ok;
+        auto const sent = queue.dequeue(time::Deadline::passed(), &packet) == Status::Ok;
         EXPECT_TRUE(sent && line_masked(),
                     "bound, a level interrupt masks the line as its packet goes out");
 
         // One more before the ack: it waits for the ack, which sends it.
         auto _ = fire();
-        auto const resent = object.ack() == Status::Ok && queue.dequeue(0, &packet) == Status::Ok;
+        auto const resent = object.ack() == Status::Ok &&
+                            queue.dequeue(time::Deadline::passed(), &packet) == Status::Ok;
         EXPECT_TRUE(resent && line_masked(),
                     "an ack that sends the interrupt since leaves the line masked");
         EXPECT_TRUE(object.ack() == Status::Ok, "the next ack, with nothing to send");
@@ -730,7 +852,8 @@ namespace {
             auto &queue = *port.dispatcher();
             auto packet = PortPacket{};
             auto _ = fire();
-            EXPECT_TRUE(queue.dequeue(0, &packet) == Status::Ok && line_masked(),
+            EXPECT_TRUE(queue.dequeue(time::Deadline::passed(), &packet) == Status::Ok &&
+                            line_masked(),
                         "the first packet leaves the deferred line masked");
 
             COMPLETION_TARGET.store(&object, std::memory_order_release);
@@ -738,7 +861,8 @@ namespace {
             auto const acked = object.ack();
             InterruptDispatcher::set_interleave_hook_for_test(nullptr);
             COMPLETION_TARGET.store(nullptr, std::memory_order_release);
-            EXPECT_TRUE(acked == Status::Ok && queue.dequeue(0, &packet) == Status::Ok &&
+            EXPECT_TRUE(acked == Status::Ok &&
+                            queue.dequeue(time::Deadline::passed(), &packet) == Status::Ok &&
                             line_masked(),
                         "an old ack cannot unmask newer work admitted before completion");
             EXPECT_TRUE(object.ack() == Status::Ok && line_unmasked(),
@@ -809,11 +933,11 @@ namespace {
         auto &queue = *port.dispatcher();
         auto packet = PortPacket{};
         auto _ = fire();
-        auto _ = queue.dequeue(0, &packet);
+        auto _ = queue.dequeue(time::Deadline::passed(), &packet);
         look("a bound interrupt's packet");
         auto _ = fire();
         auto _ = object.ack();
-        auto _ = queue.dequeue(0, &packet);
+        auto _ = queue.dequeue(time::Deadline::passed(), &packet);
         look("an ack that sends the interrupt since");
         auto _ = object.ack();
         look("the ack with nothing to send");
@@ -1003,8 +1127,8 @@ namespace {
             }
             // The winner's last handle going destroys its object, which lets
             // the line go for the next round; the loser holds nothing.
-            first.interrupt = KernelHandle<InterruptDispatcher>();
-            second.interrupt = KernelHandle<InterruptDispatcher>();
+            first.interrupt.reset();
+            second.interrupt.reset();
         }
 
         if (!stop_racers(race, threads)) {
@@ -1142,6 +1266,7 @@ namespace {
         check_vector_without_line();
         check_destroy();
         check_revoked();
+        check_destroy_waits_for_the_removal();
         check_revoked_bound();
         check_modes();
         check_level_mask_unbound();

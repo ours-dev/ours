@@ -107,15 +107,23 @@ started. Anything thread.start() answers otherwise.
 ## ours::object::ProcessDispatcher::attach_thread
 
 ```cpp
-auto attach_thread(ThreadDispatcher &thread, bool first_thread,
+auto attach_thread(ThreadDispatcher &thread, task::Thread &kernel_thread, bool first_thread,
                    ThreadDispatcher::TaskState const &entry) -> Status;
 ```
 
-Makes |thread| one of this process's running threads, starting at |entry|: the
-first one, which takes the process from Initial to Running (|first_thread|), or
-a later one, which needs it Running. Called by ThreadDispatcher::start(); the
-thread saves |entry| only once this has accepted it
-(ThreadDispatcher::activate()).
+Makes |thread| one of this process's running threads, as |kernel_thread|,
+starting at |entry|.
+
+**Behavior**
+
+the first one (|first_thread|) takes the process from Initial to Running, and a
+later one needs it Running. Called by ThreadDispatcher::start() alone.
+
+**Returns**
+
+- Ok: the thread is listed, and may run already.
+- BadState: the process cannot take it, or it has been started. Nothing changed,
+  and |kernel_thread| is the caller's to end.
 
 ## ours::object::ProcessDispatcher::kill
 
@@ -204,18 +212,6 @@ NotFound when no mapping holds |va|, BadState once the address space is gone,
 InvArgs when |out| cannot take the bytes, OutOfRange when the mapping runs past
 its object's end, NotSupported for a mapping of physical memory. Any thread may
 ask, about any process.
-
-## ours::object::ProcessDispatcher::is_unpublished
-
-```cpp
-[[nodiscard]]
-auto is_unpublished() -> bool;
-```
-
-Whether the process has not been started and no handle names it yet: its creator
-is still building it, and its job does not list it
-(JobDispatcher::get_process_koids()). Takes the process lock, so a job asks it
-under its own lock, in the Job -> Process order.
 
 ## ours::object::ProcessDispatcher::lookup_thread
 

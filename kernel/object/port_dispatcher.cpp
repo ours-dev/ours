@@ -61,7 +61,7 @@ auto PortDispatcher::create(PortCreateOptions const options, KernelHandle<Self> 
     if (!port) {
         return Status::NoMemory;
     }
-    *out = KernelHandle<Self>(ustl::move(port));
+    *out = adopt_new(ustl::move(port));
     *rights = default_right();
 
     DISPATCHER_PORT_CREATE_COUNT.add(1);
@@ -127,28 +127,19 @@ auto PortDispatcher::queue_user(PortPacket const &packet) -> Status {
     return Status::Ok;
 }
 
-auto PortDispatcher::dequeue(Instant const deadline, PortPacket *const out) -> Status {
+auto PortDispatcher::dequeue(time::Deadline const &deadline, PortPacket *const out) -> Status {
     m_canary.verify<Self>();
-
-    if (deadline != 0 && deadline != INSTANT_INFINITE) {
-        return Status::NotSupported;
-    }
 
     // A poll is a wait whose deadline has already passed: the semaphore
     // answers TimeOut at once when it has no unit, without queueing.
-    auto wait_deadline = time::Deadline::infinite();
-    if (deadline == 0) {
-        wait_deadline = time::Deadline::at(TimePoint<>{});
-    }
-
     for (;;) {
         // The unit first, the queues after. Each packet queued posted one
         // unit, so a waiter holding one finds a packet unless something took
         // packets off without taking their units: on_zero_handles(), which
         // empties the queue, or an interrupt taking its packet back. Then
-        // the loop goes back to the semaphore, and a poll answers TimeOut
-        // once the stale units are used up.
-        if (auto const status = m_sema.wait(wait_deadline); status != Status::Ok) {
+        // the loop goes back to the semaphore, under the same deadline, and a
+        // poll answers TimeOut once the stale units are used up.
+        if (auto const status = m_sema.wait(deadline); status != Status::Ok) {
             return status;
         }
 

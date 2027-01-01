@@ -9,20 +9,8 @@
 #include <ustl/option.hpp>
 
 namespace ours::object {
-constinit InterruptDispatcher::BackendOps const InterruptEventDispatcher::OPS{
-    .unmask = [](InterruptDispatcher *const base) -> void {
-        static_cast<Self *>(base)->unmask_line();
-    },
-    .unregister = [](InterruptDispatcher *const base) -> void {
-        static_cast<Self *>(base)->unregister_line();
-    },
-    .destroy = [](InterruptDispatcher *const base) noexcept -> void {
-        static_cast<Self *>(base)->~Self();
-    },
-};
-
 InterruptEventDispatcher::InterruptEventDispatcher(VIrqNum const line)
-    : Base(Flags::None, OPS)
+    : Base(std::in_place_type<Self>)
     , m_line(line)
     , m_registration({.handle = &Self::on_interrupt,
                       .revoke = &Self::on_revoked,
@@ -117,7 +105,7 @@ auto InterruptEventDispatcher::create(KernelHandle<InterruptDispatcher> *const o
         return status;
     }
 
-    *out = KernelHandle<InterruptDispatcher>(ustl::move(self));
+    *out = adopt_new(ustl::move(self));
     *rights = default_right();
     return Status::Ok;
 }

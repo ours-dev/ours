@@ -65,6 +65,10 @@ class InterruptEventDispatcher final: public InterruptDispatcher {
                        InterruptOptions options) -> Status;
 
   private:
+    friend class Dispatcher;
+    // Its state machine finishes with the line through the two below.
+    friend class InterruptDispatcher;
+
     explicit InterruptEventDispatcher(VIrqNum line);
     ~InterruptEventDispatcher() = default;
 
@@ -77,8 +81,6 @@ class InterruptEventDispatcher final: public InterruptDispatcher {
     /// Finalizes the line: it stops being held and is unmasked.
     auto unmask_line() -> void;
     auto unregister_line() -> void;
-
-    static BackendOps const OPS;
 
     VIrqNum const m_line;
     irq::Registration m_registration;

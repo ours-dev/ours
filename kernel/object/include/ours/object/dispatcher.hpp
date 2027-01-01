@@ -23,6 +23,11 @@
 #include <ustl/rc.hpp>
 
 namespace ours::object {
+class Badge;
+class Handle;
+template <typename KernelObject>
+class KernelHandle;
+
 class Dispatcher: public ustl::RefCounted<Dispatcher, ustl::sync::ThreadSafePolicy> {
     using Self = Dispatcher;
     using Base = ustl::RefCounted<Dispatcher, ustl::sync::ThreadSafePolicy>;
@@ -32,29 +37,29 @@ class Dispatcher: public ustl::RefCounted<Dispatcher, ustl::sync::ThreadSafePoli
         return m_koid;
     }
 
-    /// The dense registry index of this kernel object, fixed at construction.
+    /// The class of this object, fixed at construction.
     [[nodiscard]]
     FORCE_INLINE
-    auto kind() const -> u8 {
+    auto kind() const -> DispatcherKind {
         return m_kind;
     }
 
-    /// The ABI kind of this kernel object, fixed at construction.
+    /// The ABI type of this object, which its class decides.
     [[nodiscard]]
     FORCE_INLINE
     auto type() const -> ObjectType {
         return DispatcherRegistry::object_type_of(m_kind);
     }
 
-    /// Whether this object is an instance of concrete dispatcher T.
+    /// Whether this object is a T: of that class, or of that family.
     template <RegisteredDispatcher T>
     [[nodiscard]]
     FORCE_INLINE
     auto is() const -> bool {
-        return m_kind == DispatcherRegistry::kind_of<T>();
+        return DispatcherRegistry::is_a<T>(m_kind);
     }
 
-    /// Returns a const pointer to concrete dispatcher T, or nullptr on mismatch.
+    /// Returns this object as a T, or nullptr when it is not one.
     template <RegisteredDispatcher T>
     [[nodiscard]]
     FORCE_INLINE
@@ -65,7 +70,7 @@ class Dispatcher: public ustl::RefCounted<Dispatcher, ustl::sync::ThreadSafePoli
         return static_cast<T const *>(this);
     }
 
-    /// Returns a mutable pointer to concrete dispatcher T, or nullptr on mismatch.
+    /// Returns this object as a T to change, or nullptr when it is not one.
     template <RegisteredDispatcher T>
     [[nodiscard]]
     FORCE_INLINE
@@ -107,42 +112,58 @@ class Dispatcher: public ustl::RefCounted<Dispatcher, ustl::sync::ThreadSafePoli
         return m_lock;
     }
 
-    auto increase_handle_count() -> void {
-        m_handle_count.fetch_add(1, std::memory_order_relaxed);
-    }
+    /// Makes the first holder of |fresh|, which nobody holds a handle to.
+    ///
+    /// Behavior: a holder is a KernelHandle or a Handle. The object is told when the last one goes
+    /// (on_zero_handles()), and a plain reference to it is no holder.
+    ///
+    /// Returns:
+    ///   - the holder; one that is empty when |fresh| is.
+    ///
+    /// Pre:
+    ///   - the object has no holder.
+    template <typename T>
+    [[nodiscard]]
+    static auto adopt_new(ustl::Arc<T> fresh) -> KernelHandle<T>;
 
-    auto decrease_handle_count() -> bool {
-        return m_handle_count.fetch_sub(1, std::memory_order_acq_rel) == 1;
-    }
-
-    /// How many handles name the object now: a snapshot, which another thread
-    /// may change the moment it is read.
+    /// How many holders the object has, the kernel's own among them.
+    ///
+    /// Behavior: a snapshot, which another thread may change the moment it is read.
     [[nodiscard]]
     auto handle_count() const -> u32 {
         return m_handle_count.load(std::memory_order_relaxed);
     }
 
-    /// Starts |observer| watching for any of |signals|.
+    /// Starts |observer| watching for any of |signals| through |handle|, until that closes or its
+    /// badge is revoked.
     ///
-    /// Level-triggered: if one of them is already asserted the observer is
-    /// told at once (on_match) and is never linked. Without that, a waiter
-    /// that arrives after the signal went up would wait for a change that
-    /// already happened. |handle| identifies the handle the observer watches
-    /// through, for cancel(), and |badge| that handle's badge, for
-    /// cancel_badged().
-    auto attach_observer(SignalObserver *, void const *handle, Signals, void const *badge = nullptr)
-        -> Status;
+    /// Behavior: level-triggered: if one of them is already asserted the observer is told at once
+    /// (on_match) and is never linked, or a waiter that came after the signal went up would wait
+    /// for a change that already happened. The badge is asked under this object's lock, which a
+    /// revoker takes after it has set the flag: either it finds the observer here and ends it, or
+    /// the flag is seen here.
+    ///
+    /// Returns:
+    ///   - Ok: the observer watches, or has been told.
+    ///   - BadHandle: the badge of |handle| is revoked. The observer was told nothing.
+    auto attach_observer(SignalObserver *observer, Handle const &handle, Signals signals) -> Status;
 
-    /// attach_observer() for an object_wait_async observer, which is first
-    /// registered with |port|, under this object's lock and before the level
-    /// check. Under the lock, because a port closing on another CPU tears its
-    /// registered observers down by taking each off its object: registered
-    /// and linked in one hold of the lock, the observer is either not yet
-    /// known to the port or already on this object's list, never one without
-    /// the other. Fails as PortDispatcher::register_observer() does, and then
-    /// nothing is attached and the caller still owns |observer|.
-    auto attach_port_observer(PortObserver *observer, PortDispatcher &port, void const *handle,
-                              Signals signals, void const *badge = nullptr) -> Status;
+    /// Does attach_observer() for an object_wait_async observer, which is registered with |port| first.
+    ///
+    /// Behavior: under this object's lock, because a port closing on another CPU tears its
+    /// registered observers down by taking each off its object. Registered and linked in one hold
+    /// of the lock, the observer is either not yet known to the port or already on this object's
+    /// list, never one without the other.
+    ///
+    /// Returns:
+    ///   - Ok: the observer watches, or its packet is queued.
+    ///   - BadHandle: the badge of |handle| is revoked, or the port has no handles left.
+    ///   - NoResource: PORT_MAX_OBSERVERS are live on the port.
+    ///
+    /// Post:
+    ///   - After a failure nothing is attached or queued, and the caller still owns |observer|.
+    auto attach_port_observer(PortObserver *observer, PortDispatcher &port, Handle const &handle,
+                              Signals signals) -> Status;
 
     /// Stops |observer| watching, if it still is, and reports the signals
     /// asserted now.
@@ -162,10 +183,10 @@ class Dispatcher: public ustl::RefCounted<Dispatcher, ustl::sync::ThreadSafePoli
     /// HandleTable calls it, from unlink_locked() and from clean(), under the
     /// table's lock; ~Handle calls it again as the handle dies, with no lock
     /// held, and normally finds nothing left to cancel.
-    auto cancel(void const *handle) -> void;
+    auto cancel(Handle const &handle) -> void;
 
     /// cancel() for every handle that carries |badge|, which has been revoked.
-    auto cancel_badged(void const *badge) -> void;
+    auto cancel_badged(Badge const &badge) -> void;
 
     /// The signals asserted right now. A snapshot: they may change the moment
     /// this returns.
@@ -173,9 +194,6 @@ class Dispatcher: public ustl::RefCounted<Dispatcher, ustl::sync::ThreadSafePoli
     auto signals() const -> Signals {
         return m_signals.load(std::memory_order_acquire);
     }
-
-    /// Runs the concrete dispatcher's teardown hook when its last handle closes.
-    auto on_zero_handles() -> void;
 
     /// The object a mint from a handle to this one yields a handle to, or empty for this object.
     ///
@@ -208,6 +226,18 @@ class Dispatcher: public ustl::RefCounted<Dispatcher, ustl::sync::ThreadSafePoli
     /// destructor stays protected otherwise, as MemCache and VmAspace do.
     friend class ustl::RefCounted<Dispatcher, ustl::sync::ThreadSafePolicy>;
 
+    /// Whether an object of this class lives on with no holder, and can be given one again: a job,
+    /// a process or a thread, which its parent can still find.
+    [[nodiscard]]
+    auto outlives_its_holders() const -> bool;
+
+    /// Has |observer| watch for |signals| through |handle|, or tells it at once.
+    auto watch_locked(SignalObserver &observer, Handle const &handle, Signals signals) -> void;
+
+    /// Ends every observation |ends| answers true for.
+    template <typename Predicate>
+    auto cancel_if(Predicate &&ends) -> void;
+
     auto notify_observers_locked(Signals signals) -> void;
 
     /// update_state() for a caller that already holds get_lock(), as a
@@ -215,7 +245,7 @@ class Dispatcher: public ustl::RefCounted<Dispatcher, ustl::sync::ThreadSafePoli
     auto update_state_locked(Signals clear, Signals set) -> void;
 
     template <typename Tag, lockdep::ValidationOptions Options = lockdep::ValidationOptions::None>
-    Dispatcher(u32 magic, u8 kind, lockdep::LockClassName<Tag, Options> cls)
+    Dispatcher(u32 magic, DispatcherKind kind, lockdep::LockClassName<Tag, Options> cls)
         : m_canary(magic)
         , m_kind(kind)
         , m_koid(next_koid())
@@ -228,7 +258,7 @@ class Dispatcher: public ustl::RefCounted<Dispatcher, ustl::sync::ThreadSafePoli
     static auto next_koid() -> KoId;
 
     gktl::Canary m_canary;
-    u8 const m_kind;
+    DispatcherKind const m_kind;
     KoId m_koid;
     lockdep::Lock<sync::Mutex> m_lock;
     std::atomic<u32> m_handle_count;
@@ -237,6 +267,27 @@ class Dispatcher: public ustl::RefCounted<Dispatcher, ustl::sync::ThreadSafePoli
     SignalObserver::List m_observers;
 
   private:
+    // The two kinds of holder, which alone move the count.
+    friend class Handle;
+    template <typename KernelObject>
+    friend class KernelHandle;
+
+    /// Counts the first holder of a new object.
+    auto take_first_holder() -> void;
+
+    /// Counts one more holder.
+    ///
+    /// Returns:
+    ///   - false: the object has lost its last holder, and does not outlive that. Nothing changed.
+    [[nodiscard]]
+    auto add_holder() -> bool;
+
+    /// Counts one holder less, and tells the object when that was the last.
+    auto drop_holder() -> void;
+
+    /// Runs the concrete dispatcher's teardown hook when its last holder goes.
+    auto on_zero_handles() -> void;
+
     /// Links this object into the deleting thread's pending list while it
     /// waits there (rc_recycle()). Unlinked otherwise: an object is only ever
     /// linked after its last reference is gone, and is taken off the list

@@ -203,8 +203,8 @@ namespace {
             if (VmoDispatcher::create_resident(PAGE_SIZE, vmo, rights) != Status::Ok) {
                 return false;
             }
-            ustl::Arc<Dispatcher> dispatcher = vmo.release();
-            auto handle = Handle::make_uncharged(dispatcher, rights);
+            ustl::Arc<Dispatcher> dispatcher = vmo.dispatcher();
+            auto handle = Handle::make(ustl::move(vmo), rights, Handle::Charge::Nobody);
             if (!handle) {
                 return false;
             }

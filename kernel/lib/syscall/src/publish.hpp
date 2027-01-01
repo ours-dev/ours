@@ -3,8 +3,12 @@
 #ifndef SYSCALL_SRC_PUBLISH_HPP
 #define SYSCALL_SRC_PUBLISH_HPP 1
 
+#include <utility>
+
 #include <ours/object/dispatcher.hpp>
 #include <ours/object/handle.hpp>
+#include <ours/object/handle_table.hpp>
+#include <ours/object/process_dispatcher.hpp>
 #include <ours/status.hpp>
 #include <ours/types.hpp>
 #include <user_copy/user_copy.hpp>
@@ -33,6 +37,36 @@ struct NewHandle {
 ///   - After a failure the handle is destroyed.
 [[nodiscard]]
 auto publish(ustl::Box<object::Handle> handle, user_copy::UserOutPtr<ours::Uandle> out) -> Status;
+
+/// Gives the program |handle|, as above, with a last step of the caller's.
+///
+/// Behavior: |commit| runs once the value is out, and before the handle is in the table: nothing
+/// else can fail any more, and no thread can use the handle yet. What it does, it answers for.
+///
+/// Returns:
+///   - Ok: the handle is in the table and its value at |out|.
+///   - what |commit| answers, if that is not Ok, and the errors of publish() above, which come
+///     before it.
+///
+/// Post:
+///   - After a failure the handle is destroyed, and |commit| has not run or has failed.
+template <typename Commit>
+[[nodiscard]]
+auto publish(ustl::Box<object::Handle> handle, user_copy::UserOutPtr<ours::Uandle> out,
+             Commit &&commit) -> Status {
+    if (!handle) {
+        return Status::NoResource;
+    }
+    auto &table = object::ProcessDispatcher::current()->handle_table();
+    if (auto const status = out.copy_to_user(table.value_of(*handle)); status != Status::Ok) {
+        return status;
+    }
+    if (auto const status = std::forward<Commit>(commit)(); status != Status::Ok) {
+        return status;
+    }
+    auto _ = table.add(ustl::move(handle));
+    return Status::Ok;
+}
 
 /// Gives the program a handle to |object|, charged to the calling process.
 ///

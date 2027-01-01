@@ -128,7 +128,7 @@ namespace {
                 st != Status::Ok) {
                 return st;
             }
-            auto handle = Handle::make_uncharged(ring_kh.release(), ring_rights);
+            auto handle = Handle::make(ustl::move(ring_kh), ring_rights, Handle::Charge::Nobody);
             if (!handle) {
                 return Status::NoResource;
             }
@@ -142,7 +142,7 @@ namespace {
             if (auto const st = EndpointDispatcher::create(&made, &rights); st != Status::Ok) {
                 return st;
             }
-            auto handle = Handle::make_uncharged(made.release(), rights);
+            auto handle = Handle::make(ustl::move(made), rights, Handle::Charge::Nobody);
             if (!handle) {
                 return Status::NoResource;
             }
@@ -162,7 +162,7 @@ namespace {
             if (rights_mask != Rights::SameRights) {
                 rights = rights & rights_mask;
             }
-            auto handle = Handle::make_uncharged(made.release(), rights);
+            auto handle = Handle::make(ustl::move(made), rights, Handle::Charge::Nobody);
             if (!handle) {
                 return Status::NoResource;
             }
@@ -178,7 +178,7 @@ namespace {
                 st != Status::Ok) {
                 return st;
             }
-            auto handle = Handle::make_uncharged(made.release(), rights);
+            auto handle = Handle::make(ustl::move(made), rights, Handle::Charge::Nobody);
             if (!handle) {
                 return Status::NoResource;
             }
@@ -460,7 +460,8 @@ namespace {
         constexpr u64 SLICE_OFFSET = 128;
         ASSERT_OK(
             bulk_vmo_disp.dispatcher()->write(&MAGIC_PAYLOAD, SLICE_OFFSET, sizeof(MAGIC_PAYLOAD)));
-        auto bulk_vmo_handle = Handle::make_uncharged(bulk_vmo_disp.release(), bulk_rights);
+        auto bulk_vmo_handle =
+            Handle::make(ustl::move(bulk_vmo_disp), bulk_rights, Handle::Charge::Nobody);
         ASSERT_TRUE(static_cast<bool>(bulk_vmo_handle));
         auto const client_vmo_h = tables.client->add(ustl::move(bulk_vmo_handle));
 
@@ -651,7 +652,8 @@ namespace {
         constexpr u64 SEED = 0x1122'3344'5566'7788ull;
         ASSERT_OK(payload_vmo.dispatcher()->write(&SEED, 0, sizeof(SEED)));
         auto payload_vmo_arc = payload_vmo.dispatcher();
-        auto client_vmo_h_box = Handle::make_uncharged(payload_vmo.release(), payload_rights);
+        auto client_vmo_h_box =
+            Handle::make(ustl::move(payload_vmo), payload_rights, Handle::Charge::Nobody);
         ASSERT_TRUE(static_cast<bool>(client_vmo_h_box));
         auto const client_vmo_h = tables.client->add(ustl::move(client_vmo_h_box));
 
@@ -1308,7 +1310,7 @@ namespace {
         KernelHandle<VmoDispatcher> vmo;
         Rights vmo_rights = Rights::None;
         ASSERT_OK(VmoDispatcher::create_resident(PAGE_SIZE, vmo, vmo_rights));
-        auto memory = Handle::make_uncharged(vmo.release(), vmo_rights);
+        auto memory = Handle::make(ustl::move(vmo), vmo_rights, Handle::Charge::Nobody);
         ASSERT_TRUE(static_cast<bool>(memory));
         auto const not_an_endpoint = pair.tables.client->add(ustl::move(memory));
         ASSERT_TRUE(pair.call(not_an_endpoint, 2));
@@ -1755,7 +1757,8 @@ namespace {
         Rights timer_rights = Rights::None;
         ASSERT_OK(object::TimerDispatcher::create(&timer_kh, &timer_rights));
         auto timer_ref = timer_kh.dispatcher();
-        auto timer_handle = Handle::make_uncharged(timer_kh.release(), timer_rights);
+        auto timer_handle =
+            Handle::make(ustl::move(timer_kh), timer_rights, Handle::Charge::Nobody);
         ASSERT_TRUE(static_cast<bool>(timer_handle));
         auto const timer_slot = tables.server->add(ustl::move(timer_handle));
         ASSERT_NE(ours::Uandle::Invalid, timer_slot);
@@ -1850,8 +1853,8 @@ namespace {
         Rights r2 = Rights::None;
         ASSERT_OK(VmoDispatcher::create_resident(EVENT_RING_VMO_BYTES, vmo1, r1));
         ASSERT_OK(VmoDispatcher::create_resident(EVENT_RING_VMO_BYTES, vmo2, r2));
-        auto h1 = Handle::make_uncharged(vmo1.release(), r1);
-        auto h2 = Handle::make_uncharged(vmo2.release(), r2);
+        auto h1 = Handle::make(ustl::move(vmo1), r1, Handle::Charge::Nobody);
+        auto h2 = Handle::make(ustl::move(vmo2), r2, Handle::Charge::Nobody);
         ASSERT_TRUE(static_cast<bool>(h1));
         ASSERT_TRUE(static_cast<bool>(h2));
         auto const f1 = tables.client->add(ustl::move(h1));
@@ -2098,7 +2101,7 @@ namespace {
         KernelHandle<object::TimerDispatcher> timer;
         Rights rights = Rights::None;
         ASSERT_OK(object::TimerDispatcher::create(&timer, &rights));
-        auto handle = Handle::make_uncharged(timer.release(), rights);
+        auto handle = Handle::make(ustl::move(timer), rights, Handle::Charge::Nobody);
         ASSERT_TRUE(static_cast<bool>(handle));
         auto const timer_cap = pair.tables.client->add(ustl::move(handle));
 
@@ -2379,7 +2382,7 @@ namespace {
         EventBroker::SharedPage *server_page = nullptr;
         ASSERT_OK(broker.create_ring(server, EventRingCreateOptions::None, &server_kh,
                                      &server_rights, &server_vmo, &vmo_rights, &server_page));
-        auto server_h = Handle::make_uncharged(server_kh.release(), server_rights);
+        auto server_h = Handle::make(ustl::move(server_kh), server_rights, Handle::Charge::Nobody);
         ASSERT_TRUE(static_cast<bool>(server_h));
         auto const server_cap = server->add(ustl::move(server_h));
         ours::EventRingView server_ep{*server_page, server_cap};
@@ -2393,7 +2396,8 @@ namespace {
         EventBroker::SharedPage *client_page = nullptr;
         ASSERT_OK(broker.create_ring(server, EventRingCreateOptions::None, &shared_client_kh,
                                      &client_rights, &client_vmo, &vmo_rights, &client_page));
-        auto seed_client_h = Handle::make_uncharged(shared_client_kh.release(), client_rights);
+        auto seed_client_h =
+            Handle::make(ustl::move(shared_client_kh), client_rights, Handle::Charge::Nobody);
         ASSERT_TRUE(static_cast<bool>(seed_client_h));
         auto const seed_client_cap = server->add(ustl::move(seed_client_h));
 

@@ -44,7 +44,7 @@ auto BtiDispatcher::create(ustl::Arc<IommuDispatcher> iommu, u64 const bti_id,
     }
 
     rights_out = default_right();
-    handle_out = KernelHandle<Self>(ustl::move(self));
+    handle_out = adopt_new(ustl::move(self));
     return Status::Ok;
 }
 
@@ -169,7 +169,7 @@ auto BtiDispatcher::pin(ustl::Arc<mm::VmObjectPaged> vmo, u64 const offset, u64 
     }
     token->attach(*raw_record);
 
-    pmt_out = KernelHandle<PmtDispatcher>(ustl::move(token));
+    pmt_out = adopt_new(ustl::move(token));
     rights_out = PmtDispatcher::default_right();
     return Status::Ok;
 }

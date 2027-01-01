@@ -2,6 +2,8 @@
 /// Copyright (c) 2026 ours Developers
 #include <ours/lockdep.hpp>
 #include <ours/object/interrupt_dispatcher.hpp>
+#include <ours/object/interrupt_event_dispatcher.hpp>
+#include <ours/object/virtual_interrupt_dispatcher.hpp>
 #include <ours/panic.hpp>
 #include <ours/task/auto_preempt_disabler.hpp>
 #include <ours/task/thread.hpp>
@@ -10,6 +12,8 @@
 
 #include <atomic>
 #include <utility>
+
+#include <gktl/defer.hpp>
 
 namespace ours::object {
 namespace {
@@ -21,9 +25,6 @@ namespace {
 auto InterruptDispatcher::set_interleave_hook_for_test(InterleaveHook const hook) -> void {
     INTERLEAVE_HOOK.store(hook, std::memory_order_release);
 }
-
-InterruptDispatcher::InterruptDispatcher(Flags const flags, BackendOps const &ops)
-    : Base(), m_event(sync::Event::Options::AutoUnsignal), m_flags(flags), m_ops(&ops) {}
 
 auto InterruptDispatcher::run_interleave_hook(InterleavePoint const point) -> void {
     if (auto const hook = INTERLEAVE_HOOK.load(std::memory_order_acquire); hook != nullptr) {
@@ -169,8 +170,8 @@ auto InterruptDispatcher::take_timestamp_locked(Instant *const out_timestamp) ->
 auto InterruptDispatcher::trigger(Instant const timestamp) -> Status {
     m_canary.verify<Self>();
 
-    // The flags are fixed when the object is made, so this needs no lock.
-    if (!(m_flags & Flags::Virtual)) {
+    // An object's class never changes, so this needs no lock.
+    if (!is<VirtualInterruptDispatcher>()) {
         return Status::BadState;
     }
 
@@ -195,7 +196,7 @@ auto InterruptDispatcher::trigger(Instant const timestamp) -> Status {
 }
 
 auto InterruptDispatcher::sync_signals() -> void {
-    if (!(m_flags & Flags::Virtual)) {
+    if (!is<VirtualInterruptDispatcher>()) {
         return;
     }
 
@@ -377,8 +378,10 @@ auto InterruptDispatcher::line_revoked() -> void {
     m_canary.verify<Self>();
     // A virtual interrupt has no line to lose, and its destroy raises Idle
     // through a mutex that cannot be taken under L2.
-    DEBUG_ASSERT(!(m_flags & Flags::Virtual), "a virtual interrupt's line was taken away");
+    DEBUG_ASSERT(!is<VirtualInterruptDispatcher>(), "a virtual interrupt's line was taken away");
 
+    // Ahead of the guard, so that it runs after it.
+    auto const told = gktl::defer([this] { run_interleave_hook(InterleavePoint::LineRevoked); });
     Guard const guard{m_spinlock, IrqSaveAndPreemptDisable};
     auto const old_state = std::exchange(m_state, State::Destroyed);
     if (old_state == State::Destroyed) {
@@ -584,18 +587,16 @@ auto InterruptDispatcher::on_zero_handles() -> void {
 }
 
 auto InterruptDispatcher::unmask_interrupt() -> void {
-    if (m_ops->unmask != nullptr) {
-        m_ops->unmask(this);
+    if (auto *const physical = as_mut<InterruptEventDispatcher>(); physical != nullptr) {
+        physical->unmask_line();
+        return;
     }
+    sync_signals();
 }
 
 auto InterruptDispatcher::unregister_interrupt_handler() -> void {
-    if (m_ops->unregister != nullptr) {
-        m_ops->unregister(this);
+    if (auto *const physical = as_mut<InterruptEventDispatcher>(); physical != nullptr) {
+        physical->unregister_line();
     }
-}
-
-auto InterruptDispatcher::destroy_self() noexcept -> void {
-    m_ops->destroy(this);
 }
 } // namespace ours::object

@@ -144,7 +144,7 @@ auto vmo_replace_as_executable(ours::Uandle const vmo, ours::Uandle const vmex,
     }
 
     auto const rights = (original->rights() & ~Rights::Write) | Rights::Execute;
-    return publish(object::Handle::replace(original.as_ptr_mut(), rights), out);
+    return publish(object::Handle::replace(*original, rights), out);
 }
 
 /// vmo_read()'s mirror: the handle with Write, then the VMO.

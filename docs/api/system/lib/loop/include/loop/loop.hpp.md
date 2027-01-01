@@ -340,13 +340,14 @@ Dispatches packets until port_wait answers anything but Ok.
 **Behavior**
 
 |deadline| is handed to every port_wait unchanged: INSTANT_INFINITE for a server
-that never stops, or 0 to dispatch what is queued and return once the port is
-empty. What is done with each packet is in the class's comment, and whatever
-goes wrong inside one dispatch is dealt with there.
+that never stops, a time on the monotonic clock to stop at, or 0 to dispatch
+what is queued and return once the port is empty. What is done with each packet
+is in the class's comment, and whatever goes wrong inside one dispatch is dealt
+with there.
 
 **Returns**
 
-- TimeOut: the port was empty under deadline 0. Ok is never returned.
+- TimeOut: the port was empty when the deadline had passed. Ok is never
+  returned.
 - BadHandle, BadType, AccessDenied: the port is not one this process can read.
-- NotSupported: a deadline port_wait does not take. InvArgs: a packet it cannot
-  write.
+- InvArgs: a packet it cannot write.

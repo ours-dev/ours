@@ -27,7 +27,7 @@ auto PagerDispatcher::create(u32 const options, KernelHandle<Self> &handle_out, 
         return Status::OutOfMem;
     }
     rights_out = default_right();
-    handle_out = KernelHandle<Self>(ustl::move(self));
+    handle_out = adopt_new(ustl::move(self));
     return Status::Ok;
 }
 
@@ -42,9 +42,7 @@ PagerDispatcher::~PagerDispatcher() {
 /// after finds the proxy on the list and closes it, and one that came before
 /// is seen here. The VMO is made over the source after the lock is let go.
 auto PagerDispatcher::create_vmo(VmoOptions const options, ustl::Arc<PortDispatcher> port,
-                                 u64 const key, u64 const size,
-                                 KernelHandle<VmoDispatcher> &handle_out, Rights &rights_out)
-    -> Status {
+                                 u64 const key, u64 const size) -> ktl::Result<NewVmo> {
     m_canary.verify<Self>();
 
     // Options first, as VmoDispatcher::create_user() takes them: an unknown
@@ -53,45 +51,49 @@ auto PagerDispatcher::create_vmo(VmoOptions const options, ustl::Arc<PortDispatc
     constexpr auto KNOWN = std::to_underlying(VmoOptions::Resizable);
     auto const bits = std::to_underlying(options);
     if ((bits & ~KNOWN) != 0) {
-        return Status::InvArgs;
+        return ustl::err(Status::InvArgs);
     }
     if (bits != 0) {
-        return Status::NotSupported;
+        return ustl::err(Status::NotSupported);
     }
 
     // Checked before rounding: MAX_SIZE leaves a page of headroom below the
     // top of the range, so anything that passes rounds up without wrapping.
     if (size > mm::VmObjectPaged::MAX_SIZE) {
-        return Status::OutOfRange;
+        return ustl::err(Status::OutOfRange);
     }
     auto const rounded = ustl::round_up(size, PAGE_SIZE);
 
+    NewVmo made;
     ustl::Arc<mm::PageSource> source;
     {
         Guard guard{m_list_lock};
         if (m_zero_handles) {
-            return Status::BadState;
+            return ustl::err(Status::BadState);
         }
-        ustl::Arc<PagerProxy> proxy;
-        if (auto const status = PagerProxy::create(
-                ustl::move(port), key, koid(), PagerProxy::DEFAULT_OVERTIME, this, &proxy, &source);
+        if (auto const status =
+                PagerProxy::create(ustl::move(port), key, koid(), PagerProxy::DEFAULT_OVERTIME,
+                                   ustl::Arc<Self>::adopt(this).downgrade(), &made.proxy, &source);
             Status::Ok != status) {
-            return status;
+            return ustl::err(status);
         }
-        m_proxies.push_back(*proxy);
-        proxy->m_pager_ref = ustl::move(proxy);
+        m_proxies.push_back(*made.proxy);
+        made.proxy->m_pager_ref = made.proxy;
     }
 
-    // with_source() closes the source if the VMO cannot be made, which sends
-    // Complete for a VMO nobody was handed (the user pager design's open
-    // question); the proxy leaves the list once the pager reads it.
+    // with_source() closes the source if the VMO cannot be made. Nobody has
+    // announced the VMO, so nothing is sent, and the proxy leaves the list.
     ustl::Arc<mm::VmObjectPaged> vmo;
     if (auto const status = mm::VmObjectPaged::with_source(source, mm::ALLOC_USER_VMO, rounded,
                                                            mm::VmoFlags::Lazy, &vmo);
         Status::Ok != status) {
-        return status;
+        return ustl::err(status);
     }
-    return VmoDispatcher::create(ustl::move(vmo), handle_out, rights_out);
+    if (auto const status = VmoDispatcher::create(ustl::move(vmo), made.vmo, made.rights);
+        Status::Ok != status) {
+        return ustl::err(status);
+    }
+    return ustl::ok(ustl::move(made));
 }
 
 auto PagerDispatcher::owns(VmoDispatcher &vmo) const -> bool {

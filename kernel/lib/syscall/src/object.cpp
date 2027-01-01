@@ -17,7 +17,8 @@ namespace ours::syscall {
 auto object_wait_one(ours::Uandle const handle, Signals const signals, Instant const deadline,
                      user_copy::UserOutPtr<Signals> const observed) -> Status {
     Signals current = Signals::None;
-    auto const status = object::wait_one(handle, signals, deadline, &current);
+    auto const status =
+        object::wait_one(handle, signals, time::Deadline::from_instant(deadline), &current);
 
     // What was asserted is reported for every way a wait can end -- matched,
     // timed out, or cancelled by the handle leaving the table -- since each is
@@ -205,9 +206,8 @@ auto object_get_info(ours::Uandle const handle, InfoTopic const topic,
 /// Order: parent must have Enumerate (else AccessDenied); requested rights must
 /// a subset of the parent's (AccessDenied), then the child by type -- a job's
 /// process, a process's thread (BadType for any other parent, NotFound for
-/// no such child). The handle is made from a reference of its own, never a
-/// KernelHandle: dropping that on a failure would tell a child that still has
-/// other handles it had lost its last one, and kill a process not yet started.
+/// no such child). The handle is one more beside those the child has, or the
+/// only one of a task that runs on without any.
 auto object_get_child(ours::Uandle const handle, KoId const koid, Rights const rights,
                       user_copy::UserOutPtr<ours::Uandle> const out) -> Status {
     auto &table = object::ProcessDispatcher::current()->handle_table();
@@ -246,7 +246,7 @@ auto object_get_child(ours::Uandle const handle, KoId const koid, Rights const r
         return Status::BadType;
     }
 
-    return publish(object::Handle::make(ustl::move(child), granted), out);
+    return publish(object::Handle::make_from_existing(ustl::move(child), granted), out);
 }
 
 /// The property decides the object type, so it is looked at first, as in

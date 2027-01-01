@@ -11,9 +11,10 @@ class EventRingDispatcher final: public EventRingDispatcherBase
 
 The receiving end of a shared-memory event ring.
 
-The ring holds a reference to its built-in EndpointDispatcher and its pinned
-backing VmObject, and invokes its opaque teardown hook when its last user handle
-closes so that senders holding minted endpoint handles never keep a dead
+The ring is a holder of its built-in EndpointDispatcher, so a mint can hand out
+a handle to it whether or not a program has one, and keeps a reference to its
+pinned backing VmObject, and invokes its opaque teardown hook when its last user
+handle closes so that senders holding minted endpoint handles never keep a dead
 receiver alive. Minting from a ring handle yields a handle to its endpoint,
 while duplicating a ring handle keeps the receiving end.
 

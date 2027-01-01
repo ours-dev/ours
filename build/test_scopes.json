@@ -237,6 +237,7 @@
         "Resource",
         "ThreadJoin",
         "ThreadLife",
+        "ThreadStart",
         "TimerObject"
       ]
     },

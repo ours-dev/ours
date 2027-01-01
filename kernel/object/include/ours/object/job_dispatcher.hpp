@@ -23,7 +23,7 @@ constexpr auto RIGHTS_DEFAULT_JOB = Rights::Basic | Rights::Io | Rights::Propert
 
 using JobDispatcherBase = SoloDispatcher<JobDispatcher, RIGHTS_DEFAULT_JOB>;
 
-class JobDispatcher: public JobDispatcherBase {
+class JobDispatcher final: public JobDispatcherBase {
     using Self = JobDispatcher;
 
   public:
@@ -44,11 +44,15 @@ class JobDispatcher: public JobDispatcherBase {
     /// lock, so a listed process is always safe to read under that lock.
     auto remove_process(ProcessDispatcher &process) -> void;
 
-    /// The koids of the processes listed, at most |max| into |koids|, and how
-    /// many there are into |avail|. A process its creator has not handed out
-    /// yet (ProcessDispatcher::is_unpublished()) is not counted. Counted
-    /// under the job's lock, allocated without it, then filled; the second
-    /// count is |avail|. NoMemory if the koids cannot be had.
+    /// Lists the koids of the job's processes, at most |max| into |koids|, and counts them all into
+    /// |avail|.
+    ///
+    /// Behavior: a process is listed from its creation, a little before its creator's call returns.
+    /// Counted under the job's lock, allocated without it, then filled; the second count is |avail|.
+    ///
+    /// Returns:
+    ///   - Ok: |koids| and |avail| are written.
+    ///   - NoMemory: there is no room for the koids.
     [[nodiscard]]
     auto get_process_koids(usize max, ktl::Vec<KoId> *koids, usize *avail) -> Status;
 

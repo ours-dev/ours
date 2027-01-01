@@ -14,22 +14,20 @@
 #include <ours/task/types.hpp>
 #include <ours/types.hpp>
 
+#include <gktl/canary.hpp>
 #include <ustl/option.hpp>
-#include <ustl/util/enum_bits.hpp>
 
 namespace ours::object {
 /// Rights a freshly created interrupt handle carries: Basic and Io, and
 /// Signal, which interrupt_trigger asks for.
 constexpr auto RIGHTS_DEFAULT_INTERRUPT = Rights::Basic | Rights::Io | Rights::Signal;
 
-class InterruptDispatcher;
-using InterruptDispatcherBase = SoloDispatcher<InterruptDispatcher, RIGHTS_DEFAULT_INTERRUPT>;
-
 /// An interrupt as a kernel object: something a thread waits on for an interrupt to arrive, and
 /// acknowledges once it has dealt with it. The base of a family, because what stands behind the
 /// interrupt differs: a physical line (InterruptEventDispatcher) or nothing at all
 /// (VirtualInterruptDispatcher). They share the state machine below, entered through
-/// handle_interrupt() or trigger(); each kind supplies the four operations on the hardware.
+/// handle_interrupt() or trigger(). What a kind does to its line when the debt is cleared and when
+/// the object is destroyed goes through the object's own class (Dispatcher::as()).
 ///
 /// The objects:
 ///   - m_state, where the interrupt is in its life (State). Guarded by m_spinlock.
@@ -74,11 +72,15 @@ using InterruptDispatcherBase = SoloDispatcher<InterruptDispatcher, RIGHTS_DEFAU
 ///   - Bound to a port (interrupt_bind), it sends m_port_packet there, and interrupt_ack is
 ///     the ack; a wait answers BadState. Until the ack it sends nothing more: later
 ///     interrupts fold into the pending time, and the ack sends them as the next packet.
-class InterruptDispatcher: public InterruptDispatcherBase {
-    using Base = InterruptDispatcherBase;
+class InterruptDispatcher: public Dispatcher {
+    using Base = Dispatcher;
     using Self = InterruptDispatcher;
 
   public:
+    constexpr static auto default_right() -> Rights {
+        return RIGHTS_DEFAULT_INTERRUPT;
+    }
+
     /// Takes the next interrupt, waiting for one if none is pending, and writes the time it arrived
     /// to |out_timestamp|. Cancelled once the object is destroyed, before or during the wait;
     /// BadState while the interrupt is bound to a port, and while another thread waits on it (from
@@ -206,35 +208,24 @@ class InterruptDispatcher: public InterruptDispatcherBase {
     enum class InterleavePoint : u8 {
         BeforeCompletion,
         BeforePark,
+        /// The kernel is taking the line away and has told the object so.
+        LineRevoked,
     };
     using InterleaveHook = auto (*)(InterruptDispatcher &, InterleavePoint) -> void;
 
     /// Installs a deterministic scheduling hook for kernel concurrency tests.
-    /// Both points run after L2 is released and before any line lock is taken.
+    ///
+    /// Behavior: every point runs after L2 is released. The first two run before any line lock is
+    /// taken; LineRevoked runs with the line's lock held, in the removal.
     static auto set_interleave_hook_for_test(InterleaveHook hook) -> void;
 
   protected:
-    /// What a kind of interrupt asks of the state machine, fixed when the object is made:
-    ///   - Virtual: there is no line; trigger() is allowed.
-    /// Whether a line is level-triggered is not among them: the object behaves the same on either
-    /// kind, and the line's flow, which follows the line's mode, decides whether it is masked until
-    /// the ack.
-    enum class Flags : u32 {
-        None = 0,
-        Virtual = 0_bit,
-    };
-    USTL_ENABLE_INNER_ENUM_BITMASK(Flags);
-
-    /// Hardware-line callbacks supplied by each interrupt kind. Stored as a static
-    /// ops pointer rather than virtual methods so InterruptDispatcher stays
-    /// non-polymorphic and keeps Dispatcher at offset 0 for RefCounted::reclaim().
-    struct BackendOps {
-        auto (*unmask)(InterruptDispatcher *) -> void;
-        auto (*unregister)(InterruptDispatcher *) -> void;
-        auto (*destroy)(InterruptDispatcher *) noexcept -> void;
-    };
-
-    InterruptDispatcher(Flags flags, BackendOps const &ops);
+    /// For Derived, a final class of this family.
+    template <typename Derived>
+    explicit InterruptDispatcher(std::in_place_type_t<Derived>)
+        : Base(gktl::magic<Self>(), DispatcherRegistry::kind_of<Derived>(),
+               lockdep::lock_class<Self>)
+        , m_event(sync::Event::Options::AutoUnsignal) {}
     ~InterruptDispatcher() = default;
 
     /// The line behind the interrupt fired: called by a physical kind's
@@ -264,8 +255,7 @@ class InterruptDispatcher: public InterruptDispatcherBase {
     [[nodiscard]]
     TA_EXCLUDES(m_spinlock) auto deferred_work_complete() -> bool;
 
-    /// Hardware-line teardown and completion hooks, forwarded through m_ops
-    /// without a vtable:
+    /// What the two kinds do apart:
     ///   - unmask_interrupt(): the object owes nothing more for the interrupts
     ///     it has delivered, so what stands behind it may raise the next one.
     ///     A virtual interrupt raises Idle here.
@@ -297,11 +287,6 @@ class InterruptDispatcher: public InterruptDispatcherBase {
     auto sync_signals() -> void;
 
   private:
-    friend class Dispatcher;
-
-    /// Destroys the concrete interrupt kind selected by Flags::Virtual.
-    auto destroy_self() noexcept -> void;
-
     TA_EXCLUDES(m_spinlock) auto run_interleave_hook(InterleavePoint point) -> void;
 
     /// Where the interrupt is in its life:
@@ -383,9 +368,6 @@ class InterruptDispatcher: public InterruptDispatcherBase {
 
     sync::Event m_event;
     lockdep::Lock<sync::SpinLock> m_spinlock{lockdep::lock_class<struct InterruptDispatcherLock>};
-    /// Fixed when the object is made, so read without m_spinlock.
-    Flags const m_flags;
-    BackendOps const *const m_ops;
     State m_state TA_GUARDED(m_spinlock) = State::Idle;
     /// Set by begin_wait() when it gives no answer, cleared by park() when the
     /// park returns; never set while bound. Only compared, never followed:
