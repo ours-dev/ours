@@ -15,15 +15,16 @@
 #include <ustl/collections/btree.hpp>
 #include <ustl/collections/memory_resource.hpp>
 #include <ustl/result.hpp>
+#include <ustl/util/move.hpp>
 
 namespace ours::mm {
 /// Tracks which MMU protection flags govern each sub-range of one VmMapping.
 ///
-/// The tracked window is fixed by init(); update() rewrites the flags of a
-/// sub-range of it, splitting and coalescing the underlying regions as
-/// needed. A region carrying no permission at all is the canonical
-/// representation of "unmapped": unmap() produces zero-permission regions and
-/// protect() treats them that way.
+/// init() sets the tracked window, which is the mapping's range, and narrow()
+/// cuts it when part of the mapping goes. update() rewrites the flags of a
+/// sub-range, splitting and coalescing the underlying regions as needed.
+/// Access permissions only: what the page tables say about caching belongs to
+/// the object that is mapped.
 ///
 /// Fast path: when the whole window shares a single MmuFlags regime (the case
 /// for almost every VmMapping), m_regions stays empty and m_default_flags
@@ -96,10 +97,22 @@ class ProtectionRanges final {
         -> ustl::Result<PendingUpdate, Status>;
 
     /// Set the flags of [base, base + size) to |mmuf|. The range must fall
-    /// inside the window claimed by init(). Boundary regions are split and
+    /// inside the window. Boundary regions are split and
     /// equal-flag neighbours merged, so the region count stays proportional
     /// to the number of distinct flag regimes, not to the number of updates.
     auto update(VirtAddr base, usize size, MmuFlags mmuf) -> Status;
+
+    /// Gives up everything outside [base, base + size), which lies inside the
+    /// window and is not empty. Nothing is allocated, so it cannot fail.
+    auto narrow(VirtAddr base, usize size) -> void;
+
+    /// A tracker of its own for [base, base + size) of this window, with the
+    /// flags this one has there.
+    ///
+    /// Returns:
+    ///   - OutOfMem when there is no memory for its regions.
+    [[nodiscard]]
+    auto copy_window(VirtAddr base, usize size) const -> ustl::Result<ProtectionRanges, Status>;
 
     /// Look up the flags governing a single in-window address |addr|.
     /// O(1) with zero pointer indirection when the mapping has one regime.
@@ -155,6 +168,8 @@ class ProtectionRanges final {
 
     using RegionAllocator = ustl::collections::Allocator<Region>;
 
+    explicit ProtectionRanges(RegionAllocator const &allocator) : m_regions(allocator) {}
+
     /// Regions keyed by base, allocated through the configured ustl resource.
     using RegionTree =
         ustl::collections::BTree<VirtAddr, Region, RegionBaseOf, std::less<>, RegionAllocator>;
@@ -174,7 +189,7 @@ class ProtectionRanges final {
     auto region_containing(VirtAddr addr) -> RegionTree::iterator;
     auto region_containing(VirtAddr addr) const -> RegionTree::const_iterator;
 
-    /// The window claimed by init().
+    /// The tracked window.
     VirtAddr m_base{};
     VirtAddr m_end{};
 

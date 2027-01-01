@@ -233,8 +233,9 @@ namespace {
         if (supplied) {
             pages.finalize();
         }
-        if (!supplied || vmo->supply_pages(0, num_pages * P, &pages,
-                                           mm::VmObject::SupplyOptions::Default) != Status::Ok) {
+        if (!supplied ||
+            vmo->supply_pages(0, num_pages * P, &pages,
+                              mm::VmObjectPaged::SupplyOptions::Default) != Status::Ok) {
             return {};
         }
         return vmo;

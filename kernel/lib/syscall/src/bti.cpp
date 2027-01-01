@@ -138,7 +138,7 @@ auto bti_pin(ours::Uandle const bti, BtiPinOptions const options, ours::Uandle c
     KernelHandle<PmtDispatcher> pinned;
     Rights rights = Rights::None;
     if (auto const status =
-            bti_object->pin(vmo_object->vmo(), offset, size, options, pinned, rights);
+            bti_object->pin(vmo_object->paged(), offset, size, options, pinned, rights);
         status != Status::Ok) {
         return status;
     }

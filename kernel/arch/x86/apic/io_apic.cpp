@@ -245,8 +245,7 @@ auto init_io_apic(ustl::views::Span<arch::IoApic> const &ioapics,
             auto rvma = mm::VmAspace::kernel_aspace()->root_vma();
             auto result = rvma->map_phys(
                 phys_aligned, VirtAddr::Anywhere, PAGE_SIZE,
-                // `Discache` is required to prevent
-                mm::MmuFlags::Discache | mm::MmuFlags::Readable | mm::MmuFlags::Writable,
+                mm::MmuFlags::Readable | mm::MmuFlags::Writable, mm::CachePolicy::UncachedDevice,
                 mm::MapOptions::Resident | mm::MapOptions::Sealed, "IO-APIC");
             DEBUG_ASSERT(result, "Failed to initialize IO-APIC");
 

@@ -1,7 +1,7 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
 //
-// VmoResize: what VmObject::resize() does to a VMO made Resizable, and what it
+// VmoResize: what VmObjectPaged::resize() does to a VMO made Resizable, and what it
 // refuses.
 //
 // The first tests are one thread and one object each:

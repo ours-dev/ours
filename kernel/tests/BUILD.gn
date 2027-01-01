@@ -148,6 +148,9 @@ _kernel_tests = [
     name = "vm_address"
   },
   {
+    name = "vm_mapping"
+  },
+  {
     name = "vma_phys"
   },
   {

@@ -661,7 +661,7 @@ auto EventBroker::create_ring(ustl::Arc<object::HandleTable> owner_table,
     }
 
     PhysAddr phys{};
-    auto backing_vmo = vmo_disp.dispatcher()->vmo();
+    auto backing_vmo = vmo_disp.dispatcher()->paged();
     if (auto const st = backing_vmo->lookup_contiguous(0, vmo_bytes, &phys); st != Status::Ok) {
         return st;
     }

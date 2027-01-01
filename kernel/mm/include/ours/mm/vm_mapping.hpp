@@ -18,33 +18,29 @@
 
 namespace ours::mm {
 class TlbShootdownBatch;
+class MultiPageRequest;
 template <typename T>
 class ObjectCache;
 
-/// A range of virtual address space mapped to a window of a VMO. Created by VmArea out of a mapping
-/// request.
+/// A range of virtual addresses that shows a window of a VMO. VmArea makes one out
+/// of a mapping request, shrinks it when part of its range is unmapped and splits it
+/// in two when that part has pages on both sides.
+///
+/// The mapping says what an access may do, and the object how its memory is cached
+/// (VmObject::cache_policy()). An entry in the page tables carries both.
 class VmMapping final: public VmAreaOrMapping {
     using Base = VmAreaOrMapping;
     using Self = VmMapping;
 
   public:
-    /// Creates a mapping backed by |vmo| and links it into |parent| and |vmo|.
-    static auto create(VmArea *, VirtAddr, usize, VmaFlags, ustl::Arc<VmObject>, usize, MmuFlags,
-                       char const *, ustl::Arc<Self> *) -> Status;
-
-    /// Creates a reserved mapping with no backing VMO (m_vmo == nullptr), for
-    /// pre-mapped kernel address ranges claimed by VmArea::reserve().
-    static auto create_reserved(VmArea *, VirtAddr, usize, VmaFlags, MmuFlags, char const *,
-                                ustl::Arc<Self> *) -> Status;
-
-    /// [base, base + size) is an absolute address range, as throughout VmArea. Installs page-table
-    /// entries in this active mapping: Resident uses existing pages, Commit obtains owned pages for
-    /// the whole range. Only these two modes are accepted.
-    auto map(VirtAddr base, usize size, MapOptions mode) -> Status;
-
+    /// Rewrites the protection of [base, base + size), an absolute range that lies
+    /// inside this mapping.
+    ///
+    /// Returns:
+    ///   - BadState unless the mapping is active, AccessDenied when it is sealed.
+    ///   - InvArgs for a range outside it or a protection it may not have.
+    ///   - OutOfMem when there is no memory to record it.
     auto protect(VirtAddr base, usize size, MmuFlags) -> Status;
-
-    auto unmap(VirtAddr base, usize, UnmapOptions) -> Status;
 
     /// Return the final mapping status and how many pages mapped.
     TA_REQUIRES_SHARED(get_lock())
@@ -61,15 +57,16 @@ class VmMapping final: public VmAreaOrMapping {
     [[nodiscard]]
     TA_REQUIRES_SHARED(get_lock()) auto vmo_locked() const -> ustl::Arc<VmObject>;
 
+    /// The offset in the object of this mapping's first byte. It moves with base()
+    /// when the front of the mapping is unmapped.
     [[nodiscard]]
-    auto vmo_offset() const -> usize {
+    TA_REQUIRES_SHARED(get_lock()) auto vmo_offset() const -> usize {
         return m_vmo_ofs;
     }
 
     /// Calls |visit|(base, size, mmuf) for each protection range of this
-    /// mapping, in address order; together they tile it, and a range with no
-    /// permission is one that was unmapped. Under the aspace lock, which
-    /// every writer of the ranges holds.
+    /// mapping, in address order; together they tile it. Under the aspace lock,
+    /// which every writer of the ranges holds.
     template <typename Visitor>
     TA_REQUIRES_SHARED(get_lock())
     auto for_each_protection_range_locked(Visitor &&visit) -> void {
@@ -83,88 +80,159 @@ class VmMapping final: public VmAreaOrMapping {
     friend class ObjectCache<VmMapping>;
     friend class VmArea;
     friend class VmObject;
+    friend class RetiredMappings;
 
     VmMapping(VmArea *, VirtAddr, usize, VmaFlags, ustl::Arc<VmObject>, usize, char const *);
     ~VmMapping() override = default;
 
-    static auto create_common(VmArea *, VirtAddr, usize, VmaFlags, ustl::Arc<VmObject>, usize,
-                              MmuFlags, char const *, ustl::Arc<Self> *) -> Status;
+    /// Creates a mapping of |vmo| in |state| and links it into |parent| and |vmo|.
+    /// Without an object it is a reservation: a range the boot path mapped before
+    /// there were mappings (VmArea::reserve()).
+    ///
+    /// Returns:
+    ///   - OutOfMem, and nothing linked.
+    static auto create(VmArea *, VirtAddr, usize, VmaFlags, ustl::Arc<VmObject>, usize, MmuFlags,
+                       State, char const *, ustl::Arc<Self> *) -> Status;
 
-    /// Under the address space lock map() holds.
+    /// What an entry for a page of |object| carries when the mapping allows
+    /// |access| to it. Every entry is made with it, so that no change of protection
+    /// can lose how the memory is cached.
+    static auto effective_mmu_flags(VmObject const &object, MmuFlags access) -> MmuFlags;
+
+    /// Puts the pages of the whole range in, for a mapping that is Publishing:
+    /// those |vmo| has (Resident), or all of them, waiting for a page source where
+    /// one has to supply them (Commit). A physical object's are always there. Runs
+    /// without the lock of the address space, whose users it would hold up.
+    ///
+    /// Returns:
+    ///   - BadState when the address space was torn down meanwhile.
+    ///   - What a page could not be had for, or the wait for it ended with. Entries
+    ///     made before that stay, for destroy() to take.
+    auto populate(VmObject &vmo, MmuFlags access, MapOptions mode) -> Status;
+
+    auto populate_physical(VmObjectPhysical &vmo, MmuFlags access) -> Status;
+    auto populate_resident(VmObjectPaged &vmo, MmuFlags access) -> Status;
+
+    /// One pass of a Commit, from |done| bytes into the mapping, which it moves on.
+    /// ShouldWait asks the caller to wait on |request| and come back.
+    auto commit_pages(VmObjectPaged &vmo, MmuFlags access, MultiPageRequest &request, usize &done)
+        -> Status;
+
+    /// Runs |op| with the locks of the object this mapping shows: its pages' and
+    /// its list of mappings'. Whatever changes the mapping's range, offset,
+    /// permissions or state does so here. An operation on the pages clears entries
+    /// first and invalidates TLBs later, all under the pages' lock, so a change
+    /// that did not wait for it could return while a CPU still uses an old entry.
+    template <typename Op>
     TA_REQUIRES(get_lock())
-    auto map_paged(VmObjectPaged *vmo, VirtAddr base, usize size, MapOptions options) -> Status;
+    auto with_object_locked(Op &&op) -> decltype(auto);
 
-    /// A physical object's pages are always there, so there is nothing to
-    /// choose.
-    auto map_physical(VmObjectPhysical *vmo, VirtAddr base, usize size) -> Status;
-
-    /// Tear the pages of [base, base + size) down, assuming the aspace lock is
-    /// already held.
+    /// Makes a mapping that is Publishing visible to everyone.
     TA_REQUIRES(get_lock())
-    auto unmap_locked(VirtAddr base, usize size, UnmapOptions options) -> Status;
+    auto publish_locked() -> void;
+
+    /// Unmaps everything outside [base, base + size), a part at one end of this
+    /// mapping, and shrinks to it. The caller has the VmaSet refreshed.
+    TA_REQUIRES(get_lock())
+    auto trim_locked(VirtAddr base, usize size) -> Status;
+
+    /// Unmaps [base, base + size), which has pages of this mapping on both sides.
+    /// This mapping keeps the ones before it, and a new one in the same area takes
+    /// the ones behind. The caller has the VmaSet refreshed.
+    ///
+    /// Returns:
+    ///   - OutOfMem, with nothing changed.
+    TA_REQUIRES(get_lock())
+    auto split_locked(VirtAddr base, usize size) -> Status;
 
     /// Rewrites the flags of [base, base + size), assuming the aspace lock is already held and the
-    /// range was validated against this mapping. Split out like unmap_locked(): the address space's
+    /// range was validated against this mapping. The address space's
     /// lock is single and not recursive, so a VmArea holding it while descending its children
     /// cannot call the public protect().
     TA_REQUIRES(get_lock())
     auto protect_locked(VirtAddr base, usize size, MmuFlags mmuf) -> Status;
 
     /// Applies |op| to the page tables of the part of this mapping that shows [vmo_offset,
-    /// vmo_offset + len) of its object; see VmObject::range_change_locked(). Called with the
-    /// object's lock held and without the address space's. Only the page tables change; the record
+    /// vmo_offset + len) of its object; see VmObject::range_change(). Called with the
+    /// object's locks held and without the address space's. Only the page tables change; the record
     /// of what the mapping allows keeps what it had, because the mapping still allows it: what
     /// changed is that an access now faults, and the page is copied, taken or found anew first.
     ///
-    /// Safe without the address space's lock for three reasons: the mapping is on the object's
-    /// list, which it leaves under the object's lock before it is destroyed, so it cannot be gone;
-    /// its base, size and offset in the object never change after it is made; and the record it
-    /// reads is written only under the object's lock as well (protect_locked(), unmap_locked()).
+    /// Safe without the address space's lock: the mapping is on the object's list, and it leaves
+    /// the list, moves its range and rewrites its record only under the object's locks as well
+    /// (with_object_locked()).
     /// The page table takes its own lock. A failure would leave a shared page writable, or an entry
     /// to a frame the object no longer has, and cannot be undone, so it stops the kernel.
     auto range_change_locked_object(VmObject &object, usize vmo_offset, usize len, RangeOp op,
                                     TlbShootdownBatch &batch) -> void;
 
     /// Harvests hardware accessed bits in the portion of this user mapping that
-    /// shows [vmo_offset, vmo_offset + len) of |object|, under |object|'s lock
+    /// shows [vmo_offset, vmo_offset + len) of |object|, under |object|'s locks
     /// and without the address space's lock, recording any invalidated window
     /// into |batch|.
     auto harvest_accessed_locked_object(VmObject &object, usize vmo_offset, usize len,
                                         AccessedVisitor visit, void *context,
                                         TlbShootdownBatch &batch) -> usize;
 
-    /// Gives a present entry a permission an access needs and it lacks; see the
-    /// definition. Part of page_fault(), split out for its length.
+    /// Gives a present entry of a mapping with an object a permission an access
+    /// needs and it lacks; see the definition. Part of page_fault(), split out for its length.
     TA_REQUIRES_SHARED(get_lock())
     auto widen_present_locked(VmFault *vmf, VirtAddr va, PhysAddr existing, MmuFlags mmuf,
                               bool will_write) -> ustl::Pair<Status, usize>;
 
-    /// Replaces the entry at |va| in place with one for |pa| and |mmuf|.
+    /// Replaces the entry at |va| in place with one for |pa| that carries |flags|,
+    /// the cache attribute among them (effective_mmu_flags()).
     TA_REQUIRES_SHARED(get_lock())
-    auto remap_locked(VirtAddr va, PhysAddr pa, MmuFlags mmuf) -> ustl::Pair<Status, usize>;
+    auto remap_locked(VirtAddr va, PhysAddr pa, MmuFlags flags) -> ustl::Pair<Status, usize>;
 
     /// Maps the 2 MiB of addresses at |window| as one leaf over a block of
     /// |vmo|'s pages, when everything allows one; see the definition. None when
     /// something does not, and the caller maps page by page as before; the
     /// status of the map otherwise, with the pages it mapped. |vmo|'s lock is
-    /// held, |mmuf| is what this mapping allows at |window|.
-    TA_REQUIRES_SHARED(get_lock())
+    /// held, |mmuf| is what this mapping allows at |window|. The mapping holds still:
+    /// under the lock of the address space, or because it is Publishing.
     auto map_block_locked(VmObjectPaged &vmo, VirtAddr window, MmuFlags mmuf)
         -> ustl::Option<ustl::Pair<Status, usize>>;
 
     TA_REQUIRES(get_lock())
-    auto activate() -> Status;
+    auto link_locked(State state) -> Status;
     TA_REQUIRES(get_lock())
-    auto destroy() -> Status override;
+    auto destroy(RetiredMappings &retired) -> Status override;
 
     ustl::Arc<VmObject> m_vmo TA_GUARDED(get_lock());
+
+    /// The object of a mapping that was destroyed, which RetiredMappings lets go of.
+    ustl::Arc<VmObject> m_retired_vmo;
+
+    /// Both written under the address space's lock and the object's, and read under
+    /// either.
     usize m_vmo_ofs;
     ProtectionRanges m_protection_ranges;
+
+    /// On the object's list of mappings, and on a RetiredMappings after that.
     ustl::collections::intrusive::ListMemberHook<> m_list_hook;
     USTL_DECLARE_HOOK_OPTION(Self, m_list_hook, VmoListOption);
 
   public:
     USTL_DECLARE_LIST(VmMapping, List, VmMapping::VmoListOption);
+};
+
+/// The mappings one operation on an address space destroys, kept until its lock has
+/// been let go of: the last reference to an object may go with a mapping, and freeing
+/// the object's pages is no work to do with every fault of the address space waiting.
+/// Declared ahead of the guard of that lock.
+class RetiredMappings final {
+  public:
+    RetiredMappings() = default;
+    RetiredMappings(RetiredMappings const &) = delete;
+    auto operator=(RetiredMappings const &) -> RetiredMappings & = delete;
+    ~RetiredMappings();
+
+    /// Takes |mapping|, which is on no list, and a reference to it.
+    auto add(VmMapping &mapping) -> void;
+
+  private:
+    VmMapping::List m_mappings;
 };
 
 } // namespace ours::mm

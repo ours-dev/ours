@@ -52,7 +52,8 @@ auto VmArea::create_common(VirtAddr base, usize size, VmaFlags vmaf, VmArea *par
             return status;
         }
     }
-    self->mark_active();
+    self->get_lock().assert_held();
+    self->set_state_locked(State::Active);
 
     *out = ustl::Arc<VmArea>::adopt(self);
     return Status::Ok;
@@ -98,7 +99,7 @@ auto VmArea::create_subvma(VirtAddr where, usize requested_size, VmaFlags vmaf, 
 }
 
 auto VmArea::create_mapping(VirtAddr where, usize requested_size, usize vmo_ofs, MmuFlags mmuf,
-                            VmaFlags ceiling, ustl::Arc<VmObject> vmo, char const *name,
+                            VmaFlags ceiling, ustl::Arc<VmObject> const &vmo, char const *name,
                             MapOptions option, ustl::Arc<VmMapping> *out) -> Status {
     m_canary.verify<Self>();
 
@@ -107,10 +108,7 @@ auto VmArea::create_mapping(VirtAddr where, usize requested_size, usize vmo_ofs,
     }
 
     // What this area permits, asked of the protection the mapping is being
-    // created with. Nothing asked it before: the preamble's check was handed
-    // m_vmaf and so compared this area against itself, and |mmuf| went
-    // straight into the page tables unexamined. reserve() has always run this
-    // check; the two ways of creating a mapping now agree.
+    // created with.
     if (!validate_mmuflags(mmuf)) {
         return Status::InvArgs;
     }
@@ -126,14 +124,14 @@ auto VmArea::create_mapping(VirtAddr where, usize requested_size, usize vmo_ofs,
     // Where in a block the mapping starts, for an object that takes blocks:
     // see resolve_range_locked().
     ustl::Option<usize> block_phase;
-    if (vmo->uses_large_pages()) {
+    if (auto const *const paged = vmo->as_paged(); paged && paged->uses_large_pages()) {
         block_phase = ustl::some(static_cast<usize>(vmo_ofs % VmCowPages::BLOCK_SIZE));
     }
 
     // From finding the spot to linking the mapping into this area's set and
     // its VMO's list, all under the address space lock; see
-    // resolve_range_locked(). The VMO's own lock is taken inside it, by
-    // VmMapping::activate(), in the one order the two are ever taken.
+    // resolve_range_locked(). The VMO's own locks are taken inside it, by
+    // VmMapping::link_locked(), in the one order they are ever taken.
     Guard guard{get_lock()};
     auto const result = resolve_range_locked(where, requested_size, block_phase);
     if (result.is_err()) {
@@ -159,7 +157,9 @@ auto VmArea::create_mapping(VirtAddr where, usize requested_size, usize vmo_ofs,
     if (!!(option & MapOptions::Sealed)) {
         vmaf |= VmaFlags::Sealed;
     }
-    return VmMapping::create(this, base, size, vmaf, ustl::move(vmo), vmo_ofs, mmuf, name, out);
+    auto const state =
+        (option & MapOptions::ModeMask) == MapOptions::Lazy ? State::Active : State::Publishing;
+    return VmMapping::create(this, base, size, vmaf, vmo, vmo_ofs, mmuf, state, name, out);
 }
 
 auto VmArea::link_child_locked(VmAreaOrMapping &child) -> Status {
@@ -213,12 +213,12 @@ auto VmArea::resolve_range_locked(VirtAddr where, usize size, ustl::Option<usize
         constexpr usize BLOCK = VmCowPages::BLOCK_SIZE;
         if (block_phase && size_aligned >= BLOCK && size_aligned <= ~usize{0} - *block_phase) {
             auto const padded = size_aligned + *block_phase;
-            if (auto const spot = alloc_spot(padded, BLOCK, m_base, m_base + m_size - 1)) {
+            if (auto const spot = alloc_spot(padded, BLOCK, base(), last())) {
                 return ktl::ok(ustl::make_pair(*spot + *block_phase, size_aligned));
             }
         }
 
-        auto const spot = alloc_spot(size_aligned, PAGE_SIZE, m_base, m_base + m_size - 1);
+        auto const spot = alloc_spot(size_aligned, PAGE_SIZE, base(), last());
         if (!spot) {
             return ktl::err(spot.unwrap_err());
         }
@@ -258,7 +258,8 @@ auto VmArea::resolve_range_locked(VirtAddr where, usize size, ustl::Option<usize
 }
 
 auto VmArea::map_phys(PhysAddr phys_base, VirtAddr where, usize size, MmuFlags mmuf,
-                      MapOptions options, char const *name) -> ktl::Result<ustl::Arc<VmMapping>> {
+                      CachePolicy const cache_policy, MapOptions options, char const *name)
+    -> ktl::Result<ustl::Arc<VmMapping>> {
     m_canary.verify<Self>();
 
     if (!valid_map_options(options)) {
@@ -272,7 +273,7 @@ auto VmArea::map_phys(PhysAddr phys_base, VirtAddr where, usize size, MmuFlags m
     }
 
     ustl::Arc<VmObjectPhysical> vmo;
-    auto status = VmObjectPhysical::create(phys_base, size, VmoFlags::Pinned, &vmo);
+    auto status = VmObjectPhysical::create(phys_base, size, cache_policy, &vmo);
     if (Status::Ok != status) {
         return ustl::err(status);
     }
@@ -313,46 +314,37 @@ auto VmArea::map_vmo(VirtAddr where, usize size, usize vmo_ofs, MmuFlags mmuf, V
 
     auto const mode = option & MapOptions::ModeMask;
     ustl::Arc<VmMapping> mapping;
-    auto status = create_mapping(where, size, vmo_ofs, mmuf, ceiling, ustl::move(vmo), name,
-                                 option & MapOptions::Sealed, &mapping);
+    auto status = create_mapping(where, size, vmo_ofs, mmuf, ceiling, vmo, name, option, &mapping);
     if (Status::Ok != status) {
         return ustl::err(status);
     }
-
-    if (mode != MapOptions::Lazy) {
-        status = mapping->map(mapping->base(), mapping->size(), mode);
-
-        if (Status::Ok != status) {
-            // The mapping is already live by this point: create_mapping() ends
-            // in VmMapping::activate(), which links it into its VMO's mapping
-            // list and its parent's subvma set. Simply propagating the error
-            // would drop the last Arc here and run ~VmMapping on a node that is
-            // still on both -- ustl's intrusive hook traps on exactly that, so
-            // the failure came out as a #UD in the destructor rather than as
-            // the status it started life as.
-            //
-            // VmMapping::destroy() is the counterpart activate() asks for in
-            // its own comment: it unmaps whatever did get installed, takes the
-            // mapping off the VMO list and the parent, and clears Active.
-            // Under the address space lock, as every other destroy() runs:
-            // create_mapping() let go of it on return, and map() takes and
-            // drops it on its own.
-            auto const teardown = [&] {
-                Guard guard{get_lock()};
-                mapping->get_lock().assert_held();
-                return mapping->destroy();
-            }();
-            if (Status::Ok != teardown) {
-                log::error("Failed to tear down the mapping at {} after a failed map: {}",
-                           mapping->base(), to_string(teardown));
-            }
-            return ustl::err(status);
-        }
+    if (mode == MapOptions::Lazy) {
+        return ustl::ok(ustl::move(mapping));
     }
 
-    // No out-parameter to fill: the mapping carries its own address, and
-    // mapping->base() is the one answer rather than a copy of it that a caller
-    // could go on using after the mapping is gone.
+    // Without the lock: every fault in the address space would wait for the pages of
+    // this mapping otherwise, and one that a page source supplies would never come if
+    // its provider faults here. The mapping has its range meanwhile, and nobody else
+    // can use it or take it away but the teardown of an area above it.
+    status = mapping->populate(*vmo, mmuf, mode);
+
+    RetiredMappings retired;
+    Guard guard{get_lock()};
+    mapping->get_lock().assert_held();
+    if (mapping->state() != State::Publishing) {
+        return ustl::err(Status::BadState);
+    }
+    if (Status::Ok != status) {
+        if (auto const teardown = mapping->destroy(retired); Status::Ok != teardown) {
+            log::error("Failed to tear down the mapping at {} after a failed map: {}",
+                       mapping->base(), to_string(teardown));
+        }
+        return ustl::err(status);
+    }
+    mapping->publish_locked();
+
+    // No out-parameter for the address: mapping->base() is the one answer, rather
+    // than a copy a caller could go on using after the mapping is gone.
     return ustl::ok(ustl::move(mapping));
 }
 
@@ -368,6 +360,7 @@ auto VmArea::unmap(VirtAddr base, usize size, UnmapScope const scope) -> Status 
     }
     auto const [aligned_base, aligned_size] = *range;
 
+    RetiredMappings retired;
     Guard guard{get_lock()};
 
     // Asked under the lock, because destroy() clears Active under it. Asked
@@ -380,27 +373,25 @@ auto VmArea::unmap(VirtAddr base, usize size, UnmapScope const scope) -> Status 
         return Status::BadState;
     }
 
-    // The offset form needed a `offset > m_size` guard ahead of this, purely to
-    // keep `m_base + offset` from wrapping below its own base. check_range() is
-    // wrap-safe on its own -- it subtracts rather than adds -- so an absolute
-    // address needs no such preamble.
     if (!check_range(aligned_base, aligned_size)) {
         return Status::InvArgs;
     }
 
-    // A sealed mapping anywhere in the range -- in this area or in a sub-area
-    // below it, partly or wholly covered -- refuses the whole operation,
+    // A mapping that may not change anywhere in the range -- in this area or in a
+    // sub-area below it, partly or wholly covered -- refuses the whole operation,
     // before anything is torn down: the same asked-first rule protect() keeps,
     // and for the same reason, that half an unmap cannot be undone.
-    if (has_sealed_mapping_locked(aligned_base, aligned_size)) {
-        return Status::AccessDenied;
+    if (auto const status = check_mappings_locked(aligned_base, aligned_size);
+        Status::Ok != status) {
+        return status;
     }
-    return unmap_locked(aligned_base, aligned_size, scope);
+    return unmap_locked(aligned_base, aligned_size, scope, retired);
 }
 
 auto VmArea::destroy_child(VmAreaOrMapping &child) -> Status {
     m_canary.verify<Self>();
 
+    RetiredMappings retired;
     Guard guard{get_lock()};
 
     // Still linked here: in this area's set, at its base. Asked under the
@@ -421,21 +412,23 @@ auto VmArea::destroy_child(VmAreaOrMapping &child) -> Status {
 
     // The same lock as ours; see VmAreaOrMapping::get_lock().
     child.get_lock().assert_held();
-    return child.destroy();
+    return child.destroy(retired);
 }
 
-/// Whether any mapping under this area that overlaps [base, base + size) is
-/// sealed. The overlap is what counts, not coverage: trimming a sealed
-/// mapping changes it as surely as removing it. A walk over the mappings the
-/// range touches, one enumerator however deep the areas nest, as protect()'s.
-auto VmArea::has_sealed_mapping_locked(VirtAddr const base, usize const size) -> bool {
+/// The overlap is what counts, not coverage: trimming a sealed mapping changes it as
+/// surely as removing it. A walk over the mappings the range touches, one enumerator
+/// however deep the areas nest, as protect()'s.
+auto VmArea::check_mappings_locked(VirtAddr const base, usize const size) -> Status {
     MappingEnumerator enumerator{*this, base, base + size - 1};
     while (auto *const mapping = enumerator.next()) {
         if (mapping->is_sealed()) {
-            return true;
+            return Status::AccessDenied;
+        }
+        if (!mapping->is_active()) {
+            return Status::BadState;
         }
     }
-    return false;
+    return Status::Ok;
 }
 
 /// Tears down everything in [base, base + size), refusing a range that only
@@ -462,7 +455,8 @@ auto VmArea::has_sealed_mapping_locked(VirtAddr const base, usize const size) ->
 /// sub-area but not the sub-area, and is refused with InvArgs rather than
 /// having the sub-area skipped: a skip would leave a range the caller asked to
 /// be empty with something in it.
-auto VmArea::unmap_locked(VirtAddr base, usize size, UnmapScope const scope) -> Status {
+auto VmArea::unmap_locked(VirtAddr base, usize size, UnmapScope const scope,
+                          RetiredMappings &retired) -> Status {
     DEBUG_ASSERT(size, "an empty range has nothing to unmap");
 
     // Inclusive, because `base + size` is 2^64 when the range is the whole
@@ -497,10 +491,8 @@ auto VmArea::unmap_locked(VirtAddr base, usize size, UnmapScope const scope) -> 
     // the tree has to hand back the position after the hole, which is what
     // VmaSet::erase(IterMut) is for.
     //
-    // Trimming a partly covered mapping erases nothing, so that step is a plain
-    // ++ at O(1) amortised. That is the gain over re-seeking per child: an
-    // unmap that spans mostly-trimmed mappings costs one seek, not one per
-    // child.
+    // A mapping covered in part is the first of the walk or the last, or both. Trimming
+    // it erases nothing, so a plain ++ goes on from it.
     auto iter = m_subvmas.seek(base);
     while (iter != m_subvmas.end()) {
         auto *const child = *iter;
@@ -525,7 +517,7 @@ auto VmArea::unmap_locked(VirtAddr base, usize size, UnmapScope const scope) -> 
             iter = m_subvmas.erase(iter);
             // The same lock as ours; see VmAreaOrMapping::get_lock().
             child->get_lock().assert_held();
-            auto const status = child->destroy();
+            auto const status = child->destroy(retired);
             child->release();
             if (Status::Ok != status) {
                 return status;
@@ -537,18 +529,25 @@ auto VmArea::unmap_locked(VirtAddr base, usize size, UnmapScope const scope) -> 
         // that leaves a sub-area partly covered.
         DEBUG_ASSERT(child->is_mapping(), "a partly covered sub-area survived the check pass");
         auto *const mapping = static_cast<VmMapping *>(child);
-        VirtAddr const overlap_base = std::max(mapping->base(), base);
-        VirtAddr const overlap_last = std::min(mapping->last(), last);
-
-        // |overlap_base| straight through: VmMapping::unmap_locked() takes an
-        // absolute address, the same as its protect_locked() sibling and the
-        // same as what VmMapping::unmap() computes before calling it.
         mapping->get_lock().assert_held();
-        auto const status = mapping->unmap_locked(overlap_base, overlap_last - overlap_base + 1,
-                                                  UnmapOptions::None);
-        if (Status::Ok != status) {
+        bool const keeps_front = mapping->base() < base;
+        if (keeps_front && mapping->last() > last) {
+            // A hole. Only this step allocates, and it is the whole walk, so an unmap
+            // that runs out of memory has changed nothing. The new mapping moved the
+            // elements of the set, and |iter| with them.
+            auto const status = mapping->split_locked(base, size);
+            if (Status::Ok == status) {
+                m_subvmas.refresh(m_subvmas.seek(mapping->base()));
+            }
             return status;
         }
+
+        auto const kept_base = keeps_front ? mapping->base() : last + 1;
+        auto const kept_size = keeps_front ? base - mapping->base() : mapping->last() - last;
+        if (auto const status = mapping->trim_locked(kept_base, kept_size); Status::Ok != status) {
+            return status;
+        }
+        m_subvmas.refresh(iter);
         ++iter;
     }
 
@@ -594,8 +593,9 @@ auto VmArea::protect(VirtAddr base, usize size, MmuFlags mmuf) -> Status {
     // one place in the area interface where a partial result is unrecoverable,
     // which is why unmap() does not need the same treatment: a range that is
     // half unmapped can simply be unmapped again.
-    if (has_sealed_mapping_locked(aligned_base, aligned_size)) {
-        return Status::AccessDenied;
+    if (auto const status = check_mappings_locked(aligned_base, aligned_size);
+        Status::Ok != status) {
+        return status;
     }
     if (!can_protect_locked(aligned_base, aligned_size, mmuf)) {
         return Status::InvArgs;
@@ -767,6 +767,7 @@ auto VmArea::reserve(VirtAddr base, usize size_bytes, MmuFlags mmuf, char const 
     // Register a VMO-less reserved mapping and stamp page-table permissions
     // atomically under one address-space lock hold; roll back on error so a
     // failed protect never leaves an orphan mapping behind.
+    RetiredMappings retired;
     Guard guard{get_lock()};
     if (!is_active()) {
         return Status::BadState;
@@ -779,8 +780,9 @@ auto VmArea::reserve(VirtAddr base, usize size_bytes, MmuFlags mmuf, char const 
     }
 
     ustl::Arc<VmMapping> mapping;
-    if (auto const status = VmMapping::create_reserved(
-            this, aligned_base, size, m_vmaf & ~VmaFlags::CanMapSpecific, mmuf, name, &mapping);
+    if (auto const status =
+            VmMapping::create(this, aligned_base, size, m_vmaf & ~VmaFlags::CanMapSpecific, {}, 0,
+                              mmuf, State::Active, name, &mapping);
         Status::Ok != status) {
         return status;
     }
@@ -788,7 +790,7 @@ auto VmArea::reserve(VirtAddr base, usize size_bytes, MmuFlags mmuf, char const 
     mapping->get_lock().assert_held();
     if (auto const status = mapping->protect_locked(aligned_base, size, mmuf);
         Status::Ok != status) {
-        auto _ = mapping->destroy();
+        auto _ = mapping->destroy(retired);
         return status;
     }
     return Status::Ok;
@@ -802,7 +804,7 @@ auto VmArea::reserve(VirtAddr base, usize size_bytes, MmuFlags mmuf, char const 
 /// |m_parent|: every node knows the way back, so the walk descends into the
 /// first surviving child and, when a node has none left, climbs one link and
 /// looks again. No frame, no array, and no depth for a caller to overrun.
-auto VmArea::destroy() -> Status {
+auto VmArea::destroy(RetiredMappings &retired) -> Status {
     m_canary.verify<Self>();
 
     auto first_error = Status::Ok;
@@ -826,7 +828,7 @@ auto VmArea::destroy() -> Status {
             // the one answer that leaves it linked -- BadState, already
             // destroyed -- cannot come from a mapping still in a set.
             aom->get_lock().assert_held();
-            if (auto const status = aom->destroy(); Status::Ok != status) {
+            if (auto const status = aom->destroy(retired); Status::Ok != status) {
                 DEBUG_ASSERT(status != Status::BadState, "a destroyed mapping was still linked");
                 if (Status::Ok == first_error) {
                     first_error = status;
@@ -845,7 +847,7 @@ auto VmArea::destroy() -> Status {
         auto *const parent = curr->m_parent;
         curr->get_lock().assert_held();
         // Unlinking cannot fail: VmAreaOrMapping::destroy() answers only Ok.
-        auto _ = curr->Base::destroy();
+        auto _ = curr->Base::destroy(retired);
         if (curr.as_ptr() == this) {
             break;
         }
@@ -859,7 +861,7 @@ auto VmArea::destroy() -> Status {
 auto VmArea::contains(VirtAddr addr) const -> bool {
     // One subtraction rather than two comparisons: unsigned wrap turns an
     // address below the base into a huge offset, which fails the same test.
-    return addr - m_base < m_size;
+    return addr - base() < size();
 }
 
 /// Finds the mapping that |va| falls in, descending through sub-areas.
@@ -896,7 +898,7 @@ auto VmArea::find_mapping_locked(VirtAddr va) -> VmMapping * {
         }
 
         if (child->is_mapping()) {
-            return static_cast<VmMapping *>(child);
+            return child->is_active() ? static_cast<VmMapping *>(child) : nullptr;
         }
         area = static_cast<VmArea *>(child);
     }
@@ -905,7 +907,7 @@ auto VmArea::find_mapping_locked(VirtAddr va) -> VmMapping * {
 auto VmArea::dump_locked() const -> void {
     m_canary.verify<Self>();
 
-    log::trace("VMA {}: [0x{:X}, 0x{:X}]", m_name, m_base, m_size);
+    log::trace("VMA {}: [0x{:X}, 0x{:X}]", m_name, base(), size());
     for (auto const *child: m_subvmas) {
         if (child->is_mapping()) {
             log::trace("  M {:<10}: [0x{:X}, 0x{:X}]", child->m_name, child->base(), child->size());

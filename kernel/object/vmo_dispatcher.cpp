@@ -52,11 +52,12 @@ auto VmoDispatcher::create(ustl::Arc<mm::VmObject> vmo, KernelHandle<Self> &hand
 }
 
 auto VmoDispatcher::pager_koid() const -> KoId {
-    auto const owner = m_vmo->source_owner_id();
-    if (owner.is_none()) {
+    auto const *const paged = std::as_const(*m_vmo).as_paged();
+    if (paged == nullptr) {
         return KOID_INVALID;
     }
-    return *owner;
+    auto const owner = paged->source_owner_id();
+    return owner ? *owner : KOID_INVALID;
 }
 
 auto VmoDispatcher::create_resident(usize const size, KernelHandle<Self> &handle_out,
@@ -187,11 +188,6 @@ auto VmoDispatcher::create_child(VmoChildOptions const options, u64 const offset
         return Status::NotSupported;
     }
 
-    auto *const paged = mm::as<mm::VmObjectPaged>(m_vmo.as_ptr_mut());
-    if (paged == nullptr) {
-        return Status::NotSupported;
-    }
-
     // Checked before rounding, as in create_user(): MAX_SIZE leaves a page of
     // headroom, so anything that passes rounds up without wrapping.
     if (size > mm::VmObjectPaged::MAX_SIZE) {
@@ -200,13 +196,11 @@ auto VmoDispatcher::create_child(VmoChildOptions const options, u64 const offset
     auto const rounded = ustl::round_up(size, PAGE_SIZE);
 
     ustl::Arc<mm::VmObjectPaged> child;
-    if (snapshot) {
-        if (auto const status = paged->create_clone(offset, rounded, &child);
-            Status::Ok != status) {
-            return status;
-        }
-    } else if (auto const status = paged->create_slice(offset, rounded, &child);
-               Status::Ok != status) {
+    auto const status = on_paged([&](mm::VmObjectPaged &paged) {
+        return snapshot ? paged.create_clone(offset, rounded, &child)
+                        : paged.create_slice(offset, rounded, &child);
+    });
+    if (Status::Ok != status) {
         return status;
     }
 
@@ -226,7 +220,8 @@ auto VmoDispatcher::create_physical(PhysAddr const base, usize const size,
     }
 
     ustl::Arc<mm::VmObjectPhysical> vmo;
-    auto const status = mm::VmObjectPhysical::create(base, size, mm::VmoFlags::Pinned, &vmo);
+    auto const status =
+        mm::VmObjectPhysical::create(base, size, mm::CachePolicy::UncachedDevice, &vmo);
     if (Status::Ok != status) {
         return status;
     }
@@ -258,11 +253,9 @@ auto VmoDispatcher::read_user(user_copy::UserOutPtr<u8> const out, u64 const off
     }
 
     if (length == 0) {
-        // Asked of the VMO rather than answered here, so that one which cannot
-        // be read says NotSupported for an empty read too. |out| is never
-        // looked at: a paged VMO answers a zero-byte read with Ok before
-        // anything else (mm::VmObjectPaged::copy_page_by_page()).
-        return m_vmo->read_user(out, offset, 0);
+        // |out| is never looked at: a paged VMO answers a zero-byte read with Ok
+        // before anything else (mm::VmObjectPaged::copy_page_by_page()).
+        return on_paged([&](auto &paged) { return paged.read_user(out, offset, 0); });
     }
 
     // The whole buffer, before the first page is read: reading a page nobody has written commits a
@@ -271,7 +264,7 @@ auto VmoDispatcher::read_user(user_copy::UserOutPtr<u8> const out, u64 const off
         return Status::InvArgs;
     }
 
-    return m_vmo->read_user(out, offset, length);
+    return on_paged([&](auto &paged) { return paged.read_user(out, offset, length); });
 }
 
 /// read_user()'s mirror, check for check and in the same order, so that a
@@ -285,9 +278,7 @@ auto VmoDispatcher::write_user(user_copy::UserInPtr<u8 const> const in, u64 cons
     }
 
     if (length == 0) {
-        // Asked of the VMO, as read_user() does, so that one which cannot be
-        // written says NotSupported for an empty write too.
-        return m_vmo->write_user(in, offset, 0);
+        return on_paged([&](auto &paged) { return paged.write_user(in, offset, 0); });
     }
 
     // The whole buffer first: writing commits the pages it lands on, and a
@@ -296,28 +287,30 @@ auto VmoDispatcher::write_user(user_copy::UserInPtr<u8 const> const in, u64 cons
         return Status::InvArgs;
     }
 
-    return m_vmo->write_user(in, offset, length);
+    return on_paged([&](auto &paged) { return paged.write_user(in, offset, length); });
 }
 
 auto VmoDispatcher::set_size(u64 const size) -> Status {
-    // Asked first, so that a VMO that cannot be resized says so for any size.
-    if (!(m_vmo->flags() & mm::VmoFlags::Resizable)) {
-        return Status::NotSupported;
-    }
-    // Checked before rounding: MAX_SIZE leaves a page of headroom below the
-    // top of the range, so anything that passes rounds up without wrapping.
-    if (size > mm::VmObjectPaged::MAX_SIZE) {
-        return Status::OutOfRange;
-    }
-    return m_vmo->resize(ustl::round_up(size, PAGE_SIZE));
+    return on_paged([&](auto &paged) {
+        // Asked first, so that a VMO that cannot be resized says so for any size.
+        if (!paged.is_resizable()) {
+            return Status::NotSupported;
+        }
+        // Checked before rounding: MAX_SIZE leaves a page of headroom below the
+        // top of the range, so anything that passes rounds up without wrapping.
+        if (size > mm::VmObjectPaged::MAX_SIZE) {
+            return Status::OutOfRange;
+        }
+        return paged.resize(ustl::round_up(size, PAGE_SIZE));
+    });
 }
 
 auto VmoDispatcher::op_range(VmoOp const op, u64 const offset, u64 const size) -> Status {
     switch (op) {
         case VmoOp::Decommit:
-            return m_vmo->decommit(offset, size);
+            return on_paged([&](auto &paged) { return paged.decommit(offset, size); });
         case VmoOp::Zero:
-            return m_vmo->zero(offset, size);
+            return on_paged([&](auto &paged) { return paged.zero(offset, size); });
         case VmoOp::Commit:
             return Status::NotSupported;
     }

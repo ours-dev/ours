@@ -191,7 +191,7 @@ namespace {
             KernelHandle<VmoDispatcher> vmo_kh;
             Rights vmo_rights = Rights::None;
             ASSERT_EQ(VmoDispatcher::create_resident(PAGE_SIZE, vmo_kh, vmo_rights), Status::Ok);
-            auto backing_vmo = vmo_kh.dispatcher()->vmo();
+            auto backing_vmo = vmo_kh.dispatcher()->paged();
             auto _ = vmo_kh.release();
 
             u64 torn_down_id = 0;

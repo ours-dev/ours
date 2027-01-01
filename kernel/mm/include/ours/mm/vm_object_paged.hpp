@@ -10,19 +10,53 @@
 #include <atomic>
 
 #include <logz4/log.hpp>
+#include <user_copy/user_copy.hpp>
 #include <ustl/collections/intrusive/list.hpp>
 #include <ustl/function/function.hpp>
+#include <ustl/option.hpp>
 #include <ustl/result.hpp>
 
 namespace ours::mm {
 template <typename T>
 class ObjectCache;
 
+/// Memory made of pages the kernel allocates, or that a page source supplies: a
+/// window over a VmCowPages, which several objects may share (create_slice()).
 class VmObjectPaged final: public VmObject {
     using Base = VmObject;
     using Self = VmObjectPaged;
 
   public:
+    enum class Flags : u8 {
+        /// Every page is there from the start and never leaves.
+        Pinned = 0_bit,
+
+        /// Never pre-commit pages, only when the page access fault occurs.
+        Lazy = 1_bit,
+
+        /// resize() is allowed, and with it neither a clone nor a slice.
+        Resizable = 2_bit,
+
+        /// The holes are filled a 2 MiB block at a time where one fits, so that
+        /// mappings can use 2 MiB leaves (decision D2 of
+        /// .agents/tasks/archive/2610/large-pages: kernel-internal, not offered to
+        /// programs). See VmCowPages::Flags::LargeBlocks.
+        LargePages = 3_bit,
+    };
+    USTL_ENABLE_INNER_ENUM_BITMASK(Flags);
+
+    enum class SupplyOptions : u8 {
+        /// Overwrite those pages which already exists.
+        TransferData = 0_bit,
+
+        /// If the range already exists, release the pages supplied.
+        AutoRelease = 1_bit,
+
+        Default = AutoRelease,
+    };
+    /// Using enum bitflags for the extension in future.
+    USTL_ENABLE_INNER_ENUM_BITMASK(SupplyOptions);
+
     /// The largest size a paged VMO may have, in bytes: the last whole page below the top of the
     /// 64-bit range, less one more page, so no offset or size inside a VMO can be rounded up to a
     /// page, or have a page added to it, without overflowing. What vmo_create checks a request
@@ -128,40 +162,90 @@ class VmObjectPaged final: public VmObject {
         return m_cow_pages;
     }
 
-    auto commit_range(usize offset, usize size) -> Status override;
+    /// Commit the given range [offset, offset + size) by materializing backing
+    /// pages. Use pin_range() when physical residency must also be pinned.
+    auto commit_range(usize offset, usize size) -> Status;
 
-    /// See VmObject::decommit().
-    auto decommit(usize offset, usize size) -> Status override;
+    /// Gives back the pages of [offset, offset + size): the range reads zero
+    /// afterwards, and a write to it allocates again. Whether or not the range
+    /// was mapped, no mapping keeps an entry for a page that has gone.
+    ///
+    /// OutOfRange for a range not inside the object; Ok for an empty one;
+    /// InvArgs unless both ends are page aligned. NotSupported for a clone, whose
+    /// holes read what is above them, and for an object with a page source.
+    /// BadState for a range with a pinned page.
+    auto decommit(usize offset, usize size) -> Status;
 
-    auto zero(usize offset, usize size) -> Status override;
+    /// Makes [offset, offset + size) read zero, as writing zeros would, without
+    /// committing a page to hold them. Any byte range. A clone made before
+    /// keeps reading what it read, and a pinned page keeps its frame.
+    ///
+    /// OutOfRange for a range not inside the object; Ok for an empty one.
+    /// NotSupported for an object with a page source. OutOfMem may leave a prefix
+    /// zeroed; calling again is safe.
+    auto zero(usize offset, usize size) -> Status;
 
-    /// See VmObject::resize(). Only an object made Resizable, which has no
-    /// parent, no child and no slice: create_clone() and create_slice() of one
-    /// are NotSupported, so that nothing else sees its size change.
-    auto resize(usize size) -> Status override;
+    /// Whether resize() can change the size.
+    ///
+    /// Behavior: Such an object has no parent, no child and no slice: create_clone()
+    /// and create_slice() of one are NotSupported, so that nothing else sees its size
+    /// change.
+    [[nodiscard]]
+    auto is_resizable() const -> bool {
+        return m_resizable;
+    }
 
-    /// See VmObject::pin_range(). Commits the range as commit_range() does, one
-    /// page source wait at a time, and pins what it committed; a failure part
-    /// way undoes the pins already made, so the range is pinned whole or not
+    /// Makes the object |size| bytes long, which must be a whole number of
+    /// pages. Growing gives it a tail that reads zero; shrinking gives back the
+    /// pages of the tail, takes every entry that maps it, and leaves a mapping
+    /// that reached into it with nothing there: a fault in the tail is
+    /// OutOfRange. What the tail held does not come back when the object grows
+    /// again.
+    ///
+    /// NotSupported for an object that is not resizable. OutOfRange past the
+    /// largest size an object can have; InvArgs for a size off a page. BadState
+    /// when a page of a tail that is being cut is pinned, and nothing is freed
+    /// then.
+    auto resize(usize size) -> Status;
+
+    /// Commits [offset, offset + size) and pins it: the pages stay in the frames
+    /// they are in, and in this object, until the pin is undone with
+    /// unpin_range(), whatever else happens to the object, so that a device
+    /// that was given their addresses finds its data where it left it. Page
+    /// aligned and not empty (InvArgs); within the object (OutOfRange).
+    /// Counted: a range pinned twice is unpinned twice.
+    ///
+    /// Commits as commit_range() does, one page source wait at a time; a failure
+    /// part way undoes the pins already made, so the range is pinned whole or not
     /// at all. While any page of the object holds a pin, create_clone() and
     /// take_pages() are BadState: both would move or share a pinned page.
-    auto pin_range(usize offset, usize size) -> Status override;
+    auto pin_range(usize offset, usize size) -> Status;
 
-    /// See VmObject::unpin_range().
-    auto unpin_range(usize offset, usize size) -> Status override;
+    /// Undoes one pin_range() of exactly the pages of [offset, offset + size).
+    /// BadState, and nothing changed, if any page of it holds no pin.
+    auto unpin_range(usize offset, usize size) -> Status;
 
-    /// See VmObject::lookup_contiguous(). A page this object only sees through
-    /// an ancestor counts as there, at the ancestor's frame.
-    auto lookup_contiguous(usize offset, usize size, PhysAddr *out) -> Status override;
+    /// The physical address of the first byte of [offset, offset + size), when
+    /// every page of the range is there and the pages follow one another in
+    /// physical memory: one run, which a device can be given as a single
+    /// address. Looking is not using: nothing is committed to make the answer.
+    /// Not empty and page aligned (InvArgs); within the object (OutOfRange); a
+    /// page that is not committed, or a gap between two frames, BadState. A page
+    /// this object only sees through an ancestor counts as there, at the
+    /// ancestor's frame.
+    auto lookup_contiguous(usize offset, usize size, PhysAddr *out) -> Status;
 
-    /// Takes [offset, offset + size) of this object's slots into |pages|, a
-    /// fresh list of size / PAGE_SIZE slots (see VmCowPages::take_pages_locked()).
+    /// Takes the slots of [offset, offset + size) out of this object into
+    /// |pages|, in order -- its pages, its zero markers, and a gap for each
+    /// page it has nothing at -- and unmaps them from every mapping first. |pages|
+    /// is a fresh list of size / PAGE_SIZE slots (see
+    /// VmCowPages::take_pages_locked()).
     /// Page aligned and the list's length, InvArgs otherwise; OutOfRange past
     /// the end; BadState for a Pinned object, whose pages the kernel's own
     /// mappings rely on staying put; NotSupported for an object with a page
     /// source. A clone's range reads zero afterwards, and its siblings still
     /// see what they saw.
-    auto take_pages(usize, usize, VmPageSpliceList *) -> Status override;
+    auto take_pages(usize, usize, VmPageSpliceList *) -> Status;
 
     /// Puts the slots of |pages| at [offset, offset + size) of an object made
     /// by with_source(), and wakes the faults waiting on them (see
@@ -170,63 +254,117 @@ class VmObjectPaged final: public VmObject {
     /// Only SupplyOptions::AutoRelease: a slot already full keeps what it has
     /// and the supplied page is freed. TransferData, which would replace it,
     /// is NotSupported.
-    auto supply_pages(usize, usize, VmPageSpliceList *, SupplyOptions) -> Status override;
+    auto supply_pages(usize, usize, VmPageSpliceList *, SupplyOptions = SupplyOptions::Default)
+        -> Status;
 
-    /// See VmCowPages::detach_source_locked(). Every object over the same
-    /// pages, a slice included, is detached with it: the source is the pages'.
-    auto detach_source() -> void override;
+    /// Stops this object's pages coming from its page source: the waiters on
+    /// pages not supplied fail, and so does every later fault on one. What was
+    /// supplied stays. Nothing for an object with no source. Every object over the
+    /// same pages, a slice included, is detached with it: the source is the
+    /// pages'. See VmCowPages::detach_source_locked().
+    auto detach_source() -> void;
 
+    /// The owner id of the provider behind this object's page source, none
+    /// for an object with no source: how a pager tells that a VMO is one it
+    /// made (PageProvider::owner_id()).
     [[nodiscard]]
-    auto source_owner_id() const -> ustl::Option<u64> override;
+    auto source_owner_id() const -> ustl::Option<u64>;
 
+    /// For the write-back of pages to their source, which does not exist yet.
+    auto dirty_pages(usize, usize) -> Status {
+        return Status::Unimplemented;
+    }
+
+    auto write_back_preamble(usize, usize) -> Status {
+        return Status::Unimplemented;
+    }
+
+    auto write_back_postamble(usize, usize) -> Status {
+        return Status::Unimplemented;
+    }
+
+    /// Copies |size| bytes starting at byte |offset| of this object into the
+    /// kernel buffer |out|. Kernel buffers only: the copy runs under the object's
+    /// lock and must not fault. A user buffer goes through read_user(). A range
+    /// that does not lie wholly inside the object is OutOfRange and nothing is
+    /// copied.
+    ///
     /// A page nobody has written reads as zero without committing physical
     /// frames in an anonymous VMO. In a VMO made by with_source() an unsupplied
     /// page waits until the provider supplies it, and fails if the provider
     /// fails it. The same holds for read_user(); write() and write_user()
     /// commit every page they touch.
-    auto read(void *out, usize offset, usize size) -> Status override;
+    auto read(void *out, usize offset, usize size) -> Status;
 
-    auto store_u64(usize offset, u64 value) -> Status override;
-
-    /// The pages of [offset, offset + len) of this object, a slice's window
-    /// included, that its own node of the page tree holds. A range past the
-    /// end counts as far as the end.
-    [[nodiscard]]
-    auto committed_pages(usize offset, usize len) -> usize override;
-
-    /// Commits every page the range touches.
-    auto write(void const *in, usize offset, usize size) -> Status override;
-
-    auto read_user(user_copy::UserOutPtr<u8> out, usize offset, usize size) -> Status override;
-
-    auto write_user(user_copy::UserInPtr<u8 const> in, usize offset, usize size) -> Status override;
-
-    /// Read without m_lock, so a resizable object's size may be different by
-    /// the time the caller uses it: an answer to act on is asked again under the
-    /// lock, as commit_range(), decommit(), pin_range() and a fault's cursor
-    /// do. Only resize() writes it, under the lock.
+    /// Stores |value| at |offset| as one aligned 8-byte store.
     ///
-    /// This object's size, not its pages': a slice sees only its window.
+    /// write() copies a byte at a time, and a sequence word published for
+    /// another CPU to load has to change in one store: a torn word can look
+    /// even while the other words do not agree. |offset| not a multiple of 8
+    /// is InvArgs.
+    auto store_u64(usize offset, u64 value) -> Status;
+
+    /// How many pages of [offset, offset + len) this object's own node holds now:
+    /// not the pages it would read from a parent it was cloned from, nor those no
+    /// one has written. A range past the end counts as far as the end. Takes the
+    /// lock of the pages, so a caller may hold an address space's lock but not
+    /// this one.
     [[nodiscard]]
-    auto size() const -> usize override {
-        return m_size.load(std::memory_order_relaxed);
+    auto committed_pages(usize offset, usize len) -> usize;
+
+    /// Copies |size| bytes from the kernel buffer |in| into this object, starting
+    /// at byte |offset|. The same rules as read(). Commits every page the range
+    /// touches.
+    auto write(void const *in, usize offset, usize size) -> Status;
+
+    /// Copies |size| bytes starting at byte |offset| of this object straight
+    /// into the user buffer |out|, with no kernel buffer in between.
+    ///
+    /// The copy runs under the object's lock, so a page fault on the user side
+    /// is captured rather than resolved in place, and the lock is dropped to
+    /// resolve it; see copy_page_by_page(). InvArgs when some page of the user
+    /// buffer cannot be made present, OutOfRange as read() has it. The user bytes
+    /// before a failure may have been written.
+    auto read_user(user_copy::UserOutPtr<u8> out, usize offset, usize size) -> Status;
+
+    /// Copies |size| bytes from the user buffer |in| straight into this object,
+    /// starting at byte |offset|. The same rules as read_user().
+    auto write_user(user_copy::UserInPtr<u8 const> in, usize offset, usize size) -> Status;
+
+    /// The lock of this object's pages, which are its VmCowPages's and so is the
+    /// lock: every object over the same pages, a slice and its parent, answers the
+    /// same one.
+    ///
+    /// Taken inside an address space's lock, never the other way round, and outside
+    /// VmObject::mappings_lock(). copy_page_by_page() lets go of it before it
+    /// resolves a user fault.
+    TA_RETURN_CAPABILITY(m_cow_pages->lock())
+    FORCE_INLINE auto lock() const -> lockdep::Lock<sync::Mutex> & {
+        return m_cow_pages->lock();
     }
 
-    /// A cursor walks VmCowPages::m_pages and inserts into it, and m_lock (the object's lock,
-    /// VmObject::lock(), the VmCowPages's own) is the one lock that tree has; TA_REQUIRES makes
+    /// The order every guard of lock() names: the lock is one of a tree's, and
+    /// others of the tree are taken while it is held.
+    [[nodiscard]]
+    FORCE_INLINE
+    auto lock_order() const -> LockOrder {
+        return m_cow_pages->lock_order();
+    }
+
+    /// A cursor walks VmCowPages::m_pages and inserts into it, and lock() is the
+    /// one lock that tree has; TA_REQUIRES makes
     /// building one under the address space's lock alone a compile error. |offset| is in this
     /// object's bytes; the cursor walks the shared pages at m_cow_offset past it. The range is
     /// checked against this object's size first, because the page tree is the parent's too, and a
     /// mapping of a slice that ran past the slice's end would otherwise reach the parent's pages
     /// beyond it.
-    TA_REQUIRES(m_lock)
+    TA_REQUIRES(m_cow_pages->lock())
     FORCE_INLINE
     auto lookup_cursor_locked(usize offset, usize size)
         -> ustl::Result<VmCowPages::Cursor, Status> {
         if (size > m_size || offset > m_size - size) {
             return ustl::err(Status::OutOfRange);
         }
-        assert_cow_pages_locked();
         return ustl::ok(m_cow_pages->lookup_cursor_locked(m_cow_offset + offset, size));
     }
 
@@ -235,62 +373,62 @@ class VmObjectPaged final: public VmObject {
     /// object as lookup_cursor_locked() checks it, so a slice never answers for the
     /// pages past its end.
     [[nodiscard]]
-    TA_REQUIRES(m_lock) auto find_block_locked(usize const offset)
+    TA_REQUIRES(m_cow_pages->lock()) auto find_block_locked(usize const offset)
         -> ustl::Option<VmCowPages::FoundBlock> {
         constexpr usize BLOCK = VmCowPages::BLOCK_SIZE;
         if (BLOCK > m_size || offset > m_size - BLOCK) {
             return ustl::NONE;
         }
-        assert_cow_pages_locked();
-        m_cow_pages->lock().assert_held();
         return m_cow_pages->find_block_locked(m_cow_offset + offset);
     }
 
+    /// Whether backing allocations attempt 2 MiB contiguous blocks.
     [[nodiscard]]
-    auto uses_large_pages() const -> bool override {
+    auto uses_large_pages() const -> bool {
         return m_cow_pages->uses_large_blocks();
     }
 
+    /// Whether backing pages are permanently resident and pinned.
     [[nodiscard]]
-    auto is_pinned() const -> bool override {
+    auto is_pinned() const -> bool {
         return m_cow_pages->is_pinned();
     }
 
-    TA_REQUIRES(m_lock)
+    TA_REQUIRES(m_cow_pages->lock())
     auto add_sibling_view_locked(VmObjectPaged &view) -> void {
         m_views.push_back(view);
     }
 
-    TA_REQUIRES(m_lock)
+    TA_REQUIRES(m_cow_pages->lock())
     auto remove_sibling_view_locked(VmObjectPaged &view) -> void {
         m_views.erase(view);
     }
 
-    TA_REQUIRES(m_lock)
+    TA_REQUIRES(m_cow_pages->lock())
     auto promote_next_view_locked() -> VmObjectPaged *;
 
     /// Propagate the node's notification through every view of its pages.
     /// Called on the representative with the shared tree lock held.
-    TA_REQUIRES(m_lock)
+    TA_REQUIRES(m_cow_pages->lock())
     auto operate_views_locked(usize cow_offset, usize len, RangeOp op) -> void;
 
     /// Propagate the node's notification through every view of its pages,
     /// accumulating TLB invalidations into |batch| without flushing yet so a
     /// caller operating on several disjoint runs can flush once before freeing
     /// frames.
-    TA_REQUIRES(m_lock)
+    TA_REQUIRES(m_cow_pages->lock())
     auto operate_views_locked(usize cow_offset, usize len, RangeOp op, TlbShootdownBatch &batch)
         -> void;
 
     /// Whether this representative or any sibling view in its group currently
     /// has at least one live VmMapping.
     [[nodiscard]]
-    TA_REQUIRES(m_lock) auto has_views_mappings_locked() const -> bool;
+    TA_REQUIRES(m_cow_pages->lock()) auto has_views_mappings_locked() const -> bool;
 
     /// Harvest hardware accessed bits across every view and user mapping
     /// overlapping [cow_offset, cow_offset + len), flushing affected TLBs in
     /// one coalesced batch before returning.
-    TA_REQUIRES(m_lock)
+    TA_REQUIRES(m_cow_pages->lock())
     auto harvest_views_locked(usize cow_offset, usize len, AccessedVisitor visit, void *context)
         -> usize;
 
@@ -302,22 +440,6 @@ class VmObjectPaged final: public VmObject {
     /// inside them for a slice.
     VmObjectPaged(Flags vmof, ustl::Arc<VmCowPages> cowpages, usize cow_offset, usize size);
     ~VmObjectPaged() override;
-
-    /// Tells the analysis that m_cow_pages's lock is held, given m_lock is.
-    ///
-    /// The two are one mutex -- the constructor hands the VmCowPages's lock to
-    /// the base -- but the analysis knows them by two names, VmObject::m_lock
-    /// and VmCowPages::m_lock, and cannot see that one is a reference to the
-    /// other. This is where the code says so: it requires the first and
-    /// asserts the second, and in a debug build checks that the mutex is in
-    /// fact held. Called right before each use of m_cow_pages that requires
-    /// its lock. It does not also return the pages, because the analysis
-    /// cannot name the lock of an object a call returned, so the assertion has
-    /// to stand on its own.
-    TA_REQUIRES(m_lock)
-    TA_ASSERT(m_cow_pages->lock()) FORCE_INLINE auto assert_cow_pages_locked() -> void {
-        m_cow_pages->lock().assert_held();
-    }
 
     auto commit_range_internal(usize offset, usize size, VmCowPages::CommitMode mode) -> Status;
 
@@ -350,25 +472,31 @@ class VmObjectPaged final: public VmObject {
 
     ustl::Arc<VmCowPages> m_cow_pages;
 
-    /// Where this object's byte 0 sits in m_cow_pages, and how many bytes it
-    /// has. Every offset into the pages goes through the first, every range
-    /// check through the second. The window lives on the object, not on the
-    /// pages, because a slice shares one VmCowPages with the object it was cut
-    /// from.
+    /// Where this object's byte 0 sits in m_cow_pages. Every offset into the
+    /// pages goes through it, and every range check through the object's size,
+    /// which is its window's and not its pages'. The window lives on the object
+    /// because a slice shares one VmCowPages with the object it was cut from.
     usize const m_cow_offset;
 
-    /// Fixed for a slice, a clone and every object not made Resizable. A
-    /// resizable one has it written by resize() under m_lock; reads under the
-    /// lock see it whole, and reads without it see a snapshot (size()).
-    std::atomic<usize> m_size;
+    bool const m_resizable;
 
     /// A non-owning list of the other views, held by the representative.
-    /// All members refer to the same COW node and share m_lock.
+    /// All members refer to the same COW node and share its lock.
     ustl::collections::intrusive::ListMemberHook<> m_view_hook;
     USTL_DECLARE_HOOK_OPTION(Self, m_view_hook, ViewOption);
     USTL_DECLARE_LIST(Self, ViewList, ViewOption);
-    ViewList m_views TA_GUARDED(m_lock);
+    ViewList m_views TA_GUARDED(m_cow_pages->lock());
 };
+
+using VmoFlags = VmObjectPaged::Flags;
+
+inline auto VmObject::as_paged() -> VmObjectPaged * {
+    return type() == Type::Paged ? static_cast<VmObjectPaged *>(this) : nullptr;
+}
+
+inline auto VmObject::as_paged() const -> VmObjectPaged const * {
+    return type() == Type::Paged ? static_cast<VmObjectPaged const *>(this) : nullptr;
+}
 
 } // namespace ours::mm
 

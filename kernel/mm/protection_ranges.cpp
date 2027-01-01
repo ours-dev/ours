@@ -95,6 +95,51 @@ auto ProtectionRanges::prepare_update(VirtAddr const base, usize const size, Mmu
     return ustl::ok(PendingUpdate{this, base, end, mmuf});
 }
 
+auto ProtectionRanges::narrow(VirtAddr const base, usize const size) -> void {
+    auto const end = base + size;
+    DEBUG_ASSERT(size != 0 && base >= m_base && end <= m_end, "narrowed past the window");
+
+    if (!m_regions.empty()) {
+        while (true) {
+            auto const past = m_regions.lower_bound(end);
+            if (past.is_none()) {
+                break;
+            }
+            m_regions.erase(past.value());
+        }
+        auto const first = region_containing(base)->base;
+        while (m_regions.begin()->base != first) {
+            m_regions.erase(m_regions.begin());
+        }
+        // The first region keeps its place in the order, whatever its key: it has
+        // none before it, and the next one starts behind |base|.
+        m_regions.begin()->base = base;
+    }
+    m_base = base;
+    m_end = end;
+    collapse_if_single();
+}
+
+auto ProtectionRanges::copy_window(VirtAddr const base, usize const size) const
+    -> ustl::Result<ProtectionRanges, Status> {
+    auto copy = ProtectionRanges{m_regions.get_allocator()};
+    if (auto const status = copy.init(base, size, flags_at(base)); Status::Ok != status) {
+        return ustl::err(status);
+    }
+
+    auto enumerator = make_enumerator(base, size);
+    auto const first = enumerator.next();
+    if (first.size == size) {
+        return ustl::ok(ustl::move(copy));
+    }
+    for (auto region = first; region; region = enumerator.next()) {
+        if (copy.m_regions.insert(Region{region.base, region.mmuf}).is_err()) {
+            return ustl::err(Status::OutOfMem);
+        }
+    }
+    return ustl::ok(ustl::move(copy));
+}
+
 auto ProtectionRanges::apply_update(VirtAddr const base, VirtAddr const end, MmuFlags const mmuf)
     -> void {
     if (m_regions.empty()) {

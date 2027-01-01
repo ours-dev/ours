@@ -74,6 +74,7 @@
         "PmZone",
         "TlbShootdown",
         "VmAddress",
+        "VmMapping",
         "VmaPhys",
         "VmaPhysical",
         "VmaSeal",

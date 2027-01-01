@@ -29,7 +29,7 @@ class PageSource;
 /// spot, as it does a zero page for an anonymous VMO: the bytes are in a file, or in a user process
 /// that serves them. So the PageSource hands each request it cannot merge into one already
 /// outstanding to the provider, which answers later by supplying the pages to the VMO
-/// (VmObject::supply_pages()) or failing them (PageSource::on_pages_failed()). The source calls
+/// (VmObjectPaged::supply_pages()) or failing them (PageSource::on_pages_failed()). The source calls
 /// every method here with its own lock held, so none of them may call back into the source or the
 /// VMO. A provider with a thread of its own copies what it needs out of a request under its own
 /// lock (offset() and len()) and does not touch the request after letting go of it: from then on

@@ -3,7 +3,7 @@
 #include <ours/mm/cfg.hpp>
 #include <ours/mm/vm_area.hpp>
 #include <ours/mm/vm_mapping.hpp>
-#include <ours/mm/vm_object.hpp>
+#include <ours/mm/vm_object_paged.hpp>
 #include <ours/object/job_dispatcher.hpp>
 #include <ours/object/process_dispatcher.hpp>
 #include <ours/object/vma_dispatcher.hpp>
@@ -555,9 +555,10 @@ namespace {
             vmo->get_name(vmo_name, sizeof(vmo_name));
             vmo_koid = vmo->user_id();
         }
+        auto const first_offset = mapping.vmo_offset();
         mapping.for_each_protection_range_locked([&](VirtAddr const base, usize const size,
                                                      mm::MmuFlags const mmuf) {
-            auto const vmo_offset = mapping.vmo_offset() + (base - mapping.base());
+            auto const vmo_offset = first_offset + (base - mapping.base());
             auto const kept =
                 pass.records != nullptr && pass.records->size() < pass.records->capacity();
             InfoMaps record{};
@@ -569,8 +570,8 @@ namespace {
             record.u.mapping.mmu_flags = to_vm_options(mmuf);
             record.u.mapping.vmo_koid = vmo_koid;
             record.u.mapping.vmo_offset = vmo_offset;
-            if (kept && vmo) {
-                record.u.mapping.committed_pages = vmo->committed_pages(vmo_offset, size);
+            if (auto *const paged = vmo ? vmo.as_ptr_mut()->as_paged() : nullptr; kept && paged) {
+                record.u.mapping.committed_pages = paged->committed_pages(vmo_offset, size);
             }
             keep(pass, record);
         });
@@ -626,24 +627,20 @@ auto ProcessDispatcher::lookup_thread(KoId const koid) -> ustl::Arc<ThreadDispat
     return {};
 }
 
-/// The mapping is found under the address space's lock and read without it:
-/// the reference find_mapping() hands out keeps the mapping and its object
-/// alive, and the read may fault on the caller's buffer, which takes the
-/// caller's own address space lock. A mapping unmapped between the two is
-/// still read from the mapping the lookup returned; unmap in between is the same
-/// race as any cross-lock guest read.
+/// What is mapped is found under the address space's lock and read without it: the
+/// read may fault on the caller's buffer, which takes the caller's own address space
+/// lock. An unmap in between is the same race as any cross-lock guest read: the object
+/// that was mapped is read.
 auto ProcessDispatcher::read_memory(VirtAddr const va, user_copy::UserOutPtr<u8> const out,
                                     usize const size, usize *const actual) -> Status {
     m_canary.verify<Self>();
 
-    ustl::Arc<mm::VmMapping> mapping;
-    if (auto const status = m_aspace->find_mapping(va, &mapping); status != Status::Ok) {
-        return status;
+    auto window = m_aspace->find_window(va);
+    if (!window) {
+        return window.unwrap_err();
     }
     // Cut at the mapping's end: the next byte is another mapping's, or none.
-    auto const into = va - mapping->base();
-    auto const length = std::min<usize>(size, mapping->size() - into);
-    auto const offset = mapping->vmo_offset() + into;
+    auto const length = std::min(size, window->size);
 
     // The whole buffer, before the first page is read, as vmo_read checks it:
     // reading a page nobody has written commits a zeroed one in this process,
@@ -651,14 +648,15 @@ auto ProcessDispatcher::read_memory(VirtAddr const va, user_copy::UserOutPtr<u8>
     if (!user_copy::is_user_range(out.address(), length)) {
         return Status::InvArgs;
     }
-    auto vmo = mapping->vmo();
-    if (!vmo) {
-        return Status::NotFound;
-    }
-    if (length > vmo->size() || offset > vmo->size() - length) {
+    auto const vmo_size = window->object->size();
+    if (length > vmo_size || window->offset > vmo_size - length) {
         return Status::OutOfRange;
     }
-    if (auto const status = vmo->read_user(out, offset, length); status != Status::Ok) {
+    auto *const paged = window->object.as_ptr_mut()->as_paged();
+    if (paged == nullptr) {
+        return Status::NotSupported;
+    }
+    if (auto const status = paged->read_user(out, window->offset, length); status != Status::Ok) {
         return status;
     }
     *actual = length;

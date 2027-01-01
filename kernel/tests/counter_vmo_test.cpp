@@ -38,7 +38,8 @@ namespace {
         auto made = counter_export::make_counts();
         ASSERT_TRUE(made.is_ok(), "the counter VMO is made");
         auto vmo = made.unwrap();
-        EXPECT_TRUE(vmo->is_cached(), "the VMO is cached, as the kernel maps these frames");
+        EXPECT_TRUE(vmo->cache_policy() == mm::CachePolicy::Cached,
+                    "the VMO is cached, as the kernel maps these frames");
         EXPECT_EQ(vmo->size(), MAX_CPU * stride);
 
         for (auto cpu = CpuNum(0); cpu < MAX_CPU; ++cpu) {

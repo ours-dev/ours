@@ -1,7 +1,7 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
 //
-// VmoDecommit: what VmObject::decommit() gives back, and what it refuses.
+// VmoDecommit: what VmObjectPaged::decommit() gives back, and what it refuses.
 //
 // The first tests are one thread and one object each:
 //

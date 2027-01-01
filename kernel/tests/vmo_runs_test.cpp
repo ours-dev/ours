@@ -150,13 +150,13 @@ namespace {
         return Cache::Mixed;
     }
 
-    /// Makes a VMO over |runs| into |out| with |flags|: a physical window is pinned, and Cached when
-    /// its creator says the kernel maps its frames cached too.
+    /// Makes a VMO over |runs| into |out| with |cache|: Cached is for frames the kernel maps
+    /// cached too.
     auto make(std::span<mm::PhysRun const> const runs,
               object::KernelHandle<object::VmoDispatcher> &out,
-              mm::VmoFlags const flags = mm::VmoFlags::Pinned) -> Status {
+              mm::CachePolicy const cache = mm::CachePolicy::UncachedDevice) -> Status {
         ustl::Arc<mm::VmObjectPhysical> vmo;
-        if (auto const status = mm::VmObjectPhysical::create(runs, flags, &vmo);
+        if (auto const status = mm::VmObjectPhysical::create(runs, cache, &vmo);
             status != Status::Ok) {
             return status;
         }
@@ -174,7 +174,8 @@ namespace {
         object::KernelHandle<object::VmoDispatcher> window;
         ASSERT_OK(make(runs, window), "a VMO of two runs is made");
 
-        auto vmo = window.dispatcher()->vmo();
+        auto const *const vmo = std::as_const(*window.dispatcher()->vmo()).as_physical();
+        ASSERT_TRUE(vmo != nullptr, "it is a physical VMO");
         EXPECT_EQ(3 * PAGE_SIZE, vmo->size(), "the size is the sum of the runs");
 
         PhysAddr found{};
@@ -195,9 +196,6 @@ namespace {
                         vmo->lookup_contiguous(2 * PAGE_SIZE, 2 * PAGE_SIZE, &found) ==
                             Status::OutOfRange,
                     "an empty range is InvArgs and one past the end of the last run OutOfRange");
-        EXPECT_TRUE(vmo->commit_range(0, 3 * PAGE_SIZE) == Status::Ok &&
-                        vmo->commit_range(3 * PAGE_SIZE, PAGE_SIZE) == Status::OutOfRange,
-                    "committing checks the bounds of all the runs and allocates nothing");
     }
 
     KTEST(VmoRuns, RefusesWhatIsNotARun) {
@@ -325,8 +323,8 @@ namespace {
             mm::PhysRun{.base = above + 2 * PAGE_SIZE, .size = PAGE_SIZE},
         };
 
-        constexpr auto CACHED = mm::VmoFlags::Pinned | mm::VmoFlags::Cached;
-        constexpr auto PLAIN = mm::VmoFlags::Pinned;
+        constexpr auto CACHED = mm::CachePolicy::Cached;
+        constexpr auto PLAIN = mm::CachePolicy::UncachedDevice;
         object::KernelHandle<object::VmoDispatcher> ram_cached;
         object::KernelHandle<object::VmoDispatcher> ram_plain;
         object::KernelHandle<object::VmoDispatcher> device_plain;

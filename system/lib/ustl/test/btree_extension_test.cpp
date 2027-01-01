@@ -56,6 +56,38 @@ struct MaxAugment final {
     }
 };
 
+/// An element held by pointer, whose weight is no part of its key and can change
+/// while the tree holds it.
+struct Weighted final {
+    int key;
+    int weight;
+};
+
+struct KeyOfWeighted final {
+    auto operator()(Weighted *const element) const noexcept -> int {
+        return element->key;
+    }
+};
+
+struct WeightAugment final {
+    using Element = Weighted *;
+    using Aggregate = int;
+    static constexpr auto EXTENSIONS = ci::Extension::Augment;
+
+    static auto identity() noexcept -> Aggregate {
+        return std::numeric_limits<int>::min();
+    }
+    static auto of_element(Element const element) noexcept -> Aggregate {
+        return element->weight;
+    }
+    static auto combine(Aggregate const &left, Aggregate const &right) noexcept -> Aggregate {
+        return std::max(left, right);
+    }
+};
+
+using WeightTree = cc::BTree<int, Weighted *, KeyOfWeighted, std::less<>, cc::Allocator<Weighted *>,
+                             WeightAugment>;
+
 struct Counters final {
     static inline std::size_t INSERTS = 0;
     static inline std::size_t ERASES = 0;
@@ -295,6 +327,61 @@ auto test_visit_ordered() -> void {
     check(seen.empty(), "an empty tree hands over no values");
 }
 
+/// Counts the elements heavier than |floor|, going only where an aggregate says
+/// there is one: a stale aggregate loses some of them.
+struct HeavierThan final {
+    int floor;
+    int found = 0;
+
+    auto on_subtree(int const &heaviest) -> WeightTree::VisitStep {
+        return heaviest > floor ? WeightTree::VisitStep::Descend : WeightTree::VisitStep::Skip;
+    }
+    auto on_value(Weighted *const &element) -> bool {
+        found += element->weight > floor ? 1 : 0;
+        return true;
+    }
+};
+
+auto test_refresh_after_a_change_in_place() -> void {
+    constexpr int COUNT = 400; // three levels
+    std::vector<Weighted> elements(COUNT);
+    WeightTree tree;
+    for (int i = 0; i < COUNT; ++i) {
+        elements[i] = {.key = i * 10, .weight = 0};
+        check(tree.insert(&elements[i]).is_ok(), "an element is inserted");
+    }
+
+    for (int i = 0; i < COUNT; ++i) {
+        auto const at = tree.find(i * 10);
+        check(at.is_some(), "an element is found by its key");
+        // The key moves as well, short of the next one.
+        elements[i] = {.key = i * 10 + 9, .weight = 7};
+        tree.refresh(at.value());
+
+        HeavierThan heavy{.floor = 5};
+        check(tree.visit_ordered(heavy) && heavy.found == i + 1,
+              "every element made heavy so far is reached");
+        check(tree.find(i * 10 + 9).is_some() && tree.find(i * 10).is_none(),
+              "an element is found by the key it moved to");
+    }
+    for (int i = 0; i < COUNT; ++i) {
+        elements[i].weight = 0;
+        tree.refresh(tree.find(i * 10 + 9).value());
+    }
+    struct Nothing final {
+        bool descended = false;
+
+        auto on_subtree(int const &heaviest) -> WeightTree::VisitStep {
+            descended |= heaviest > 0;
+            return WeightTree::VisitStep::Skip;
+        }
+        auto on_value(Weighted *const &) -> bool {
+            return true;
+        }
+    } nothing;
+    check(tree.visit_ordered(nothing) && !nothing.descended, "a smaller weight is folded in too");
+}
+
 } // namespace
 
 auto main() -> int {
@@ -309,6 +396,7 @@ auto main() -> int {
     }
     test_both_extensions();
     test_visit_ordered();
+    test_refresh_after_a_change_in_place();
 
     if (FAILURES != 0) {
         std::fprintf(stderr, "%d check(s) failed\n", FAILURES);

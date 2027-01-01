@@ -39,7 +39,7 @@ The built-in endpoint attached to this ring, yielded by mint_target().
 
 ```cpp
 [[nodiscard]]
-auto vmo() const -> ustl::Arc<mm::VmObject> const &;
+auto vmo() const -> ustl::Arc<mm::VmObjectPaged> const &;
 ```
 
-The pinned shared VmObject backing this ring's SQ/CQ pages.
+The pinned shared memory backing this ring's SQ/CQ pages.

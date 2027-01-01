@@ -189,8 +189,7 @@ auto test_zero_permission_round_trip() -> int {
     auto _ = ranges.init(WINDOW_BASE, 16 * PAGE, RW);
     auto const mid_base = WINDOW_BASE + 4 * PAGE;
 
-    // The "unmapped" convention: unmap() marks its range permission-less, and
-    // a protect-style walk treats the zero-permission region accordingly.
+    // A region that allows nothing is a region like any other.
     if (check(ranges.update(mid_base, 4 * PAGE, MmuFlags{}) == Status::Ok,
               "zero-permission update succeeds")) {
         return 1;
@@ -202,7 +201,7 @@ auto test_zero_permission_round_trip() -> int {
                                    {{WINDOW_BASE, 4 * PAGE, RW},
                                     {mid_base, 4 * PAGE, MmuFlags{}},
                                     {mid_base + 4 * PAGE, 8 * PAGE, RW}},
-                                   "unmapped range becomes a zero-permission region");
+                                   "the range becomes a zero-permission region");
     if (failed) {
         return failed;
     }
@@ -211,7 +210,7 @@ auto test_zero_permission_round_trip() -> int {
         return 1;
     }
 
-    // And mapping it again coalesces the window back together.
+    // And giving it its permissions back coalesces the window back together.
     auto _ = ranges.update(mid_base, 4 * PAGE, RW);
     ranges.validate();
     return check_spans(collect(ranges, WINDOW_BASE, 16 * PAGE), {{WINDOW_BASE, 16 * PAGE, RW}},
@@ -449,6 +448,90 @@ auto test_failed_split_preserves_permissions() -> int {
 
 } // namespace
 
+/// A window of R, RW, R in which the cut can fall in each region or between two.
+auto make_three_regions(ProtectionRanges &ranges) -> void {
+    auto _ = ranges.init(WINDOW_BASE, 12 * PAGE, R);
+    auto _ = ranges.update(WINDOW_BASE + 4 * PAGE, 4 * PAGE, RW);
+}
+
+auto test_narrow_cuts_either_end() -> int {
+    int failed = 0;
+    {
+        ProtectionRanges ranges;
+        make_three_regions(ranges);
+        ranges.narrow(WINDOW_BASE + 2 * PAGE, 8 * PAGE);
+        ranges.validate();
+        failed += check_spans(collect(ranges, WINDOW_BASE + 2 * PAGE, 8 * PAGE),
+                              {{WINDOW_BASE + 2 * PAGE, 2 * PAGE, R},
+                               {WINDOW_BASE + 4 * PAGE, 4 * PAGE, RW},
+                               {WINDOW_BASE + 8 * PAGE, 2 * PAGE, R}},
+                              "a cut inside the outer regions shortens them");
+        // The window is the smaller one from here on.
+        failed += check(ranges.update(WINDOW_BASE, PAGE, RX) == Status::InvArgs,
+                        "an update ahead of the narrowed window is refused");
+    }
+    {
+        ProtectionRanges ranges;
+        make_three_regions(ranges);
+        ranges.narrow(WINDOW_BASE + 4 * PAGE, 8 * PAGE);
+        ranges.validate();
+        failed += check_spans(
+            collect(ranges, WINDOW_BASE + 4 * PAGE, 8 * PAGE),
+            {{WINDOW_BASE + 4 * PAGE, 4 * PAGE, RW}, {WINDOW_BASE + 8 * PAGE, 4 * PAGE, R}},
+            "a cut at a boundary drops the region before it");
+    }
+    {
+        ProtectionRanges ranges;
+        make_three_regions(ranges);
+        ranges.narrow(WINDOW_BASE + 5 * PAGE, 2 * PAGE);
+        ranges.validate();
+        failed += check_spans(collect(ranges, WINDOW_BASE + 5 * PAGE, 2 * PAGE),
+                              {{WINDOW_BASE + 5 * PAGE, 2 * PAGE, RW}},
+                              "a window inside one region has that region's flags");
+    }
+    return failed;
+}
+
+auto test_copy_window_is_independent() -> int {
+    ProtectionRanges ranges;
+    make_three_regions(ranges);
+    auto copied = ranges.copy_window(WINDOW_BASE + 6 * PAGE, 6 * PAGE);
+    if (check(copied.is_ok(), "a part of the window is copied")) {
+        return 1;
+    }
+    auto &copy = copied.unwrap();
+    copy.validate();
+    int failed =
+        check_spans(collect(copy, WINDOW_BASE + 6 * PAGE, 6 * PAGE),
+                    {{WINDOW_BASE + 6 * PAGE, 2 * PAGE, RW}, {WINDOW_BASE + 8 * PAGE, 4 * PAGE, R}},
+                    "the copy has the flags of its part");
+    auto _ = copy.update(WINDOW_BASE + 6 * PAGE, 6 * PAGE, RX);
+    failed += check(ranges.flags_at(WINDOW_BASE + 6 * PAGE) == RW, "the original keeps its own");
+    return failed;
+}
+
+/// A copy of more than one regime allocates, and a failure leaves the original
+/// whole; a cut never allocates.
+auto test_copy_window_out_of_memory() -> int {
+    auto *const previous = ustl::collections::get_default_resource();
+    FailingResource resource(*previous);
+    ProtectionRanges ranges(resource);
+    make_three_regions(ranges);
+
+    resource.reject_allocations(true);
+    int failed = 0;
+    auto const copied = ranges.copy_window(WINDOW_BASE + 6 * PAGE, 6 * PAGE);
+    failed += check(copied.is_err() && copied.unwrap_err() == Status::OutOfMem,
+                    "a copy of two regimes without memory is OutOfMem");
+    failed += check(ranges.copy_window(WINDOW_BASE, 4 * PAGE).is_ok(),
+                    "a copy of one regime needs no memory");
+    ranges.validate();
+    ranges.narrow(WINDOW_BASE + 2 * PAGE, 8 * PAGE);
+    ranges.validate();
+    failed += check(ranges.flags_at(WINDOW_BASE + 5 * PAGE) == RW, "a cut needs none either");
+    return failed;
+}
+
 auto main() -> int {
     int failed = 0;
     failed += test_init_and_full_window();
@@ -462,6 +545,9 @@ auto main() -> int {
     failed += test_repeated_cycles_stay_flat();
     failed += test_single_regime_zero_alloc_and_collapse();
     failed += test_failed_split_preserves_permissions();
+    failed += test_narrow_cuts_either_end();
+    failed += test_copy_window_is_independent();
+    failed += test_copy_window_out_of_memory();
 
     if (failed) {
         std::fprintf(stderr, "%d test(s) failed\n", failed);

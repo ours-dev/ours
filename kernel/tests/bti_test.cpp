@@ -169,7 +169,7 @@ namespace {
         {
             Pinned null_vmo;
             null_vmo.status = bti.pin({}, 0, P, RW, null_vmo.token, null_vmo.rights);
-            EXPECT_TRUE(null_vmo.status == Status::InvArgs, "no VMO is InvArgs");
+            EXPECT_TRUE(null_vmo.status == Status::NotSupported, "no memory is NotSupported");
         }
         EXPECT_TRUE(nr_pinned(*vmo) == 0 && bti.pin_count() == 0,
                     "none of them left a page pinned or a pin counted");
@@ -204,7 +204,8 @@ namespace {
             Pinned pinned;
             auto status = Status::InternalError;
             if (made) {
-                status = bti.pin(window.dispatcher()->vmo(), 0, P, RW, pinned.token, pinned.rights);
+                status =
+                    bti.pin(window.dispatcher()->paged(), 0, P, RW, pinned.token, pinned.rights);
             }
             EXPECT_TRUE(made && status == Status::NotSupported && bti.pin_count() == 0,
                         "a window onto physical memory is NotSupported, and nothing is counted");

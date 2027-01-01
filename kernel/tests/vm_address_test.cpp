@@ -118,10 +118,11 @@ namespace {
                                              "invalid anonymous mode");
         auto const empty_anon =
             root->map_anon(VirtAddr::Anywhere, 0, READ, LAZY, "empty anonymous");
-        auto const bad_phys = root->map_phys(PhysAddr{PAGE_SIZE}, VirtAddr::Anywhere, PAGE_SIZE,
-                                             READ, INVALID_MODE, "invalid physical mode");
+        auto const bad_phys =
+            root->map_phys(PhysAddr{PAGE_SIZE}, VirtAddr::Anywhere, PAGE_SIZE, READ,
+                           mm::CachePolicy::Cached, INVALID_MODE, "invalid physical mode");
         auto const empty_phys = root->map_phys(PhysAddr{PAGE_SIZE}, VirtAddr::Anywhere, 0, READ,
-                                               LAZY, "empty physical");
+                                               mm::CachePolicy::Cached, LAZY, "empty physical");
         EXPECT_TRUE(bad_anon.is_err() && bad_anon.unwrap_err() == Status::InvArgs &&
                         empty_anon.is_err() && empty_anon.unwrap_err() == Status::InvArgs &&
                         bad_phys.is_err() && bad_phys.unwrap_err() == Status::InvArgs &&
