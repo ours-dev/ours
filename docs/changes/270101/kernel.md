@@ -94,3 +94,41 @@ One `Guard` keeps changes to the interface small.
 1. Why does `reschedule_common()` call `unguard()` and not `unlock()`?
 2. Why must `update_runtime()` come before a thread's profile changes?
 3. Which locks of the run queue are taken without a charge, and why is that right?
+
+## Title: a PI lock is held with NoIrqSave where interrupts are off already (T-0096) (2027-01-01)
+
+**Files**
+- `kernel/include/ours/sync/chain_spin_lock.hpp`: the policy for `NoIrqSave`
+- `kernel/kernel/task/thread.cpp`: six guards, in `sleep_etc()`, `do_suspend()` (two), `process_pending_work()` and `exit()` (two)
+- `kernel/tests/chain_spin_lock_test.cpp`: `ACallerWithInterruptsOffSavesNothing`
+
+**Symptom**
+The six saved interrupts and preemption a second time, inside a scope that had interrupts off.
+
+**Cause**
+`ChainSpinLock` declared no policy for `NoIrqSave`. The transaction's `StateSaver<NoIrqSave>` was there, but no Guard could reach it.
+
+**Change**
+The policy is declared, and the six use it. It asserts in a debug build that interrupts are off.
+
+In five of them an `AutoInterruptDisabler` and an `AutoPreemptDisabler` cover the guard. `process_pending_work()` has interrupts off and preemption on. Its guard only clears a bit and copies a request: it wakes nobody, and with interrupts off nothing preempts it. A reschedule that became due is taken at the top of its loop, which asks `should_preempt()`, and no longer where the guard ends.
+
+**Reference**
+Zircon's chain lock transactions have `NoIrqSave` beside `IrqSave` for the same callers.
+
+**Verification**
+The new test did not compile before the policy. `./ours commit` ran the checks, the host tests, both boots and the kernel tests of the files changed.
+
+**Deliberately not done**
+`request_stack_sample()` keeps `IrqSaveAndPreemptDisable`: nothing in it asserts that its caller has interrupts off.
+
+**How it was found**
+By the search for redundant guards (T-0092), which could not remove these for want of the policy.
+
+**The user's prediction**
+None was asked for.
+
+**Three questions you should be able to answer**
+1. Why does `do_suspend()` turn interrupts off itself, and not leave it to the guard?
+2. What does the guard still do when it saves nothing?
+3. Why must preemption come back on only after the transaction is over?

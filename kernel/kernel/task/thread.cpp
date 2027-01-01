@@ -660,7 +660,7 @@ auto Thread::Current::sleep_etc(time::Deadline const &deadline, Interruptible in
         arch::AutoInterruptDisabler const no_interrupts;
         AutoPreemptDisabler const no_preemption;
         {
-            Guard const guard{current_thread->get_pi_lock(), IrqSaveAndPreemptDisable};
+            Guard const guard{current_thread->get_pi_lock(), sync::NoIrqSave};
             DEBUG_ASSERT(current_thread->state() == Thread::State::Running);
 
             if (Interruptible::Yes == interruptible &&
@@ -741,7 +741,7 @@ auto Thread::Current::do_suspend() -> void {
 
         auto parks = false;
         {
-            Guard const guard{current_thread->get_pi_lock(), IrqSaveAndPreemptDisable};
+            Guard const guard{current_thread->get_pi_lock(), sync::NoIrqSave};
 
             if (current_thread->check_kill_signal()) {
                 need_exit = true;
@@ -755,7 +755,7 @@ auto Thread::Current::do_suspend() -> void {
         if (parks) {
             Scheduler::park_thread(current_thread);
 
-            Guard const guard{current_thread->get_pi_lock(), IrqSaveAndPreemptDisable};
+            Guard const guard{current_thread->get_pi_lock(), sync::NoIrqSave};
             need_exit = current_thread->check_kill_signal();
         }
     }
@@ -821,7 +821,7 @@ auto Thread::Current::process_pending_work() -> void {
         if (!!(signals & ThreadSignals::SampleStack)) {
             auto request = sampler::StackSampleRequest{};
             {
-                Guard guard{current_thread->get_pi_lock(), IrqSaveAndPreemptDisable};
+                Guard guard{current_thread->get_pi_lock(), sync::NoIrqSave};
                 current_thread->clear_signal(ThreadSignals::SampleStack);
                 request = current_thread->m_stack_sample;
             }
@@ -914,7 +914,7 @@ auto Thread::Current::exit(i32 retcode) -> void {
     // another state over Dying. Dying first, so that no queue is given to it after the last it owns
     // is taken back.
     {
-        Guard const guard{current_thread->get_pi_lock(), IrqSaveAndPreemptDisable};
+        Guard const guard{current_thread->get_pi_lock(), sync::NoIrqSave};
         current_thread->set_state_dying();
     }
     OwnedWaitQueue::disown_all_queues(current_thread);
@@ -922,7 +922,7 @@ auto Thread::Current::exit(i32 retcode) -> void {
     {
         // Ends with this block: no lock goes into the scheduler. The disablers above keep
         // interrupts and preemption off from here to the switch.
-        Guard guard{current_thread->get_pi_lock(), IrqSaveAndPreemptDisable};
+        Guard guard{current_thread->get_pi_lock(), sync::NoIrqSave};
         DEBUG_ASSERT(current_thread->m_owned_wait_queues.empty());
         current_thread->set_state_dead();
         current_thread->m_task_state.set_retcode(retcode);

@@ -8,6 +8,9 @@
 // counted among the spin locks held (what the page fault path and the
 // reschedule's assertion read), and releasing it makes it free again.
 //
+// ACallerWithInterruptsOffSavesNothing holds it with NoIrqSave: the same lock
+// and the same transaction around it, with interrupts left as they were.
+//
 // ExcludesAcrossCpus is the one that needs more CPUs: every CPU takes the same
 // lock for a plain read-spin-write of a counter, so two inside at once lose an
 // increment, and each draws its own token to wait under, so a token that
@@ -52,6 +55,21 @@ namespace {
     TA_NO_THREAD_SAFETY_ANALYSIS
     auto try_acquire_held(sync::ChainSpinLock &lock) -> bool {
         return lock.try_acquire() == sync::ChainSpinLock::Result::Ok;
+    }
+
+    KTEST(ChainSpinLock, ACallerWithInterruptsOffSavesNothing) {
+        using Transaction = kconcurrent::ChainLockTransaction;
+        lockdep::Lock<sync::ChainSpinLock> lock{lockdep::lock_class<struct ChainSpinLockNoSave>};
+
+        arch::AutoInterruptDisabler const no_interrupts;
+        {
+            Guard const guard{lock, sync::NoIrqSave};
+            EXPECT_TRUE(lock.lock().is_held(), "this CPU holds the lock");
+            EXPECT_TRUE(lock.lock().is_held_by_transaction(), "in a transaction of its own");
+        }
+        EXPECT_FALSE(lock.lock().is_locked(), "a released lock is free");
+        EXPECT_NULL(Transaction::active(), "and its transaction is over");
+        EXPECT_TRUE(arch::irqs_disabled(), "interrupts are still off");
     }
 
     KTEST(ChainSpinLock, AloneBehavesLikeASpinLock) {

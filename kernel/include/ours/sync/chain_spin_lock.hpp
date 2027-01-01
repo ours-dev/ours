@@ -161,8 +161,12 @@ struct ChainGuardPolicy {
     }
 };
 
-/// The two ways a thread's PI lock is held: with interrupts off, and with preemption off as well
-/// where the scope reaches reschedule_common() or wakes a thread.
+/// The ways a thread's PI lock is held: NoIrqSave by a caller that has interrupts off already,
+/// IrqSave by one that may not, and IrqSaveAndPreemptDisable where the scope reaches
+/// reschedule_common() or wakes a thread.
+auto lockdep_policy(ChainSpinLock *, lockdep::OptionTag<NoIrqSave> *)
+    -> ChainGuardPolicy<NoIrqSave>;
+
 auto lockdep_policy(ChainSpinLock *, lockdep::OptionTag<lockdep::IrqSave> *)
     -> ChainGuardPolicy<lockdep::IrqSave>;
 
