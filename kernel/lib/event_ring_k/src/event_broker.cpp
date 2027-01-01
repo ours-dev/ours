@@ -95,11 +95,15 @@ auto EventBroker::reserve_async_slots(RingId const ring_id, u32 const want) noex
     if (rt.live_generation != ring_id.generation || !rt.view.valid()) {
         return 0u;
     }
+    // A slot whose completion is unread is as taken as one set aside. Summed in 64 bits: the owner
+    // may publish any head at all, and the sum must not wrap to a small one.
+    auto const unread = rt.kernel_cq_tail - rt.view.cq_ctrl().head.load(std::memory_order_acquire);
+    auto const taken = u64{unread} + rt.reserved_async_slots + 1u;
     auto const cap = rt.view.capacity();
-    if (cap <= 1u || rt.reserved_async_slots >= cap - 1u) {
+    if (taken >= cap) {
         return 0u;
     }
-    auto const room = (cap - 1u) - rt.reserved_async_slots;
+    auto const room = cap - static_cast<u32>(taken);
     auto const granted = want < room ? want : room;
     rt.reserved_async_slots += granted;
     return granted;
@@ -298,32 +302,54 @@ auto EventBroker::ring_unreserved_free(RingId const ring_id) const noexcept -> u
 auto EventBroker::push_cqe_to_ring(RingId const ring_id, CompletionEntry const &cqe,
                                    bool const use_reserved_async,
                                    bool const consume_reserved_async) noexcept -> Status {
+    auto const placed = place_cqe(ring_id, cqe, use_reserved_async, consume_reserved_async);
+    return placed.has_value() ? Status::Ok : placed.error();
+}
+
+auto EventBroker::cqe_unread(RingId const ring_id, u32 const position) const noexcept -> bool {
     if (!ring_id.alive() || ring_id.index >= MAX_RINGS) {
-        return Status::BadHandle;
+        return false;
+    }
+    auto const &rt = m_ring_runtimes[ring_id.index];
+    Guard<sync::SpinLock, IrqSave> const guard{rt.cq_lock};
+    if (rt.live_generation != ring_id.generation || !rt.view.valid()) {
+        return false;
+    }
+    // Both counters wrap, so the test is whether |position| lies in [head, tail).
+    auto const user_head = rt.view.cq_ctrl().head.load(std::memory_order_acquire);
+    return position - user_head < rt.kernel_cq_tail - user_head;
+}
+
+auto EventBroker::place_cqe(RingId const ring_id, CompletionEntry const &cqe,
+                            bool const use_reserved_async,
+                            bool const consume_reserved_async) noexcept
+    -> std::expected<u32, Status> {
+    if (!ring_id.alive() || ring_id.index >= MAX_RINGS) {
+        return std::unexpected(Status::BadHandle);
     }
     auto &rt = m_ring_runtimes[ring_id.index];
     Guard<sync::SpinLock, IrqSaveAndPreemptDisable> const guard{rt.cq_lock};
     if (rt.live_generation != ring_id.generation || !rt.view.valid()) {
-        return Status::PeerClosed;
+        return std::unexpected(Status::PeerClosed);
     }
     auto const cap = rt.view.capacity();
     auto &cq_ctrl = rt.view.cq_ctrl();
     if (cq_ctrl.capacity != cap) {
-        return Status::BadState;
+        return std::unexpected(Status::BadState);
     }
     auto const user_head = cq_ctrl.head.load(std::memory_order_acquire);
     auto const tail = rt.kernel_cq_tail;
     auto const used = tail - user_head;
     if (cq_ctrl.tail.load(std::memory_order_relaxed) != tail || used > cap) {
-        return Status::BadState;
+        return std::unexpected(Status::BadState);
     }
     auto const total_free = cap - used;
     if (use_reserved_async) {
         if (total_free == 0u) {
-            return Status::ShouldWait;
+            return std::unexpected(Status::ShouldWait);
         }
     } else if (total_free <= rt.reserved_async_slots) {
-        return Status::ShouldWait;
+        return std::unexpected(Status::ShouldWait);
     }
 
     auto const entries = rt.view.cq_entries();
@@ -336,7 +362,7 @@ auto EventBroker::push_cqe_to_ring(RingId const ring_id, CompletionEntry const &
     if (rt.cq_waiters > 0u) {
         rt.wake_event.signal();
     }
-    return Status::Ok;
+    return tail;
 }
 
 // =============================================================================
@@ -344,14 +370,26 @@ auto EventBroker::push_cqe_to_ring(RingId const ring_id, CompletionEntry const &
 // =============================================================================
 
 auto EventBroker::deliver_ring_irq(void *const context, u64 const ring_id, u64 const key,
-                                   Instant const timestamp) -> bool {
+                                   Instant const timestamp) -> ustl::Option<u32> {
     if (context == nullptr) {
-        return false;
+        return ustl::NONE;
     }
     auto *const broker = static_cast<EventBroker *>(context);
     auto const cqe = make_irq_cqe(key, static_cast<u64>(timestamp));
-    return broker->push_cqe_to_ring(unpack_ring_id(ring_id), cqe, /*use_reserved_async=*/true,
-                                    /*consume_reserved_async=*/false) == Status::Ok;
+    // The slot stays set aside for the next interrupt, which goes out only once this completion
+    // has been read, so the two never need a slot each.
+    auto const placed = broker->place_cqe(unpack_ring_id(ring_id), cqe, /*use_reserved_async=*/true,
+                                          /*consume_reserved_async=*/false);
+    if (!placed.has_value()) {
+        return ustl::NONE;
+    }
+    return *placed;
+}
+
+auto EventBroker::ring_irq_unread(void *const context, u64 const ring_id, u32 const position)
+    -> bool {
+    return context != nullptr &&
+           static_cast<EventBroker *>(context)->cqe_unread(unpack_ring_id(ring_id), position);
 }
 
 auto EventBroker::release_ring_irq_credit(void *const context, u64 const ring_id) -> void {
@@ -981,18 +1019,14 @@ auto EventBroker::commit_fast_inline_run(object::HandleTable &caller_table,
                     *committed_out = 1u;
                     return route_interrupt_op(caller_table,
                                               *named->as_mut<object::InterruptDispatcher>(),
-                                              held_rights, sqe)
-                               ? RouteOutcome::Delivered
-                               : RouteOutcome::Rejected;
+                                              held_rights, sqe, blocked_ring_out);
                 case ObjectType::Timer:
                     if (sqe.op != SubmissionOp::OneWay) {
                         return RouteOutcome::Rejected;
                     }
                     *committed_out = 1u;
                     return route_timer_op(caller_table, *named->as_mut<object::TimerDispatcher>(),
-                                          held_rights, sqe)
-                               ? RouteOutcome::Delivered
-                               : RouteOutcome::Rejected;
+                                          held_rights, sqe, blocked_ring_out);
                 default:
                     return RouteOutcome::Rejected;
             }
@@ -1107,7 +1141,7 @@ auto EventBroker::commit_fast_inline_run(object::HandleTable &caller_table,
             if (blocked_ring_out != nullptr) {
                 *blocked_ring_out = common_reply;
             }
-            return RouteOutcome::NoReplyCredit;
+            return RouteOutcome::NoCompletionSlot;
         }
     }
 
@@ -1197,7 +1231,7 @@ auto EventBroker::commit_fast_inline_run(object::HandleTable &caller_table,
         if (blocked_ring_out != nullptr) {
             *blocked_ring_out = common_reply;
         }
-        return RouteOutcome::NoReplyCredit;
+        return RouteOutcome::NoCompletionSlot;
     }
     return outcome;
 }
@@ -1224,30 +1258,32 @@ auto EventBroker::route_endpoint_op(object::HandleTable &caller_table,
 
 auto EventBroker::route_interrupt_op(object::HandleTable &caller_table,
                                      object::InterruptDispatcher &irq_disp,
-                                     Rights const held_rights, SubmissionEntry const &sqe) noexcept
-    -> bool {
+                                     Rights const held_rights, SubmissionEntry const &sqe,
+                                     RingId *const blocked_ring_out) noexcept -> RouteOutcome {
     if (sqe.op != SubmissionOp::OneWay) {
-        return false;
+        return RouteOutcome::Rejected;
     }
     auto const op = static_cast<InterruptOp>(sqe.ordinal);
     switch (op) {
         case InterruptOp::Bind: {
             if (!(held_rights & Rights::Read)) {
-                return false;
+                return RouteOutcome::Rejected;
             }
             auto const bind_req = sqe.read_inline<InterruptBindPayload>();
             if (!bind_req.has_value() || bind_req->reserved != 0u || bind_req->line_options != 0u) {
-                return false;
+                return RouteOutcome::Rejected;
             }
             RingId target_ring{};
             if (resolve_ring(caller_table, sqe.aux, &target_ring) != Status::Ok) {
-                return false;
+                return RouteOutcome::Rejected;
             }
             if (!reserve_async_slot(target_ring)) {
-                return false;
+                *blocked_ring_out = target_ring;
+                return RouteOutcome::NoCompletionSlot;
             }
             object::InterruptDispatcher::RingSink const sink{
                 .deliver = &EventBroker::deliver_ring_irq,
+                .unread = &EventBroker::ring_irq_unread,
                 .release = &EventBroker::release_ring_irq_credit,
                 .context = this,
                 .ring_id = pack_ring_id(target_ring),
@@ -1255,64 +1291,70 @@ auto EventBroker::route_interrupt_op(object::HandleTable &caller_table,
             };
             if (irq_disp.bind_ring(sink) != Status::Ok) {
                 release_async_slots(target_ring);
-                return false;
+                return RouteOutcome::Rejected;
             }
-            return true;
+            return RouteOutcome::Delivered;
         }
         case InterruptOp::Ack: {
             if (!(held_rights & Rights::Write)) {
-                return false;
+                return RouteOutcome::Rejected;
             }
-            return irq_disp.ack() == Status::Ok;
+            // An ack held back names no blocked ring, so the caller does not wait: the completion
+            // it has to read is there already.
+            auto const status = irq_disp.ack();
+            return status == Status::ShouldWait ? RouteOutcome::NoCompletionSlot
+                                                : outcome_of(status);
         }
         case InterruptOp::Unbind: {
             if (!(held_rights & Rights::Read)) {
-                return false;
+                return RouteOutcome::Rejected;
             }
-            return irq_disp.unbind_ring() == Status::Ok;
+            return outcome_of(irq_disp.unbind_ring());
         }
         case InterruptOp::Trigger: {
             if (!(held_rights & Rights::Signal)) {
-                return false;
+                return RouteOutcome::Rejected;
             }
             auto const ts = sqe.read_inline<u64>();
             if (!ts.has_value()) {
-                return false;
+                return RouteOutcome::Rejected;
             }
-            return irq_disp.trigger(static_cast<Instant>(*ts)) == Status::Ok;
+            return outcome_of(irq_disp.trigger(static_cast<Instant>(*ts)));
         }
     }
-    return false;
+    return RouteOutcome::Rejected;
 }
 
 auto EventBroker::route_timer_op(object::HandleTable &caller_table,
                                  object::TimerDispatcher &timer_disp, Rights const held_rights,
-                                 SubmissionEntry const &sqe) noexcept -> bool {
+                                 SubmissionEntry const &sqe,
+                                 RingId *const blocked_ring_out) noexcept -> RouteOutcome {
     if (sqe.op != SubmissionOp::OneWay || !(held_rights & Rights::Read)) {
-        return false;
+        return RouteOutcome::Rejected;
     }
     auto const op = static_cast<TimerOp>(sqe.ordinal);
 
     if (op == TimerOp::Cancel) {
         timer_disp.cancel();
-        return true;
+        return RouteOutcome::Delivered;
     }
 
     if (op == TimerOp::ArmAbsolute) {
         auto const arm_req = sqe.read_inline<TimerArmPayload>();
         if (!arm_req.has_value()) {
-            return false;
+            return RouteOutcome::Rejected;
         }
         RingId target_ring{};
         if (resolve_ring(caller_table, sqe.aux, &target_ring) != Status::Ok) {
-            return false;
+            return RouteOutcome::Rejected;
         }
 
         // Cancel any previous arming first so re-arming on a full ring releases its old slot
         // before reserving the new credit.
         timer_disp.cancel();
         if (!reserve_async_slot(target_ring)) {
-            return false;
+            *blocked_ring_out = target_ring;
+            return RouteOutcome::NoCompletionSlot;
         }
         object::TimerDispatcher::RingSink const sink{
             .deliver = &EventBroker::deliver_ring_timer,
@@ -1323,11 +1365,11 @@ auto EventBroker::route_timer_op(object::HandleTable &caller_table,
         };
         if (timer_disp.arm_ring(to_kernel_deadline(arm_req->deadline), sink) != Status::Ok) {
             release_async_slots(target_ring);
-            return false;
+            return RouteOutcome::Rejected;
         }
-        return true;
+        return RouteOutcome::Delivered;
     }
-    return false;
+    return RouteOutcome::Rejected;
 }
 
 // =============================================================================
@@ -1391,7 +1433,7 @@ auto EventBroker::commit_chain_transaction(ustl::Arc<object::HandleTable> caller
             own_reply_ring = own_reply_ring || (steps[p].is_send && steps[p].reply_ring == blocked);
         }
         if (own_reply_ring) {
-            return RouteOutcome::NoReplyCredit;
+            return RouteOutcome::NoCompletionSlot;
         }
         return RouteOutcome::Backpressured;
     };
@@ -1493,7 +1535,7 @@ auto EventBroker::commit_chain_transaction(ustl::Arc<object::HandleTable> caller
                     if (blocked_ring_out != nullptr) {
                         *blocked_ring_out = step.reply_ring;
                     }
-                    return RouteOutcome::NoReplyCredit;
+                    return RouteOutcome::NoCompletionSlot;
                 }
                 step.has_credit = true;
             }
@@ -1679,7 +1721,7 @@ auto EventBroker::enter_ring(ustl::Arc<object::HandleTable> caller_table,
 
     u32 total_delivered = 0;
     u32 remaining_budget = max_submit;
-    bool out_of_reply_slots = false;
+    bool out_of_slots = false;
 
     RingId blocked_dst{};
     for (;;) {
@@ -1731,8 +1773,8 @@ auto EventBroker::enter_ring(ustl::Arc<object::HandleTable> caller_table,
                             hit_backpressure = true;
                             break;
                         }
-                        if (outcome == RouteOutcome::NoReplyCredit) {
-                            out_of_reply_slots = true;
+                        if (outcome == RouteOutcome::NoCompletionSlot) {
+                            out_of_slots = true;
                             break;
                         }
                         if (outcome == RouteOutcome::Rejected) {
@@ -1740,7 +1782,7 @@ auto EventBroker::enter_ring(ustl::Arc<object::HandleTable> caller_table,
                             if (!fail_refused_sends(*caller_table, ring_id, ring_handle,
                                                     {snapshot + cursor, skipped}, 0u,
                                                     &blocked_dst)) {
-                                out_of_reply_slots = true;
+                                out_of_slots = true;
                                 break;
                             }
                             cursor += skipped;
@@ -1784,7 +1826,7 @@ auto EventBroker::enter_ring(ustl::Arc<object::HandleTable> caller_table,
                         if (!fail_refused_sends(*caller_table, ring_id, ring_handle,
                                                 {snapshot + cursor, end - cursor}, 0u,
                                                 &blocked_dst)) {
-                            out_of_reply_slots = true;
+                            out_of_slots = true;
                             break;
                         }
                         cursor = end;
@@ -1803,12 +1845,12 @@ auto EventBroker::enter_ring(ustl::Arc<object::HandleTable> caller_table,
                         hit_backpressure = true;
                         break;
                     }
-                    if (outcome == RouteOutcome::NoReplyCredit ||
+                    if (outcome == RouteOutcome::NoCompletionSlot ||
                         (outcome == RouteOutcome::Rejected &&
                          !fail_refused_sends(*caller_table, ring_id, ring_handle,
                                              {snapshot + cursor, chain_len}, answered,
                                              &blocked_dst))) {
-                        out_of_reply_slots = true;
+                        out_of_slots = true;
                         break;
                     }
                     cursor += static_cast<u32>(chain_len);
@@ -1823,7 +1865,7 @@ auto EventBroker::enter_ring(ustl::Arc<object::HandleTable> caller_table,
                 } else {
                     remaining_budget = 0u;
                 }
-                if (hit_backpressure || out_of_reply_slots || cursor == 0u) {
+                if (hit_backpressure || out_of_slots || cursor == 0u) {
                     break;
                 }
             }
@@ -1876,8 +1918,8 @@ auto EventBroker::enter_ring(ustl::Arc<object::HandleTable> caller_table,
 
     // A caller held back for want of a slot on another ring would wait here for a completion that
     // does not free one, so it is not made to wait.
-    bool const wait_cq = !!(options & EventRingEnterOptions::Wait) &&
-                         (!out_of_reply_slots || blocked_dst == ring_id);
+    bool const wait_cq =
+        !!(options & EventRingEnterOptions::Wait) && (!out_of_slots || blocked_dst == ring_id);
     for (;;) {
         {
             Guard<sync::SpinLock, IrqSave> const cq_guard{rt.cq_lock};

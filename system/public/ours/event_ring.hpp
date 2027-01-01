@@ -541,6 +541,10 @@ struct alignas(64) SubmissionEntry {
     }
 
     /// Builds a submission acknowledging and re-arming |irq_source|.
+    ///
+    /// Behavior:
+    ///   - It stays queued, with what follows it, until the interrupt's last completion has been
+    ///     drained.
     [[nodiscard]]
     static auto make_interrupt_ack(Uandle const irq_source, u32 const correlation_id = 0) noexcept
         -> SubmissionEntry {

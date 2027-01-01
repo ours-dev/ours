@@ -131,7 +131,12 @@ ours_syscalls_event_ring = [
       "up to |deadline| when EventRingEnterOptions::WaitSend is set). Writes",
       "committed submissions to |submitted_out| and ready completions to",
       "|cq_ready_out|, waiting up to |deadline| when EventRingEnterOptions::Wait",
-      "is set and no completions are ready.",
+      "is set and no completions are ready. A Send, a timer's arming and an",
+      "interrupt's binding each need a completion slot for what comes later; an",
+      "unread completion holds its slot, so with a queue left undrained they",
+      "stay at the submission head, as does an interrupt's ack while its last",
+      "completion is unread. WaitSend does not wait for these: drain the",
+      "completion queue and enter again.",
     ]
     args = [
       {

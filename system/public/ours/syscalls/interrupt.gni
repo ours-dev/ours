@@ -281,8 +281,10 @@ ours_syscalls_interrupt = [
       "arrived since that packet, the next packet is sent at once, with the",
       "time of the first of them; with none, a virtual interrupt raises Idle.",
       "Ok, and nothing to do, when no packet is outstanding. BadState if it",
-      "is not bound to a port, or if the ack would send the next packet",
-      "while the last is still queued unread.",
+      "is not bound, or if the ack would send the next packet while the last",
+      "is still queued unread on the port. For an interrupt bound to an",
+      "EventRing, ShouldWait while its last completion is unread: drain the",
+      "ring, then ack.",
       "Cancelled once destroyed. |handle| must name an interrupt (BadType)",
       "with Write (AccessDenied).",
     ]

@@ -155,9 +155,13 @@ struct RingSink
 ```
 
 Opaque EventRing delivery target bound to this interrupt instead of a
-PortDispatcher. `deliver` runs under m_spinlock (L2, interrupt context);
-`release` returns the ring's reserved async completion slot on unbind or
-destroy.
+PortDispatcher. `deliver` and `unread` run under m_spinlock (L2), `deliver` in
+interrupt context too; `release` returns the ring's reserved async completion
+slot on unbind or destroy.
+
+`deliver` answers the position of the completion it queued, or nothing when the
+ring is gone; `unread` says whether the completion at a position is still on the
+queue.
 
 ## ours::object::InterruptDispatcher::bind_ring
 
@@ -197,15 +201,22 @@ Unbinds the interrupt from its EventRing and releases the ring's reserved slot.
 auto ack() -> Status;
 ```
 
-Acknowledges the packet the interrupt sent. An interrupt that arrived since the
-packet went out is sent at once as the next packet, which is owed an ack in
-turn, and a line masked until now stays masked for it; with none, the object
-owes nothing more, and the line is unmasked if it was masked until now. Ok, with
-nothing to do, when no packet is waiting for an ack.
+Acknowledges the last packet or ring completion the interrupt sent.
 
-BadState when it is not bound to a port, and when there is a next packet to send
-but the last one is still queued, unread: the interrupt then folds into that
-one. Cancelled once destroyed.
+**Behavior**
+
+- An interrupt that arrived since goes out at once and is owed an ack in turn; a
+  masked line stays masked for it.
+- With none, the object owes nothing more, and a masked line is unmasked.
+
+**Returns**
+
+- Ok: acknowledged, or nothing was waiting for an ack.
+- ShouldWait: bound to an EventRing, with the last completion still unread
+  there. Nothing changed.
+- BadState: not bound; or the next packet cannot go out because the last is
+  still queued on the port, unread, and the interrupt folds into that one.
+- Cancelled: destroyed.
 
 ## ours::object::InterruptDispatcher::on_zero_handles
 

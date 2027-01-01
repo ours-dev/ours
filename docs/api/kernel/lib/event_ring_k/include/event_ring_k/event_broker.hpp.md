@@ -24,12 +24,14 @@ asynchronous Oneshot source (`object::InterruptDispatcher`,
 `object::TimerDispatcher`) and every call awaiting its answer keeps one
 completion slot set aside on its `EventRing` (`unreserved_free = total_free -
 reserved_async_slots`), so no interrupt, timer, or answer is dropped under 100%
-RPC saturation. A Send the kernel consumes ends in exactly one `RpcResponse` on
-its reply ring: the server's, or one whose `status` says why there is none. 4.
-**Unified Deadlines, HandleTransfer, and Chained Transactions**: `enter_ring`
-enforces monotonic `Instant` deadlines across send backpressure and completion
-waits, while `SQE_FLAG_CHAIN` executes `FrameSlice` and `HandleTransfer`
-delegations atomically across `HandleTable`s.
+RPC saturation. A slot is set aside only out of those neither set aside already
+nor holding a completion the ring's owner has not read, and an operation that
+gets none stays on the submission queue. A Send the kernel consumes ends in
+exactly one `RpcResponse` on its reply ring: the server's, or one whose `status`
+says why there is none. 4. **Unified Deadlines, HandleTransfer, and Chained
+Transactions**: `enter_ring` enforces monotonic `Instant` deadlines across send
+backpressure and completion waits, while `SQE_FLAG_CHAIN` executes `FrameSlice`
+and `HandleTransfer` delegations atomically across `HandleTable`s.
 
 ## ours::event_ring_k::EventBroker::global
 
