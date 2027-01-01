@@ -117,7 +117,7 @@ class VmPageSpliceList final {
         if (m_tail == nullptr) {
             m_inline.header.base = index;
             m_inline.header.end = index + 1;
-            m_inline.entries[0] = ustl::move(entry);
+            m_inline.entries[0] = std::move(entry);
             m_read = &m_inline;
             m_tail = &m_inline;
             return Status::Ok;
@@ -125,7 +125,7 @@ class VmPageSpliceList final {
 
         DEBUG_ASSERT(index >= m_tail->header.end, "append() indices must be strictly ascending");
         if (index - m_tail->header.base < CHUNK_CAPACITY) {
-            m_tail->entries[index - m_tail->header.base] = ustl::move(entry);
+            m_tail->entries[index - m_tail->header.base] = std::move(entry);
             m_tail->header.end = index + 1;
             return Status::Ok;
         }
@@ -136,7 +136,7 @@ class VmPageSpliceList final {
         }
         chunk->header.base = index;
         chunk->header.end = index + 1;
-        chunk->entries[0] = ustl::move(entry);
+        chunk->entries[0] = std::move(entry);
         m_tail->header.next = chunk;
         m_tail = chunk;
         return Status::Ok;
@@ -199,13 +199,13 @@ class VmPageSpliceList final {
             if (m_tail == nullptr) {
                 m_inline.header.base = rel;
                 m_inline.header.end = rel + 1;
-                m_inline.entries[0] = ustl::move(moved);
+                m_inline.entries[0] = std::move(moved);
                 m_read = &m_inline;
                 m_tail = &m_inline;
                 return;
             }
             if (rel - m_tail->header.base < CHUNK_CAPACITY) {
-                m_tail->entries[rel - m_tail->header.base] = ustl::move(moved);
+                m_tail->entries[rel - m_tail->header.base] = std::move(moved);
                 m_tail->header.end = rel + 1;
                 return;
             }
@@ -216,7 +216,7 @@ class VmPageSpliceList final {
             chunk->header.next = nullptr;
             chunk->header.base = rel;
             chunk->header.end = rel + 1;
-            chunk->entries[0] = ustl::move(moved);
+            chunk->entries[0] = std::move(moved);
             m_tail->header.next = chunk;
             m_tail = chunk;
         });
@@ -281,7 +281,7 @@ class VmPageSpliceList final {
         if (m_read != nullptr && index >= m_read->header.base) {
             DEBUG_ASSERT(index < m_read->header.end, "pop({}) moved past chunk end {}", index,
                          m_read->header.end);
-            taken = ustl::move(m_read->entries[index - m_read->header.base]);
+            taken = std::move(m_read->entries[index - m_read->header.base]);
             if (index + 1 == m_read->header.end) {
                 release_front_chunk();
             }
@@ -346,12 +346,12 @@ class VmPageSpliceList final {
             }
 
             auto const index = m_position;
-            auto entry = ustl::move(m_read->entries[off]);
+            auto entry = std::move(m_read->entries[off]);
             m_position += 1;
             if (index + 1 == m_read->header.end) {
                 release_front_chunk();
             }
-            auto const status = on_entry(index, ustl::move(entry));
+            auto const status = on_entry(index, std::move(entry));
             if (Status::Ok != status) {
                 if (m_position == m_num_pages) {
                     DEBUG_ASSERT(m_read == nullptr);

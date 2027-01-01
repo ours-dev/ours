@@ -125,7 +125,7 @@ auto VmAspace::create(VirtAddr base, usize size, Kind kind, Flags flags, char co
         Guard guard{ALL_ASPACE_LIST_LOCK, IrqSave};
         ALL_ASPACE_LIST.push_back(*aspace);
     }
-    *out = ustl::move(owned);
+    *out = std::move(owned);
     return Status::Ok;
 }
 
@@ -189,7 +189,7 @@ auto VmAspace::init() -> Status {
         return status;
     }
 
-    m_root_vma = ustl::move(root);
+    m_root_vma = std::move(root);
     return Status::Ok;
 }
 
@@ -231,11 +231,11 @@ auto VmAspace::destroy() -> Status {
 
         // The vDSO's mapping is one of the root's, gone with it below. Its
         // lock-free copy stays: no thread of a destroyed aspace asks it.
-        vdso = ustl::move(m_vdso_mapping);
+        vdso = std::move(m_vdso_mapping);
         // m_lock is the root VMA's lock; the analysis only sees two names.
         m_root_vma->get_lock().assert_held();
         status = m_root_vma->destroy(retired);
-        root = ustl::move(m_root_vma);
+        root = std::move(m_root_vma);
     }
 
     if (Status::Ok != status) {
@@ -276,7 +276,7 @@ auto VmAspace::set_vdso(ustl::Arc<VmMapping> mapping) -> void {
         }
         m_vdso_code_base.store(mapping->base(), std::memory_order_relaxed);
         m_vdso_code_size.store(mapping->size(), std::memory_order_release);
-        m_vdso_mapping = ustl::move(mapping);
+        m_vdso_mapping = std::move(mapping);
     }
 }
 
@@ -364,7 +364,7 @@ auto VmAspace::find_window(VirtAddr const va) -> ktl::Result<Window> {
     }
     auto const into = va - mapping->base();
     return ktl::ok(Window{
-        .object = ustl::move(object),
+        .object = std::move(object),
         .offset = mapping->vmo_offset() + into,
         .size = mapping->size() - into,
     });

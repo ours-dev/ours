@@ -444,7 +444,7 @@ namespace {
             if (!resolved) {
                 return resolved.unwrap_err();
             }
-            m_home = ustl::some(ustl::move(*resolved));
+            m_home = ustl::some(std::move(*resolved));
             return Status::Ok;
         }
 
@@ -745,7 +745,7 @@ auto set_thread_policy(ustl::Arc<AllocPolicy> policy) -> ustl::Arc<AllocPolicy> 
     ustl::Arc<AllocPolicy> replaced;
     {
         Guard guard{thread->get_resource_lock(), IrqSave};
-        replaced = state.replace_policy(ustl::move(policy));
+        replaced = state.replace_policy(std::move(policy));
     }
     // Handed back rather than dropped here: the last reference frees the
     // policy, which is not done with interrupts off under a spin lock.
@@ -789,7 +789,7 @@ namespace priv {
         }
 
         rollback.cancel();
-        return ustl::ok(ustl::move(list));
+        return ustl::ok(std::move(list));
     }
 
     auto alloc_frames_fragment(Gaf alloc_flags, usize n, NodeId const home, NodeMask const &nodes)
@@ -822,7 +822,7 @@ namespace priv {
         }
 
         rollback.cancel();
-        return ustl::ok(ustl::move(list));
+        return ustl::ok(std::move(list));
     }
 } // namespace priv
 
@@ -906,7 +906,7 @@ auto alloc_frames_contiguous(Gaf const flags, usize const n, usize const align_l
     if (n < nr_frames) {
         observe_pressure();
     }
-    return ustl::ok(ustl::move(run));
+    return ustl::ok(std::move(run));
 }
 
 auto free_frames(PmFrame *frame) -> void {

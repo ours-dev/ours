@@ -505,7 +505,7 @@ class VmPageList final {
             if (entry.is_page()) {
                 m_num_pages += 1;
             }
-            existing = ustl::move(entry);
+            existing = std::move(entry);
             return Status::Ok;
         }
 
@@ -523,7 +523,7 @@ class VmPageList final {
         if (entry.is_page()) {
             m_num_pages += 1;
         }
-        node->at(off) = ustl::move(entry);
+        node->at(off) = std::move(entry);
         return Status::Ok;
     }
 
@@ -676,7 +676,7 @@ class VmPageList final {
         }
         auto it = found.value();
         auto *const node = it->second;
-        auto taken = ustl::move(node->at(entry_index(index)));
+        auto taken = std::move(node->at(entry_index(index)));
         if (taken.is_page()) {
             m_num_pages -= 1;
         }

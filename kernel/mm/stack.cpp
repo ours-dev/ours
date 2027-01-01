@@ -60,13 +60,13 @@ auto Stack::init(usize size) -> Status {
     // Every page must be the stack's own and mapped before the stack is used.
     auto mapping =
         area->map_vmo(area->base() + GUARD_SIZE, size, 0, MmuFlags::Readable | MmuFlags::Writable,
-                      PERMS, ustl::move(vmo), MapOptions::Commit, "k-stack-mapping");
+                      PERMS, std::move(vmo), MapOptions::Commit, "k-stack-mapping");
     if (mapping.is_err()) {
         auto _ = rvma->destroy_child(*area);
         return mapping.unwrap_err();
     }
 
-    m_area = ustl::move(area);
+    m_area = std::move(area);
     m_base = (*mapping)->base();
     m_size = (*mapping)->size();
 

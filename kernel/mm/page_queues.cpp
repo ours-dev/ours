@@ -119,7 +119,7 @@ auto PageQueues::adopt_batch_locked(VmPage::List &list, usize const max_items,
                 continue;
             }
             target_owner = vmm.owner;
-            out->owner = ustl::move(adopted);
+            out->owner = std::move(adopted);
             out->items[0] = VmCowPages::ReclaimItem{.index = vmm.pgoff, .page = &page};
             out->count = 1;
             if (out->count >= cap) {
@@ -228,7 +228,7 @@ auto PageQueues::oldest_reclaimable_batch(usize const max_items, CandidateBatch 
                             continue;
                         }
                         target_owner = vmm.owner;
-                        out->owner = ustl::move(adopted);
+                        out->owner = std::move(adopted);
                         out->items[0] = VmCowPages::ReclaimItem{.index = vmm.pgoff, .page = &page};
                         out->count = 1;
                         if (out->count >= cap) {

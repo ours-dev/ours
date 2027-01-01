@@ -130,14 +130,14 @@ auto ProtectionRanges::copy_window(VirtAddr const base, usize const size) const
     auto enumerator = make_enumerator(base, size);
     auto const first = enumerator.next();
     if (first.size == size) {
-        return ustl::ok(ustl::move(copy));
+        return ustl::ok(std::move(copy));
     }
     for (auto region = first; region; region = enumerator.next()) {
         if (copy.m_regions.insert(Region{region.base, region.mmuf}).is_err()) {
             return ustl::err(Status::OutOfMem);
         }
     }
-    return ustl::ok(ustl::move(copy));
+    return ustl::ok(std::move(copy));
 }
 
 auto ProtectionRanges::apply_update(VirtAddr const base, VirtAddr const end, MmuFlags const mmuf)

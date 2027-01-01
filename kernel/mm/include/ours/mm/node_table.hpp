@@ -108,7 +108,7 @@ inline auto num_possible_nodes() -> usize {
 template <typename F>
     requires std::invocable<F, NodeId>
 auto for_each_nid(NodeState const state, F &&f) -> std::invoke_result_t<F, NodeId> {
-    return node_mask(state).for_each(ustl::forward<F>(f));
+    return node_mask(state).for_each(std::forward<F>(f));
 }
 
 /// Calls |f| with every node in |state|, which must be a state only a node
