@@ -378,7 +378,7 @@ implicit path skips thread placement policy. References include Linux
 `gfp_zonelist()`, `prepare_alloc_pages()` and `alloc_frozen_pages_noprof()`.
 
 `ZoneList::candidates()` filters the stored zone order against a resolved
-request. `PmZone::take_block()` and `return_block()` own block transfer.
+request. `PmZone::alloc_frames()` and `free_frames()` own block transfer.
 `PmNode` completes zeroing outside the zone lock and compares the actual
 supplier with the captured initiator node for locality. Its static return
 path validates frames for both single and list release.
@@ -403,7 +403,9 @@ node records its short zones in one atomic word, a bit per zone type
 (2026-11-14, N2): the pipeline's `observe_pressure()` marks it and, when the
 mark is the node's first since the record was taken, signals the event the
 reclaimer registered (`set_reclaim_signal()`, 2026-11-18, review minor item 29);
-the thread takes it with `PmNode::take_reclaim_target()`. Neither the node nor
+the thread takes it with `PmNode::take_short_zones()`, then has the marked
+zones given what every CPU caches of them (`drain_short_zones()`, T-0074,
+2027-01-01), and reclaims only what is still missing. Neither the node nor
 the PMM calls the reclaimer. A mark is made whether or not the reclaimer
 listens: one made before it registers is taken when it starts, since it wakes
 itself once then, and one made while a Pause lives is kept; the thread takes no
@@ -442,9 +444,11 @@ a step is in, the code still has the shape described above.
 - The PMM calls up to no service: the watchdog and the reclaimer both hand it
   an event (`set_free_memory_signal()`, `set_reclaim_signal()`; the second
   since 2026-11-18, review minor item 29, the user's option A after first
-  keeping the singleton call). Waiters for a frame are `FrameWaiters`, not the
-  gate's: the gate admits and signals the watcher, and wakes one waiter when it
-  is armed again.
+  keeping the singleton call; taken out on 2026-11-28 for an event that could
+  go while it was signalled, and back since 2027-01-01, set once and for
+  good). Waiters for a frame are `FrameWaiters`, which sit below the zone: the
+  gate admits and signals the watcher, and wakes one waiter when it is armed
+  again; a zone wakes one when it comes back over Low.
 - The public PMM interface takes primitive parameters, as Linux's
   `alloc_pages()` and Zircon's `pmm_alloc_page()` do: a `Gaf`, an order or a
   count, a node id. Never a compound structure as a parameter; the user
@@ -498,6 +502,24 @@ helper is resolve_range_locked.
 PmZone::num_free_frames() reads its atomic free-frame counter without the
 zone lock. Buddy transfers update it by the actual frame delta under that
 lock. A read can observe the preceding count during an in-flight transfer.
+
+## A zone's stock (T-0074, 2027-01-01)
+
+A zone's stock is its buddy's frames and those its per-CPU caches hold.
+
+- `PmZone::admits()` asks the buddy's count, in one load. A refusal is final
+  only after the whole stock: the node's walk then calls `alloc_cached()`,
+  which takes from this CPU's cache, or has the caches given back and asks
+  again. A request that may block drains every CPU, by interrupt; one that
+  may not drains its own.
+- Every change of the buddy goes through `PmZone::with_stock()`, which wakes a
+  waiter when the zone came back over its Low floor. No function answers a
+  crossing upwards: a caller dropped one (T-0056).
+- A frame in a CPU's cache has `Role::PmmCache`, written by `FramePcpuCache`
+  alone. The check against the zone's floor and the push are one section with
+  interrupts off, which a drain of every CPU relies on.
+- `Gaf::CanBlock` is asserted in the node's walk: interrupts on, no spin lock
+  held. Code under either uses `ALLOC_ATOMIC`.
 PmZone::count_free_frames() traverses the buddy lists while holding the zone
 lock. Document these contracts rather than encoding approximation in the
 getter name.

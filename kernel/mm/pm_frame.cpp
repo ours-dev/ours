@@ -18,6 +18,8 @@ auto to_string(PageFrame::Role role) -> char const * {
             return "VMM";
         case PageFrame::Role::Pmm:
             return "PMM";
+        case PageFrame::Role::PmmCache:
+            return "PMM cache";
         case PageFrame::Role::Slab:
             return "Slab";
         case PageFrame::Role::Heap:

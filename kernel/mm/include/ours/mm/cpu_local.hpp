@@ -385,6 +385,13 @@ class CpuLocal::PerCpu final {
         return *reinterpret_cast<T *>(CpuLocal::resolve(m_handle, cpunum));
     }
 
+    /// `cpunum`'s copy, to read.
+    FORCE_INLINE
+    auto ref(CpuNum cpunum) const -> T const & {
+        DEBUG_ASSERT(m_handle != NOWHERE, "Dereferencing an empty PerCpu");
+        return *reinterpret_cast<T const *>(CpuLocal::resolve(m_handle, cpunum));
+    }
+
     /// Unlike the static `CpuLocal::with_current`, the callback takes only the
     /// object: a handle already names one thing, and the CPU number is a
     /// `current_cpu()` away.
@@ -402,6 +409,16 @@ class CpuLocal::PerCpu final {
         }
         CpuLocal::for_each_unit(
             [this, &f](CpuNum cpunum) { ustl::function::invoke(f, cpunum, ref_mut(cpunum)); });
+    }
+
+    template <typename F>
+    FORCE_INLINE
+    auto for_each(F &&f) const -> void {
+        if (m_handle == NOWHERE) {
+            return;
+        }
+        CpuLocal::for_each_unit(
+            [this, &f](CpuNum cpunum) { ustl::function::invoke(f, cpunum, ref(cpunum)); });
     }
 
     /// Destroys every CPU's copy and releases the reservation.

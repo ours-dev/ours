@@ -122,6 +122,15 @@ FrameBuddy can make, so only it can write Role::Pmm. A friend declaration would
 open every private member of the frame to the buddy; this opens two functions,
 and only to the one caller that may use them.
 
+## ours::mm::FrameCacheKey
+
+```cpp
+class FrameCacheKey final
+```
+
+What a frame asks to be moved into or out of a CPU's cache of free frames:
+FrameBuddyKey's counterpart for Role::PmmCache.
+
 ## ours::mm::PageFrame
 
 ```cpp
@@ -206,6 +215,39 @@ auto leave_free_list(FrameBuddyKey) -> void;
 Takes the frame off a free list: Role::None, the role of a frame nobody has made
 anything of. FrameBuddy::remove_frame() alone can call it, under the zone lock.
 
+## ours::mm::PageFrame::enter_cache
+
+```cpp
+FORCE_INLINE
+auto enter_cache(FrameCacheKey) -> void;
+```
+
+Marks the head of a block its owner gave back as in a CPU's cache; the block
+keeps its order.
+
+## ours::mm::PageFrame::leave_cache
+
+```cpp
+FORCE_INLINE
+auto leave_cache(FrameCacheKey) -> void;
+```
+
+Takes the frame out of a CPU's cache: Role::None, as off a free list.
+
+## ours::mm::PageFrame::is_free
+
+```cpp
+[[nodiscard]]
+FORCE_INLINE
+auto is_free() const -> bool;
+```
+
+Whether the frame heads a free block, on a buddy free list or in a CPU's cache.
+
+**Behavior**
+
+a frame inside a free block answers false.
+
 ## ours::mm::PageFrame::clear_role
 
 ```cpp
@@ -213,9 +255,13 @@ FORCE_INLINE
 auto clear_role() -> void;
 ```
 
-Resets the frame's role back to Role::None (for an owner releasing its role
-without assigning a new body). Never accepts Role::Pmm; entering any
-body-bearing role must go through become&lt;Body>().
+Resets the role to Role::None, for an owner that gives up the frame without a
+new body.
+
+**Preconditions**
+
+- the frame is not free; a role with a body is entered through
+  become&lt;Body>().
 
 ## ours::mm::PageFrame::unlink
 

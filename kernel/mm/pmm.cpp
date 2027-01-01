@@ -5,12 +5,12 @@
 #include <ours/mm/cpu_node_map.hpp>
 #include <ours/mm/early_mem.hpp>
 #include <ours/mm/memmap.hpp>
-#include <ours/mm/memory_reclaimer.hpp>
 #include <ours/mm/physmap.hpp>
 #include <ours/mm/pm_node.hpp>
 #include <ours/mm/pm_zone.hpp>
 #include <ours/mm/pmm.hpp>
 #include <ours/mm/priv/alloc_failure.hpp>
+#include <ours/mm/priv/frame_waiters.hpp>
 #include <ours/mm/priv/pmm.hpp>
 #include <ours/mm/vm_aspace.hpp>
 #include <ours/sync/event.hpp>
@@ -70,44 +70,6 @@ auto zone_floor_frame_count() -> usize {
 }
 
 namespace {
-    /// The requests waiting for a frame (wait_for_frame_allocation()) and the
-    /// one event that wakes them. A wake is a chance that a retry may succeed
-    /// now: the gate armed again, open or refusing (FreeMemoryGate::set()), or
-    /// a zone back over the line where its Low pass admits a frame
-    /// (free_block(), adopt_frames()). The event is auto-unsignal, so a wake
-    /// wakes one waiter, and that waiter passes it on (wait_then_retry()): one
-    /// wake reaches every waiter in turn without waking them all at once.
-    class FrameWaiters final {
-      public:
-        auto wake_one() -> void {
-            m_wake.signal();
-        }
-
-        /// Sleeps until woken, then makes the allocation |retry| makes. The
-        /// wake goes on to the next waiter unless this one was put off again,
-        /// by the gate or at a zone's Low: then the next opening, or the next
-        /// release that brings a zone back above Low, wakes them. A refusal
-        /// goes on too, so that every waiter hears it.
-        template <typename Retry>
-        auto wait_then_retry(time::Deadline const &deadline,
-                             task::Interruptible const interruptible, Retry &&retry)
-            -> ktl::Result<PmFrame *> {
-            if (auto const status = m_wake.wait(deadline, interruptible); Status::Ok != status) {
-                return ustl::err(status);
-            }
-            auto result = retry();
-            if (result || Status::ShouldWait != result.unwrap_err()) {
-                wake_one();
-            }
-            return result;
-        }
-
-      private:
-        sync::Event m_wake{sync::Event::Options::AutoUnsignal};
-    };
-
-    FrameWaiters WAITERS;
-
     /// The gate in front of the allocations that can wait (alloc_frames()
     /// with Gaf::CanWait), and the immortal event that wakes whoever watches
     /// free memory (set_free_memory_gate()). The mm:: functions own admission,
@@ -261,7 +223,7 @@ namespace {
         PmZone::for_each([&buddy, &slack](PmZone const &zone) {
             buddy += zone.num_free_frames();
             if (zone.pcpu_ready()) {
-                slack += MAX_CPU * PmZone::MAX_PCPU_FRAMES_PER_CPU;
+                slack += MAX_CPU * PmZone::max_pcpu_frames();
             }
         });
         if (buddy >= lower && (upper == ~usize{0} || (upper >= slack && buddy <= upper - slack))) {
@@ -303,19 +265,17 @@ namespace {
         // Outside the lock: a signal wakes a thread, and the scheduler's lock
         // is not one to take inside a spinlock of the PMM's. The first waiter
         // retries, or is refused, and passes it on.
-        WAITERS.wake_one();
+        FrameWaiters::get().wake_one();
         return true;
     }
 
-} // namespace
+    /// The event of whoever takes the nodes' records of short zones. Set once
+    /// and never taken back, so a CPU that has read it may signal it at any
+    /// time after.
+    std::atomic<sync::Event *> RECLAIM_SIGNAL{nullptr};
 
-namespace {
     GKTL_COUNTER(PM_NODE_LOCAL_HIT, "pm.node.local.hit");
     GKTL_COUNTER(PM_NODE_LOCAL_MISS, "pm.node.local.miss");
-
-    /// Releases that brought a zone back to admitting a frame at its Low
-    /// watermark, and so woke a waiter. For tests: what a waiter put off at a zone's Low is woken by.
-    GKTL_COUNTER(PM_ZONE_RELIEF, "pm.zone.relief");
 
     /// The gate every block passes on its way out of stock, with no zone lock
     /// held: what makes a block the buddy gave into the block the caller asked
@@ -362,6 +322,7 @@ namespace {
         DEBUG_ASSERT(!(frame.flags() & page::Flags::Reserved),
                      "frame {:#x} is reserved; unwire_frame() it before freeing",
                      frame_to_phys(&frame));
+        DEBUG_ASSERT(!frame.is_free(), "frame {:#x} is freed twice", frame_to_phys(&frame));
         DEBUG_ASSERT(!frame.is_role(page::Role::Vmm) ||
                          (0 == frame.as<page::VmmBody>().list_queue &&
                           0 == frame.as<page::VmmBody>().logical_queue),
@@ -390,11 +351,12 @@ namespace {
             return;
         }
         // The node records the shortage, and the first mark since the record
-        // was last taken wakes the reclaimer directly. Because the reclaimer's
-        // AutoUnsignal event is immortal, a shortage marked before start()
-        // latches and runs as soon as the thread starts.
+        // was last taken signals the event. A mark made before one is set is
+        // taken by whoever sets it (set_reclaim_signal()).
         if (find_node(depleted_zone->which_node())->mark_short(*depleted_zone)) {
-            MemoryReclaimer::get().wake();
+            if (auto *const signal = RECLAIM_SIGNAL.load(std::memory_order_acquire)) {
+                signal->signal();
+            }
         }
     }
 
@@ -617,18 +579,7 @@ namespace {
         DEBUG_ASSERT(node, "frame {:#x} belongs to node {}, which does not exist",
                      frame_to_phys(&frame), frame.nid());
 
-        // A release that brings the zone back to admitting a frame at its
-        // Low watermark wakes one waiter: a waiting request put off at Low
-        // (AllocationRun::take()) may now be served. Only at that crossing, not on
-        // every release, so a zone above Low wakes nobody. The zone tells it
-        // from the count its own atomic increment found, so of releases
-        // racing each other and allocations, exactly the one that crossed
-        // wakes. A waiter that retries and is beaten to the frame waits
-        // again, for the next crossing.
-        if (node->free_frames(frame)) {
-            PM_ZONE_RELIEF.add(1);
-            WAITERS.wake_one();
-        }
+        node->free_frames(frame);
     }
 
     auto free_blocks(PmFrame::List &list) -> void {
@@ -743,8 +694,8 @@ auto free_frame_count() -> usize {
 auto wait_for_frame_allocation(Gaf const alloc_flags, time::Deadline const &deadline,
                                task::Interruptible const interruptible) -> ktl::Result<PmFrame *> {
     DEBUG_ASSERT(!!(alloc_flags & Gaf::CanWait), "a wait for a frame by a caller that cannot wait");
-    return WAITERS.wait_then_retry(deadline, interruptible,
-                                   [alloc_flags] { return alloc_frames(alloc_flags); });
+    return FrameWaiters::get().wait_then_retry(deadline, interruptible,
+                                               [alloc_flags] { return alloc_frames(alloc_flags); });
 }
 
 auto set_free_memory_gate(usize const lower, usize const upper, usize const delay_level,
@@ -755,6 +706,12 @@ auto set_free_memory_gate(usize const lower, usize const upper, usize const dela
                  "a delay level {} above the lower bound {}: the gate could shut unsignalled",
                  delay_level, lower);
     return GATE.set(lower, upper, delay_level, watch, delayed);
+}
+
+auto set_reclaim_signal(sync::Event &signal) -> void {
+    [[maybe_unused]]
+    auto const *const earlier = RECLAIM_SIGNAL.exchange(&signal, std::memory_order_acq_rel);
+    DEBUG_ASSERT(earlier == nullptr, "the reclaim signal is set twice");
 }
 
 auto wait_for_free_memory_signal(time::Deadline const &deadline) -> Status {
@@ -979,12 +936,7 @@ auto adopt_frames(Pfn start, Pfn const end) -> void {
         ASSERT(zone && zone->start_pfn() <= start && start < zone->end_pfn(),
                "frame {:#x} is in no zone of node {}", frame_to_phys(first), first->nid());
         auto const stop = std::min(end, zone->end_pfn());
-        // Each block that brings a zone back above Low wakes a waiter, as a
-        // release in free_block() does.
-        for (auto crossings = zone->adopt(start, stop); crossings > 0; --crossings) {
-            PM_ZONE_RELIEF.add(1);
-            WAITERS.wake_one();
-        }
+        zone->adopt(start, stop);
         start = stop;
     }
     observe_pressure();
@@ -1007,8 +959,7 @@ auto split_block(PmFrame *const frame, usize const order) -> void {
     auto const whole = frame->order();
     DEBUG_ASSERT(order <= whole, "block {:#x} of order {} cannot be split into blocks of order {}",
                  frame_to_phys(frame), whole, order);
-    DEBUG_ASSERT(!frame->is_role(page::Role::Pmm), "block {:#x} is split while on a free list",
-                 frame_to_phys(frame));
+    DEBUG_ASSERT(!frame->is_free(), "block {:#x} is split while it is free", frame_to_phys(frame));
     DEBUG_ASSERT((frame_to_pfn(frame) & ((usize{1} << whole) - 1)) == 0,
                  "frame {:#x} does not head a block of order {}", frame_to_phys(frame), whole);
 

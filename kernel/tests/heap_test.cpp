@@ -165,7 +165,7 @@ namespace {
     KTEST(Heap, ZeroedMeansZeroedForAUsedObjectToo) {
         for (auto const size: {usize{24}, usize{256}, usize{4096}, usize{8192}}) {
             arch::AutoInterruptDisabler const irq;
-            auto *const used = static_cast<u8 *>(heap::kmalloc(size, mm::ALLOC_KERNEL));
+            auto *const used = static_cast<u8 *>(heap::kmalloc(size, mm::ALLOC_ATOMIC));
             ASSERT_NE(used, nullptr);
             std::memset(used, 0xAA, size);
             heap::kfree(used);

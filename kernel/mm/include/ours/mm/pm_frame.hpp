@@ -57,6 +57,10 @@ namespace page {
         /// That is why it has no body type: become() would let any caller
         /// write it.
         Pmm,
+
+        /// In a CPU's cache of free frames: free, but not the buddy's, which
+        /// must not merge a neighbour with it. Only FramePcpuCache writes it.
+        PmmCache,
         Slab,
 
         /// A block kmalloc() gave out whole, for a request above its size
@@ -151,8 +155,8 @@ namespace page {
     /// pointer-to-member cannot reach into a union member, so intrusive list
     /// traits could not name a hook nested in here.
     ///
-    /// None and Pmm carry no payload, so they have no body. For Pmm that is
-    /// also a guard: see the role's own comment.
+    /// None, Pmm and PmmCache carry no payload, so they have no body. For the
+    /// two free ones that is also a guard: see Pmm's own comment.
 
     struct VmmBody {
         constexpr static auto ROLE = Role::Vmm;
@@ -303,6 +307,17 @@ class FrameBuddyKey final {
     FrameBuddyKey() = default;
 };
 
+template <usize NumOrders>
+class FramePcpuCache;
+
+/// What a frame asks to be moved into or out of a CPU's cache of free frames:
+/// FrameBuddyKey's counterpart for Role::PmmCache.
+class FrameCacheKey final {
+    template <usize NumOrders>
+    friend class FramePcpuCache;
+    FrameCacheKey() = default;
+};
+
 /// The descriptor for one physical frame.
 ///
 /// There is exactly one of these per frame, and it plays different roles over
@@ -429,12 +444,39 @@ class PageFrame final {
         set_status<Index::Role>(Role::None);
     }
 
-    /// Resets the frame's role back to Role::None (for an owner releasing its
-    /// role without assigning a new body). Never accepts Role::Pmm; entering
-    /// any body-bearing role must go through become<Body>().
+    /// Marks the head of a block its owner gave back as in a CPU's cache; the block keeps its order.
+    FORCE_INLINE
+    auto enter_cache(FrameCacheKey) -> void {
+        DEBUG_ASSERT(!is_free(), "frame {:p} enters a CPU's cache while it is free",
+                     static_cast<void const *>(this));
+        set_status<Index::Role>(Role::PmmCache);
+    }
+
+    /// Takes the frame out of a CPU's cache: Role::None, as off a free list.
+    FORCE_INLINE
+    auto leave_cache(FrameCacheKey) -> void {
+        DEBUG_ASSERT(role() == Role::PmmCache, "frame {:p} leaves a CPU's cache it was not in",
+                     static_cast<void const *>(this));
+        set_status<Index::Role>(Role::None);
+    }
+
+    /// Whether the frame heads a free block, on a buddy free list or in a CPU's cache.
+    ///
+    /// Behavior: a frame inside a free block answers false.
+    [[nodiscard]]
+    FORCE_INLINE
+    auto is_free() const -> bool {
+        auto const now = role();
+        return now == Role::Pmm || now == Role::PmmCache;
+    }
+
+    /// Resets the role to Role::None, for an owner that gives up the frame without a new body.
+    ///
+    /// Pre:
+    ///   - the frame is not free; a role with a body is entered through become<Body>().
     FORCE_INLINE
     auto clear_role() -> void {
-        DEBUG_ASSERT(role() != Role::Pmm, "frame {:p} cleared while on a buddy free list",
+        DEBUG_ASSERT(!is_free(), "frame {:p} cleared while it is free",
                      static_cast<void const *>(this));
         set_status<Index::Role>(Role::None);
     }
@@ -565,7 +607,7 @@ class PageFrame final {
     /// one atomic step and do not need to be.
     [[nodiscard]]
     auto pin() -> Status {
-        if (is_role(Role::Pmm)) {
+        if (is_free()) {
             return Status::BadState;
         }
         auto const now = m_pins.load(std::memory_order_relaxed);
