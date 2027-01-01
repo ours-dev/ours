@@ -78,3 +78,4 @@ Written by `./ours ticket`; do not edit.
 | T-0072 | High | open | 2027-01-03 | - | kernel/kernel/task | [Refactor 06/14] Retire BOOT_THREAD onto guarded Idle/0 stack, decouple Thread from object, and wire PI exit teardown |
 | T-0073 | High | open | 2027-01-03 | - | kernel/mm | [Refactor 07/14] Enforce VMO CachePolicy in VmMapping, split/trim partial unmap(), and stage map_vmo() via Publishing state |
 | T-0074 | High | open | 2027-01-03 | - | kernel/mm | [Refactor 08/14] Unify FramePcpuCache and PmZone free-frame watermarks and remove upward MemoryReclaimer call |
+| T-0075 | High | open | 2027-01-03 | - | kernel/object | [Refactor 09/14] Make KernelHandle counted, check badge revocation under Dispatcher lock, and decouple DispatcherKind from ObjectType |
