@@ -18,7 +18,7 @@ auto Aspace::arch_install() const -> void {
     arch::Cr4::write(cr4);
 }
 
-typedef Aspace::LowerPaging::PagingTraits Paging;
+using Paging = Aspace::LowerPaging::PagingTraits;
 
 auto arch_setup_aspace(Aspace &aspace) -> void {
     // Restricting the root page table to the [0, 4GB) range facilitates the transition

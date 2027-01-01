@@ -63,7 +63,7 @@ constexpr auto ist_slot(IntrStackOrdering which) -> u8 {
 }
 
 struct PACKED X86Tss {
-    typedef X86Tss Self;
+    using Self = X86Tss;
 
     /// How many ports the I/O permission bitmap has a bit for: every port
     /// there is, 0 to 0xFFFF.
@@ -173,7 +173,7 @@ static_assert(ist_slot(static_cast<IntrStackOrdering>(MAX_NUM_STACKS - 1)) <=
               X86Tss::NUM_IST_SLOTS);
 
 struct alignas(16) X86PerCpu {
-    typedef X86PerCpu Self;
+    using Self = X86PerCpu;
 
     X86Tss tss;
     u32 apic_id;

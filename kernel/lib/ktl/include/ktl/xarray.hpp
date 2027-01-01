@@ -166,9 +166,9 @@ namespace xarray {
             XArray *owner;
             Slots slots;
         };
-        typedef Node *NodePtrMut;
-        typedef Node const *NodePtr;
-        typedef typename A::template Rebind<Node> Allocator;
+        using NodePtrMut = Node *;
+        using NodePtr = Node const *;
+        using Allocator = typename A::template Rebind<Node>;
 
         auto make_cursor(usize index, usize shift) -> Cursor {
             return Cursor(this, index, shift, 0, 0, Cursor::ROOT_TAG, 0);

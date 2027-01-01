@@ -31,7 +31,7 @@ namespace ours::time {
 /// it always takes the whole slack. That is the "late" policy; when
 /// coalescing arrives this class is where an early/late/centre mode would go.
 class TimeSlack {
-    typedef TimeSlack Self;
+    using Self = TimeSlack;
 
   public:
     FORCE_INLINE

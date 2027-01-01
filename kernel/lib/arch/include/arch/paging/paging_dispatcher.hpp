@@ -34,7 +34,7 @@ enum class VirtAddrExt {
 /// Example:
 ///     struct X86PageExt; // An option enabling page extension on 32-bit platforms.
 ///     struct X86ExtPaging {...};
-///     template <> PagingDispatcher<3, X86PageExt> { typedef X86ExtPaging Type;  };
+///     template <> PagingDispatcher<3, X86PageExt> { using Type = X86ExtPaging; };
 template <auto PagingLevel, typename... Options>
 struct PagingDispatcher;
 
