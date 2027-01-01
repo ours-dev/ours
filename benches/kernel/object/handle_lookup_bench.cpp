@@ -204,12 +204,12 @@ namespace {
                 return false;
             }
             ustl::Arc<Dispatcher> dispatcher = vmo.dispatcher();
-            auto handle = Handle::make(ustl::move(vmo), rights, Handle::Charge::Nobody);
+            auto handle = Handle::make(std::move(vmo), rights, Handle::Charge::Nobody);
             if (!handle) {
                 return false;
             }
             fixture.base_values[i] = handle->base_value();
-            fixture.values[i] = fixture.table->add(ustl::move(handle));
+            fixture.values[i] = fixture.table->add(std::move(handle));
             fixture.table_koid = Handle::from_base_value(fixture.base_values[i])->table_koid();
             fixture.slots[i].install(dispatcher, PINNED_TABLE, static_cast<u32>(rights), 1);
             auto const cap = fixture.caps.insert(

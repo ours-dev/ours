@@ -11,7 +11,7 @@
 namespace ours::time {
 auto Timer::activate(Deadline deadline, Handler on_expired) -> void {
     m_canary.verify<Self>();
-    TimerQueue::activate_timer(*this, deadline, ustl::move(on_expired));
+    TimerQueue::activate_timer(*this, deadline, std::move(on_expired));
 }
 
 /// Moves a deadline that is due at |now| on by whole intervals until it is

@@ -215,8 +215,8 @@ class Timer {
     FORCE_INLINE
     auto activate(Deadline deadline, F &&f, Args &&...args) -> void {
         Handler on_expired =
-            ustl::function::bind_front(ustl::forward<F>(f), ustl::forward<Args>(args)...);
-        return activate(deadline, ustl::move(on_expired));
+            ustl::function::bind_front(std::forward<F>(f), std::forward<Args>(args)...);
+        return activate(deadline, std::move(on_expired));
     }
 
     /// Arms the timer on the current CPU's TimerQueue. |on_expired| runs in

@@ -460,7 +460,7 @@ namespace {
             return false;
         }
         made->proxy->announce();
-        out->vmo = ustl::move(made->vmo);
+        out->vmo = std::move(made->vmo);
         return true;
     }
 

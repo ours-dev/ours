@@ -180,9 +180,8 @@ namespace {
             delete round;
             return false;
         }
-        round->stranded_end =
-            Handle::make(ustl::move(stranded_end), rights, Handle::Charge::Nobody);
-        round->raced_end = Handle::make(ustl::move(raced_end), rights, Handle::Charge::Nobody);
+        round->stranded_end = Handle::make(std::move(stranded_end), rights, Handle::Charge::Nobody);
+        round->raced_end = Handle::make(std::move(raced_end), rights, Handle::Charge::Nobody);
         if (!round->stranded_end || !round->raced_end) {
             delete round;
             return false;
@@ -258,13 +257,13 @@ namespace {
             FAIL("make the port and channel ends for the refusal checks");
         }
         auto const weak = port.dispatcher().downgrade();
-        auto port_handle = Handle::make(ustl::move(port), port_rights);
-        auto end_handle = Handle::make(ustl::move(end1), end_rights);
+        auto port_handle = Handle::make(std::move(port), port_rights);
+        auto end_handle = Handle::make(std::move(end1), end_rights);
         if (!port_handle || !end_handle) {
             FAIL("make the port and end handles");
         }
-        auto const port_value = table->add(ustl::move(port_handle));
-        auto const end_value = table->add(ustl::move(end_handle));
+        auto const port_value = table->add(std::move(port_handle));
+        auto const end_value = table->add(std::move(end_handle));
 
         usize armed = 0;
         auto status = Status::Ok;

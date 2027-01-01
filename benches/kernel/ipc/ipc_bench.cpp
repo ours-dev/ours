@@ -214,7 +214,7 @@ namespace {
                 flags |= mm::MmuFlags::Writable;
             }
             auto mapped = m_aspace->root_vma()->map_vmo(VirtAddr::Anywhere, bytes, 0, flags,
-                                                        mm::VmaFlags::PermMask, ustl::move(vmo),
+                                                        mm::VmaFlags::PermMask, std::move(vmo),
                                                         mm::MapOptions::Lazy, "ipc.bench.ring");
             if (mapped.is_err()) {
                 return mapped.unwrap_err();
@@ -335,11 +335,11 @@ namespace {
                 st != Status::Ok) {
                 return st;
             }
-            auto port_h = Handle::make(KernelHandle<Dispatcher>(ustl::move(port_kh)), port_rights);
+            auto port_h = Handle::make(KernelHandle<Dispatcher>(std::move(port_kh)), port_rights);
             if (!port_h) {
                 return Status::NoResource;
             }
-            server_port = server_table->add(ustl::move(port_h));
+            server_port = server_table->add(std::move(port_h));
 
             for (usize i = 0; i < clients; ++i) {
                 KernelHandle<ChannelDispatcher> c_kh;
@@ -349,13 +349,13 @@ namespace {
                     st != Status::Ok) {
                     return st;
                 }
-                auto c_h = Handle::make(KernelHandle<Dispatcher>(ustl::move(c_kh)), ch_rights);
-                auto s_h = Handle::make(KernelHandle<Dispatcher>(ustl::move(s_kh)), ch_rights);
+                auto c_h = Handle::make(KernelHandle<Dispatcher>(std::move(c_kh)), ch_rights);
+                auto s_h = Handle::make(KernelHandle<Dispatcher>(std::move(s_kh)), ch_rights);
                 if (!c_h || !s_h) {
                     return Status::NoResource;
                 }
-                client_chs[i] = client_table->add(ustl::move(c_h));
-                server_chs[i] = server_table->add(ustl::move(s_h));
+                client_chs[i] = client_table->add(std::move(c_h));
+                server_chs[i] = server_table->add(std::move(s_h));
                 if (auto const st = server_table->attach_port_observer(
                         server_chs[i], server_port, static_cast<u64>(i),
                         Signals::Readable | Signals::PeerClosed, WaitAsyncOptions::None);
@@ -373,11 +373,11 @@ namespace {
                     return st;
                 }
                 auto irq_disp = irq_kh.dispatcher();
-                auto irq_h = Handle::make(KernelHandle<Dispatcher>(ustl::move(irq_kh)), irq_rights);
+                auto irq_h = Handle::make(KernelHandle<Dispatcher>(std::move(irq_kh)), irq_rights);
                 if (!irq_h) {
                     return Status::NoResource;
                 }
-                server_irq = server_table->add(ustl::move(irq_h));
+                server_irq = server_table->add(std::move(irq_h));
 
                 ustl::Arc<PortDispatcher> port_disp;
                 if (auto const st =
@@ -385,7 +385,7 @@ namespace {
                     st != Status::Ok) {
                     return st;
                 }
-                if (auto const st = irq_disp->bind(ustl::move(port_disp), BENCH_IRQ_KEY);
+                if (auto const st = irq_disp->bind(std::move(port_disp), BENCH_IRQ_KEY);
                     st != Status::Ok) {
                     return st;
                 }
@@ -414,7 +414,7 @@ namespace {
             }
             // MessagePacket::create allocates ktl::Vec<u8> buffer + MessagePacket object (2 allocs).
             heap_allocs += (num_bytes > 0 ? 2u : 1u);
-            return ch->write(ustl::move(packet));
+            return ch->write(std::move(packet));
         }
 
         // Executes sys_channel_read equivalent (HandleTable lookup + dequeue + UserOutPtr copy).
@@ -556,11 +556,11 @@ namespace {
                 return st;
             }
             auto server_h =
-                Handle::make(ustl::move(server_ring), server_ring_rights, Handle::Charge::Nobody);
+                Handle::make(std::move(server_ring), server_ring_rights, Handle::Charge::Nobody);
             if (!server_h) {
                 return Status::NoResource;
             }
-            server_cap = server_table->add(ustl::move(server_h));
+            server_cap = server_table->add(std::move(server_h));
 
             KernelHandle<object::EventRingDispatcher> client_ring;
             Rights client_ring_rights = Rights::None;
@@ -572,11 +572,11 @@ namespace {
                 return st;
             }
             auto client_h =
-                Handle::make(ustl::move(client_ring), client_ring_rights, Handle::Charge::Nobody);
+                Handle::make(std::move(client_ring), client_ring_rights, Handle::Charge::Nobody);
             if (!client_h) {
                 return Status::NoResource;
             }
-            client_cap = client_table->add(ustl::move(client_h));
+            client_cap = client_table->add(std::move(client_h));
             if (auto const st =
                     aspace.map_prefaulted(server_vmo.dispatcher()->vmo(), EVENT_RING_VMO_BYTES,
                                           /*writable=*/true, &server_ring_va);
@@ -600,14 +600,14 @@ namespace {
                     st != Status::Ok) {
                     return st;
                 }
-                server_session_caps[i] = server_table->add(ustl::move(minted));
+                server_session_caps[i] = server_table->add(std::move(minted));
                 ustl::Box<Handle> dup;
                 if (auto const st =
                         server_table->duplicate(server_session_caps[i], Rights::Write, &dup);
                     st != Status::Ok) {
                     return st;
                 }
-                client_send_caps[i] = client_table->add(ustl::move(dup));
+                client_send_caps[i] = client_table->add(std::move(dup));
             }
 
             if (with_frame) {
@@ -628,12 +628,11 @@ namespace {
                     st != Status::Ok) {
                     return st;
                 }
-                auto frame_h =
-                    Handle::make(ustl::move(frame_vmo), f_rights, Handle::Charge::Nobody);
+                auto frame_h = Handle::make(std::move(frame_vmo), f_rights, Handle::Charge::Nobody);
                 if (!frame_h) {
                     return Status::NoResource;
                 }
-                client_frame_cap = client_table->add(ustl::move(frame_h));
+                client_frame_cap = client_table->add(std::move(frame_h));
             }
 
             if (with_irq) {
@@ -644,11 +643,11 @@ namespace {
                     st != Status::Ok) {
                     return st;
                 }
-                auto irq_h = Handle::make(ustl::move(virt_irq), irq_rights, Handle::Charge::Nobody);
+                auto irq_h = Handle::make(std::move(virt_irq), irq_rights, Handle::Charge::Nobody);
                 if (!irq_h) {
                     return Status::NoResource;
                 }
-                server_hw_cap = server_table->add(ustl::move(irq_h));
+                server_hw_cap = server_table->add(std::move(irq_h));
                 auto &server_page = *reinterpret_cast<EventBroker::SharedPage *>(server_ring_va);
                 ours::EventRingView server_ep{server_page, server_cap};
                 auto _ = server_ep.push_sq(ours::SubmissionEntry::make_interrupt_bind(
@@ -1193,13 +1192,13 @@ namespace {
                     st != Status::Ok) {
                     return st;
                 }
-                auto c_h = Handle::make(KernelHandle<Dispatcher>(ustl::move(c_kh)), ch_rights);
-                auto s_h = Handle::make(KernelHandle<Dispatcher>(ustl::move(s_kh)), ch_rights);
+                auto c_h = Handle::make(KernelHandle<Dispatcher>(std::move(c_kh)), ch_rights);
+                auto s_h = Handle::make(KernelHandle<Dispatcher>(std::move(s_kh)), ch_rights);
                 if (!c_h || !s_h) {
                     return Status::NoResource;
                 }
-                fx.client_chs[i] = fx.client_table->add(ustl::move(c_h));
-                fx.server_chs[i] = fx.server_table->add(ustl::move(s_h));
+                fx.client_chs[i] = fx.client_table->add(std::move(c_h));
+                fx.server_chs[i] = fx.server_table->add(std::move(s_h));
                 if (auto const st = fx.syscall_wait_async(static_cast<u32>(i)); st != Status::Ok) {
                     return st;
                 }
@@ -1268,14 +1267,14 @@ namespace {
                     st != Status::Ok) {
                     return st;
                 }
-                fx.server_session_caps[i] = fx.server_table->add(ustl::move(minted));
+                fx.server_session_caps[i] = fx.server_table->add(std::move(minted));
                 ustl::Box<Handle> dup;
                 if (auto const st =
                         fx.server_table->duplicate(fx.server_session_caps[i], Rights::Write, &dup);
                     st != Status::Ok) {
                     return st;
                 }
-                fx.client_send_caps[i] = fx.client_table->add(ustl::move(dup));
+                fx.client_send_caps[i] = fx.client_table->add(std::move(dup));
             }
             for (usize i = 0; i < FAN_IN_CLIENTS; ++i) {
                 ++fx.transitions; // sys_uandle_revoke + BadgeRevoked notice
@@ -1425,7 +1424,7 @@ namespace {
                     return st;
                 }
                 fx.heap_allocs += 2u;
-                if (auto const st = client_ch->write(ustl::move(req_pkt)); st != Status::Ok) {
+                if (auto const st = client_ch->write(std::move(req_pkt)); st != Status::Ok) {
                     return st;
                 }
             }
@@ -1501,8 +1500,8 @@ namespace {
 
         auto open(ustl::Arc<object::HandleTable> srv, ustl::Arc<object::HandleTable> cli)
             -> Status {
-            server = ustl::move(srv);
-            client = ustl::move(cli);
+            server = std::move(srv);
+            client = std::move(cli);
             if (!server || !client) {
                 return Status::InvArgs;
             }
@@ -1513,11 +1512,11 @@ namespace {
                 return st;
             }
             auto handle =
-                object::Handle::make(ustl::move(made), rights, object::Handle::Charge::Nobody);
+                object::Handle::make(std::move(made), rights, object::Handle::Charge::Nobody);
             if (!handle) {
                 return Status::NoResource;
             }
-            endpoint = server->add(ustl::move(handle));
+            endpoint = server->add(std::move(handle));
             return Status::Ok;
         }
 
@@ -1529,7 +1528,7 @@ namespace {
                 st != Status::Ok) {
                 return st;
             }
-            *out = client->add(ustl::move(minted));
+            *out = client->add(std::move(minted));
             return Status::Ok;
         }
     };
@@ -1720,11 +1719,11 @@ namespace {
             st != Status::Ok) {
             return st;
         }
-        auto w2_h = Handle::make(ustl::move(worker2_ring), w2_ring_rights, Handle::Charge::Nobody);
+        auto w2_h = Handle::make(std::move(worker2_ring), w2_ring_rights, Handle::Charge::Nobody);
         if (!w2_h) {
             return Status::NoResource;
         }
-        ours::Uandle const worker2_cap = fx.server_table->add(ustl::move(w2_h));
+        ours::Uandle const worker2_cap = fx.server_table->add(std::move(w2_h));
         VirtAddr worker2_va = VirtAddr{0};
         if (auto const st =
                 aspace.map_prefaulted(worker2_vmo.dispatcher()->vmo(), EVENT_RING_VMO_BYTES,

@@ -106,7 +106,7 @@ namespace {
     KTEST(Dispatcher, DowncastLvalueAndRvalueRefcounts) {
         ustl::Arc<Dispatcher> empty;
         EXPECT_FALSE(static_cast<bool>(Dispatcher::downcast<VmoDispatcher>(empty)));
-        EXPECT_FALSE(static_cast<bool>(Dispatcher::downcast<VmoDispatcher>(ustl::move(empty))));
+        EXPECT_FALSE(static_cast<bool>(Dispatcher::downcast<VmoDispatcher>(std::move(empty))));
 
         KernelHandle<VmoDispatcher> made;
         Rights rights = Rights::None;
@@ -128,14 +128,14 @@ namespace {
         EXPECT_EQ(base.use_count(), 1u);
 
         // Failed rvalue downcast leaves the source reference intact.
-        auto wrong = Dispatcher::downcast<PortDispatcher>(ustl::move(base));
+        auto wrong = Dispatcher::downcast<PortDispatcher>(std::move(base));
         EXPECT_FALSE(static_cast<bool>(wrong));
         ASSERT_TRUE(static_cast<bool>(
             base)); // NOLINT(bugprone-use-after-move) -- failed downcast leaves source intact
         EXPECT_EQ(base.use_count(), 1u);
 
         // Successful rvalue downcast transfers ownership with zero refcount churn.
-        auto moved = Dispatcher::downcast<VmoDispatcher>(ustl::move(base));
+        auto moved = Dispatcher::downcast<VmoDispatcher>(std::move(base));
         EXPECT_FALSE(static_cast<bool>(
             base)); // NOLINT(bugprone-use-after-move) -- verifies moved-from Arc is empty
         ASSERT_TRUE(static_cast<bool>(moved));
@@ -149,9 +149,9 @@ namespace {
         KernelHandle<VmoDispatcher> made;
         Rights rights = Rights::None;
         ASSERT_EQ(VmoDispatcher::create_resident(PAGE_SIZE, made, rights), Status::Ok);
-        auto handle = Handle::make(ustl::move(made), Rights::Basic, Handle::Charge::Nobody);
+        auto handle = Handle::make(std::move(made), Rights::Basic, Handle::Charge::Nobody);
         ASSERT_TRUE(static_cast<bool>(handle));
-        auto const uandle = table->add(ustl::move(handle));
+        auto const uandle = table->add(std::move(handle));
 
         // BadType takes precedence over AccessDenied.
         ustl::Arc<PortDispatcher> port;
@@ -216,7 +216,7 @@ namespace {
             KernelHandle<EventRingDispatcher> ring_kh;
             Rights ring_rights = Rights::None;
             ASSERT_EQ(EventRingDispatcher::create(
-                          42u, ustl::move(endpoint_kh), backing_vmo,
+                          42u, std::move(endpoint_kh), backing_vmo,
                           [](void *const ctx, u64 const ring_id) -> void {
                               *static_cast<u64 *>(ctx) = ring_id;
                           },
@@ -295,7 +295,7 @@ namespace {
     KTEST(Dispatcher, AHandleDroppedOnAFailureLeavesALiveObjectAlone) {
         Ends ends;
         ASSERT_TRUE(ends.make(), "make a channel");
-        auto const live = Handle::make(ustl::move(ends.held), ends.rights, Handle::Charge::Nobody);
+        auto const live = Handle::make(std::move(ends.held), ends.rights, Handle::Charge::Nobody);
         ASSERT_TRUE(static_cast<bool>(live), "the kernel's holder becomes a handle");
         EXPECT_EQ(live->dispatcher()->handle_count(), 1u, "in its place, not beside it");
 
@@ -313,10 +313,10 @@ namespace {
         Ends ends;
         ASSERT_TRUE(ends.make(), "make a channel");
         auto end = ends.held.dispatcher();
-        KernelHandle<Dispatcher> wider = ustl::move(ends.held);
+        KernelHandle<Dispatcher> wider = std::move(ends.held);
         EXPECT_EQ(end->handle_count(), 1u);
         KernelHandle<Dispatcher> target;
-        target = ustl::move(wider);
+        target = std::move(wider);
         EXPECT_EQ(end->handle_count(), 1u);
         EXPECT_FALSE(ends.first_is_gone());
         target = {};

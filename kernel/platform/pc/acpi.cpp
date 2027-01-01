@@ -43,7 +43,7 @@ namespace {
     auto platform_init_acpi(PhysAddr rsdp) -> void {
         DEBUG_ASSERT(!ACPI_TABLES, "Duplicated calls");
         if (auto tables = acpi::TableSet::from_rsdp(MAPPER, rsdp)) {
-            ACPI_TABLES_STORAGE.init(ustl::move(tables.unwrap()));
+            ACPI_TABLES_STORAGE.init(std::move(tables.unwrap()));
             ACPI_TABLES = ACPI_TABLES_STORAGE.data();
         }
     }

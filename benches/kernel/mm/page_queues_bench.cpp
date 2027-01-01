@@ -190,7 +190,7 @@ namespace {
             return status;
         }
 
-        *out_vmo = ustl::move(vmo);
+        *out_vmo = std::move(vmo);
         return Status::Ok;
     }
 

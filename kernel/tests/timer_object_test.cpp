@@ -125,7 +125,7 @@ namespace {
                 return status;
             }
             m_timer = made.dispatcher();
-            m_handle = Handle::make(ustl::move(made), rights, Handle::Charge::Nobody);
+            m_handle = Handle::make(std::move(made), rights, Handle::Charge::Nobody);
             return m_handle ? Status::Ok : Status::NoResource;
         }
 

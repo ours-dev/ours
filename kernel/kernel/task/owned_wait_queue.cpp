@@ -299,7 +299,7 @@ OwnedWaitQueue::lock_for_wake_operation_locked(usize const max_wake, INotifyRequ
         threads.push_back(*thread);
         ++taken;
     }
-    return ustl::some(ustl::move(threads));
+    return ustl::some(std::move(threads));
 }
 
 /// The owner goes before any thread is taken off: the weight each one takes
@@ -377,7 +377,7 @@ auto OwnedWaitQueue::wake_threads(usize const max_wake, INotifyRequeueHook &hook
             Transaction::finalize();
 
             auto const woken = threads->size();
-            wake_threads_locked(ustl::move(*threads), hook, option);
+            wake_threads_locked(std::move(*threads), hook, option);
             return woken;
         });
 }

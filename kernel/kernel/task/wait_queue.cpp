@@ -80,7 +80,7 @@ auto WaitQueue::notify_up_to(usize const max_wake, Status const status, NotifySt
             woken.push_back(*dequeue_front_locked(status));
         }
     }
-    Scheduler::unpark_thread(ustl::move(woken));
+    Scheduler::unpark_thread(std::move(woken));
 }
 
 auto WaitQueue::notify_one_with(Status const status, NotifyStep const &step) -> void {

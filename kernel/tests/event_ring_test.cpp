@@ -128,11 +128,11 @@ namespace {
                 st != Status::Ok) {
                 return st;
             }
-            auto handle = Handle::make(ustl::move(ring_kh), ring_rights, Handle::Charge::Nobody);
+            auto handle = Handle::make(std::move(ring_kh), ring_rights, Handle::Charge::Nobody);
             if (!handle) {
                 return Status::NoResource;
             }
-            *ring_out = table_for(domain).add(ustl::move(handle));
+            *ring_out = table_for(domain).add(std::move(handle));
             return Status::Ok;
         }
 
@@ -142,11 +142,11 @@ namespace {
             if (auto const st = EndpointDispatcher::create(&made, &rights); st != Status::Ok) {
                 return st;
             }
-            auto handle = Handle::make(ustl::move(made), rights, Handle::Charge::Nobody);
+            auto handle = Handle::make(std::move(made), rights, Handle::Charge::Nobody);
             if (!handle) {
                 return Status::NoResource;
             }
-            *out = table_for(domain).add(ustl::move(handle));
+            *out = table_for(domain).add(std::move(handle));
             return Status::Ok;
         }
 
@@ -162,11 +162,11 @@ namespace {
             if (rights_mask != Rights::SameRights) {
                 rights = rights & rights_mask;
             }
-            auto handle = Handle::make(ustl::move(made), rights, Handle::Charge::Nobody);
+            auto handle = Handle::make(std::move(made), rights, Handle::Charge::Nobody);
             if (!handle) {
                 return Status::NoResource;
             }
-            *out = table_for(domain).add(ustl::move(handle));
+            *out = table_for(domain).add(std::move(handle));
             return Status::Ok;
         }
 
@@ -178,11 +178,11 @@ namespace {
                 st != Status::Ok) {
                 return st;
             }
-            auto handle = Handle::make(ustl::move(made), rights, Handle::Charge::Nobody);
+            auto handle = Handle::make(std::move(made), rights, Handle::Charge::Nobody);
             if (!handle) {
                 return Status::NoResource;
             }
-            *out = table_for(domain).add(ustl::move(handle));
+            *out = table_for(domain).add(std::move(handle));
             return Status::Ok;
         }
 
@@ -200,15 +200,15 @@ namespace {
                 return ours::Uandle::Invalid;
             }
             if (kept == nullptr) {
-                return to.add(ustl::move(minted));
+                return to.add(std::move(minted));
             }
-            auto const own = from.add(ustl::move(minted));
+            auto const own = from.add(std::move(minted));
             *kept = own;
             ustl::Box<Handle> dup;
             if (from.duplicate(own, given_rights, &dup) != Status::Ok) {
                 return ours::Uandle::Invalid;
             }
-            return to.add(ustl::move(dup));
+            return to.add(std::move(dup));
         }
 
         auto revoke_badge(HandleTable &table, ours::Uandle const target_handle,
@@ -461,9 +461,9 @@ namespace {
         ASSERT_OK(
             bulk_vmo_disp.dispatcher()->write(&MAGIC_PAYLOAD, SLICE_OFFSET, sizeof(MAGIC_PAYLOAD)));
         auto bulk_vmo_handle =
-            Handle::make(ustl::move(bulk_vmo_disp), bulk_rights, Handle::Charge::Nobody);
+            Handle::make(std::move(bulk_vmo_disp), bulk_rights, Handle::Charge::Nobody);
         ASSERT_TRUE(static_cast<bool>(bulk_vmo_handle));
-        auto const client_vmo_h = tables.client->add(ustl::move(bulk_vmo_handle));
+        auto const client_vmo_h = tables.client->add(std::move(bulk_vmo_handle));
 
         ours::EventRingView client_ep{*client_page, client_cap};
         ours::EventRingView server_ep{*server_page, server_cap};
@@ -653,9 +653,9 @@ namespace {
         ASSERT_OK(payload_vmo.dispatcher()->write(&SEED, 0, sizeof(SEED)));
         auto payload_vmo_arc = payload_vmo.dispatcher();
         auto client_vmo_h_box =
-            Handle::make(ustl::move(payload_vmo), payload_rights, Handle::Charge::Nobody);
+            Handle::make(std::move(payload_vmo), payload_rights, Handle::Charge::Nobody);
         ASSERT_TRUE(static_cast<bool>(client_vmo_h_box));
-        auto const client_vmo_h = tables.client->add(ustl::move(client_vmo_h_box));
+        auto const client_vmo_h = tables.client->add(std::move(client_vmo_h_box));
 
         ours::EventRingView client_ep{*client_page, client_cap};
         ours::EventRingView listener_ep{*listener_page, listener_cap};
@@ -870,7 +870,7 @@ namespace {
                                            Rights::Read | Rights::Write | Rights::Transfer |
                                                Rights::Duplicate | Rights::Mint,
                                            &worker_ring_h));
-        auto const worker_ring_cap = tables.client->add(ustl::move(worker_ring_h));
+        auto const worker_ring_cap = tables.client->add(std::move(worker_ring_h));
         ASSERT_OK(broker.enter_ring(tables.client, worker_ring_cap, 0, EventRingEnterOptions::None,
                                     &submitted, &cq_ready));
 
@@ -1300,7 +1300,7 @@ namespace {
         ustl::Box<Handle> reading;
         ASSERT_OK(
             pair.tables.server->duplicate(endpoint, Rights::Read | Rights::Transfer, &reading));
-        auto const no_write = pair.tables.client->add(ustl::move(reading));
+        auto const no_write = pair.tables.client->add(std::move(reading));
         ASSERT_TRUE(pair.call(no_write, 1));
         EXPECT_EQ(0u, pair.enter_client());
         auto const denied = take_answers(client);
@@ -1310,9 +1310,9 @@ namespace {
         KernelHandle<VmoDispatcher> vmo;
         Rights vmo_rights = Rights::None;
         ASSERT_OK(VmoDispatcher::create_resident(PAGE_SIZE, vmo, vmo_rights));
-        auto memory = Handle::make(ustl::move(vmo), vmo_rights, Handle::Charge::Nobody);
+        auto memory = Handle::make(std::move(vmo), vmo_rights, Handle::Charge::Nobody);
         ASSERT_TRUE(static_cast<bool>(memory));
-        auto const not_an_endpoint = pair.tables.client->add(ustl::move(memory));
+        auto const not_an_endpoint = pair.tables.client->add(std::move(memory));
         ASSERT_TRUE(pair.call(not_an_endpoint, 2));
         EXPECT_EQ(0u, pair.enter_client());
         auto const wrong = take_answers(client);
@@ -1757,10 +1757,9 @@ namespace {
         Rights timer_rights = Rights::None;
         ASSERT_OK(object::TimerDispatcher::create(&timer_kh, &timer_rights));
         auto timer_ref = timer_kh.dispatcher();
-        auto timer_handle =
-            Handle::make(ustl::move(timer_kh), timer_rights, Handle::Charge::Nobody);
+        auto timer_handle = Handle::make(std::move(timer_kh), timer_rights, Handle::Charge::Nobody);
         ASSERT_TRUE(static_cast<bool>(timer_handle));
-        auto const timer_slot = tables.server->add(ustl::move(timer_handle));
+        auto const timer_slot = tables.server->add(std::move(timer_handle));
         ASSERT_NE(ours::Uandle::Invalid, timer_slot);
 
         auto const fire_at = static_cast<Instant>(
@@ -1853,12 +1852,12 @@ namespace {
         Rights r2 = Rights::None;
         ASSERT_OK(VmoDispatcher::create_resident(EVENT_RING_VMO_BYTES, vmo1, r1));
         ASSERT_OK(VmoDispatcher::create_resident(EVENT_RING_VMO_BYTES, vmo2, r2));
-        auto h1 = Handle::make(ustl::move(vmo1), r1, Handle::Charge::Nobody);
-        auto h2 = Handle::make(ustl::move(vmo2), r2, Handle::Charge::Nobody);
+        auto h1 = Handle::make(std::move(vmo1), r1, Handle::Charge::Nobody);
+        auto h2 = Handle::make(std::move(vmo2), r2, Handle::Charge::Nobody);
         ASSERT_TRUE(static_cast<bool>(h1));
         ASSERT_TRUE(static_cast<bool>(h2));
-        auto const f1 = tables.client->add(ustl::move(h1));
-        auto const f2 = tables.client->add(ustl::move(h2));
+        auto const f1 = tables.client->add(std::move(h1));
+        auto const f2 = tables.client->add(std::move(h2));
 
         // Chain [Move(f1) (CHAIN), bogus handle]: entire transaction MUST roll back (0 CQEs!)
         // and return f1 intact to CLIENT_DOMAIN's handle table.
@@ -2101,9 +2100,9 @@ namespace {
         KernelHandle<object::TimerDispatcher> timer;
         Rights rights = Rights::None;
         ASSERT_OK(object::TimerDispatcher::create(&timer, &rights));
-        auto handle = Handle::make(ustl::move(timer), rights, Handle::Charge::Nobody);
+        auto handle = Handle::make(std::move(timer), rights, Handle::Charge::Nobody);
         ASSERT_TRUE(static_cast<bool>(handle));
-        auto const timer_cap = pair.tables.client->add(ustl::move(handle));
+        auto const timer_cap = pair.tables.client->add(std::move(handle));
 
         for (u32 i = 0; i < EVENT_RING_CAPACITY; ++i) {
             ASSERT_OK(broker.post_irq(*pair.tables.client, pair.client_cap, i, i));
@@ -2382,9 +2381,9 @@ namespace {
         EventBroker::SharedPage *server_page = nullptr;
         ASSERT_OK(broker.create_ring(server, EventRingCreateOptions::None, &server_kh,
                                      &server_rights, &server_vmo, &vmo_rights, &server_page));
-        auto server_h = Handle::make(ustl::move(server_kh), server_rights, Handle::Charge::Nobody);
+        auto server_h = Handle::make(std::move(server_kh), server_rights, Handle::Charge::Nobody);
         ASSERT_TRUE(static_cast<bool>(server_h));
-        auto const server_cap = server->add(ustl::move(server_h));
+        auto const server_cap = server->add(std::move(server_h));
         ours::EventRingView server_ep{*server_page, server_cap};
 
         // Keep 70 independent client tables alive simultaneously (> old MAX_DOMAINS = 64), each
@@ -2397,9 +2396,9 @@ namespace {
         ASSERT_OK(broker.create_ring(server, EventRingCreateOptions::None, &shared_client_kh,
                                      &client_rights, &client_vmo, &vmo_rights, &client_page));
         auto seed_client_h =
-            Handle::make(ustl::move(shared_client_kh), client_rights, Handle::Charge::Nobody);
+            Handle::make(std::move(shared_client_kh), client_rights, Handle::Charge::Nobody);
         ASSERT_TRUE(static_cast<bool>(seed_client_h));
-        auto const seed_client_cap = server->add(ustl::move(seed_client_h));
+        auto const seed_client_cap = server->add(std::move(seed_client_h));
 
         static constexpr usize NUM_CLIENTS = 70;
         std::array<ustl::Arc<HandleTable>, NUM_CLIENTS> clients{};
@@ -2409,11 +2408,11 @@ namespace {
 
             ustl::Box<Handle> dup_ring;
             ASSERT_OK(server->duplicate(seed_client_cap, Rights::SameRights, &dup_ring));
-            auto const client_cap = clients[i]->add(ustl::move(dup_ring));
+            auto const client_cap = clients[i]->add(std::move(dup_ring));
 
             ustl::Box<Handle> minted;
             ASSERT_OK(server->mint(server_cap, Rights::Write, static_cast<u64>(i + 1u), &minted));
-            auto const send_h = clients[i]->add(ustl::move(minted));
+            auto const send_h = clients[i]->add(std::move(minted));
 
             ours::EventRingView client_ep{*client_page, client_cap};
             ASSERT_TRUE(client_ep

@@ -509,7 +509,7 @@ namespace {
         auto bulk_ok = !!bulk;
         PmFrame::List list;
         if (bulk) {
-            list = ustl::move(*bulk);
+            list = std::move(*bulk);
         }
         usize frames = 0;
         PmFrame const *previous = nullptr;
@@ -1982,11 +1982,11 @@ namespace {
     class PolicyScope {
       public:
         explicit PolicyScope(ustl::Arc<mm::AllocPolicy> policy)
-            : m_replaced(mm::set_thread_policy(ustl::move(policy))) {}
+            : m_replaced(mm::set_thread_policy(std::move(policy))) {}
 
         ~PolicyScope() {
             // The policy this scope set, let go of here, outside the lock.
-            auto _ = mm::set_thread_policy(ustl::move(m_replaced));
+            auto _ = mm::set_thread_policy(std::move(m_replaced));
         }
 
         PolicyScope(PolicyScope const &) = delete;
@@ -2052,7 +2052,7 @@ namespace {
         auto preferred_node = NodeId{MAX_NODES};
         auto named_node = NodeId{MAX_NODES};
         if (auto policy = new_policy([away] { return AllocPolicy::preferred(away); })) {
-            PolicyScope const scope{ustl::move(policy)};
+            PolicyScope const scope{std::move(policy)};
             preferred_node = node_less_frame_node();
             if (auto const named = mm::alloc_frames(mm::ALLOC_KERNEL, 0, local)) {
                 named_node = (*named)->nid();
@@ -2066,7 +2066,7 @@ namespace {
         auto bound_node = NodeId{MAX_NODES};
         auto bound_again = NodeId{MAX_NODES};
         if (auto policy = new_policy([away] { return AllocPolicy::bind(NodeMask::of(away)); })) {
-            PolicyScope const scope{ustl::move(policy)};
+            PolicyScope const scope{std::move(policy)};
             bound_node = node_less_frame_node();
             bound_again = node_less_frame_node();
         }
@@ -2076,7 +2076,7 @@ namespace {
         auto round = NodeMask::of(first);
         round.set(second);
         if (auto policy = new_policy([&round] { return AllocPolicy::interleave(round); })) {
-            PolicyScope const scope{ustl::move(policy)};
+            PolicyScope const scope{std::move(policy)};
             for (auto &nid: interleaved) {
                 nid = node_less_frame_node();
             }
@@ -2118,7 +2118,7 @@ namespace {
         }
 
         ZoneTrial trial{zone};
-        PolicyScope const scope{ustl::move(policy)};
+        PolicyScope const scope{std::move(policy)};
         auto const ask_waiting = [] { return mm::alloc_frames(mm::ALLOC_USER_VMO); };
 
         // At Low it is not put off: the Min pass serves it from its node.

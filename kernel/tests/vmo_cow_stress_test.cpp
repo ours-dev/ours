@@ -115,7 +115,7 @@ namespace {
                     return;
                 }
                 object.base = mapped.unwrap()->base();
-                object.vmo = ustl::move(vmo);
+                object.vmo = std::move(vmo);
                 object.pages = pages;
                 return;
             }
@@ -390,7 +390,7 @@ namespace {
                     fail("writable entry after a clone", page, 0, 0);
                 }
             }
-            adopt(ustl::move(child), source.pages);
+            adopt(std::move(child), source.pages);
             ++m_counts.clones;
         }
 
@@ -454,7 +454,7 @@ namespace {
                 if (current->create_clone(0, BYTES, &next) != Status::Ok) {
                     return false;
                 }
-                current = ustl::move(next);
+                current = std::move(next);
                 if (!write(2 * i + 1)) {
                     return false;
                 }
