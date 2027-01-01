@@ -53,3 +53,4 @@ Written by `./ours ticket`; do not edit.
 | T-0047 | Low | open | 2027-03-02 | - | examples/profile | profile with no arguments ends at once: starting the worker = BadPath, so the monitor's demo capture fails |
 | T-0048 | High | open | 2027-01-03 | - | kernel/lib/event_ring_k | A completion slot is set aside without checking that one is free, so answers are dropped and the caller waits for ever |
 | T-0049 | High | open | 2027-01-03 | - | kernel/object | An expiring timer object takes a Mutex in interrupt context and can block the thread it interrupted |
+| T-0050 | High | open | 2027-01-03 | - | kernel/lib/event_ring_k | Reusing a ring slot resets waiter counts that threads of the old ring still decrement, so a wakeup is lost |
