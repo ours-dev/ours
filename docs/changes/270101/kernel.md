@@ -250,3 +250,40 @@ None was asked for. The user asked whether a plain queue can be in a chain: it c
 1. Why can a plain `WaitQueue` only be the last node of a chain?
 2. Why must the queue's lock be held to read its owner?
 3. Why does `owner()` assert the lock as well as declare it?
+
+## Title: the other four helpers of OwnedWaitQueue leave its header (T-0100) (2027-01-01)
+
+**Files**
+- `kernel/include/ours/task/owned_wait_queue.hpp`, `kernel/kernel/task/owned_wait_queue.cpp`
+
+**Symptom**
+None. `walk_holds()`, `unlock_chain_from()`, `ipv_is_the_waiters_sum()` and `inherited_is_the_owned_sum()` were private members that one `.cpp` used.
+
+**Cause**
+As for `next_in_pi_chain()` (T-0099). The two sums were members because they read private members, and were two copies of one calculation.
+
+**Change**
+All are functions in the anonymous namespace of the `.cpp`, and no interface was made public for it.
+- `walk_holds()` moved as it was.
+- `unlock_chain_from()` moved with the release it calls, `unlock_chain_after()`. The member `unlock_pi_chain_common()` stays, for `WaitQueueBase` and the tests, and calls that.
+- `is_sum_of()` is the two sums in one. The propagation, which may read the members, hands it the total, the sources, and what each source adds.
+
+**Reference**
+The user's decision.
+
+**Verification**
+With the answer of `is_sum_of()` turned round, the debug build stops in the first propagation, so the check runs. `./ours commit` ran the checks, the host tests, both boots and the kernel tests of the files changed.
+
+**Deliberately not done**
+`park_give_ways()`, `walks_ended_by_a_wake()` and `profile_of()` stay members: the tests call them.
+
+**How it was found**
+By looking for more of the same after T-0099.
+
+**The user's prediction**
+None was asked for.
+
+**Three questions you should be able to answer**
+1. Why can `is_sum_of()` be outside the class while the lambdas given to it read private members?
+2. Why does a waiter without an edge add nothing to its queue's sum?
+3. Why does `unlock_pi_chain_common()` stay a member?

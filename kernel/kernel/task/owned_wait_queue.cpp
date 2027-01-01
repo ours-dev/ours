@@ -52,6 +52,101 @@ namespace {
         return queue.owner();
     }
 
+    /// Whether |node| is one of the first |count| nodes after |start|, the ones a walk from |start|
+    /// that took |count| locks holds.
+    template <typename Applicant>
+    TA_NO_THREAD_SAFETY_ANALYSIS auto walk_holds(Applicant *const start, usize const count,
+                                                 void const *const node) -> bool {
+        // The same steps as the walk, over the nodes it holds, which keep the
+        // pointers between them from changing.
+        Thread *next_thread = nullptr;
+        WaitQueueBase *next_queue = nullptr;
+        if constexpr (IsSameV<Applicant, Thread>) {
+            next_queue = next_in_pi_chain(*start);
+        } else {
+            next_thread = next_in_pi_chain(*start);
+        }
+
+        for (usize i = 0; i < count; ++i) {
+            if (next_thread != nullptr) {
+                if (static_cast<void const *>(next_thread) == node) {
+                    return true;
+                }
+                next_queue = next_in_pi_chain(*next_thread);
+                next_thread = nullptr;
+            } else if (next_queue != nullptr) {
+                if (static_cast<void const *>(next_queue) == node) {
+                    return true;
+                }
+                next_thread = next_in_pi_chain(*next_queue);
+                next_queue = nullptr;
+            } else {
+                return false;
+            }
+        }
+        return false;
+    }
+
+    /// OwnedWaitQueue::unlock_pi_chain_common().
+    template <typename Applicant>
+    TA_NO_THREAD_SAFETY_ANALYSIS auto unlock_chain_after(Applicant *const start,
+                                                         void const *const stop_point) -> void {
+        auto &start_lock = node_lock(*start);
+        DEBUG_ASSERT(start_lock.is_held(), "a chain is released from a node whose lock is held");
+
+        Thread *next_thread = nullptr;
+        WaitQueueBase *next_queue = nullptr;
+        if constexpr (IsSameV<Applicant, Thread>) {
+            next_queue = next_in_pi_chain(*start);
+        } else {
+            next_thread = next_in_pi_chain(*start);
+        }
+
+        // The walk's own: not the stop point, not |start| (a chain that loops
+        // comes back to it, and it is the caller's), and held under the token. A
+        // node the walk released on the way is no longer held under it, which is
+        // what ends a chain that loops back into itself.
+        auto const is_ours = [&](void const *node, sync::ChainLock &lock) -> bool {
+            return node != stop_point && node != static_cast<void const *>(start) &&
+                   lock.is_held_by_transaction();
+        };
+
+        // The next node is read before this one is released, and checked before
+        // it is touched at all: once this lock is gone nothing keeps the next
+        // node from going away unless the walk holds it.
+        while (true) {
+            if (next_thread != nullptr) {
+                auto &lock = node_lock(*next_thread);
+                if (!is_ours(next_thread, lock)) {
+                    return;
+                }
+                auto *const released = next_thread;
+                next_queue = next_in_pi_chain(*released);
+                next_thread = nullptr;
+                lock.release();
+            } else if (next_queue != nullptr) {
+                auto &lock = node_lock(*next_queue);
+                if (!is_ours(next_queue, lock)) {
+                    return;
+                }
+                auto *const released = next_queue;
+                next_thread = next_in_pi_chain(*released);
+                next_queue = nullptr;
+                lock.release();
+            } else {
+                return;
+            }
+        }
+    }
+
+    /// Lets go of |head|'s PI lock and of the chain a walk from it took, stopping before
+    /// |stop_point|: an owner's chain, which lock_for_owner_replacement() takes head first.
+    TA_NO_THREAD_SAFETY_ANALYSIS
+    auto unlock_chain_from(Thread &head, void const *const stop_point) -> void {
+        unlock_chain_after(&head, stop_point);
+        node_lock(head).release();
+    }
+
     /// One attempt at |lock| that never waits: a lock anybody holds, older or
     /// younger, is Backoff. See OwnedWaitQueue::Waiting.
     auto take_without_waiting(sync::ChainLock &lock) -> sync::ChainLock::Result {
@@ -85,6 +180,27 @@ namespace {
             .uncapped_utilization = total_util,
             .min_deadline = min_dl,
         };
+    }
+
+    /// Whether |total| is the sum of what |profile_of| says each of |sources| adds.
+    ///
+    /// Behavior: for the debug build, which holds the running total of each node a propagation
+    /// writes to what its inputs add up to, and so finds a figure that has drifted at the hop that
+    /// drifted it. It is as long as the queue.
+    template <typename Sources, typename ProfileOf>
+    [[maybe_unused]]
+    auto is_sum_of(InheritedProfile const &total, Sources const &sources, ProfileOf &&profile_of)
+        -> bool {
+        auto sum = InheritedProfile{};
+        for (auto const &source: sources) {
+            auto const part = profile_of(source);
+            sum.inherited_weight += part.inherited_weight;
+            sum.uncapped_utilization += part.uncapped_utilization;
+            if (part.uncapped_utilization > Utilization{0}) {
+                sum.min_deadline = std::min(sum.min_deadline, part.min_deadline);
+            }
+        }
+        return sum == total;
     }
 
 } // namespace
@@ -654,12 +770,6 @@ auto OwnedWaitQueue::take_new_owner_locked(OwnerReplacement const &replacement,
 }
 
 TA_NO_THREAD_SAFETY_ANALYSIS
-auto OwnedWaitQueue::unlock_chain_from(Thread &head, void const *const stop_point) -> void {
-    unlock_pi_chain_common(&head, stop_point);
-    node_lock(head).release();
-}
-
-TA_NO_THREAD_SAFETY_ANALYSIS
 auto OwnedWaitQueue::lock_for_park_and_assign_owner_or_backoff(Thread *const curr,
                                                                Thread *const new_owner)
     -> ustl::Option<ParkAndAssignOwner> {
@@ -783,48 +893,6 @@ auto OwnedWaitQueue::park_give_ways() -> u64 {
 
 auto OwnedWaitQueue::walks_ended_by_a_wake() -> u64 {
     return WALKS_ENDED_BY_A_WAKE.load(std::memory_order_relaxed);
-}
-
-/// The two sums a propagation keeps, worked out from scratch, for the debug
-/// build to hold the running totals to: every node it writes is checked
-/// against what its inputs add up to, which finds a figure that has drifted
-/// at the hop that drifted it. Not the release build's business: it is as
-/// long as the queue.
-TA_NO_THREAD_SAFETY_ANALYSIS
-auto OwnedWaitQueue::ipv_is_the_waiters_sum() const -> bool {
-    auto sum_weight = Weight{};
-    auto sum_util = Utilization{};
-    auto min_dl = SchedDuration::max();
-    for (auto const &waiter: m_waiters) {
-        if (!waiter.m_has_pi_edge) {
-            continue;
-        }
-        auto const &contrib = waiter.m_pi_profile;
-        sum_weight += contrib.inherited_weight;
-        sum_util += contrib.uncapped_utilization;
-        if (contrib.uncapped_utilization > Utilization{0}) {
-            min_dl = std::min(min_dl, contrib.min_deadline);
-        }
-    }
-    return sum_weight == m_ipv.inherited_weight && sum_util == m_ipv.uncapped_utilization &&
-           min_dl == m_ipv.min_deadline;
-}
-
-TA_NO_THREAD_SAFETY_ANALYSIS
-auto OwnedWaitQueue::inherited_is_the_owned_sum(Thread &thread) -> bool {
-    auto sum_weight = Weight{};
-    auto sum_util = Utilization{};
-    auto min_dl = SchedDuration::max();
-    for (auto const &owq: thread.m_owned_wait_queues) {
-        sum_weight += owq.m_ipv.inherited_weight;
-        sum_util += owq.m_ipv.uncapped_utilization;
-        if (owq.m_ipv.uncapped_utilization > Utilization{0}) {
-            min_dl = std::min(min_dl, owq.m_ipv.min_deadline);
-        }
-    }
-    auto const &inh = thread.scheduler_state().m_profile.inherited;
-    return sum_weight == inh.inherited_weight && sum_util == inh.uncapped_utilization &&
-           min_dl == inh.min_deadline;
 }
 
 auto OwnedWaitQueue::profile_of(Thread &thread) -> Profile const & {
@@ -962,7 +1030,13 @@ auto OwnedWaitQueue::complete_propagate(Upstream &upstream, Downstream &downstre
                 Scheduler::upstream_thread_base_profile_changed(upstream, owq);
             }
 
-            DEBUG_ASSERT(cycle_at != nullptr || owq.ipv_is_the_waiters_sum(),
+            DEBUG_ASSERT(cycle_at != nullptr || is_sum_of(owq.m_ipv, owq.m_waiters,
+                                                          [](WaiterState const &waiter) {
+                                                              if (!waiter.m_has_pi_edge) {
+                                                                  return InheritedProfile{};
+                                                              }
+                                                              return waiter.m_pi_profile;
+                                                          }),
                          "a queue's profile is its waiters' profiles");
 
             thread = owq.m_owner;
@@ -1009,7 +1083,9 @@ auto OwnedWaitQueue::complete_propagate(Upstream &upstream, Downstream &downstre
                    (delta_util == Utilization{} && delta_weight < Weight{})) {
             PI_DEMOTIONS.add(1);
         }
-        DEBUG_ASSERT(cycle_at != nullptr || Self::inherited_is_the_owned_sum(target),
+        DEBUG_ASSERT(cycle_at != nullptr ||
+                         is_sum_of(profile.inherited, target.m_owned_wait_queues,
+                                   [](OwnedWaitQueue const &owned) { return owned.m_ipv; }),
                      "a thread's inherited profile is its owned queues' profiles");
 
         auto &waiter = target.waiter_state();
@@ -1111,7 +1187,7 @@ TA_NO_THREAD_SAFETY_ANALYSIS auto OwnedWaitQueue::lock_pi_chain_common(Applicant
 
         // A loop: the node is held under this token, by this walk or by the
         // caller, which changes who lets go of it.
-        bool const walk_took = result == Result::Cycle && Self::walk_holds(start, taken, node);
+        bool const walk_took = result == Result::Cycle && walk_holds(start, taken, node);
         if constexpr (Behavior == LockingBehavior::StopAtCycle) {
             if (result == Result::Cycle) {
                 return PiChainLock{Result::Ok, node, walk_took};
@@ -1134,89 +1210,10 @@ TA_NO_THREAD_SAFETY_ANALYSIS auto OwnedWaitQueue::lock_pi_chain_common(Applicant
 }
 
 template <typename Applicant>
-TA_NO_THREAD_SAFETY_ANALYSIS auto OwnedWaitQueue::walk_holds(Applicant *const start,
-                                                             usize const count,
-                                                             void const *const node) -> bool {
-    // The same steps as the walk, over the nodes it holds, which keep the
-    // pointers between them from changing.
-    Thread *next_thread = nullptr;
-    WaitQueueBase *next_queue = nullptr;
-    if constexpr (IsSameV<Applicant, Thread>) {
-        next_queue = next_in_pi_chain(*start);
-    } else {
-        next_thread = next_in_pi_chain(*start);
-    }
-
-    for (usize i = 0; i < count; ++i) {
-        if (next_thread != nullptr) {
-            if (static_cast<void const *>(next_thread) == node) {
-                return true;
-            }
-            next_queue = next_in_pi_chain(*next_thread);
-            next_thread = nullptr;
-        } else if (next_queue != nullptr) {
-            if (static_cast<void const *>(next_queue) == node) {
-                return true;
-            }
-            next_thread = next_in_pi_chain(*next_queue);
-            next_queue = nullptr;
-        } else {
-            return false;
-        }
-    }
-    return false;
-}
-
-template <typename Applicant>
 TA_NO_THREAD_SAFETY_ANALYSIS auto
 OwnedWaitQueue::unlock_pi_chain_common(Applicant *const start, void const *const stop_point)
     -> void {
-    auto &start_lock = node_lock(*start);
-    DEBUG_ASSERT(start_lock.is_held(), "a chain is released from a node whose lock is held");
-
-    Thread *next_thread = nullptr;
-    WaitQueueBase *next_queue = nullptr;
-    if constexpr (IsSameV<Applicant, Thread>) {
-        next_queue = next_in_pi_chain(*start);
-    } else {
-        next_thread = next_in_pi_chain(*start);
-    }
-
-    // The walk's own: not the stop point, not |start| (a chain that loops
-    // comes back to it, and it is the caller's), and held under the token. A
-    // node the walk released on the way is no longer held under it, which is
-    // what ends a chain that loops back into itself.
-    auto const is_ours = [&](void const *node, sync::ChainLock &lock) -> bool {
-        return node != stop_point && node != static_cast<void const *>(start) &&
-               lock.is_held_by_transaction();
-    };
-
-    // The next node is read before this one is released, and checked before
-    // it is touched at all: once this lock is gone nothing keeps the next
-    // node from going away unless the walk holds it.
-    while (true) {
-        if (next_thread != nullptr) {
-            auto &lock = node_lock(*next_thread);
-            if (!is_ours(next_thread, lock)) {
-                return;
-            }
-            auto *const released = next_thread;
-            next_queue = next_in_pi_chain(*released);
-            next_thread = nullptr;
-            lock.release();
-        } else if (next_queue != nullptr) {
-            auto &lock = node_lock(*next_queue);
-            if (!is_ours(next_queue, lock)) {
-                return;
-            }
-            auto *const released = next_queue;
-            next_thread = next_in_pi_chain(*released);
-            next_queue = nullptr;
-            lock.release();
-        } else {
-            return;
-        }
-    }
+    unlock_chain_after(start, stop_point);
 }
 
 /// Exported to WaitQueueBase::wake_dequeued_thread_locked, and to the

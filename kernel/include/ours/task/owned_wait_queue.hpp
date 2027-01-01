@@ -408,25 +408,6 @@ class OwnedWaitQueue final: public WaitQueueBase {
     TA_NO_THREAD_SAFETY_ANALYSIS static auto unlock_pi_chain_common(Applicant *start,
                                                                     void const *stop_point) -> void;
 
-    /// Whether |node| is one of the first |count| nodes after |start|, the
-    /// ones a walk from |start| that took |count| locks holds.
-    template <typename Applicant>
-    TA_NO_THREAD_SAFETY_ANALYSIS static auto walk_holds(Applicant *start, usize count,
-                                                        void const *node) -> bool;
-
-    /// Lets go of |head|'s PI lock and of the chain a walk from it took,
-    /// stopping before |stop_point|: an owner's chain, which
-    /// lock_for_owner_replacement() takes head first.
-    TA_NO_THREAD_SAFETY_ANALYSIS static auto unlock_chain_from(Thread &head, void const *stop_point)
-        -> void;
-
-    /// Whether the figure kept equals the sum worked out from the inputs, for
-    /// debug assertions: the queue's from its waiters' records, a thread's
-    /// from the queues it owns.
-    auto ipv_is_the_waiters_sum() const -> bool;
-
-    static auto inherited_is_the_owned_sum(Thread &thread) -> bool;
-
     /// What a propagation wrote into |thread|, for the tests that check it.
     static auto profile_of(Thread &thread) -> Profile const &;
 
