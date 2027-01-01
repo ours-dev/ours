@@ -79,3 +79,4 @@ Written by `./ours ticket`; do not edit.
 | T-0073 | High | open | 2027-01-03 | - | kernel/mm | [Refactor 07/14] Enforce VMO CachePolicy in VmMapping, split/trim partial unmap(), and stage map_vmo() via Publishing state |
 | T-0074 | High | open | 2027-01-03 | - | kernel/mm | [Refactor 08/14] Unify FramePcpuCache and PmZone free-frame watermarks and remove upward MemoryReclaimer call |
 | T-0075 | High | open | 2027-01-03 | - | kernel/object | [Refactor 09/14] Make KernelHandle counted, check badge revocation under Dispatcher lock, and decouple DispatcherKind from ObjectType |
+| T-0076 | High | open | 2027-01-03 | - | kernel/object | [Refactor 10/14] Absorb EventBroker into EventRingDispatcher with RAII slot reservations and two-phase handle delegation |
