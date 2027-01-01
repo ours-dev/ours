@@ -107,4 +107,4 @@ Written by `./ours ticket`; do not edit.
 | T-0101 | Low | open | 2027-03-03 | - | tools/ours/emu | The debugger check calls a thread that is just parking stuck: Parked with no wait queue |
 | T-0102 | Low | claimed | 2027-03-03 | agents/claude/guard-option-values | system/lib/lockdep | Taking a lock without a Guard goes through lock().lock() |
 | T-0103 | Low | claimed | 2027-03-03 | agents/claude/cpp26-refactor | system/lib/ustl | Write the std names and using in place of ustl's aliases and typedef |
-| T-0104 | Low | open | 2027-03-03 | - | kernel/task | is_idle_thread() reads m_flags without the lock while join() and detach() write the same word |
+| T-0104 | Low | claimed | 2027-03-03 | agents/claude/on-cpu-question | kernel/task | is_idle_thread() reads m_flags without the lock while join() and detach() write the same word |
