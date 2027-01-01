@@ -14,16 +14,16 @@ ours_syscalls_object = [
     brief = "Waits until the object asserts any of |signals|."
     doc = [
       "Returns Ok when the object asserts any of |signals| (at once if one",
-      "already is), TimeOut when a poll finds none, and Cancelled when",
+      "already is), TimeOut when |deadline| passes first, and Cancelled when",
       "|handle| leaves this process's table under the wait -- closed, or",
-      "consumed by another call. |deadline| is 0 to poll or INSTANT_INFINITE",
-      "to wait for ever; any other value, a negative one included, is",
-      "NotSupported until a program can read a clock. |handle| needs Wait",
-      "(AccessDenied). What was asserted when the wait ended is written to",
-      "|observed|, with HandleClosed added on Cancelled; |observed| may be",
-      "null, and one that cannot be written answers InvArgs. A signal the",
-      "object never raises is never asserted: Idle is a virtual interrupt's",
-      "(interrupt_create).",
+      "consumed by another call. |deadline| is a time on the monotonic clock",
+      "(clock_get_monotonic), or INSTANT_INFINITE to wait for ever; one that",
+      "has passed already, 0 or less among them, makes the call a poll.",
+      "|handle| needs Wait (AccessDenied). What was asserted when the wait",
+      "ended is written to |observed|, with HandleClosed added on Cancelled;",
+      "|observed| may be null, and one that cannot be written answers",
+      "InvArgs. A signal the object never raises is never asserted: Idle is a",
+      "virtual interrupt's (interrupt_create).",
     ]
     args = [
       {

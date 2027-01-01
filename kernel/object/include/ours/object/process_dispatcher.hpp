@@ -29,7 +29,7 @@ constexpr auto RIGHTS_DEFAULT_PROCESS = Rights::Basic | Rights::Io | Rights::Pro
 using ProcessDispatcherBase =
     SoloDispatcher<ProcessDispatcher, RIGHTS_DEFAULT_PROCESS, Signals::None>;
 
-class ProcessDispatcher: public ProcessDispatcherBase {
+class ProcessDispatcher final: public ProcessDispatcherBase {
     using Self = ProcessDispatcher;
     using Base = ProcessDispatcherBase;
 
@@ -123,12 +123,17 @@ class ProcessDispatcher: public ProcessDispatcherBase {
     auto start(ThreadDispatcher &thread, VirtAddr entry, VirtAddr stack, ustl::Box<Handle> arg1,
                usize arg2) -> Status;
 
-    /// Makes |thread| one of this process's running threads, starting at
-    /// |entry|: the first one, which takes the process from Initial to
-    /// Running (|first_thread|), or a later one, which needs it Running.
-    /// Called by ThreadDispatcher::start(); the thread saves |entry| only once
-    /// this has accepted it (ThreadDispatcher::activate()).
-    auto attach_thread(ThreadDispatcher &thread, bool first_thread,
+    /// Makes |thread| one of this process's running threads, as |kernel_thread|, starting at
+    /// |entry|.
+    ///
+    /// Behavior: the first one (|first_thread|) takes the process from Initial to Running, and a
+    /// later one needs it Running. Called by ThreadDispatcher::start() alone.
+    ///
+    /// Returns:
+    ///   - Ok: the thread is listed, and may run already.
+    ///   - BadState: the process cannot take it, or it has been started. Nothing changed, and
+    ///     |kernel_thread| is the caller's to end.
+    auto attach_thread(ThreadDispatcher &thread, task::Thread &kernel_thread, bool first_thread,
                        ThreadDispatcher::TaskState const &entry) -> Status;
 
     /// Ends this process with |retcode|: it starts dying, and every thread
@@ -196,13 +201,6 @@ class ProcessDispatcher: public ProcessDispatcherBase {
     [[nodiscard]]
     auto read_memory(VirtAddr va, user_copy::UserOutPtr<u8> out, usize size, usize *actual)
         -> Status;
-
-    /// Whether the process has not been started and no handle names it yet:
-    /// its creator is still building it, and its job does not list it
-    /// (JobDispatcher::get_process_koids()). Takes the process lock, so a
-    /// job asks it under its own lock, in the Job -> Process order.
-    [[nodiscard]]
-    auto is_unpublished() -> bool;
 
     /// A reference to this process's thread with |koid|, or an empty one.
     /// Taken under the process lock with try_adopt(), since a listed thread

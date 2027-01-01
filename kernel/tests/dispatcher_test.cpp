@@ -37,16 +37,34 @@ namespace {
     using object::VirtualInterruptDispatcher;
     using object::VmoDispatcher;
 
-    static_assert(DispatcherRegistry::COUNT == 19);
+    static_assert(DispatcherRegistry::COUNT == 20);
     static_assert(DispatcherRegistry::type_of<VmoDispatcher>() == ObjectType::Vmo);
     static_assert(DispatcherRegistry::type_of<EventRingDispatcher>() == ObjectType::EventRing);
     static_assert(DispatcherRegistry::object_type_of(
                       DispatcherRegistry::kind_of<EventRingDispatcher>()) == ObjectType::EventRing);
-    static_assert(
-        std::is_same_v<DispatcherRegistry::ConcreteAt<DispatcherRegistry::kind_of<VmoDispatcher>()>,
-                       VmoDispatcher>);
-    static_assert(
-        std::is_same_v<DispatcherRegistry::ConcreteOf<ObjectType::Channel>, ChannelDispatcher>);
+    static_assert(std::is_same_v<DispatcherRegistry::ConcreteAt<std::to_underlying(
+                                     DispatcherRegistry::kind_of<VmoDispatcher>())>,
+                                 VmoDispatcher>);
+
+    // Two classes, one ABI type, and a family that finds both.
+    constexpr auto LINE_KIND = DispatcherRegistry::kind_of<InterruptEventDispatcher>();
+    constexpr auto VIRTUAL_KIND = DispatcherRegistry::kind_of<VirtualInterruptDispatcher>();
+    static_assert(LINE_KIND != VIRTUAL_KIND);
+    static_assert(DispatcherRegistry::object_type_of(LINE_KIND) == ObjectType::Interrupt);
+    static_assert(DispatcherRegistry::object_type_of(VIRTUAL_KIND) == ObjectType::Interrupt);
+    static_assert(DispatcherRegistry::is_a<InterruptDispatcher>(LINE_KIND));
+    static_assert(DispatcherRegistry::is_a<InterruptDispatcher>(VIRTUAL_KIND));
+    static_assert(!DispatcherRegistry::is_a<VirtualInterruptDispatcher>(LINE_KIND));
+    static_assert(!DispatcherRegistry::CONTAINS<InterruptDispatcher>);
+    static_assert(RegisteredDispatcher<InterruptDispatcher>);
+
+    // A plain reference is no holder, and does not become one by conversion.
+    static_assert(!std::is_constructible_v<KernelHandle<VmoDispatcher>, ustl::Arc<VmoDispatcher>>);
+    static_assert(!std::is_constructible_v<KernelHandle<Dispatcher>, ustl::Arc<VmoDispatcher>>);
+    static_assert(!std::is_constructible_v<KernelHandle<VmoDispatcher>, VmoDispatcher *>);
+    static_assert(!std::is_copy_constructible_v<KernelHandle<VmoDispatcher>>);
+    static_assert(!std::is_constructible_v<KernelHandle<VmoDispatcher>, KernelHandle<Dispatcher>>);
+    static_assert(std::is_constructible_v<KernelHandle<Dispatcher>, KernelHandle<VmoDispatcher>>);
     static_assert(RegisteredDispatcher<PortDispatcher>);
     static_assert(!RegisteredDispatcher<int>);
 
@@ -64,7 +82,8 @@ namespace {
         Rights rights = Rights::None;
         ASSERT_EQ(VmoDispatcher::create_resident(PAGE_SIZE, made, rights), Status::Ok);
 
-        ustl::Arc<Dispatcher> base = made.release();
+        ustl::Arc<Dispatcher> base = made.dispatcher();
+        made.reset();
         ASSERT_TRUE(static_cast<bool>(base));
         EXPECT_EQ(base.use_count(), 1u);
 
@@ -93,7 +112,8 @@ namespace {
         Rights rights = Rights::None;
         ASSERT_EQ(VmoDispatcher::create_resident(PAGE_SIZE, made, rights), Status::Ok);
 
-        ustl::Arc<Dispatcher> base = made.release();
+        ustl::Arc<Dispatcher> base = made.dispatcher();
+        made.reset();
         ASSERT_EQ(base.use_count(), 1u);
 
         EXPECT_FALSE(static_cast<bool>(Dispatcher::downcast<PortDispatcher>(base)));
@@ -129,7 +149,7 @@ namespace {
         KernelHandle<VmoDispatcher> made;
         Rights rights = Rights::None;
         ASSERT_EQ(VmoDispatcher::create_resident(PAGE_SIZE, made, rights), Status::Ok);
-        auto handle = Handle::make_uncharged(made.release(), Rights::Basic);
+        auto handle = Handle::make(ustl::move(made), Rights::Basic, Handle::Charge::Nobody);
         ASSERT_TRUE(static_cast<bool>(handle));
         auto const uandle = table->add(ustl::move(handle));
 
@@ -158,10 +178,10 @@ namespace {
             KernelHandle<VmoDispatcher> made;
             Rights rights = Rights::None;
             ASSERT_EQ(VmoDispatcher::create_resident(PAGE_SIZE, made, rights), Status::Ok);
-            ustl::Arc<Dispatcher> base = made.release();
+            ustl::Arc<Dispatcher> base = made.dispatcher();
             EXPECT_EQ(base->related_koid(), 0u);
             EXPECT_FALSE(static_cast<bool>(base->mint_target()));
-            base->on_zero_handles();
+            made.reset();
         }
 
         // Peered dispatcher (ChannelDispatcher): related_koid + on_zero_handles peer notification.
@@ -171,14 +191,13 @@ namespace {
             Rights rights = Rights::None;
             ASSERT_EQ(ChannelDispatcher::create(&end0, &end1, &rights), Status::Ok);
 
-            ustl::Arc<Dispatcher> base0 = end0.release();
-            ustl::Arc<Dispatcher> base1 = end1.release();
+            ustl::Arc<Dispatcher> base0 = end0.dispatcher();
+            ustl::Arc<Dispatcher> base1 = end1.dispatcher();
             EXPECT_EQ(base0->related_koid(), base1->koid());
             EXPECT_EQ(base1->related_koid(), base0->koid());
 
-            base0->on_zero_handles();
+            end0.reset();
             EXPECT_TRUE(!!(base1->signals() & Signals::PeerClosed));
-            base1->on_zero_handles();
         }
 
         // EventRingDispatcher: mint_target + related_koid + teardown on_zero_handles.
@@ -186,32 +205,31 @@ namespace {
             KernelHandle<EndpointDispatcher> endpoint_kh;
             Rights ep_rights = Rights::None;
             ASSERT_EQ(EndpointDispatcher::create(&endpoint_kh, &ep_rights), Status::Ok);
-            auto endpoint = endpoint_kh.release();
+            auto endpoint = endpoint_kh.dispatcher();
 
             KernelHandle<VmoDispatcher> vmo_kh;
             Rights vmo_rights = Rights::None;
             ASSERT_EQ(VmoDispatcher::create_resident(PAGE_SIZE, vmo_kh, vmo_rights), Status::Ok);
             auto backing_vmo = vmo_kh.dispatcher()->paged();
-            auto _ = vmo_kh.release();
 
             u64 torn_down_id = 0;
             KernelHandle<EventRingDispatcher> ring_kh;
             Rights ring_rights = Rights::None;
             ASSERT_EQ(EventRingDispatcher::create(
-                          42u, endpoint, backing_vmo,
+                          42u, ustl::move(endpoint_kh), backing_vmo,
                           [](void *const ctx, u64 const ring_id) -> void {
                               *static_cast<u64 *>(ctx) = ring_id;
                           },
                           &torn_down_id, &ring_kh, &ring_rights),
                       Status::Ok);
 
-            ustl::Arc<Dispatcher> ring_base = ring_kh.release();
+            ustl::Arc<Dispatcher> ring_base = ring_kh.dispatcher();
             EXPECT_EQ(ring_base->related_koid(), endpoint->koid());
             auto target = ring_base->mint_target();
             ASSERT_TRUE(static_cast<bool>(target));
             EXPECT_EQ(target->koid(), endpoint->koid());
 
-            ring_base->on_zero_handles();
+            ring_kh.reset();
             EXPECT_EQ(torn_down_id, 42u);
         }
 
@@ -222,16 +240,87 @@ namespace {
             ASSERT_EQ(
                 VirtualInterruptDispatcher::create(&irq_kh, &irq_rights, InterruptOptions::Virtual),
                 Status::Ok);
-            ustl::Arc<Dispatcher> irq_base = irq_kh.release();
+            ustl::Arc<Dispatcher> irq_base = irq_kh.dispatcher();
             auto *const irq = irq_base->as_mut<InterruptDispatcher>();
             ASSERT_NE(irq, nullptr);
             ASSERT_EQ(irq->trigger(12345), Status::Ok);
             Instant ts = 0;
             ASSERT_EQ(irq->wait(&ts), Status::Ok);
             EXPECT_EQ(ts, 12345);
-            irq_base->on_zero_handles();
+            EXPECT_NE(irq_base->as<VirtualInterruptDispatcher>(), nullptr);
+            EXPECT_EQ(irq_base->as<InterruptEventDispatcher>(), nullptr);
+            irq_kh.reset();
             EXPECT_EQ(irq->wait(&ts), Status::Cancelled);
         }
+    }
+
+    /// Two ends of a channel: the second sees PeerClosed when, and only when, the first has lost its
+    /// last holder.
+    struct Ends {
+        KernelHandle<ChannelDispatcher> held;
+        KernelHandle<ChannelDispatcher> witness;
+        Rights rights = Rights::None;
+
+        [[nodiscard]]
+        auto make() -> bool {
+            return ChannelDispatcher::create(&held, &witness, &rights) == Status::Ok;
+        }
+
+        [[nodiscard]]
+        auto first_is_gone() -> bool {
+            return !!(witness.dispatcher()->signals() & Signals::PeerClosed);
+        }
+    };
+
+    KTEST(Dispatcher, TheKernelsHolderIsCountedLikeAHandle) {
+        Ends ends;
+        ASSERT_TRUE(ends.make(), "make a channel");
+        auto end = ends.held.dispatcher();
+        EXPECT_EQ(end->handle_count(), 1u, "a new object has its creator's holder");
+
+        auto second = Handle::make_from_existing(end, ends.rights, Handle::Charge::Nobody);
+        ASSERT_TRUE(static_cast<bool>(second), "one more handle");
+        EXPECT_EQ(end->handle_count(), 2u);
+
+        ends.held.reset();
+        EXPECT_FALSE(ends.first_is_gone(), "a handle is left: the object has not lost its holder");
+        second.reset();
+        EXPECT_TRUE(ends.first_is_gone(), "the last holder goes, and the object is told");
+        EXPECT_EQ(end->handle_count(), 0u);
+        EXPECT_FALSE(
+            static_cast<bool>(Handle::make_from_existing(end, ends.rights, Handle::Charge::Nobody)),
+            "an object that lost its last holder gets no other");
+    }
+
+    KTEST(Dispatcher, AHandleDroppedOnAFailureLeavesALiveObjectAlone) {
+        Ends ends;
+        ASSERT_TRUE(ends.make(), "make a channel");
+        auto const live = Handle::make(ustl::move(ends.held), ends.rights, Handle::Charge::Nobody);
+        ASSERT_TRUE(static_cast<bool>(live), "the kernel's holder becomes a handle");
+        EXPECT_EQ(live->dispatcher()->handle_count(), 1u, "in its place, not beside it");
+
+        // What bti_pin and uandle_duplicate do when the value cannot be written out.
+        {
+            auto const copy = Handle::clone(*live, ends.rights);
+            auto const other = Handle::make_from_existing(live->dispatcher(), ends.rights);
+            EXPECT_EQ(live->dispatcher()->handle_count(), 3u);
+        }
+        EXPECT_EQ(live->dispatcher()->handle_count(), 1u);
+        EXPECT_FALSE(ends.first_is_gone(), "the object is not told of them");
+    }
+
+    KTEST(Dispatcher, AMovedHolderIsOneHolder) {
+        Ends ends;
+        ASSERT_TRUE(ends.make(), "make a channel");
+        auto end = ends.held.dispatcher();
+        KernelHandle<Dispatcher> wider = ustl::move(ends.held);
+        EXPECT_EQ(end->handle_count(), 1u);
+        KernelHandle<Dispatcher> target;
+        target = ustl::move(wider);
+        EXPECT_EQ(end->handle_count(), 1u);
+        EXPECT_FALSE(ends.first_is_gone());
+        target = {};
+        EXPECT_TRUE(ends.first_is_gone(), "an assignment over the last holder drops it");
     }
 } // namespace
 } // namespace ours

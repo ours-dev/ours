@@ -16,17 +16,11 @@ GKTL_COUNTER(DISPATCHER_THREAD_SPAWN_COUNT, "dispatcher.thread.spawn");
 GKTL_COUNTER(DISPATCHER_THREAD_DESTROY_COUNT, "dispatcher.thread.destroy");
 
 namespace ours::object {
-/// Every member below the base used to be left uninitialised. m_flags matters
-/// most: mark_active() read-modify-writes it before anything ever assigns it,
-/// so the Active bit was being OR-ed into whatever the allocator's memory
-/// happened to hold.
 ThreadDispatcher::ThreadDispatcher(ustl::Arc<ProcessDispatcher> process, char const *name)
     : Base()
     , m_name(name)
-    , m_flags()
     , m_state(State::Initial)
     , m_suspend_count(0)
-    , m_parked_reason()
     , m_kernel_thread(nullptr)
     , m_callbacks()
     , m_process(ustl::move(process))
@@ -44,7 +38,7 @@ ThreadDispatcher::ThreadDispatcher(ustl::Arc<ProcessDispatcher> process, char co
 /// The kernel thread is gone by the time this runs, or never was: a thread
 /// that ran exited, detached itself (mark_dead()) and dropped its reference
 /// to this object as it was destroyed; one that never started has none,
-/// because start() is what makes it (create_kernel_thread()).
+/// because start() is what makes it.
 ThreadDispatcher::~ThreadDispatcher() {
     DISPATCHER_THREAD_DESTROY_COUNT.add(1);
     log::info("object: thread (koid {}) of process '{}' destroyed", koid(), m_process->name());
@@ -61,38 +55,12 @@ auto ThreadDispatcher::create(ustl::Arc<ProcessDispatcher> process, char const *
         return Status::OutOfMem;
     }
 
-    *out = KernelHandle<Self>(ustl::move(self));
+    *out = adopt_new(ustl::move(self));
     return Status::Ok;
 }
 
 auto ThreadDispatcher::related_koid() const -> KoId {
     return m_process->koid();
-}
-
-/// The kernel thread, made at start and not before.
-///
-/// It is handed a raw pointer to this object, which therefore has to outlive
-/// it: activate() gives it a reference of its own (KernelThreadCallbacks)
-/// before it can run, and until then the caller of start() holds one.
-auto ThreadDispatcher::create_kernel_thread() -> Status {
-    m_canary.verify<Self>();
-
-    Guard guard{get_lock()};
-    if (m_state != State::Initial || m_kernel_thread != nullptr) {
-        return Status::BadState;
-    }
-
-    auto *const core_thread = task::Thread::spawn(
-        m_name.data(), [](void *arg) -> i32 { return Self::trampoline(static_cast<Self *>(arg)); },
-        this, task::DEFAULT_PRIORITY);
-    if (!core_thread) {
-        return Status::OutOfMem;
-    }
-    m_kernel_thread = core_thread;
-
-    log::debug("object: thread (koid {}) of process '{}' has its kernel thread", koid(),
-               m_process->name());
-    return Status::Ok;
 }
 
 auto ThreadDispatcher::current() -> Self * {
@@ -104,7 +72,7 @@ auto ThreadDispatcher::current() -> Self * {
     if (callbacks == nullptr) {
         return nullptr;
     }
-    // Only activate() gives a kernel thread callbacks.
+    // Only run_as() gives a kernel thread callbacks.
     return static_cast<KernelThreadCallbacks *>(callbacks)->thread();
 }
 
@@ -157,7 +125,7 @@ auto ThreadDispatcher::suspend() -> Status {
     m_suspend_count += 1;
     switch (m_state) {
         case State::Initial:
-            // No kernel thread to stop yet: activate() reads the count.
+            // No kernel thread to stop yet: run_as() reads the count.
             break;
         case State::Running:
         case State::Suspended:
@@ -248,21 +216,33 @@ auto ThreadDispatcher::start(TaskState const &state, bool const first_thread) ->
         return Status::InvArgs;
     }
 
-    // Nothing of this thread is written here: the process checks that it can
-    // take the thread and makes the kernel thread, and activate() saves the
-    // entry last, under this thread's lock, where nothing can refuse the
-    // start any more.
-    return m_process->attach_thread(*this, first_thread, state);
+    // With no lock held: this allocates a stack. The kernel thread is handed a raw pointer to this
+    // object; run_as() gives it a reference of its own before it can run.
+    auto *const kernel_thread = task::Thread::spawn(
+        m_name.data(), [](void *arg) -> i32 { return Self::trampoline(static_cast<Self *>(arg)); },
+        this, task::DEFAULT_PRIORITY);
+    if (kernel_thread == nullptr) {
+        return Status::OutOfMem;
+    }
+
+    auto const status = m_process->attach_thread(*this, *kernel_thread, first_thread, state);
+    if (status != Status::Ok) {
+        // It has not run and never will: detached, it is freed by the kill.
+        auto _ = kernel_thread->detach();
+        auto _ = kernel_thread->kill();
+    }
+    return status;
 }
 
-auto ThreadDispatcher::activate(TaskState const &entry, bool const starts_process) -> void {
-    Guard guard{get_lock()};
+auto ThreadDispatcher::run_as(task::Thread &kernel_thread, TaskState const &entry,
+                              bool const starts_process) -> Status {
+    m_canary.verify<Self>();
 
-    // create_kernel_thread() found this Initial under this lock, and the
-    // process's lock, which the caller has held since, is what any other start
-    // takes first; a kill leaves an Initial thread as it is.
-    DEBUG_ASSERT(m_state == State::Initial && m_kernel_thread != nullptr,
-                 "a thread activated twice, or without its kernel thread");
+    Guard guard{get_lock()};
+    if (m_state != State::Initial) {
+        return Status::BadState;
+    }
+    m_kernel_thread = &kernel_thread;
     m_user_entry = entry;
     m_starts_process = starts_process;
 
@@ -279,6 +259,7 @@ auto ThreadDispatcher::activate(TaskState const &entry, bool const starts_proces
         auto _ = m_kernel_thread->suspend();
     }
     auto _ = m_kernel_thread->resume();
+    return Status::Ok;
 }
 
 /// The kernel thread is exiting (task::Thread::Current::exit()), in its own
@@ -360,16 +341,14 @@ auto ThreadDispatcher::deliver_exception(ExceptionType const type) -> Delivery {
     // try_adopt() only refuses an object whose last owner is gone.
     auto self = ustl::Arc<Self>::try_adopt(this);
     DEBUG_ASSERT(self, "a thread raising an exception has no owner");
-    // Not const: ustl::Rc's constness is deep, and the wait below changes it.
     auto exception = ExceptionDispatcher::create(ustl::move(self), type);
-    if (!exception) {
+    if (!exception.dispatcher()) {
         // Out of memory: no handler can be told, and the process is killed.
         return Delivery::Undelivered;
     }
 
     // The thread's own slot, then its process's. The one exception goes to
-    // each in turn, reset in between by the wait (or by a failed send's
-    // discard).
+    // each in turn, its state put back in between by the wait.
     Exceptionate *const slots[] = {&m_exceptionate, &m_process->exceptionate()};
     auto told = false;
     for (auto *const slot: slots) {
@@ -391,8 +370,8 @@ auto ThreadDispatcher::deliver_exception(ExceptionType const type) -> Delivery {
     return Delivery::Undelivered;
 }
 
-auto ThreadDispatcher::offer_exception(Exceptionate &slot,
-                                       ustl::Arc<ExceptionDispatcher> &exception) -> Offer {
+auto ThreadDispatcher::offer_exception(Exceptionate &slot, KernelHandle<ExceptionDispatcher> &held)
+    -> Offer {
     {
         // Under this thread's lock: a kill takes the same lock, so it lands
         // either before the check below -- and nothing is sent for a thread
@@ -404,10 +383,13 @@ auto ThreadDispatcher::offer_exception(Exceptionate &slot,
         if (is_leaving_locked()) {
             return Offer::Killed;
         }
-        if (slot.send(exception) != Status::Ok) {
+        if (slot.send(held) != Status::Ok) {
             return Offer::Unsent;
         }
     }
+    // From here the handler's handle is the exception's holder, and its close is the answer.
+    auto exception = held.dispatcher();
+    held.reset();
 
     // Without the lock: the handler may take as long as it likes, and a kill
     // has to be able to take the lock meanwhile to reach this thread.
@@ -422,6 +404,8 @@ auto ThreadDispatcher::offer_exception(Exceptionate &slot,
     if (is_leaving_locked() || response == ExceptionDispatcher::Response::Killed) {
         return Offer::Killed;
     }
+    // The handler has let go, so this thread holds the exception again.
+    held = adopt_new(ustl::move(exception));
     if (response == ExceptionDispatcher::Response::Handled) {
         return Offer::Handled;
     }
@@ -435,18 +419,18 @@ auto ThreadDispatcher::offer_exception(Exceptionate &slot,
 auto ThreadDispatcher::report_process_start() -> void {
     struct Report {
         ThreadDispatcher *thread;
-        ustl::Arc<ExceptionDispatcher> exception;
+        KernelHandle<ExceptionDispatcher> exception;
     };
     Report report{.thread = this, .exception = {}};
     m_process->job().for_each_debugger(&report, [](void *const context, Exceptionate &debugger) {
         auto &report = *static_cast<Report *>(context);
-        if (!report.exception) {
+        if (!report.exception.dispatcher()) {
             // Owned, as in deliver_exception(): this thread is running it.
             auto self = ustl::Arc<Self>::try_adopt(report.thread);
             DEBUG_ASSERT(self, "a starting thread has no owner");
             report.exception =
                 ExceptionDispatcher::create(ustl::move(self), ExceptionType::ProcessStarting);
-            if (!report.exception) {
+            if (!report.exception.dispatcher()) {
                 return false;
             }
         }

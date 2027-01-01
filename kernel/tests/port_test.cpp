@@ -88,24 +88,16 @@ namespace {
     /// tears down whatever is still armed, which must happen before a channel
     /// end with observers on it goes.
     struct Round {
-        KernelHandle<ChannelDispatcher> stranded_end;
-        KernelHandle<ChannelDispatcher> raced_end;
+        /// The stranded waits are armed through the first, the raced ones through the second,
+        /// which closes in a cancel round.
+        ustl::Box<Handle> stranded_end;
+        ustl::Box<Handle> raced_end;
         bool cancel = false;
         usize delay = 0;
         std::atomic<u32> ready{0};
         std::atomic<bool> go{false};
         KernelHandle<PortDispatcher> port;
     };
-
-    /// The stand-in handle every raced wait is armed through: what cancel()
-    /// is given when that handle closes. The stranded waits use another.
-    auto raced_handle(Round &round) -> void const * {
-        return &round.raced_end;
-    }
-
-    auto stranded_handle(Round &round) -> void const * {
-        return &round.stranded_end;
-    }
 
     /// Both threads arrive, then start together.
     auto start_together(Round &round) -> void {
@@ -119,7 +111,7 @@ namespace {
     auto closer_routine(void *const arg) -> i32 {
         auto &round = *static_cast<Round *>(arg);
         start_together(round);
-        round.port.reset(ustl::Arc<PortDispatcher>());
+        round.port.reset();
         return 0;
     }
 
@@ -131,13 +123,12 @@ namespace {
             arch::spin_hint();
         }
         if (round.cancel) {
-            // What a handle close does: cancel the waits made through it,
-            // then let go of the object -- the last holder here, unless the
-            // tear-down is holding it between its two steps.
-            round.raced_end.dispatcher()->cancel(raced_handle(round));
-            round.raced_end.reset(ustl::Arc<ChannelDispatcher>());
+            // The handle's close cancels the waits made through it, then lets
+            // go of the object -- the last holder here, unless the tear-down
+            // is holding it between its two steps.
+            round.raced_end.reset();
         } else {
-            round.raced_end.dispatcher()->update_state(Signals::None, Signals::Readable);
+            round.raced_end->dispatcher()->update_state(Signals::None, Signals::Readable);
         }
         return 0;
     }
@@ -153,9 +144,8 @@ namespace {
         return thread;
     }
 
-    /// Arms |count| waits for Readable on |end|, through |handle|.
-    auto arm(Round &round, KernelHandle<ChannelDispatcher> &end, void const *const handle,
-             usize const count) -> bool {
+    /// Arms |count| waits for Readable through |end|.
+    auto arm(Round &round, Handle &end, usize const count) -> bool {
         auto &port = *round.port.dispatcher().as_ptr_mut();
         auto &object = end.dispatcher();
         for (usize key = 0; key < count; ++key) {
@@ -164,7 +154,7 @@ namespace {
             if (observer == nullptr) {
                 return false;
             }
-            if (object->attach_port_observer(observer, port, handle, Signals::Readable) !=
+            if (object->attach_port_observer(observer, port, end, Signals::Readable) !=
                 Status::Ok) {
                 delete observer;
                 return false;
@@ -183,16 +173,24 @@ namespace {
         round->delay = (index * 37) % 256;
 
         Rights rights = Rights::None;
+        KernelHandle<ChannelDispatcher> stranded_end;
+        KernelHandle<ChannelDispatcher> raced_end;
         if (PortDispatcher::create(PortCreateOptions::None, &round->port, &rights) != Status::Ok ||
-            ChannelDispatcher::create(&round->stranded_end, &round->raced_end, &rights) !=
-                Status::Ok) {
+            ChannelDispatcher::create(&stranded_end, &raced_end, &rights) != Status::Ok) {
+            delete round;
+            return false;
+        }
+        round->stranded_end =
+            Handle::make(ustl::move(stranded_end), rights, Handle::Charge::Nobody);
+        round->raced_end = Handle::make(ustl::move(raced_end), rights, Handle::Charge::Nobody);
+        if (!round->stranded_end || !round->raced_end) {
             delete round;
             return false;
         }
         auto const weak = round->port.dispatcher().downgrade();
 
-        if (!arm(*round, round->raced_end, raced_handle(*round), RACED) ||
-            !arm(*round, round->stranded_end, stranded_handle(*round), STRANDED)) {
+        if (!arm(*round, *round->raced_end, RACED) ||
+            !arm(*round, *round->stranded_end, STRANDED)) {
             log::error("port:   round {}: arming a wait failed", index);
             // No thread has the round yet. Freeing it closes the port first,
             // which tears down whatever was armed.
@@ -260,8 +258,8 @@ namespace {
             FAIL("make the port and channel ends for the refusal checks");
         }
         auto const weak = port.dispatcher().downgrade();
-        auto port_handle = Handle::make(KernelHandle<Dispatcher>(ustl::move(port)), port_rights);
-        auto end_handle = Handle::make(KernelHandle<Dispatcher>(ustl::move(end1)), end_rights);
+        auto port_handle = Handle::make(ustl::move(port), port_rights);
+        auto end_handle = Handle::make(ustl::move(end1), end_rights);
         if (!port_handle || !end_handle) {
             FAIL("make the port and end handles");
         }
@@ -355,15 +353,16 @@ namespace {
 
         PortPacket out{};
         EXPECT_TRUE(port->queue(owner.packet()) == Status::Ok &&
-                        port->dequeue(0, &out) == Status::Ok && out.key == KEY &&
-                        owner.nr_freed == 1,
+                        port->dequeue(time::Deadline::passed(), &out) == Status::Ok &&
+                        out.key == KEY && owner.nr_freed == 1,
                     "a queued packet is read with its key, and handed back to its owner once");
 
         owner.requeue_to = port.as_ptr_mut();
-        auto const first =
-            port->queue(owner.packet()) == Status::Ok && port->dequeue(0, &out) == Status::Ok;
-        auto const again =
-            owner.requeued == Status::Ok && port->dequeue(0, &out) == Status::Ok && out.key == KEY;
+        auto const first = port->queue(owner.packet()) == Status::Ok &&
+                           port->dequeue(time::Deadline::passed(), &out) == Status::Ok;
+        auto const again = owner.requeued == Status::Ok &&
+                           port->dequeue(time::Deadline::passed(), &out) == Status::Ok &&
+                           out.key == KEY;
         EXPECT_TRUE(first && again && owner.nr_freed == 3,
                     "free() runs with the port's lock let go: the owner queues the packet again "
                     "from it, and it is read again");
@@ -371,18 +370,18 @@ namespace {
         EXPECT_TRUE(port->queue(owner.packet()) == Status::Ok &&
                         port->cancel_queued(owner.packet()) && owner.nr_freed == 3 &&
                         !port->cancel_queued(owner.packet()) &&
-                        port->dequeue(0, &out) == Status::TimeOut,
+                        port->dequeue(time::Deadline::passed(), &out) == Status::TimeOut,
                     "cancel_queued() takes a queued packet back with no free(), only once, and "
                     "leaves nothing to read");
         EXPECT_TRUE(port->queue(owner.packet()) == Status::Ok &&
-                        port->dequeue(0, &out) == Status::Ok &&
+                        port->dequeue(time::Deadline::passed(), &out) == Status::Ok &&
                         !port->cancel_queued(owner.packet()) && owner.nr_freed == 4,
                     "a packet already read cannot be cancelled: free() has it");
 
         // The last handle goes with the packet queued: dropped, and handed
         // back once.
         EXPECT_TRUE(port->queue(owner.packet()) == Status::Ok, "the packet is queued once more");
-        handle.reset(ustl::Arc<PortDispatcher>());
+        handle.reset();
         EXPECT_TRUE(owner.nr_freed == 5, "the port's last handle going drops it, handed back once");
         EXPECT_TRUE(port->queue(owner.packet()) == Status::BadHandle && owner.nr_freed == 5 &&
                         !port->cancel_queued(owner.packet()),

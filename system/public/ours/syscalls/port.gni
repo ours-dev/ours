@@ -62,12 +62,12 @@ ours_syscalls_port = [
     name = "port_wait"
     brief = "Takes the first packet queued on |port| into |packet|."
     doc = [
-      "|deadline| is 0 to poll, which answers TimeOut when the queue is",
-      "empty, or INSTANT_INFINITE to wait for a packet; any other value is",
-      "NotSupported until a program can read a clock. |port| must name a",
-      "port (BadType) with Read (AccessDenied), and those answers come",
-      "before the deadline's. The packet leaves the queue before it is",
-      "written out, so a |packet| that cannot be written (InvArgs) loses it.",
+      "Waits for one until |deadline|, a time on the monotonic clock",
+      "(clock_get_monotonic), and then answers TimeOut; INSTANT_INFINITE",
+      "waits for ever, and a deadline that has passed, 0 or less among them,",
+      "only looks. |port| must name a port (BadType) with Read",
+      "(AccessDenied). The packet leaves the queue before it is written out,",
+      "so a |packet| that cannot be written (InvArgs) loses it.",
     ]
     args = [
       {

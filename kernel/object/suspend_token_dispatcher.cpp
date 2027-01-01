@@ -23,11 +23,11 @@ auto SuspendTokenDispatcher::create(ustl::Arc<ThreadDispatcher> thread, KernelHa
         return Status::NotSupported;
     }
 
-    auto *const token = new (mm::ALLOC_KERNEL) Self();
-    if (token == nullptr) {
+    auto held = adopt_new(ustl::Arc<Self>::adopt(new (mm::ALLOC_KERNEL) Self()));
+    auto &token = held.dispatcher();
+    if (!token) {
         return Status::OutOfMem;
     }
-    KernelHandle<Self> held(token);
 
     if (auto const status = thread->suspend(); Status::Ok != status) {
         return status;

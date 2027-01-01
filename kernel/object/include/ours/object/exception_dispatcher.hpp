@@ -42,8 +42,9 @@ class ExceptionDispatcher final: public ExceptionDispatcherBase {
         Killed,
     };
 
-    /// An exception of |type| raised by |thread|. Null when out of memory.
-    static auto create(ustl::Arc<ThreadDispatcher> thread, ExceptionType type) -> ustl::Arc<Self>;
+    /// Makes an exception of |type| raised by |thread|, held by the caller; empty when out of memory.
+    static auto create(ustl::Arc<ThreadDispatcher> thread, ExceptionType type)
+        -> KernelHandle<Self>;
 
     /// The thread that raised it. Held for as long as the exception is.
     [[nodiscard]]
@@ -95,12 +96,6 @@ class ExceptionDispatcher final: public ExceptionDispatcherBase {
     [[nodiscard]]
     auto wait_for_handle_close() -> Response;
 
-    /// For a send that minted the handle and then failed: the handle died
-    /// without reaching a handler, and its on_zero_handles() signalled an
-    /// answer nobody gave. Takes that back, so that the next send's wait
-    /// waits.
-    auto discard_handle_close() -> void;
-
   private:
     friend class Dispatcher;
 
@@ -118,8 +113,8 @@ class ExceptionDispatcher final: public ExceptionDispatcherBase {
     Rights m_process_rights TA_GUARDED(get_lock());
 
     /// Signalled by on_zero_handles(). Manual-reset, and unsignalled again by the one thread that
-    /// waits on it once it has the answer, and by discard_handle_close(); with one handle out at a
-    /// time that is equivalent to an AutoUnsignal event.
+    /// waits on it once it has the answer; with one handle out at a time that is equivalent to an
+    /// AutoUnsignal event.
     sync::Event m_response;
 };
 

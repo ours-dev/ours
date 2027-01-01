@@ -25,7 +25,8 @@ using EventRingDispatcherBase = SoloDispatcher<EventRingDispatcher, RIGHTS_DEFAU
 
 /// The receiving end of a shared-memory event ring.
 ///
-/// The ring holds a reference to its built-in EndpointDispatcher and its pinned backing VmObject,
+/// The ring is a holder of its built-in EndpointDispatcher, so a mint can hand out a handle to it
+/// whether or not a program has one, and keeps a reference to its pinned backing VmObject,
 /// and invokes its opaque teardown hook when its last user handle closes so that senders holding
 /// minted endpoint handles never keep a dead receiver alive. Minting from a ring handle yields a
 /// handle to its endpoint, while duplicating a ring handle keeps the receiving end.
@@ -37,7 +38,7 @@ class EventRingDispatcher final: public EventRingDispatcherBase {
     using TeardownFn = auto (*)(void *context, u64 ring_id) -> void;
 
     [[nodiscard]]
-    static auto create(u64 ring_id, ustl::Arc<EndpointDispatcher> endpoint,
+    static auto create(u64 ring_id, KernelHandle<EndpointDispatcher> endpoint,
                        ustl::Arc<mm::VmObjectPaged> vmo, TeardownFn teardown, void *context,
                        KernelHandle<EventRingDispatcher> *out, Rights *rights) -> Status;
 
@@ -50,7 +51,7 @@ class EventRingDispatcher final: public EventRingDispatcherBase {
     /// The built-in endpoint attached to this ring, yielded by mint_target().
     [[nodiscard]]
     auto endpoint() const -> ustl::Arc<EndpointDispatcher> const & {
-        return m_endpoint;
+        return m_endpoint.dispatcher();
     }
 
     /// The pinned shared memory backing this ring's SQ/CQ pages.
@@ -61,12 +62,12 @@ class EventRingDispatcher final: public EventRingDispatcherBase {
 
     [[nodiscard]]
     auto related_koid() const -> KoId {
-        return m_endpoint ? m_endpoint->koid() : 0;
+        return endpoint()->koid();
     }
 
     [[nodiscard]]
     auto mint_target() -> ustl::Arc<Dispatcher> {
-        return m_endpoint;
+        return endpoint();
     }
 
     auto on_zero_handles() -> void;
@@ -74,14 +75,14 @@ class EventRingDispatcher final: public EventRingDispatcherBase {
   private:
     friend class Dispatcher;
 
-    EventRingDispatcher(u64 ring_id, ustl::Arc<EndpointDispatcher> endpoint,
+    EventRingDispatcher(u64 ring_id, KernelHandle<EndpointDispatcher> endpoint,
                         ustl::Arc<mm::VmObjectPaged> vmo, TeardownFn teardown, void *context);
     ~EventRingDispatcher();
 
     auto teardown_once() -> void;
 
     u64 const m_ring_id;
-    ustl::Arc<EndpointDispatcher> const m_endpoint;
+    KernelHandle<EndpointDispatcher> const m_endpoint;
     ustl::Arc<mm::VmObjectPaged> const m_vmo;
     TeardownFn const m_teardown;
     void *const m_context;

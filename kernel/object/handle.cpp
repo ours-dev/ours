@@ -175,24 +175,6 @@ namespace {
     // the price of a badge that travels with the handle.
     static_assert(sizeof(Handle) == 56, "Handle's size is the arena's size; see above");
 
-    /// The account a handle made now is charged to: the calling process's,
-    /// or none when the kernel makes it on its own behalf (the root job handle
-    /// the first program starts with). Empty with |refused| set when the
-    /// process is at HANDLE_MAX_PER_PROCESS.
-    auto charge_current(bool *const refused) -> ustl::Arc<HandleAccount> {
-        *refused = false;
-        auto *const process = ProcessDispatcher::current();
-        if (process == nullptr) {
-            return {};
-        }
-        auto account = process->handle_account();
-        if (!account->try_charge()) {
-            *refused = true;
-            return {};
-        }
-        return account;
-    }
-
     HandleArena HANDLE_ARENA;
 } // namespace
 
@@ -228,17 +210,12 @@ Handle::~Handle() {
     // nothing; this covers any path that destroys a handle without a table. A wait that outlived
     // its handle would leave a PortObserver linked on an object nothing refers to: never freed,
     // keeping its port alive, and naming the object by a bare pointer that outlives the object.
-    if (m_dispatcher) {
-        m_dispatcher->cancel(this);
-    }
+    m_dispatcher->cancel(*this);
 
-    // The handle count drops with the handle, and the last one out tells the
-    // object. That notification can do real work -- a channel end raises
-    // PEER_CLOSED on its peer -- which is why no Handle is ever destroyed while
-    // a table lock is held (see HandleTable).
-    if (m_dispatcher && m_dispatcher->decrease_handle_count()) {
-        m_dispatcher->on_zero_handles();
-    }
+    // The last holder out tells the object. That can do real work -- a channel
+    // end raises PEER_CLOSED on its peer -- which is why no Handle is ever
+    // destroyed while a table lock is held (see HandleTable).
+    m_dispatcher->drop_holder();
 
     // The creator's room back, whether the handle died in its table, in
     // someone else's, or in a message nobody read.
@@ -254,122 +231,105 @@ auto Handle::Disposer::operator()(Handle *const handle) const noexcept -> void {
     HANDLE_ARENA.release(HANDLE_ARENA.index_of(handle));
 }
 
-auto Handle::reserve_slot() -> ustl::Option<u32> {
-    auto base_value = HANDLE_ARENA.reserve();
-    if (!base_value) {
-        // Not a panic: a program that opens handles without closing them can
-        // reach this, and what a program can reach must not take the kernel
-        // down.
-        OBJECT_HANDLE_ARENA_EXHAUSTED.add(1);
-        log::warn("object: the handle arena is full ({} slots)", HANDLE_ARENA_SLOTS);
+/// Either both or none: a handle that is refused costs its process nothing.
+class Handle::Reservation final {
+  public:
+    explicit Reservation(Charge const charge) {
+        // A kernel thread has no process: what it makes, as the root job's handle for the first
+        // program, counts in nobody's quota.
+        if (auto *const process = ProcessDispatcher::current();
+            charge == Charge::CurrentProcess && process != nullptr) {
+            auto account = process->handle_account();
+            if (!account->try_charge()) {
+                return;
+            }
+            m_account = ustl::move(account);
+        }
+        m_slot = HANDLE_ARENA.reserve();
+        if (!m_slot) {
+            // Not a panic: a program that opens handles without closing them
+            // can reach this, and what a program can reach must not take the
+            // kernel down.
+            OBJECT_HANDLE_ARENA_EXHAUSTED.add(1);
+            log::warn("object: the handle arena is full ({} slots)", HANDLE_ARENA_SLOTS);
+        }
     }
-    return base_value;
-}
 
-auto Handle::emplace(u32 const base_value, ustl::Arc<Dispatcher> dispatcher, Rights const rights,
-                     ustl::Arc<HandleAccount> account, ustl::Arc<Badge> badge) -> ustl::Box<Self> {
-    dispatcher->increase_handle_count();
-    // Placement new rather than std::construct_at: the constructor is
-    // private, so only a member of Handle may name it.
-    auto *const handle = ::new (HANDLE_ARENA.slot(base_value))
-        Self(ustl::move(dispatcher), rights, base_value, ustl::move(account), ustl::move(badge));
-    HANDLE_ARENA.publish(base_value);
-    return ustl::Box<Self>::from_raw(handle);
-}
+    ~Reservation() {
+        if (m_slot) {
+            HANDLE_ARENA.release(*m_slot & HANDLE_INDEX_MASK);
+        }
+        if (m_account) {
+            m_account->refund();
+        }
+    }
 
-auto Handle::make(KernelHandle<Dispatcher> kernel_handle, Rights const rights) -> ustl::Box<Self> {
+    Reservation(Reservation const &) = delete;
+    auto operator=(Reservation const &) -> Reservation & = delete;
+
+    explicit operator bool() const {
+        return m_slot.is_some();
+    }
+
+    /// Builds the handle. |counted| has it in its count already, so that the count is never seen
+    /// lower than the number of handles that name the object.
+    auto build(ustl::Arc<Dispatcher> counted, Rights const rights, ustl::Arc<Badge> badge)
+        -> ustl::Box<Handle> {
+        auto const base_value = *m_slot;
+        m_slot = ustl::NONE;
+        // Placement new rather than std::construct_at: the constructor is
+        // private, so only a member of Handle may name it.
+        auto *const handle = ::new (HANDLE_ARENA.slot(base_value)) Handle(
+            ustl::move(counted), rights, base_value, ustl::move(m_account), ustl::move(badge));
+        HANDLE_ARENA.publish(base_value);
+        return ustl::Box<Handle>::from_raw(handle);
+    }
+
+  private:
+    ustl::Option<u32> m_slot;
+    ustl::Arc<HandleAccount> m_account;
+};
+
+auto Handle::make(KernelHandle<Dispatcher> kernel_handle, Rights const rights, Charge const charge)
+    -> ustl::Box<Self> {
     if (!kernel_handle.dispatcher()) {
-        return ustl::Box<Self>();
+        return {};
     }
-
-    // The account and the slot first, and only then the reference. If either is refused the
-    // KernelHandle still holds the object when this returns, so its destructor tells the object it
-    // lost its last holder (a channel end dropped here raises PEER_CLOSED on its peer).
-    auto refused = false;
-    auto account = charge_current(&refused);
-    if (refused) {
-        return ustl::Box<Self>();
+    Reservation reservation{charge};
+    if (!reservation) {
+        return {};
     }
-    auto const base_value = reserve_slot();
-    if (!base_value) {
-        if (account) {
-            account->refund();
-        }
-        return ustl::Box<Self>();
-    }
-
-    // release(), not a copy: the reference moves from the KernelHandle into
-    // the Handle, and the object must not be told it lost a holder -- it is
-    // gaining one.
-    return emplace(*base_value, kernel_handle.release(), rights, ustl::move(account), {});
+    return reservation.build(kernel_handle.take(), rights, {});
 }
 
-auto Handle::make(ustl::Arc<Dispatcher> kernel_handle, Rights const rights) -> ustl::Box<Self> {
-    if (!kernel_handle) {
-        return ustl::Box<Self>();
-    }
-    auto refused = false;
-    auto account = charge_current(&refused);
-    if (refused) {
-        return ustl::Box<Self>();
-    }
-    auto const base_value = reserve_slot();
-    if (!base_value) {
-        if (account) {
-            account->refund();
-        }
-        return ustl::Box<Self>();
-    }
-    return emplace(*base_value, ustl::move(kernel_handle), rights, ustl::move(account), {});
+auto Handle::make_from_existing(ustl::Arc<Dispatcher> dispatcher, Rights const rights,
+                                Charge const charge) -> ustl::Box<Self> {
+    return make_counted(ustl::move(dispatcher), rights, charge, {});
 }
 
-auto Handle::make_uncharged(ustl::Arc<Dispatcher> dispatcher, Rights const rights)
-    -> ustl::Box<Self> {
-    if (!dispatcher) {
-        return ustl::Box<Self>();
-    }
-    auto const base_value = reserve_slot();
-    if (!base_value) {
-        return ustl::Box<Self>();
-    }
-    return emplace(*base_value, ustl::move(dispatcher), rights, ustl::Arc<HandleAccount>(), {});
+auto Handle::clone(Self const &source, Rights const rights) -> ustl::Box<Self> {
+    DEBUG_ASSERT(source.has_rights(rights), "a clone may not widen its source's rights");
+    return make_counted(source.m_dispatcher, rights, Charge::CurrentProcess, source.m_badge);
 }
 
-auto Handle::clone(Self *const source, Rights const rights) -> ustl::Box<Self> {
-    DEBUG_ASSERT(source);
-    DEBUG_ASSERT(source->has_rights(rights), "a clone may not widen its source's rights");
-    return copy_of(source->m_dispatcher, rights, source->m_badge);
-}
-
-auto Handle::mint(Self *const source, ustl::Arc<Dispatcher> target, Rights const rights,
+auto Handle::mint(Self const &source, ustl::Arc<Dispatcher> target, Rights const rights,
                   ustl::Arc<Badge> badge) -> ustl::Box<Self> {
-    DEBUG_ASSERT(source);
-    DEBUG_ASSERT(target);
-    DEBUG_ASSERT(source->has_rights(rights), "a mint may not widen its source's rights");
-    return copy_of(ustl::move(target), rights, ustl::move(badge));
+    DEBUG_ASSERT(source.has_rights(rights), "a mint may not widen its source's rights");
+    return make_counted(ustl::move(target), rights, Charge::CurrentProcess, ustl::move(badge));
 }
 
-auto Handle::replace(Self *const source, Rights const rights) -> ustl::Box<Self> {
-    DEBUG_ASSERT(source);
-    return copy_of(source->m_dispatcher, rights, source->m_badge);
+auto Handle::replace(Self const &source, Rights const rights) -> ustl::Box<Self> {
+    return make_counted(source.m_dispatcher, rights, Charge::CurrentProcess, source.m_badge);
 }
 
-auto Handle::copy_of(ustl::Arc<Dispatcher> dispatcher, Rights const rights, ustl::Arc<Badge> badge)
-    -> ustl::Box<Self> {
-    auto refused = false;
-    auto account = charge_current(&refused);
-    if (refused) {
-        return ustl::Box<Self>();
+auto Handle::make_counted(ustl::Arc<Dispatcher> dispatcher, Rights const rights,
+                          Charge const charge, ustl::Arc<Badge> badge) -> ustl::Box<Self> {
+    DEBUG_ASSERT(dispatcher, "a handle to no object");
+    Reservation reservation{charge};
+    if (!reservation || !dispatcher->add_holder()) {
+        return {};
     }
-    auto const base_value = reserve_slot();
-    if (!base_value) {
-        if (account) {
-            account->refund();
-        }
-        return ustl::Box<Self>();
-    }
-    return emplace(*base_value, ustl::move(dispatcher), rights, ustl::move(account),
-                   ustl::move(badge));
+    return reservation.build(ustl::move(dispatcher), rights, ustl::move(badge));
 }
 
 auto Handle::from_base_value(u32 const base_value) -> Self * {

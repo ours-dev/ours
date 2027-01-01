@@ -26,7 +26,7 @@ constexpr auto RIGHTS_DEFAULT_THREAD = Rights::Basic | Rights::Io | Rights::Prop
 
 using ThreadDispatcherBase = SoloDispatcher<ThreadDispatcher, RIGHTS_DEFAULT_THREAD, Signals::None>;
 
-class ThreadDispatcher: public ThreadDispatcherBase {
+class ThreadDispatcher final: public ThreadDispatcherBase {
     using Self = ThreadDispatcher;
     using Base = ThreadDispatcherBase;
 
@@ -45,12 +45,13 @@ class ThreadDispatcher: public ThreadDispatcherBase {
     ///              from this object.
     ///
     /// What a program sees of them through a handle: ThreadRunning is raised as the thread leaves
-    /// Initial (activate()), ThreadSuspended in its place while it is Suspended, and Terminated, in
+    /// Initial (run_as()), ThreadSuspended in its place while it is Suspended, and Terminated, in
     /// the place of either, once it is Dead (ProcessDispatcher::detach_thread()). Dying raises
     /// nothing of its own: what an observer waits for is the end, Dead.
     ///
-    /// The kernel thread is made at start, under the process's lock and after the process's state
-    /// was checked, so a thread that does not start has nothing to dispose of.
+    /// The kernel thread is made at start, with no lock held, and is this object's from the step
+    /// that makes the thread Running. One whose start is refused is ended by start(), never having
+    /// run.
     enum class State {
         Initial,
         Running,
@@ -58,8 +59,6 @@ class ThreadDispatcher: public ThreadDispatcherBase {
         Dying,
         Dead,
     };
-
-    enum class ParkedReason : u16 {};
 
     struct TaskState {
         VirtAddr entry{};
@@ -84,36 +83,30 @@ class ThreadDispatcher: public ThreadDispatcherBase {
     [[noreturn]]
     static auto exit_current() -> void;
 
-    /// Starts this thread at |state|: the first thread of its process (|first_thread|, only
-    /// ProcessDispatcher::start() says so) or a later one. BadState unless it is Initial (a thread
-    /// starts once) and its process can take one (ProcessDispatcher::attach_thread()); InvArgs for
-    /// an entry point that is not a user address. A start that is refused changes nothing about
-    /// this thread: the entry is saved by activate(), under this thread's lock, once every check
-    /// has passed.
-    auto start(TaskState const &state, bool first_thread) -> Status;
-
-    /// Makes the kernel thread this object will run as.
+    /// Starts this thread at |state|, as the first thread of its process or as a later one.
     ///
-    /// Behavior: called by ProcessDispatcher::attach_thread() once the process's state is checked and
-    /// before anything else about the start is done, so that a failure here leaves the process, the
-    /// thread and the list as they were. Takes this thread's own lock after the process's.
+    /// Behavior: |first_thread| is ProcessDispatcher::start()'s alone. The kernel thread and its
+    /// stack are made first, before any lock is taken. A start that is refused changes nothing about
+    /// this thread.
     ///
     /// Returns:
-    ///   - Ok: activate() may follow.
-    ///   - BadState: this thread has been started.
-    ///   - OutOfMem: there is no memory for the thread or its stack.
-    ///
-    /// Pre:
-    ///   - The process's lock is held.
-    auto create_kernel_thread() -> Status;
+    ///   - Ok: the thread is started.
+    ///   - InvArgs: the entry point is not a user address.
+    ///   - OutOfMem: there is no memory for the kernel thread or its stack.
+    ///   - BadState: the thread has been started, or its process cannot take it.
+    auto start(TaskState const &state, bool first_thread) -> Status;
 
-    /// One more hold on this thread: the suspend count goes up, and the step
-    /// from 0 to 1 suspends the kernel thread, which stops at its next way
-    /// back to ring 3. A thread not started yet is only counted, and starts
-    /// suspended (activate()). BadState for a thread that is Dying or Dead:
-    /// it will not return to ring 3, so the stop could never come. Called by
-    /// SuspendTokenDispatcher::create(); takes this thread's lock, then its
-    /// kernel thread's, as kill() does.
+    /// Adds one hold on this thread, which stops at its next way back to ring 3.
+    ///
+    /// Behavior: the step of the count from 0 to 1 suspends the kernel thread; a thread not started
+    /// yet is only counted, and starts suspended (run_as()). Called by
+    /// SuspendTokenDispatcher::create(); takes this thread's lock, then its kernel thread's, as
+    /// kill() does.
+    ///
+    /// Returns:
+    ///   - Ok: the hold counts, until a resume() undoes it.
+    ///   - BadState: the thread is Dying or Dead. It will not return to ring 3, so the stop could
+    ///     never come.
     auto suspend() -> Status;
 
     /// One hold fewer: the step from 1 to 0 resumes the kernel thread. A
@@ -121,19 +114,6 @@ class ThreadDispatcher: public ThreadDispatcherBase {
     /// alone, its kernel thread on its way out or gone. Called by a suspend
     /// token's on_zero_handles(), once per suspend() that answered Ok.
     auto resume() -> void;
-
-    /// Makes this thread Running, to start at |entry| as the one that starts its process or not
-    /// (|starts_process|).
-    ///
-    /// Behavior: attaches the kernel thread to this object and to the process's address space, and
-    /// starts it; with suspends held on it, it stops before its first instruction. They are counted
-    /// under the lock that moves the thread out of Initial, so a suspend is either seen here or
-    /// finds the thread Running. Takes this thread's own lock after the process's.
-    ///
-    /// Pre:
-    ///   - create_kernel_thread() answered Ok, under the hold of the process's lock that lasts
-    ///     until this returns.
-    auto activate(TaskState const &entry, bool starts_process) -> void;
 
     /// Tells this thread to die: a thread that has started moves to Dying and
     /// its kernel thread gets the Kill signal, which it acts on at its next
@@ -184,26 +164,37 @@ class ThreadDispatcher: public ThreadDispatcherBase {
     /// //kernel/lib/syscall keeps to kernel/object's headers (design 4.7).
     auto on_bad_syscall(u64 number, VirtAddr ip, VirtAddr sp) -> void;
 
-    FORCE_INLINE
-    auto mark_active() -> void {
-        m_flags |= Flags::Active;
-    }
+  private:
+    friend class Dispatcher;
+    // A start and an exit change the process's list and this thread's state in
+    // one step, under the process's lock: run_as() and mark_dead().
+    friend class ProcessDispatcher;
+
+    /// Makes this thread Running, as |kernel_thread|, which starts at |entry|.
+    ///
+    /// Behavior: one step under this thread's lock, taken after the process's. The kernel thread is
+    /// tied to this object and to the process's address space, and resumed; with suspends held on
+    /// it, it stops before its first instruction. A suspend is counted under the same lock, so it
+    /// is either seen here or finds the thread Running.
+    ///
+    /// Returns:
+    ///   - Ok: the kernel thread is this object's, and may run already.
+    ///   - BadState: this thread has been started. |kernel_thread| is untouched.
+    ///
+    /// Pre:
+    ///   - the process's lock is held, and the process can take a thread.
+    ///   - |kernel_thread| was made for this object and has not run.
+    auto run_as(task::Thread &kernel_thread, TaskState const &entry, bool starts_process) -> Status;
 
     /// Marks this thread gone, as it leaves its process: Dead, and no longer
     /// pointing at a kernel thread that is about to be destroyed.
     ///
     /// Called by ProcessDispatcher::detach_thread() with the process's lock
-    /// held; takes this thread's own lock after it, the order attach_thread()
-    /// uses too.
+    /// held; takes this thread's own lock after it, the order run_as() uses
+    /// too.
     auto mark_dead() -> void;
 
-  private:
-    enum class Flags {
-        Active = 0_bit,
-    };
-    USTL_ENABLE_INNER_ENUM_BITMASK(Flags);
-
-    friend class Dispatcher;
+    /// What the kernel thread calls    friend class Dispatcher;
 
     /// What the kernel thread calls, passed on to its dispatcher. A member, not a base: a
     /// dispatcher has no vtable.
@@ -283,13 +274,14 @@ class ThreadDispatcher: public ThreadDispatcherBase {
         Killed,
     };
 
-    /// Sends |exception| on |slot| and waits for the handler's answer. The
+    /// Sends the exception |held| holds on |slot| and waits for the handler's answer. The
     /// send runs under this thread's lock, so a kill cannot come between
     /// "still running" and "sent"; the wait runs without it, and the state is
     /// looked at again after it, so a kill that came during the wait wins
-    /// over any answer. Leaves |exception| ready for the next slot.
+    /// over any answer. |held| holds the exception again after it, ready for
+    /// the next slot, unless the answer is Killed.
     [[nodiscard]]
-    auto offer_exception(Exceptionate &slot, ustl::Arc<ExceptionDispatcher> &exception) -> Offer;
+    auto offer_exception(Exceptionate &slot, KernelHandle<ExceptionDispatcher> &held) -> Offer;
 
     /// This thread is its process's first, about to run its first
     /// instruction: each debugger channel of the process's job is told the
@@ -329,23 +321,21 @@ class ThreadDispatcher: public ThreadDispatcherBase {
     /// made, and it is not made until then.
     ktl::Name<MAX_NAME_LEN> m_name;
 
-    Flags m_flags;
     State m_state TA_GUARDED(get_lock());
     /// How many suspend tokens hold this thread (suspend(), resume()).
     u32 m_suspend_count TA_GUARDED(get_lock());
-    ParkedReason m_parked_reason;
     /// The kernel thread this object runs as; null once the thread has
     /// exited (mark_dead()), because the task::Thread is destroyed after its
     /// exit while this object may live on in handles.
     task::Thread *m_kernel_thread TA_GUARDED(get_lock());
-    /// Bound by activate(), before the kernel thread runs, and its alone from then on.
+    /// Bound by run_as(), before the kernel thread runs, and its alone from then on.
     KernelThreadCallbacks m_callbacks;
 
     ustl::Arc<ProcessDispatcher> m_process;
 
     /// See exceptionate().
     Exceptionate m_exceptionate;
-    /// Where the thread's first instruction is. Saved once, by activate(),
+    /// Where the thread's first instruction is. Saved once, by run_as(),
     /// under this object's lock and before the kernel thread is first
     /// resumed; read only by that thread, in trampoline(), once it runs. Not
     /// TA_GUARDED: the read is ordered by the resume, not by the lock.

@@ -32,7 +32,8 @@ auto pager_create(u32 const options, user_copy::UserOutPtr<ours::Uandle> const o
 /// Both handles first, in argument order, so that a bad handle outranks every
 /// argument error (design 4.5). The pager needs AttachVmo, to tie a VMO to
 /// itself; the port Write, since the VMO's requests are queued on it.
-/// Everything about the options and the size is the pager's.
+/// Everything about the options and the size is the pager's. The port hears of
+/// the VMO only once the program has it: a call that fails leaves it empty.
 auto pager_create_vmo(ours::Uandle const pager, VmoOptions const options, ours::Uandle const port,
                       u64 const key, u64 const size, user_copy::UserOutPtr<ours::Uandle> const out)
     -> Status {
@@ -48,14 +49,15 @@ auto pager_create_vmo(ours::Uandle const pager, VmoOptions const options, ours::
         return status;
     }
 
-    KernelHandle<VmoDispatcher> vmo;
-    Rights rights = Rights::None;
-    if (auto const status = pager_dispatcher->create_vmo(options, ustl::move(port_dispatcher), key,
-                                                         size, vmo, rights);
-        status != Status::Ok) {
-        return status;
+    auto made = pager_dispatcher->create_vmo(options, ustl::move(port_dispatcher), key, size);
+    if (!made) {
+        return made.unwrap_err();
     }
-    return publish(ustl::move(vmo), rights, out);
+    auto handle = object::Handle::make(ustl::move(made->vmo), made->rights);
+    return publish(ustl::move(handle), out, [&made] {
+        made->proxy->announce();
+        return Status::Ok;
+    });
 }
 
 /// The three handles first, in argument order (design 4.5). The pager needs

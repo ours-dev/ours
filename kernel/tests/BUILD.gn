@@ -139,6 +139,10 @@ _kernel_tests = [
     name = "thread_life"
   },
   {
+    name = "thread_start"
+    extra_sources = [ "scheduler_test_access.hpp" ]
+  },
+  {
     name = "timer_object"
   },
   {

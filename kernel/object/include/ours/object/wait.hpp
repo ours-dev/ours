@@ -7,24 +7,26 @@
 #include <ours/status.hpp>
 #include <ours/types.hpp>
 
+namespace ours::time {
+class Deadline;
+} // namespace ours::time
+
 namespace ours::object {
-/// Waits until the object |handle| names asserts any of |signals|, the handle
-/// leaves the caller's table, or |deadline| passes, and reports the signals
-/// asserted when the wait ended in |observed|.
+/// Waits until the object |handle| names asserts any of |signals|, the handle leaves the caller's
+/// table, or |deadline| passes.
 ///
-/// Level-triggered: a condition that already holds returns at once. Ok when a
-/// signal matched, TimeOut when the deadline passed first, Cancelled when the
-/// handle left the table under the wait -- closed, or consumed by a call such
-/// as channel_write; HandleTable::unlink_locked() cancels either way -- and
-/// |observed| then includes HandleClosed. The handle must grant Wait.
+/// Behavior: level-triggered: a condition that already holds returns at once, and a |deadline|
+/// already past makes it a poll. |observed| gets the signals asserted when the wait ended. This is
+/// the whole of the waiting machinery, so that lib/syscall only has to move arguments.
 ///
-/// |deadline| is 0 for a poll or INSTANT_INFINITE. Any other value, a negative
-/// one included, is NotSupported: a finite deadline is not armed on a timer.
-///
-/// This is the whole of the waiting machinery, so that lib/syscall only has
-/// to move arguments: attach an observer under the handle table's lock, sleep
-/// on an event it signals, detach, read what is asserted.
-auto wait_one(ours::Uandle handle, Signals signals, Instant deadline, Signals *observed) -> Status;
+/// Returns:
+///   - Ok: a signal matched.
+///   - TimeOut: the deadline passed first.
+///   - Cancelled: the handle left the table under the wait, closed or consumed by a call such as
+///     channel_write, or was revoked. |observed| then includes HandleClosed.
+///   - BadHandle, AccessDenied: |handle| names nothing, or does not grant Wait.
+auto wait_one(ours::Uandle handle, Signals signals, time::Deadline const &deadline,
+              Signals *observed) -> Status;
 } // namespace ours::object
 
 #endif // #ifndef OURS_OBJECT_WAIT_HPP

@@ -33,13 +33,35 @@ the server's end of its channel (user decision, 2026-12-22,
   `HandleTable::lookup_locked` refuses it, so a new path is safe by default;
   only paths that take a handle away use `lookup_any_locked`.
 - Code that makes a handle from another one must carry the badge
-  (`Handle::clone`, `Handle::replace`), never `Handle::make` on its object:
-  that would hand a revoked holder a fresh handle.
+  (`Handle::clone`, `Handle::replace`), never `make_from_existing` on its
+  object: that would hand a revoked holder a fresh handle.
 - An endpoint is a dispatcher that holds numbers its attachers chose and knows
   nothing of rings; a dead worker is skipped on selection and pruned on attach.
 - Whatever outlives the lookup keeps the badge's serial, and records it under
   the lock the revoker's pass takes, after checking the flag there
   (`EventBroker::revoke_badge`).
+
+## Holders of a dispatcher (T-0075, 2027-01-01)
+
+- The handle count is the number of holders: programs' `Handle`s and the
+  kernel's own `KernelHandle`s. `on_zero_handles()` runs at 1 to 0 and nowhere
+  else; only the two holder classes move the count.
+- `KernelHandle` comes from `Dispatcher::adopt_new()` alone. An `Arc` is a plain
+  reference and never becomes a holder by conversion. One more handle to an
+  object others hold is `Handle::make_from_existing()`, which refuses an object
+  that has lost its last holder, except a task: a job, a process or a thread
+  lives on without one.
+- A failure path that must not end an object keeps a holder across the attempt.
+  It does not take the end back afterwards (`bti_pin`, and the thread that
+  delivers an exception, are the models).
+- A wait is attached through the `Handle`, and the object asks `is_revoked()`
+  under its lock, before its signals.
+- A dispatcher's class is its `DispatcherKind`, inside the kernel only. Several
+  final classes may share one `ObjectType` and a family base that a lookup can
+  name (`InterruptDispatcher`). No table of function pointers beside it.
+- A system call resolves its handles before it looks at any argument. What a
+  call owes another object once it has succeeded is done in the last step of
+  `publish()`: after the value is out, before the handle can be used.
 
 ## Channel + Port vs EventRing
 

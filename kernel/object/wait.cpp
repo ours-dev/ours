@@ -7,6 +7,7 @@
 #include <ours/object/wait.hpp>
 #include <ours/sync/event.hpp>
 #include <ours/syscall.hpp>
+#include <ours/time/clock.hpp>
 #include <ours/time/timer.hpp>
 
 #include <atomic>
@@ -48,7 +49,7 @@ namespace {
     };
 } // namespace
 
-auto wait_one(ours::Uandle const handle, Signals const signals, Instant const deadline,
+auto wait_one(ours::Uandle const handle, Signals const signals, time::Deadline const &deadline,
               Signals *const observed) -> Status {
     // Never null: the syscall layer refuses a trap from anything but a user
     // process's vDSO before a handler runs.
@@ -62,22 +63,13 @@ auto wait_one(ours::Uandle const handle, Signals const signals, Instant const de
         return status;
     }
 
-    // Attaching is also what resolved the handle and checked Wait, which is
-    // why it comes before this: BadHandle and AccessDenied outrank a bad
-    // argument (design 4.5). The observer has to come off again.
-    if (deadline != 0 && deadline != INSTANT_INFINITE) {
-        auto ignored = Signals::None;
-        auto _ = object->detach_observer(&observer, &ignored);
-        return Status::NotSupported;
-    }
-
     // A poll does not sleep: attaching already reported a condition that
     // holds (level-triggered), so all that is left is to read the state.
     auto result = Status::TimeOut;
-    if (deadline == INSTANT_INFINITE) {
+    if (deadline.when() > time::SteadyClock::now()) {
         // Interruptible, so that a thread being killed is not held here
         // forever by a peer that never writes.
-        result = event.wait(time::Deadline::infinite());
+        result = event.wait(deadline);
     }
 
     // Detach whatever happened: after a match or a cancel the observer is
@@ -95,7 +87,7 @@ auto wait_one(ours::Uandle const handle, Signals const signals, Instant const de
     if (!!(current & signals)) {
         return Status::Ok;
     }
-    // TimeOut for a poll that found nothing. Or Ok, from a match whose signal
+    // TimeOut when the deadline passed first. Or Ok, from a match whose signal
     // was cleared again before this thread got to look: what is reported is
     // the signals asserted now, so the caller acts on the state as it is
     // rather than as it briefly was.

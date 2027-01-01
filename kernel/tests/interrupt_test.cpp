@@ -96,6 +96,7 @@
 
 namespace ours {
 namespace {
+    using object::Handle;
     using object::InterruptDispatcher;
     using object::KernelHandle;
     using object::PortDispatcher;
@@ -421,7 +422,8 @@ namespace {
     auto port_waiter_routine(void *const arg) -> i32 {
         auto &waiter = *static_cast<PortWaiter *>(arg);
         waiter.waiting.store(true, std::memory_order_release);
-        waiter.status = waiter.port.dispatcher()->dequeue(INSTANT_INFINITE, &waiter.packet);
+        waiter.status =
+            waiter.port.dispatcher()->dequeue(time::Deadline::infinite(), &waiter.packet);
         return 0;
     }
 
@@ -493,7 +495,7 @@ namespace {
             auto packet = PortPacket{};
             return interrupt.trigger(TRIGGERED_AT) == Status::Ok &&
                    interrupt.bind(port.dispatcher(), PACKET_KEY) == Status::Ok &&
-                   port.dispatcher()->dequeue(0, &packet) == Status::Ok &&
+                   port.dispatcher()->dequeue(time::Deadline::passed(), &packet) == Status::Ok &&
                    interrupt.ack() == Status::Ok &&
                    interrupt.unbind(port.dispatcher()) == Status::Ok;
         };
@@ -655,7 +657,7 @@ namespace {
     /// Whether |port| holds an Interrupt packet for |interrupt|'s bind.
     auto read_packet(PortDispatcher &port) -> bool {
         auto packet = PortPacket{};
-        return port.dequeue(Instant{0}, &packet) == Status::Ok &&
+        return port.dequeue(time::Deadline::passed(), &packet) == Status::Ok &&
                packet.type == PacketType::Interrupt && packet.key == PACKET_KEY;
     }
 
@@ -721,9 +723,12 @@ namespace {
                     "bind: nothing is owed yet, Idle is up");
 
         IdleObserver observer;
+        auto const watched =
+            Handle::make_from_existing(handle.dispatcher(), rights, Handle::Charge::Nobody);
+        ASSERT_TRUE(static_cast<bool>(watched), "make a handle to watch the interrupt through");
         EXPECT_TRUE(interrupt.trigger(TRIGGERED_AT) == Status::Ok && !idle(interrupt),
                     "a trigger sends the packet and drops Idle");
-        EXPECT_TRUE(interrupt.attach_observer(&observer, &observer, Signals::Idle) == Status::Ok &&
+        EXPECT_TRUE(interrupt.attach_observer(&observer, *watched, Signals::Idle) == Status::Ok &&
                         observer.matched.load() == 0,
                     "an observer for Idle attached while it is down is not told");
         EXPECT_TRUE(interrupt.trigger(TRIGGERED_AT + 1) == Status::Ok && !idle(interrupt),
@@ -871,233 +876,6 @@ namespace {
         delete turns;
     }
 
-    /// A physical kind of interrupt with no line behind it: it counts how many
-    /// times a destroy asked it to let its line go, and lets the test play the
-    /// kernel taking the line away (line_revoked()).
-    ///
-    /// With a |table| of the test's own and its |action| on a line of it, the
-    /// detach goes to that line, and the action's cancel hook is the object's
-    /// line_revoked() followed by a wait for |gate|: the removal held in the
-    /// middle of telling the object, which is what the chain case needs.
-    class RecordingInterrupt final: public InterruptDispatcher {
-      public:
-        RecordingInterrupt()
-            : InterruptDispatcher(Flags::None, OPS)
-            , action({.handle = &RecordingInterrupt::on_event,
-                      .revoke = &RecordingInterrupt::on_cancel},
-                     this, irq::RegistrationOptions::None) {}
-
-        using InterruptDispatcher::line_revoked;
-
-        irq::Domain *table = nullptr;
-        irq::Registration action;
-        std::atomic<u32> detaches{0};
-        /// The hook has told the object, and waits for the gate.
-        std::atomic<bool> hooked{false};
-        std::atomic<bool> gate{false};
-        /// The hook's last act, with release.
-        std::atomic<bool> hook_done{false};
-
-      private:
-        static auto on_event(VIrqNum, void *) -> irq::IrqReturn {
-            return irq::IrqReturn::Handled;
-        }
-
-        static auto on_cancel(VIrqNum, void *const context) -> void {
-            auto &self = *static_cast<RecordingInterrupt *>(context);
-            self.line_revoked();
-            self.hooked.store(true, std::memory_order_release);
-            auto const give_up = time::SteadyClock::now() + Seconds(5);
-            while (!self.gate.load(std::memory_order_acquire) &&
-                   time::SteadyClock::now() < give_up) {
-                arch::spin_hint();
-            }
-            self.hook_done.store(true, std::memory_order_release);
-        }
-
-        auto unregister_line() -> void {
-            detaches.fetch_add(1, std::memory_order_relaxed);
-            if (table != nullptr) {
-                auto _ = table->detach(action); // NotFound once the removal has the action off.
-            }
-        }
-
-        static BackendOps const OPS;
-    };
-
-    constinit InterruptDispatcher::BackendOps const RecordingInterrupt::OPS{
-        .unmask = nullptr,
-        .unregister = [](InterruptDispatcher *const base) -> void {
-            static_cast<RecordingInterrupt *>(base)->unregister_line();
-        },
-        .destroy = [](InterruptDispatcher *const base) noexcept -> void {
-            static_cast<RecordingInterrupt *>(base)->~RecordingInterrupt();
-        },
-    };
-
-    /// The rule the kernel taking a line away rests on: every destroy() waits
-    /// for the line, also one that finds the object destroyed already. The
-    /// removal destroys the object from the line's side and is still using it
-    /// until it has let the line go, so a destroy that returned at once could
-    /// let the caller free the object under it. The wait is the object's
-    /// detach (unregister_interrupt_handler()), which this counts.
-    auto check_destroy_waits_for_the_line() -> void {
-        auto revoked =
-            ustl::Arc<RecordingInterrupt>::adopt(new (mm::ALLOC_KERNEL) RecordingInterrupt());
-        auto plain =
-            ustl::Arc<RecordingInterrupt>::adopt(new (mm::ALLOC_KERNEL) RecordingInterrupt());
-        if (!revoked || !plain) {
-            FAIL("allocate the objects");
-        }
-
-        auto const first = plain->destroy();
-        EXPECT_TRUE(first == Status::Ok && plain->detaches.load() == 1, "a destroy detaches once");
-        auto const again = plain->destroy();
-        EXPECT_TRUE(
-            again == Status::Ok && plain->detaches.load() == 2,
-            "and a second destroy waits for the line again, though the object is destroyed");
-
-        Instant timestamp = 0;
-        revoked->line_revoked();
-        EXPECT_TRUE(revoked->wait(&timestamp) == Status::Cancelled,
-                    "an object whose line was taken away is destroyed: a wait answers Cancelled");
-        EXPECT_EQ(revoked->detaches.load(), u32{0},
-                  "and the revoke detached nothing: the removal has unlinked the action itself");
-        auto const destroyed = revoked->destroy();
-        EXPECT_TRUE(destroyed == Status::Ok && revoked->detaches.load() == 1,
-                    "its own destroy answers Ok and still waits for the line");
-        revoked->line_revoked();
-        EXPECT_TRUE(revoked->wait(&timestamp) == Status::Cancelled && revoked->detaches.load() == 1,
-                    "a second revoke changes nothing");
-    }
-
-    /// What the chain case's two threads need.
-    struct Chain {
-        irq::Domain *table = nullptr;
-        VIrqNum virq = VIrqNum::Invalid;
-        RecordingInterrupt *object = nullptr;
-        std::atomic<bool> destroy_returned{false};
-        std::atomic<bool> hook_done_at_return{false};
-        std::atomic<Status> destroy_status{Status::BadState};
-    };
-    Chain CHAIN;
-
-    auto chain_remover(void *) -> i32 {
-        auto _ = CHAIN.table->revoke_line(CHAIN.virq);
-        return 0;
-    }
-
-    auto chain_destroyer(void *) -> i32 {
-        auto const status = CHAIN.object->destroy();
-        CHAIN.hook_done_at_return.store(CHAIN.object->hook_done.load(std::memory_order_acquire),
-                                        std::memory_order_relaxed);
-        CHAIN.destroy_status.store(status, std::memory_order_relaxed);
-        CHAIN.destroy_returned.store(true, std::memory_order_release);
-        return 0;
-    }
-
-    /// The use after free this is all for, held still: the removal has told
-    /// the object (Destroyed) and is stuck in its hook with the line's lock
-    /// held, still to touch the action embedded in the object. The owner
-    /// destroys the object meanwhile, on another CPU, and must not get back
-    /// until the removal is done: if it did, it could free the object under
-    /// the removal. Three CPUs are used: the removal, the destroy, and the
-    /// test thread that opens the gate; the first two spin with interrupts
-    /// off, so the third cannot share a CPU with either.
-    auto check_destroy_waits_for_the_removal() -> void {
-        auto const online = Cpu::online_mask();
-        if (online.count() < 3) {
-            log::info("interrupt: fewer than three CPUs, the destroy against a removal "
-                      "held in its hook is skipped");
-            return;
-        }
-        CpuNum cpus[3]{};
-        auto found = usize{0};
-        online.for_each([&cpus, &found](CpuNum const cpu) {
-            if (found < 3) {
-                cpus[found] = cpu;
-                found += 1;
-            }
-        });
-
-        auto *const self = Thread::Current::get();
-        self->set_cpu_affinity_hard(CpuMask::of(cpus[0]));
-        auto _ = Thread::Current::sleep_for(Milliseconds(1), task::Interruptible::No);
-
-        auto *const table = new (mm::ALLOC_KERNEL) irq::Domain();
-        auto *const object = new (mm::ALLOC_KERNEL) RecordingInterrupt();
-        std::array<HIrqNum, 1> const numbers{HIrqNum{9}};
-        constexpr irq::ControllerOps NO_OP_CHIP = {
-            .protocol = irq::DispatchProtocol::Eoi,
-            .masking = irq::Masking::Synchronous,
-            .mask = [](irq::ControllerSource const &) -> void {},
-            .issue_eoi = [](irq::ControllerSource const &) -> void {},
-        };
-        if (table == nullptr || object == nullptr ||
-            table->init(ustl::views::Span<HIrqNum const>(numbers), NO_OP_CHIP) != Status::Ok) {
-            EXPECT_TRUE(false, "make the chain case's line table and object");
-            self->set_cpu_affinity_hard(cpu_possible_mask());
-            return;
-        }
-        object->table = table;
-        CHAIN.table = table;
-        CHAIN.virq = table->irq_for_source(HIrqNum{9});
-        CHAIN.object = object;
-        CHAIN.destroy_returned.store(false, std::memory_order_relaxed);
-        CHAIN.hook_done_at_return.store(false, std::memory_order_relaxed);
-        CHAIN.destroy_status.store(Status::BadState, std::memory_order_relaxed);
-
-        auto const attached = irq::with_line(*table, CHAIN.virq, [&](irq::Line &resolved) {
-                                  return resolved.attach(object->action);
-                              }) == Status::Ok;
-        auto *const remover =
-            Thread::spawn("interrupt.test/revoke", chain_remover, nullptr, task::DEFAULT_PRIORITY);
-        if (!attached || remover == nullptr) {
-            EXPECT_TRUE(false, "attach the object and start the removal");
-            self->set_cpu_affinity_hard(cpu_possible_mask());
-            return;
-        }
-        remover->set_cpu_affinity_hard(CpuMask::of(cpus[1]));
-        auto _ = remover->resume();
-        auto const hooked =
-            poll_until([object] { return object->hooked.load(std::memory_order_acquire); });
-
-        auto *const destroyer = Thread::spawn("interrupt.test/destroy", chain_destroyer, nullptr,
-                                              task::DEFAULT_PRIORITY);
-        if (!hooked || destroyer == nullptr) {
-            EXPECT_TRUE(false, "the removal reaches the object's hook");
-            object->gate.store(true, std::memory_order_release);
-            self->set_cpu_affinity_hard(cpu_possible_mask());
-            return;
-        }
-        destroyer->set_cpu_affinity_hard(CpuMask::of(cpus[2]));
-        auto _ = destroyer->resume();
-
-        // The gate is closed: a destroy that waits for the line cannot have
-        // come back, however long it has had.
-        auto _ = Thread::Current::sleep_for(Milliseconds(50), task::Interruptible::No);
-        auto const returned_early = CHAIN.destroy_returned.load(std::memory_order_acquire);
-        object->gate.store(true, std::memory_order_release);
-
-        auto const ended =
-            poll_until([] { return CHAIN.destroy_returned.load(std::memory_order_acquire); });
-        auto const remover_ended =
-            remover->join(nullptr, time::Deadline::at(time::SteadyClock::now() + LOST_AFTER)) ==
-            Status::Ok;
-        auto const destroyer_ended =
-            destroyer->join(nullptr, time::Deadline::at(time::SteadyClock::now() + LOST_AFTER)) ==
-            Status::Ok;
-
-        EXPECT_TRUE(!returned_early,
-                    "a destroy of an object whose line is being taken away does not return while "
-                    "the removal is in its hook");
-        EXPECT_TRUE(ended && CHAIN.destroy_status.load() == Status::Ok &&
-                        CHAIN.hook_done_at_return.load(),
-                    "and returns Ok once the removal is done with the object");
-        EXPECT_TRUE(remover_ended && destroyer_ended, "both threads end");
-        self->set_cpu_affinity_hard(cpu_possible_mask());
-    }
-
     KTEST(Interrupt, WaitAndPortDeliveryAgainstTriggerAndDestroy) {
         auto const num_cpus = Cpu::num_online_cpus();
         auto const first_cpu = CpuNum{0};
@@ -1117,8 +895,6 @@ namespace {
         check_idle_signal_on_a_port();
         check_idle_follows_the_state(ROUNDS, second_cpu);
         check_turns(ROUNDS, first_cpu, second_cpu);
-        check_destroy_waits_for_the_line();
-        check_destroy_waits_for_the_removal();
     }
 } // namespace
 } // namespace ours

@@ -25,34 +25,35 @@ using object::ProcessDispatcher;
 using object::VirtualInterruptDispatcher;
 
 namespace {
-    /// The options interrupt_create knows. Anything else is refused before
-    /// the kind is looked at, the retired bit 0x1 included; each kind then
-    /// refuses what it does not take.
+    /// The options interrupt_create knows. Anything else is refused, the
+    /// retired bit 0x1 included; each kind then refuses what it does not take.
     constexpr auto KNOWN_INTERRUPT_OPTIONS = InterruptOptions::ModeMask | InterruptOptions::Virtual;
 } // namespace
 
 /// A new interrupt object. One on a physical line needs an IRQ resource that
-/// grants [line, line + 1), checked before anything is made, on |line| as the
-/// caller gave it; a virtual one needs none, so |resource| and |line| are not
-/// looked at.
+/// grants [line, line + 1), checked first, on |line| as the caller gave it; a
+/// virtual one needs none, so |resource| and |line| are not looked at.
 auto interrupt_create(ours::Uandle const resource, u32 const line, InterruptOptions const options,
                       user_copy::UserOutPtr<ours::Uandle> const out) -> Status {
+    auto const is_virtual = !!(options & InterruptOptions::Virtual);
+    if (!is_virtual) {
+        if (auto const status = check_resource_range(resource, RsrcKind::Irq, line, 1);
+            status != Status::Ok) {
+            return status;
+        }
+    }
     if (!!(options & ~KNOWN_INTERRUPT_OPTIONS)) {
         return Status::InvArgs;
     }
 
     KernelHandle<InterruptDispatcher> interrupt;
     Rights rights = Rights::None;
-    if (!!(options & InterruptOptions::Virtual)) {
+    if (is_virtual) {
         if (auto const status = VirtualInterruptDispatcher::create(&interrupt, &rights, options);
             status != Status::Ok) {
             return status;
         }
     } else {
-        if (auto const status = check_resource_range(resource, RsrcKind::Irq, line, 1);
-            status != Status::Ok) {
-            return status;
-        }
         if (auto const status = InterruptEventDispatcher::create(
                 &interrupt, &rights, static_cast<VIrqNum>(line), options);
             status != Status::Ok) {
@@ -73,18 +74,17 @@ auto interrupt_create(ours::Uandle const resource, u32 const line, InterruptOpti
 /// route service's answer, the party that reads the firmware's tables; the kernel does not read the
 /// tables and does not name a pin itself.
 ///
-/// Each check names the argument it is about: the domain and the source are checked before the
-/// resource, as interrupt_create checks its options before it looks at the resource.
+/// The resource first, then the domain and the source.
 auto interrupt_map(ours::Uandle const resource, u32 const domain, u32 const source,
                    user_copy::UserOutPtr<u32> const out) -> Status {
+    if (auto const status = check_resource_root(resource, RsrcKind::Irq); status != Status::Ok) {
+        return status;
+    }
     if (domain == std::to_underlying(irq::DomainId::Invalid)) {
         return Status::InvArgs;
     }
     if (source == static_cast<u32>(HIrqNum::Invalid)) {
         return Status::InvArgs;
-    }
-    if (auto const status = check_resource_root(resource, RsrcKind::Irq); status != Status::Ok) {
-        return status;
     }
 
     auto const virq =
@@ -124,19 +124,17 @@ auto interrupt_wait(ours::Uandle const handle, user_copy::UserOutPtr<Instant> co
     return out_timestamp.copy_to_user(timestamp);
 }
 
-/// Raises a virtual interrupt by hand, as having arrived at |timestamp|. The
-/// options are checked before the handle.
+/// Raises a virtual interrupt by hand, as having arrived at |timestamp|.
 auto interrupt_trigger(ours::Uandle const handle, InterruptTriggerOptions const options,
                        Instant const timestamp) -> Status {
-    if (options != InterruptTriggerOptions::None) {
-        return Status::InvArgs;
-    }
-
     ustl::Arc<InterruptDispatcher> interrupt;
     if (auto const status = ProcessDispatcher::current()->handle_table().get_dispatcher(
             handle, Rights::Signal, &interrupt);
         status != Status::Ok) {
         return status;
+    }
+    if (options != InterruptTriggerOptions::None) {
+        return Status::InvArgs;
     }
     return interrupt->trigger(timestamp);
 }
@@ -153,16 +151,11 @@ auto interrupt_destroy(ours::Uandle const handle) -> Status {
     return interrupt->destroy();
 }
 
-/// The options first, then the interrupt, then the port: each check names
-/// the argument it is about. Read on the interrupt, since binding decides
+/// The interrupt first, then the port, then the options. Read on the interrupt, since binding decides
 /// where its interrupts are read from; Write on the port, which is queued
 /// to.
 auto interrupt_bind(ours::Uandle const handle, ours::Uandle const port_handle, u64 const key,
                     InterruptBindOptions const options) -> Status {
-    if (options != InterruptBindOptions::Bind && options != InterruptBindOptions::Unbind) {
-        return Status::InvArgs;
-    }
-
     auto &table = ProcessDispatcher::current()->handle_table();
     ustl::Arc<InterruptDispatcher> interrupt;
     if (auto const status = table.get_dispatcher(handle, Rights::Read, &interrupt);
@@ -180,6 +173,9 @@ auto interrupt_bind(ours::Uandle const handle, ours::Uandle const port_handle, u
         return Status::BadType;
     }
 
+    if (options != InterruptBindOptions::Bind && options != InterruptBindOptions::Unbind) {
+        return Status::InvArgs;
+    }
     if (options == InterruptBindOptions::Bind) {
         return interrupt->bind(ustl::move(port), key);
     }

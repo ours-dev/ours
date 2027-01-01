@@ -101,7 +101,7 @@ ours_syscalls_interrupt = [
       "interrupt_create.",
       "|domain| must not be 0xFFFFFFFF, which the kernel keeps as no domain",
       "at all, and |source| must not be 0xFFFFFFFF, which it keeps as no",
-      "source (InvArgs, both checked before the resource, the domain first).",
+      "source (InvArgs, both checked after the resource, the domain first).",
       "NoResource if the domain names none registered, or no line was made for",
       "|source| in it: no pin has that number, or its pin is past the",
       "interrupt vectors the platform has. AccessDenied, once the resource has",

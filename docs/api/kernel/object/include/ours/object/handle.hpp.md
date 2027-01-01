@@ -60,41 +60,53 @@ struct Disposer
 Returns a destroyed Handle's slot to the arena. Box runs ~Handle() first; this
 only reclaims the storage, per ustl's Disposer contract.
 
+## ours::object::Handle::Charge
+
+```cpp
+enum class Charge : u8
+```
+
+Whose quota a new handle counts in.
+
 ## ours::object::Handle::make
 
 ```cpp
-static auto make(KernelHandle<Dispatcher> kernel_handle, Rights rights) -> ustl::Box<Self>;
+static auto make(KernelHandle<Dispatcher> kernel_handle, Rights rights,
+                 Charge charge = Charge::CurrentProcess) -> ustl::Box<Self>;
 ```
 
-A new handle to the object |kernel_handle| held, taking over its reference,
-charged to the current process. Empty when that process is at its quota or the
-arena is exhausted.
+Turns the kernel's own holder of an object into a handle.
 
-## ours::object::Handle::make
+**Returns**
+
+- the handle, in |kernel_handle|'s place in the object's count.
+- an empty box: |kernel_handle| is empty, the process is at its quota, or the
+  arena is full. |kernel_handle| is dropped then, as the holder it is.
+
+## ours::object::Handle::make_from_existing
 
 ```cpp
-static auto make(ustl::Arc<Dispatcher> kernel_handle, Rights rights) -> ustl::Box<Self>;
+static auto make_from_existing(ustl::Arc<Dispatcher> dispatcher, Rights rights,
+                               Charge charge = Charge::CurrentProcess) -> ustl::Box<Self>;
 ```
 
-A new handle to |dispatcher|, as one more holder of it. Charged, and empty, as
-the one above.
+Makes one more handle to |dispatcher|, an object that others hold.
 
-## ours::object::Handle::make_uncharged
+**Behavior**
 
-```cpp
-static auto make_uncharged(ustl::Arc<Dispatcher> dispatcher, Rights rights) -> ustl::Box<Self>;
-```
+a handle that is dropped again leaves the object as it was: it is told of its
+last holder only.
 
-The same, charged to no process: for a handle the kernel makes on its own
-account while running on a process's thread that is not its creator, such as an
-exception's, minted on the faulting thread for the handler to hold (at most one
-per blocked thread, and the faulting process must not be refused its exception
-for being at its quota). Empty when the arena is exhausted.
+**Returns**
+
+- the handle, one more in the object's count.
+- an empty box: the process is at its quota, the arena is full, or the object
+  has lost its last holder. A task has not: it lives on without one.
 
 ## ours::object::Handle::clone
 
 ```cpp
-static auto clone(Self *source, Rights rights) -> ustl::Box<Self>;
+static auto clone(Self const &source, Rights rights) -> ustl::Box<Self>;
 ```
 
 A second handle to the object |source| names, with |rights|, which the caller
@@ -110,7 +122,7 @@ honours this.
 ## ours::object::Handle::mint
 
 ```cpp
-static auto mint(Self *source, ustl::Arc<Dispatcher> target, Rights rights,
+static auto mint(Self const &source, ustl::Arc<Dispatcher> target, Rights rights,
                  ustl::Arc<Badge> badge) -> ustl::Box<Self>;
 ```
 
@@ -125,7 +137,7 @@ EventRing yielding its endpoint) keep the same quota and badge rules.
 ## ours::object::Handle::replace
 
 ```cpp
-static auto replace(Self *source, Rights rights) -> ustl::Box<Self>;
+static auto replace(Self const &source, Rights rights) -> ustl::Box<Self>;
 ```
 
 The handle that takes |source|'s place, with rights the kernel chooses, which
@@ -205,54 +217,36 @@ auto table_koid() const -> KoId;
 
 The koid of the table this handle is in, or zero while it is in none.
 
+## ours::object::KernelHandle
+
+```cpp
+template <typename T>
+class KernelHandle final
+```
+
+The kernel's own holder of an object: counted like a handle, in no table, and
+with no rights, since no program reaches the object through it.
+
+Dropping the last holder is the object losing it, whether it was this or a
+program's handle. So an object that never reached a program (one end of a
+channel whose other end was handed out, dropped on an error path) still tells
+its peer, which may be waiting on PEER_CLOSED.
+
+Made by Dispatcher::adopt_new() alone. It does not come from a pointer or an
+Arc: a plain reference says nothing about who holds the object, and a second
+holder made from one would announce an end that has not come.
+
 ## ours::object::KernelHandle::KernelHandle
 
 ```cpp
 template <typename U>
+    requires std::convertible_to<U *, T *>
 FORCE_INLINE
-KernelHandle(KernelHandle<U> &&handle);
+KernelHandle(KernelHandle<U> &&other);
 ```
 
-From a handle to a more derived type, taking over its reference. Goes through
-release(), because the other specialisation's m_dispatcher is private to it; the
-reference moves, and the object must not be told it lost a holder.
-
-## ours::object::KernelHandle::operator=
-
-```cpp
-FORCE_INLINE
-auto operator=(KernelHandle &&other) -> KernelHandle &;
-```
-
-Move-assignment, and no copy-assignment. USTL_NOCOPYABLE below deletes the copy
-operations, which suppresses the implicit move ones; this lets a factory report
-its object through a `KernelHandle<T> &` out-parameter the caller declared
-(ProcessDispatcher::create takes two).
-
-## ours::object::KernelHandle::~KernelHandle
-
-```cpp
-~KernelHandle();
-```
-
-A KernelHandle counts as a handle: dropping the last one is the object losing
-its last holder, exactly as closing its last user handle is, so an object that
-never reached a user handle table (one end of a channel pair whose other end was
-handed out and whose own end was dropped on an error path, say) still tells its
-peer, which may be waiting on PEER_CLOSED. Moving a KernelHandle into a user
-Handle goes through release(), which hands the reference over without this
-notification.
-
-## ours::object::KernelHandle::release
-
-```cpp
-[[nodiscard]]
-FORCE_INLINE
-auto release() -> ustl::Arc<T>;
-```
-
-Gives up the object without telling it it lost a holder: the caller is taking
-the reference somewhere that will count it (Handle::make()).
+Takes over the holder |other| is, which names a more derived class or the same
+one.
 
 ## ours::object::KernelHandle::dispatcher
 
@@ -261,18 +255,19 @@ FORCE_INLINE
 auto dispatcher() const -> ustl::Arc<T> const &;
 ```
 
-Two overloads, because ustl::Rc propagates constness through `operator->`
-(`Rc<T> const` yields `T const *`), unlike std::shared_ptr; every dispatcher
-method is non-const, so a non-const KernelHandle needs the non-const overload to
-reach them.
+The object, or an empty Arc.
+
+**Behavior**
+
+a copy of it is a plain reference, and no holder. Two overloads, because
+ustl::Rc passes constness on through `operator->`, and every dispatcher method
+that matters changes the object.
 
 ## ours::object::KernelHandle::reset
 
 ```cpp
-template <std::derived_from<Dispatcher> U = T>
 FORCE_INLINE
-auto reset(ustl::Arc<U> dispatcher = {}) -> void;
+auto reset() -> void;
 ```
 
-Replaces the object held, by none unless |dispatcher| is given, telling the old
-one it lost a holder.
+Lets go of the object, which is told if this was its last holder.

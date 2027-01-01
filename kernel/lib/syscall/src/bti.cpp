@@ -7,6 +7,7 @@
 
 #include "publish.hpp"
 #include "resource.hpp"
+#include <gktl/defer.hpp>
 #include <ours/object/bti_dispatcher.hpp>
 #include <ours/object/handle.hpp>
 #include <ours/object/handle_table.hpp>
@@ -86,12 +87,10 @@ auto bti_create(ours::Uandle const iommu, u32 const options, u64 const bti_id,
 /// commonest mistake, a buffer of the wrong size, costs nothing.
 ///
 /// From the pin on, a failure unpins before it returns, and what was already written to |addrs| is
-/// left there: the caller is told nothing is pinned. The pin's handle is not in a table, and a
-/// handle that is dropped is a last handle closed, which the BTI reads as a program that went away
-/// with memory in reach: it would quarantine the pin, and the BTI would refuse every pin after it.
-/// The token is made into a handle from a plain reference (Handle::make() of an Arc), not from a
-/// KernelHandle, for the same reason: a make() that refuses must not close the last handle of an
-/// object it never gave anyone.
+/// left there: the caller is told nothing is pinned. Unpinned, the pin's token can lose its last
+/// holder without harm; still pinned, the BTI would read that as a program that went away with
+/// memory in reach, quarantine the pin, and refuse every pin after it. So this call holds the token
+/// until it is over, beside the program's handle, and unpins ahead of letting go.
 auto bti_pin(ours::Uandle const bti, BtiPinOptions const options, ours::Uandle const vmo,
              u64 const offset, u64 const size, user_copy::UserOutPtr<PhysAddr> const addrs,
              usize const addrs_count, user_copy::UserOutPtr<ours::Uandle> const out) -> Status {
@@ -142,14 +141,14 @@ auto bti_pin(ours::Uandle const bti, BtiPinOptions const options, ours::Uandle c
         status != Status::Ok) {
         return status;
     }
-    // Out of the KernelHandle, whose destructor would close the last handle.
-    auto token = pinned.release();
+    auto &token = pinned.dispatcher();
+    auto unpin = gktl::defer([&token] { token->unpin(); });
 
     // The handle before the addresses: a program at its quota pays for the pin
     // and is not left holding addresses of pages that are no longer pinned.
-    auto handle = object::Handle::make(ustl::Arc<object::Dispatcher>(token), rights);
+    // One more holder, so dropping it on a failure is not the last one going.
+    auto handle = object::Handle::make_from_existing(token, rights);
     if (!handle) {
-        token->unpin();
         return Status::NoResource;
     }
 
@@ -158,21 +157,17 @@ auto bti_pin(ours::Uandle const bti, BtiPinOptions const options, ours::Uandle c
         auto const count = std::min(ADDR_CHUNK, addrs_count - first);
         if (auto const status = token->query_pieces(pieces.size, first, std::span(chunk, count));
             status != Status::Ok) {
-            token->unpin();
             return status;
         }
         if (auto const status = addrs.element_offset(first).copy_array_to_user(chunk, count);
             status != Status::Ok) {
-            token->unpin();
             return status;
         }
     }
-    if (auto const status = out.copy_to_user(table.value_of(*handle)); status != Status::Ok) {
-        token->unpin();
-        return status;
-    }
-    auto _ = table.add(ustl::move(handle));
-    return Status::Ok;
+    return publish(ustl::move(handle), out, [&unpin] {
+        unpin.cancel();
+        return Status::Ok;
+    });
 }
 
 /// The BTI first, for Map: it is the capability for memory a device is given the

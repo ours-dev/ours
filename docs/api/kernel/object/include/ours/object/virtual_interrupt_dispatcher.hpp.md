@@ -9,8 +9,8 @@
 class VirtualInterruptDispatcher final: public InterruptDispatcher
 ```
 
-An interrupt with no line behind it, raised only by interrupt_trigger. Its
-operations on the hardware are empty, but for the one signal it keeps.
+An interrupt with no line behind it, raised only by interrupt_trigger. It
+touches no hardware; it keeps one signal.
 
 It is how the state machine and the system calls are tested without a device,
 and how one program can hand another an interrupt it raises itself: a driver for

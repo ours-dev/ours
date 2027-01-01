@@ -21,8 +21,7 @@ namespace {
             return {};
         }
 
-        auto handle = object::Handle::make(
-            object::KernelHandle<object::Dispatcher>(ustl::move(resource)), rights);
+        auto handle = object::Handle::make(ustl::move(resource), rights);
         if (!handle) {
             log::error("userabi: could not make a handle to the {} resource", name);
         }

@@ -6,18 +6,6 @@
 #include <heap/new.hpp>
 
 namespace ours::object {
-constinit InterruptDispatcher::BackendOps const VirtualInterruptDispatcher::OPS{
-    .unmask = [](InterruptDispatcher *const base) -> void {
-        static_cast<Self *>(base)->sync_signals();
-    },
-    .unregister = nullptr,
-    .destroy = [](InterruptDispatcher *const base) noexcept -> void {
-        static_cast<Self *>(base)->~Self();
-    },
-};
-
-VirtualInterruptDispatcher::VirtualInterruptDispatcher() : Base(Flags::Virtual, OPS) {}
-
 auto VirtualInterruptDispatcher::create(KernelHandle<InterruptDispatcher> *const out,
                                         Rights *const rights, InterruptOptions const options)
     -> Status {
@@ -31,7 +19,7 @@ auto VirtualInterruptDispatcher::create(KernelHandle<InterruptDispatcher> *const
     }
     // Nothing is owed yet. No handle exists, so no one can be told.
     self->sync_signals();
-    *out = KernelHandle<InterruptDispatcher>(ustl::move(self));
+    *out = adopt_new(ustl::move(self));
     *rights = default_right();
     return Status::Ok;
 }

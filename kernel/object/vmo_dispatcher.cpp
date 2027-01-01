@@ -47,7 +47,7 @@ auto VmoDispatcher::create(ustl::Arc<mm::VmObject> vmo, KernelHandle<Self> &hand
     }
 
     rights_out = default_right();
-    handle_out = KernelHandle<Self>(ustl::move(self));
+    handle_out = adopt_new(ustl::move(self));
     return Status::Ok;
 }
 

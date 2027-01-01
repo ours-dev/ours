@@ -156,7 +156,8 @@ namespace {
 
     /// The next packet on |port|, waited for up to LOST_AFTER.
     auto next_packet(PortDispatcher &port, PortPacket *const out) -> bool {
-        return poll_until([&] { return port.dequeue(0, out) == Status::Ok; });
+        return poll_until(
+            [&] { return port.dequeue(time::Deadline::passed(), out) == Status::Ok; });
     }
 
     auto is_read(PortPacket const &packet, u64 const offset, u64 const length) -> bool {
@@ -192,10 +193,11 @@ namespace {
         out->port = out->handle.dispatcher();
         ustl::Arc<PagerProxy> proxy;
         ustl::Arc<mm::PageSource> source;
-        if (PagerProxy::create(out->port, KEY, OWNER, overtime, nullptr, &proxy, &source) !=
+        if (PagerProxy::create(out->port, KEY, OWNER, overtime, {}, &proxy, &source) !=
             Status::Ok) {
             return false;
         }
+        proxy->announce();
         out->proxy = proxy.downgrade();
         out->source = source.downgrade();
         return mm::VmObjectPaged::with_source(source, mm::ALLOC_USER, pages * P, mm::VmoFlags::Lazy,
@@ -277,7 +279,7 @@ namespace {
                             third.status != Status::Ok && fourth.status != Status::Ok;
         auto const complete = next_packet(*pager.port, &packet) && is_complete(packet);
         EXPECT_TRUE(third_asked && fourth_asked && failed && complete &&
-                        pager.port->dequeue(0, &packet) == Status::TimeOut,
+                        pager.port->dequeue(time::Deadline::passed(), &packet) == Status::TimeOut,
                     "a detach fails the faults waiting, takes back the Read still on the port, and "
                     "sends Complete, with no range, as the only packet");
 
@@ -306,7 +308,7 @@ namespace {
         auto const done = thread != nullptr && finish(thread, *pager.vmo);
         PortPacket packet{};
         EXPECT_TRUE(done && unanswered.status != Status::Ok &&
-                        pager.port->dequeue(0, &packet) == Status::TimeOut,
+                        pager.port->dequeue(time::Deadline::passed(), &packet) == Status::TimeOut,
                     "a fault nobody answers gives up after the overtime, and its packet is taken "
                     "back off the port");
         auto _ = root->unmap(base, P);
@@ -337,7 +339,7 @@ namespace {
                                 source->request_pages(0, P, &waiter) == Status::ShouldWait;
             auto const read = next_packet(port, &packet) && is_read(packet, 0, P);
             primary.cancel();
-            auto const asked_again = port.dequeue(0, &packet) == Status::Ok;
+            auto const asked_again = port.dequeue(time::Deadline::passed(), &packet) == Status::Ok;
             auto const woken =
                 supply(*pager.vmo, 0, P) == Status::Ok && waiter.wait(false) == Status::Ok;
             EXPECT_TRUE(raised && read && !asked_again && woken,
@@ -388,7 +390,7 @@ namespace {
                         "a request withdrawn while it waits in the proxy leaves its waiter in its "
                         "place, ahead of a request made after it");
         }
-        EXPECT_TRUE(port.dequeue(0, &packet) == Status::TimeOut,
+        EXPECT_TRUE(port.dequeue(time::Deadline::passed(), &packet) == Status::TimeOut,
                     "nothing is left on the port after the hand-overs");
     }
 
@@ -412,7 +414,7 @@ namespace {
             auto const made = make_pager(1, PagerProxy::DEFAULT_OVERTIME, &pager);
             pager.vmo.reset();
             auto const kept = !pager.source.expired();
-            pager.handle.reset(ustl::Arc<PortDispatcher>());
+            pager.handle.reset();
             EXPECT_TRUE(made && kept && both_gone(pager),
                         "closing the port drops the Complete still on it, and both go");
         }
@@ -420,7 +422,7 @@ namespace {
             // The port is closed first; the VMO goes after.
             Pager pager;
             auto const made = make_pager(1, PagerProxy::DEFAULT_OVERTIME, &pager);
-            pager.handle.reset(ustl::Arc<PortDispatcher>());
+            pager.handle.reset();
             pager.vmo.reset();
             EXPECT_TRUE(made && both_gone(pager),
                         "with the port closed first, a Complete it cannot queue is as good as "
@@ -448,10 +450,18 @@ namespace {
 
     auto make_with_pager(u64 const size, Made *const out) -> bool {
         Rights rights = Rights::None;
-        return PagerDispatcher::create(0, out->pager, rights) == Status::Ok &&
-               PortDispatcher::create(PortCreateOptions::None, &out->port, &rights) == Status::Ok &&
-               out->pager.dispatcher()->create_vmo(VmoOptions::None, out->port.dispatcher(), KEY,
-                                                   size, out->vmo, rights) == Status::Ok;
+        if (PagerDispatcher::create(0, out->pager, rights) != Status::Ok ||
+            PortDispatcher::create(PortCreateOptions::None, &out->port, &rights) != Status::Ok) {
+            return false;
+        }
+        auto made = out->pager.dispatcher()->create_vmo(VmoOptions::None, out->port.dispatcher(),
+                                                        KEY, size);
+        if (!made) {
+            return false;
+        }
+        made->proxy->announce();
+        out->vmo = ustl::move(made->vmo);
+        return true;
     }
 
     /// The pager object's operations: a VMO made, its koid checked, pages
@@ -535,17 +545,18 @@ namespace {
             Access waiting{.va = base + P};
             auto *const thread = start(&aspace, &waiting);
             auto const asked = next_packet(*port, &packet) && is_read(packet, P, P);
-            made.pager.reset(ustl::Arc<PagerDispatcher>());
+            made.pager.reset();
             auto const failed =
                 thread != nullptr && finish(thread, *vmo) && waiting.status != Status::Ok;
             EXPECT_TRUE(
-                asked && failed && port->dequeue(0, &packet) == Status::TimeOut &&
+                asked && failed &&
+                    port->dequeue(time::Deadline::passed(), &packet) == Status::TimeOut &&
                     PagerProxy::nr_alive() == before + 1,
                 "a pager closed under its VMO fails the waiting fault, leaves nothing on the "
                 "port, and its proxy lives on with the VMO");
             auto _ = root->unmap(base, 2 * P);
             vmo.reset();
-            made.vmo.reset(ustl::Arc<VmoDispatcher>());
+            made.vmo.reset();
             EXPECT_EQ(PagerProxy::nr_alive(), before, "and goes with the VMO");
         }
         {
@@ -553,20 +564,34 @@ namespace {
             Made made;
             auto const ok = make_with_pager(P, &made);
             auto pager = made.pager.dispatcher();
-            made.vmo.reset(ustl::Arc<VmoDispatcher>());
+            made.vmo.reset();
             auto const kept = PagerProxy::nr_alive() == before + 1;
-            made.pager.reset(ustl::Arc<PagerDispatcher>());
+            made.pager.reset();
             auto port = made.port.dispatcher();
-            KernelHandle<VmoDispatcher> late;
-            Rights rights = Rights::None;
             EXPECT_TRUE(ok && kept && PagerProxy::nr_alive() == before &&
-                            port->dequeue(0, &packet) == Status::TimeOut,
+                            port->dequeue(time::Deadline::passed(), &packet) == Status::TimeOut,
                         "a pager closed with its VMO gone and Complete unread takes the Complete "
                         "back, and the proxy goes");
-            EXPECT_TRUE(pager->create_vmo(VmoOptions::None, port, KEY, P, late, rights) ==
+            EXPECT_TRUE(pager->create_vmo(VmoOptions::None, port, KEY, P).unwrap_err() ==
                             Status::BadState,
                         "no VMO is made once the pager has closed");
         }
+    }
+
+    KTEST(Pager, AVmoNobodyWasHandedLeavesThePortEmptyAndNoProxy) {
+        Made made;
+        ASSERT_TRUE(make_with_pager(P, &made), "allocate a pager and a port");
+        auto const before = PagerProxy::nr_alive();
+        {
+            auto const dropped = made.pager.dispatcher()->create_vmo(
+                VmoOptions::None, made.port.dispatcher(), KEY, P);
+            ASSERT_TRUE(dropped.is_ok(), "make a VMO, and announce it to nobody");
+            EXPECT_EQ(PagerProxy::nr_alive(), before + 1);
+        }
+        PortPacket packet{};
+        EXPECT_EQ(made.port.dispatcher()->dequeue(time::Deadline::passed(), &packet),
+                  Status::TimeOut, "its port is told nothing");
+        EXPECT_EQ(PagerProxy::nr_alive(), before, "and its proxy is gone");
     }
 
     KTEST(Pager, RequestsAsPortPacketsAndProxyLifetime) {

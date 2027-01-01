@@ -32,8 +32,8 @@ namespace {
 /// In order: the rights each CanMap bit would need of the parent (Read, Write, Execute), the parent
 /// with those rights (BadHandle, BadType, AccessDenied), then the region
 /// (VmaDispatcher::allocate(): Specific or not, CanMapRead, CanMapWrite, CanMapExecute, and
-/// CanMapSpecific, which needs no right). A bit VmOptions does not name is InvArgs before any of
-/// that.
+/// CanMapSpecific, which needs no right). A bit VmOptions does not name is InvArgs, after the
+/// parent.
 ///
 /// Two values go out, and both before the handle goes into the table (design 4.1), so a program
 /// never holds a handle it was told it did not get. If either write fails, or the handle cannot be
@@ -45,10 +45,6 @@ namespace {
 auto vma_allocate(ours::Uandle const parent, VmOptions const options, usize const offset,
                   usize const size, user_copy::UserOutPtr<ours::Uandle> const child,
                   user_copy::UserOutPtr<VirtAddr> const child_addr) -> Status {
-    if ((options & ~KNOWN_VM_OPTIONS) != VmOptions::None) {
-        return Status::InvArgs;
-    }
-
     auto required = Rights::None;
     if (!!(options & VmOptions::CanMapRead)) {
         required |= Rights::Read;
@@ -65,6 +61,9 @@ auto vma_allocate(ours::Uandle const parent, VmOptions const options, usize cons
     if (auto const status = table.get_dispatcher(parent, required, &region); status != Status::Ok) {
         return status;
     }
+    if ((options & ~KNOWN_VM_OPTIONS) != VmOptions::None) {
+        return Status::InvArgs;
+    }
 
     object::KernelHandle<object::VmaDispatcher> sub;
     auto rights = Rights::None;
@@ -80,8 +79,7 @@ auto vma_allocate(ours::Uandle const parent, VmOptions const options, usize cons
     // way, and BadState only says another thread took the sub-region down
     // first.
     auto made = sub.dispatcher();
-    auto handle =
-        object::Handle::make(object::KernelHandle<object::Dispatcher>(ustl::move(sub)), rights);
+    auto handle = object::Handle::make(ustl::move(sub), rights);
     if (!handle) {
         auto _ = region->undo_allocate(*made);
         return Status::NoResource;

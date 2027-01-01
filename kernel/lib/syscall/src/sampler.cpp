@@ -16,19 +16,18 @@ using object::KernelHandle;
 using object::ProcessDispatcher;
 using object::SamplerDispatcher;
 
-/// A new sampling session. The options are checked first, then the
-/// resource, then the configuration, so that a caller without the SAMPLING
-/// resource learns nothing about what it would have been allowed.
+/// A new sampling session. The resource first, so that a caller without the
+/// SAMPLING resource learns nothing about what it would have been allowed.
 auto sampler_create(ours::Uandle const resource, u64 const options,
                     user_copy::UserInPtr<SamplerConfig const> const config,
                     user_copy::UserOutPtr<ours::Uandle> const out) -> Status {
-    if (options != 0) {
-        return Status::InvArgs;
-    }
     if (auto const status =
             check_resource_range(resource, RsrcKind::System, RSRC_SYSTEM_SAMPLING_BASE, 1);
         status != Status::Ok) {
         return status;
+    }
+    if (options != 0) {
+        return Status::InvArgs;
     }
 
     SamplerConfig copied{};

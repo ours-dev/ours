@@ -42,7 +42,7 @@ auto Exceptionate::set_channel(KernelHandle<ChannelDispatcher> channel, Rights c
 
 auto Exceptionate::shutdown() -> void {
     Guard guard{m_lock};
-    m_channel = KernelHandle<ChannelDispatcher>();
+    m_channel.reset();
     m_flags |= Flags::Shutdown;
 }
 
@@ -56,7 +56,8 @@ auto Exceptionate::has_valid_channel_locked() const -> bool {
     return channel && !(channel->signals() & Signals::PeerClosed);
 }
 
-auto Exceptionate::send(ustl::Arc<ExceptionDispatcher> exception) -> Status {
+auto Exceptionate::send(KernelHandle<ExceptionDispatcher> &held) -> Status {
+    auto &exception = held.dispatcher();
     DEBUG_ASSERT(exception);
 
     Guard guard{m_lock};
@@ -88,7 +89,8 @@ auto Exceptionate::send(ustl::Arc<ExceptionDispatcher> exception) -> Status {
     // process: there is at most one per blocked thread, and charging the faulting process would let
     // a process at its quota die of an exception it could not be told about.
     ustl::Box<Handle> handles[1] = {
-        Handle::make_uncharged(exception, ExceptionDispatcher::default_right()),
+        Handle::make_from_existing(exception, ExceptionDispatcher::default_right(),
+                                   Handle::Charge::Nobody),
     };
     auto const status = [&] {
         if (!handles[0]) {
@@ -100,20 +102,14 @@ auto Exceptionate::send(ustl::Arc<ExceptionDispatcher> exception) -> Status {
             Status::Ok != made) {
             return made;
         }
-        // A packet write() refuses is freed before it returns, and with it the
-        // handle, whose on_zero_handles() then signals the exception.
+        // A packet write() refuses is freed before it returns, and the handle
+        // with it. That is no answer: |held| still holds the exception.
         return channel->write(ustl::move(packet));
     }();
 
-    if (Status::Ok != status) {
-        // A handle create() refused is still here, and has to be gone before
-        // the reset below: its close would signal again after it.
-        handles[0] = ustl::Box<Handle>();
-        exception->discard_handle_close();
-    }
     if (Status::PeerClosed == status) {
         // The reader has gone; the next set_channel() may bind afresh.
-        m_channel = KernelHandle<ChannelDispatcher>();
+        m_channel.reset();
     }
     return status;
 }

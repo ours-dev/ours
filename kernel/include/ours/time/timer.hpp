@@ -8,6 +8,7 @@
 #include <ours/platform/timer.hpp>
 #include <ours/sync/chain_spin_lock.hpp>
 #include <ours/sync/spin_lock.hpp>
+#include <ours/syscall.hpp>
 #include <ours/time/mod.hpp>
 #include <ours/time/types.hpp>
 
@@ -87,6 +88,21 @@ class Deadline {
     FORCE_INLINE
     constexpr static auto infinite() -> Self {
         return Self();
+    }
+
+    /// Already past: a wait under it only looks.
+    FORCE_INLINE
+    constexpr static auto passed() -> Self {
+        return Self(TimePoint<>{}, {});
+    }
+
+    /// The deadline a program gave: INSTANT_INFINITE for none, 0 or less for one already past.
+    FORCE_INLINE
+    constexpr static auto from_instant(Instant const instant) -> Self {
+        if (instant == INSTANT_INFINITE) {
+            return infinite();
+        }
+        return Self(TimePoint<>(Nanoseconds(instant)), {});
     }
 
     [[nodiscard]]

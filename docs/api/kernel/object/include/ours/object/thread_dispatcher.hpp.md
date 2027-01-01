@@ -21,14 +21,14 @@ exiting by its own hand (on_exit()). Dead       the kernel thread has exited and
 left the process; it is no longer reachable from this object.
 
 What a program sees of them through a handle: ThreadRunning is raised as the
-thread leaves Initial (activate()), ThreadSuspended in its place while it is
+thread leaves Initial (run_as()), ThreadSuspended in its place while it is
 Suspended, and Terminated, in the place of either, once it is Dead
 (ProcessDispatcher::detach_thread()). Dying raises nothing of its own: what an
 observer waits for is the end, Dead.
 
-The kernel thread is made at start, under the process's lock and after the
-process's state was checked, so a thread that does not start has nothing to
-dispose of.
+The kernel thread is made at start, with no lock held, and is this object's from
+the step that makes the thread Running. One whose start is refused is ended by
+start(), never having run.
 
 ## ours::object::ThreadDispatcher::create
 
@@ -66,38 +66,21 @@ Ends the calling user thread; see the definition.
 auto start(TaskState const &state, bool first_thread) -> Status;
 ```
 
-Starts this thread at |state|: the first thread of its process (|first_thread|,
-only ProcessDispatcher::start() says so) or a later one. BadState unless it is
-Initial (a thread starts once) and its process can take one
-(ProcessDispatcher::attach_thread()); InvArgs for an entry point that is not a
-user address. A start that is refused changes nothing about this thread: the
-entry is saved by activate(), under this thread's lock, once every check has
-passed.
-
-## ours::object::ThreadDispatcher::create_kernel_thread
-
-```cpp
-auto create_kernel_thread() -> Status;
-```
-
-Makes the kernel thread this object will run as.
+Starts this thread at |state|, as the first thread of its process or as a later
+one.
 
 **Behavior**
 
-called by ProcessDispatcher::attach_thread() once the process's state is checked
-and before anything else about the start is done, so that a failure here leaves
-the process, the thread and the list as they were. Takes this thread's own lock
-after the process's.
+|first_thread| is ProcessDispatcher::start()'s alone. The kernel thread and its
+stack are made first, before any lock is taken. A start that is refused changes
+nothing about this thread.
 
 **Returns**
 
-- Ok: activate() may follow.
-- BadState: this thread has been started.
-- OutOfMem: there is no memory for the thread or its stack.
-
-**Preconditions**
-
-- The process's lock is held.
+- Ok: the thread is started.
+- InvArgs: the entry point is not a user address.
+- OutOfMem: there is no memory for the kernel thread or its stack.
+- BadState: the thread has been started, or its process cannot take it.
 
 ## ours::object::ThreadDispatcher::suspend
 
@@ -105,12 +88,20 @@ after the process's.
 auto suspend() -> Status;
 ```
 
-One more hold on this thread: the suspend count goes up, and the step from 0 to
-1 suspends the kernel thread, which stops at its next way back to ring 3. A
-thread not started yet is only counted, and starts suspended (activate()).
-BadState for a thread that is Dying or Dead: it will not return to ring 3, so
-the stop could never come. Called by SuspendTokenDispatcher::create(); takes
-this thread's lock, then its kernel thread's, as kill() does.
+Adds one hold on this thread, which stops at its next way back to ring 3.
+
+**Behavior**
+
+the step of the count from 0 to 1 suspends the kernel thread; a thread not
+started yet is only counted, and starts suspended (run_as()). Called by
+SuspendTokenDispatcher::create(); takes this thread's lock, then its kernel
+thread's, as kill() does.
+
+**Returns**
+
+- Ok: the hold counts, until a resume() undoes it.
+- BadState: the thread is Dying or Dead. It will not return to ring 3, so the
+  stop could never come.
 
 ## ours::object::ThreadDispatcher::resume
 
@@ -122,28 +113,6 @@ One hold fewer: the step from 1 to 0 resumes the kernel thread. A thread not
 started is only counted down; one Dying or Dead is left alone, its kernel thread
 on its way out or gone. Called by a suspend token's on_zero_handles(), once per
 suspend() that answered Ok.
-
-## ours::object::ThreadDispatcher::activate
-
-```cpp
-auto activate(TaskState const &entry, bool starts_process) -> void;
-```
-
-Makes this thread Running, to start at |entry| as the one that starts its
-process or not (|starts_process|).
-
-**Behavior**
-
-attaches the kernel thread to this object and to the process's address space,
-and starts it; with suspends held on it, it stops before its first instruction.
-They are counted under the lock that moves the thread out of Initial, so a
-suspend is either seen here or finds the thread Running. Takes this thread's own
-lock after the process's.
-
-**Preconditions**
-
-- create_kernel_thread() answered Ok, under the hold of the process's lock that
-  lasts until this returns.
 
 ## ours::object::ThreadDispatcher::kill
 
@@ -212,15 +181,3 @@ from |ip|, with |number| in the call-number register. The process is killed for
 it (a PolicyError, BadSyscall). It is on_policy_exception() with BadSyscall, as
 its own entry point so that //kernel/lib/syscall keeps to kernel/object's
 headers (design 4.7).
-
-## ours::object::ThreadDispatcher::mark_dead
-
-```cpp
-auto mark_dead() -> void;
-```
-
-Marks this thread gone, as it leaves its process: Dead, and no longer pointing
-at a kernel thread that is about to be destroyed.
-
-Called by ProcessDispatcher::detach_thread() with the process's lock held; takes
-this thread's own lock after it, the order attach_thread() uses too.
