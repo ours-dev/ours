@@ -106,3 +106,43 @@ None.
 1. Why do `Pinned`'s deduction guides stand inside `CpuLocal`, and `Guard`'s outside any class?
 2. Both of `Pinned`'s guides match a `PerCpu<T>`. Which one is taken, and why?
 3. Why can `RunQueueGuard::m_guard` not be written as `Guard m_guard`?
+
+## Title: a lock that declares no policy is refused by a Guard (T-0094) (2027-01-01)
+
+**Files**
+- `system/lib/lockdep/include/lockdep/lock_policy.hpp`: the lookup, and the comments of `DefaultLockPolicy` and `OptionRequired`
+- `system/lib/lockdep/test/smoke.cpp`: `UndeclaredLock`; the other fake locks declare `DefaultLockPolicy`
+- `system/lib/lockdep/README.md`, `docs/interface.md`: no default any more
+
+**Symptom**
+None seen. A lock type added to the kernel without a policy compiled, and a Guard held it with `DefaultLockPolicy`.
+
+**Cause**
+The lookup fell back to `DefaultLockPolicy` for a lock that declares nothing. Its `ValidationGuard` is null, so the held-lock list would be written with interrupts on, where a handler that takes a lock reads it half written. The fallback dates from when the kernel's mutexes relied on it. They now declare policies of their own.
+
+**Change**
+The fallback is gone. A lock that wants `DefaultLockPolicy` names it:
+
+```cpp
+auto lockdep_policy(MyLock *, lockdep::OptionTag<lockdep::NoOption> *) -> lockdep::DefaultLockPolicy;
+```
+
+**Reference**
+Zircon's `lock_policy.h` has the default off unless `LOCK_DEP_ENABLE_DEFAULT_LOCK_POLICY` is set, "to avoid mistakes in environments that require validation guards".
+
+**Verification**
+`UndeclaredLock` failed the test before the change. With the kernel's flags, a Guard on a lock that declares nothing is refused with "no lock policy for this lock and option". lockdep's tests pass with both compilers, and no kernel source had to change.
+
+**Deliberately not done**
+`CriticalMutex` has no policy. Its `acquire()` and `release()` are not public, so no Guard could hold it before either. What it has to do is still to be designed.
+
+**How it was found**
+By comparison with Zircon's policies, at the user's request.
+
+**The user's prediction**
+None was asked for.
+
+**Three questions you should be able to answer**
+1. What does a policy's `ValidationGuard` protect?
+2. Why is a null one right for a spin lock held with `IrqSave`, and wrong for a mutex?
+3. Why does a SpinLock still declare `lockdep_option_required()`, when it has no option-less policy anyway?
