@@ -62,3 +62,4 @@ Written by `./ours ticket`; do not edit.
 | T-0056 | Medium | open | 2027-01-14 | - | kernel/mm | Draining a per-CPU cache can bring a zone back above Low without waking the waiter |
 | T-0057 | Medium | open | 2027-01-14 | - | kernel/arch/x86 | InvariantTsc is never set, so the TSC clock source is never enrolled |
 | T-0058 | Medium | open | 2027-01-14 | - | kernel/lib/libc | In the kernel, a pure virtual call returns instead of stopping |
+| T-0059 | Medium | open | 2027-01-14 | - | kernel/arch/x86/phys | A firmware memory map that already reserves the VGA hole panics the boot |
