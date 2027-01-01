@@ -93,3 +93,4 @@ Written by `./ours ticket`; do not edit.
 | T-0087 | Low | open | 2027-03-01 | - | kernel/tests | An early return leaves threads behind in 17 more kernel test files, and one in the heap test panics |
 | T-0088 | Low | open | 2027-03-01 | - | kernel/tests | Two kernel tests fail whenever they run a second time in one boot |
 | T-0089 | Medium | open | 2027-01-14 | - | kernel/tests | The build with allocation failures on does not compile, and two of its tests fail |
+| T-0090 | Medium | open | 2027-01-14 | - | kernel-sync | the count of spin locks held is read from a CPU the thread has left |
