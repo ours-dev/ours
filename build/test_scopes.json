@@ -128,6 +128,7 @@
         "Steal",
         "StealPolicy",
         "ThreadJoin",
+        "ThreadLife",
         "WaiterFor",
         "WakePlace",
         "WakePreempt",
@@ -233,6 +234,7 @@
         "Port",
         "Resource",
         "ThreadJoin",
+        "ThreadLife",
         "TimerObject"
       ]
     },
@@ -285,6 +287,7 @@
         "Dpc",
         "Hotplug",
         "SamplerClaim",
+        "SamplerIdle",
         "ThreadJoin"
       ]
     },

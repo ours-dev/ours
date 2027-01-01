@@ -148,16 +148,11 @@ auto IdlePowerThread::init(CpuNum cpunum) -> void {
     // every CPU's idler during task::init().
     new (this) IdlePowerThread(cpunum);
 
-    constexpr auto dummy_start_routine = [](void *) -> i32 {
-        auto const cpunum = Cpu::id();
-        panic("Idler[{}] enter the dummy start routine", cpunum);
-    };
-
-    constexpr auto dummy_trampoline_routine = [] [[noreturn]]
-                                              () -> void {
-        auto const cpunum = Cpu::id();
-        panic("Idler[{}] enter the dummy trampoline routine", cpunum);
-    };
+    // Where the boot CPU's idler comes in, switched to by Thread::Current::become_idle(). A
+    // started CPU's is on its stack already and calls run() itself. Neither comes through the
+    // scheduler, so there is no switch to complete and no entry point to call.
+    constexpr auto ENTER = [] [[noreturn]]
+                           () -> void { Current::run(); };
 
     char buffer[24];
     auto const name = ktl::format_name(buffer, "Idle/{}", m_cpu);
@@ -165,12 +160,14 @@ auto IdlePowerThread::init(CpuNum cpunum) -> void {
     // Pinned to |m_cpu|: there is one idle thread per CPU, and selection names only active or
     // online CPUs, which the secondaries are not yet.
     [[maybe_unused]]
-    auto const status = Thread::spawn_etc(KoIdGenerator::generate(), name, dummy_start_routine,
-                                          nullptr, BaseProfile(IDLE_PRIORITY),
-                                          dummy_trampoline_routine, m_thread.data(), m_cpu);
+    auto const status =
+        Thread::spawn_etc(KoIdGenerator::generate(), name, nullptr, nullptr,
+                          BaseProfile(IDLE_PRIORITY), ENTER, m_thread.data(), m_cpu);
     DEBUG_ASSERT(Status::Ok == status, "Failed to initialize idler[{}]", m_cpu);
 
     m_thread->set_state_running();
+    // Its CPU is not ready to switch away from it before run(), which ends this.
+    m_thread->preemption_state().disable_preemption();
 
     // Nobody else can see the thread yet, so the lock orders nothing; it is taken because the flag
     // setters require it.
@@ -182,6 +179,15 @@ auto IdlePowerThread::init(CpuNum cpunum) -> void {
 }
 
 auto IdlePowerThread::run() -> void {
+    DEBUG_ASSERT(Thread::Current::get() == &thread() && arch::irqs_disabled());
+
+    Scheduler::set_idling(true);
+    // Threads may have been queued here before this CPU could run them: the end of the disable
+    // below picks again.
+    RescheduleRequest::raise();
+    arch::local_irq_enable();
+    thread().preemption_state().enable_preemption();
+
     // Running from here on: while the state is Booting, transition() answers BadState, so the CPU
     // could not be taken offline.
     m_states.store({.current = State::Running, .target = State::Running},

@@ -14,10 +14,15 @@
 // ranked two waiters the same way, or never let an older one in, shows as a
 // wrong count or a thread that does not finish.
 //
+// AThreadThatHoldsNoneCountsNone reads the count as an assertion does, with
+// preemption on: a thread that moves to another CPU in the middle of the read
+// must not be told of the locks held there.
+//
 // Not covered here: a blocking thread letting its PI lock go around the switch
 // and taking it again. Every block does that, so every test that sleeps covers
 // it.
 #include <ours/cpu.hpp>
+#include <ours/cpu_mask.hpp>
 #include <ours/lockdep.hpp>
 #include <ours/mm/alloc_flags.hpp>
 #include <ours/sync/chain_spin_lock.hpp>
@@ -32,6 +37,8 @@
 #include <heap/new.hpp>
 #include <kconcurrent/chain_lock_transaction.hpp>
 #include <ktest/ktest.hpp>
+#include <ktest/thread_group.hpp>
+#include <ktl/vec.hpp>
 #include <logz4/log.hpp>
 
 namespace ours {
@@ -281,6 +288,61 @@ namespace {
             EXPECT_TRUE(state->took, "and took it once it was let go (older {})", holder_older);
             delete state;
         }
+    }
+
+    struct CountReaders {
+        std::atomic<bool> stop{false};
+        std::atomic<usize> num_misread{0};
+    };
+
+    /// Reads the count while it holds nothing, and holds a lock in between, for the others to
+    /// misread.
+    auto read_count(void *arg) -> i32 {
+        auto &readers = *static_cast<CountReaders *>(arg);
+        lockdep::Lock<sync::ChainSpinLock> own{lockdep::lock_class<struct ChainSpinLockOwn>()};
+
+        while (!readers.stop.load(std::memory_order_relaxed)) {
+            for (auto i = 0; i < 64; ++i) {
+                if (sync::SpinLock::num_held_cpu() != 0) {
+                    readers.num_misread.fetch_add(1, std::memory_order_relaxed);
+                }
+            }
+            Guard<sync::ChainSpinLock, IrqSave> const guard{own};
+            for (auto i = 0; i < 64; ++i) {
+                arch::spin_hint();
+            }
+        }
+        return 0;
+    }
+
+    KTEST(ChainSpinLock, AThreadThatHoldsNoneCountsNone) {
+        constexpr auto NUM_MOVES = usize{200};
+        auto const cpus = Cpu::online_mask();
+        if (cpus.count() < 2) {
+            KTEST_SKIP("needs a second CPU to move to");
+        }
+
+        CountReaders readers;
+        ktest::ThreadGroup threads{[&] { readers.stop = true; }};
+        ktl::Vec<task::Thread *> moved;
+        for (auto i = usize{0}; i < cpus.count(); ++i) {
+            auto *const thread =
+                threads.spawn("lock-count-reader", read_count, &readers, task::DEFAULT_PRIORITY);
+            ASSERT_NONNULL(thread);
+            ASSERT_TRUE(moved.try_push_back(thread).is_ok());
+            auto _ = thread->resume();
+        }
+
+        auto next = usize{0};
+        for (auto i = usize{0}; i < NUM_MOVES; ++i) {
+            cpus.for_each([&](CpuNum const cpu) {
+                moved[next++ % moved.size()]->set_cpu_affinity_hard(CpuMask::of(cpu));
+            });
+            next += 1;
+            auto _ = task::Thread::Current::sleep_for(Milliseconds(1), task::Interruptible::No);
+        }
+        threads.finish();
+        EXPECT_EQ(readers.num_misread.load(), 0_usize, "reads that counted another CPU's locks");
     }
 } // namespace
 } // namespace ours

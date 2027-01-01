@@ -39,9 +39,13 @@ class IdlePowerThread {
     /// Constructs and spawns the idle power thread for |cpunum|.
     auto init(CpuNum cpunum) -> void;
 
-    /// Marks the booted CPU Running and enters its idle loop.
+    /// Turns interrupts and preemption on, marks the booted CPU Running and enters its idle loop.
     ///
-    /// Behavior: a CPU returning from Offline enters through come_back() instead.
+    /// Behavior: the threads queued on this CPU meanwhile run first. A CPU returning from Offline
+    /// enters through come_back() instead.
+    ///
+    /// Pre:
+    ///   - Called on this CPU by its idle thread, at the top of its stack, with interrupts off.
     [[noreturn]]
     auto run() -> void;
 
@@ -147,9 +151,10 @@ class IdlePowerThread {
 
 class IdlePowerThread::Current: public mm::CpuLocal::Current<IdlePowerThread> {
   public:
+    [[noreturn]]
     FORCE_INLINE
     static auto run() -> void {
-        return IdlePowerThread::Current::get().run();
+        IdlePowerThread::Current::get().run();
     }
 };
 

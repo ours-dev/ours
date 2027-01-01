@@ -29,6 +29,22 @@ this, not the state, tells a joiner it may free the thread. Manual-reset: a join
 that comes after the signal returns at once. Not signalled by exit() itself,
 which holds the thread's PI lock, and nothing orders a joiner's inside it.
 
+## ours::task::Thread::State
+
+```cpp
+enum class State : u8
+```
+
+Where a thread is in its life, in the order it goes through it; Ready, Running,
+Parked and Suspended repeat.
+
+Initial ---> Ready &lt;--> Running ---> Dying ---> Dead |           ^
+|                     ^ |           +--- Parked / Suspended           |
++---------------------------------------------+  killed before it was started
+
+From Dying on it does not come back: no wait queue is given to it, and no signal
+reaches it.
+
 ## ours::task::Thread::spawn
 
 ```cpp
@@ -109,7 +125,53 @@ itself.
 auto resume() -> Status;
 ```
 
-Makes the thread runnable or running; paired with Thread::suspend.
+Starts a thread that has not been started, and lets a suspended one go on.
+
+**Behavior**
+
+a suspend() made before the start outlives it: the thread parks ahead of its
+entry, and the next resume() lets it go on. Otherwise a suspend it has not met
+yet is withdrawn. Nothing is done to a thread that is exiting or Dead.
+
+**Returns**
+
+- Ok: always.
+
+## ours::task::Thread::suspend
+
+```cpp
+auto suspend() -> Status;
+```
+
+Stops the thread until resume(), at the next place where it looks at its
+signals.
+
+**Behavior**
+
+that is its way back to user mode, or the start of its entry; an interruptible
+wait ends for it. A thread not yet started stays so.
+
+**Returns**
+
+- Ok: always.
+
+## ours::task::Thread::kill
+
+```cpp
+auto kill() -> Status;
+```
+
+Ends the thread at the next place where it looks at its signals.
+
+**Behavior**
+
+the places are suspend()'s, and a suspended thread ends where it stopped. A
+thread not yet started is Dead at once and never runs: its joiner is told, and a
+detached one is freed.
+
+**Returns**
+
+- Ok: always.
 
 ## ours::task::Thread::set_cpu_affinity_hard
 
@@ -120,55 +182,63 @@ auto set_cpu_affinity_hard(CpuMask const &) -> void;
 Both take a copy of the mask, so a temporary built at the call site
 (`CpuMask::of(n)`) is fine.
 
-## ours::task::Thread::user_thread
+## ours::task::Thread::attach_user_thread
+
+```cpp
+auto attach_user_thread(UserThreadCallbacks &callbacks, mm::VmAspace &aspace) -> void;
+```
+
+Makes this the kernel thread of a user thread, running in |aspace|.
+
+**Behavior**
+
+detaches it, as its end is the callbacks' to learn and nobody's to join.
+
+**Preconditions**
+
+- The thread is Initial, and the caller starts it before anyone can kill it.
+- |callbacks| and |aspace| live until UserThreadCallbacks::on_destroy().
+
+## ours::task::Thread::user_callbacks
 
 ```cpp
 FORCE_INLINE
-auto user_thread() const -> ustl::Arc<object::ThreadDispatcher> const &;
+auto user_callbacks() const -> UserThreadCallbacks *;
 ```
 
-The user-mode thread this one is running on behalf of, or an empty Arc for an
-ordinary kernel thread. Read-only, and the only way out of this class to the
-object layer; the syscall path asks it which process trapped, to check the trap
-came from that process's vDSO.
+The callbacks of the user thread this one runs, or null for a kernel thread.
 
-## ours::task::Thread::user_thread_mut
+**Behavior**
+
+never changes once the thread is started. Raw: a caller that runs on this thread
+has them for as long as it looks.
+
+## ours::task::Thread::slot
 
 ```cpp
+template <typename T>
 FORCE_INLINE
-auto user_thread_mut() -> object::ThreadDispatcher *;
+auto slot() const -> T *;
 ```
 
-The same user thread, as the mutable object it is, for the object layer
-(object::ThreadDispatcher::current()): ustl::Rc makes its pointee const through
-a const Arc, and the dispatcher is shared, mutable state. Raw, not an Arc,
-because every caller runs on this thread, which keeps the dispatcher alive for
-as long as it looks.
+The |T| this thread keeps in the slot |T| names, or null.
 
-## ours::task::Thread::pending_deletions
+**Behavior**
+
+takes no lock, since only the thread itself looks there or writes it
+(SlotScope).
+
+## ours::task::Thread::SlotScope
 
 ```cpp
-FORCE_INLINE
-auto pending_deletions() const -> object::PendingDeletions *;
+template <typename T>
+class SlotScope final
 ```
 
-The kernel objects this thread has been handed to delete while it was already
-deleting one, or null when it is deleting none; see
-object::Dispatcher::rc_recycle(). An incomplete type here, since the task layer
-does not know what a dispatcher is, and borrowed: the list is a local of the
-outermost deletion, registered for that call's length by a
-PendingDeletionsScope. Only the thread itself touches it, so it needs no lock.
+Keeps |value| in the running thread's slot for the scope's length.
 
-## ours::task::Thread::PendingDeletionsScope
-
-```cpp
-class PendingDeletionsScope final
-```
-
-Registers |deletions| as this thread's pending deletions for the scope's length,
-and withdraws them as the scope ends, on whichever path it ends by. The list is
-a local of the call that opens the scope: a pointer left behind would send the
-next deletion on this thread into a dead stack frame.
+A pointer left behind by a local of the call that opened the scope would send
+the next reader on this thread into a dead stack frame.
 
 ## ours::task::Thread::tid
 
@@ -179,17 +249,66 @@ auto tid() -> KoId;
 
 The followings is a group of accessor.
 
+## ours::task::Thread::state
+
+```cpp
+FORCE_INLINE
+auto state() const -> State;
+```
+
+The thread's state at the moment of the read.
+
+**Behavior**
+
+takes no lock. Under the PI lock the answer holds, but for Ready and Running,
+which the scheduler exchanges under its run queue's lock alone.
+
+## ours::task::Thread::signals
+
+```cpp
+FORCE_INLINE
+auto signals() const -> ThreadSignals;
+```
+
+The signals pending at the moment of the read.
+
+**Behavior**
+
+takes no lock: a thread looks at its own on its way to user mode while another
+CPU may be raising one.
+
 ## ours::task::Thread::set_aspace
 
 ```cpp
+FORCE_INLINE
 auto set_aspace(mm::VmAspace *aspace) -> void;
 ```
 
-The address space this thread runs in, or null for a kernel thread:
-Scheduler::switch_context() reads it on every switch, and
-VmAspace::switch_aspace() reads null as "the kernel's". Set before the thread is
-first resumed; changing it under a running thread would leave the CPU on a CR3
-the scheduler no longer believes is loaded.
+Makes |aspace| the address space this thread runs in.
+
+**Preconditions**
+
+- The thread has not been started, or is the caller, which loads |aspace|
+  itself: the switch loads an address space only when it differs from the one it
+  believes loaded.
+
+## ours::task::Thread::is_state_wakeable
+
+```cpp
+FORCE_INLINE
+auto is_state_wakeable() const -> bool;
+```
+
+Whether a wake may make the thread Ready: it was never started, or it waits.
+
+## ours::task::Thread::is_state_leaving
+
+```cpp
+FORCE_INLINE
+auto is_state_leaving() const -> bool;
+```
+
+Whether the thread is past the point where it can be given anything to own.
 
 ## ours::task::Thread::is_idle_thread
 
@@ -241,6 +360,20 @@ The thread's scheduling state, for anyone to read.
 
 takes no lock, so what another CPU writes may be stale by the time it is read.
 
+## ours::task::Thread::Current::become_idle
+
+```cpp
+INIT_CODE [[noreturn]]
+static auto become_idle() -> void;
+```
+
+Ends the boot thread: the boot CPU goes on as its idle thread, on that thread's
+stack.
+
+**Preconditions**
+
+- The caller is the boot thread, and task::init() has run.
+
 ## ours::task::Thread::Current::process_pending_work
 
 ```cpp
@@ -279,10 +412,17 @@ thread's own CPU.
 static auto on_user_exception(ExceptionContext const &context) -> ExceptionOutcome;
 ```
 
-The running user thread raised |context| in ring 3 and the architecture cannot
-resolve it. Hands it to the thread's ThreadDispatcher and passes on its answer:
-Resume, or End, in which case the thread exits when the caller next processes
-its signals. Interrupts must be on: the object layer takes sleeping locks.
+Has the running user thread's callbacks decide about |context|, which it raised
+in user mode and the architecture cannot resolve.
+
+**Returns**
+
+- Resume: the thread goes back to user mode.
+- End: the thread exits when the caller next processes its signals.
+
+**Preconditions**
+
+- Interrupts are on: the callbacks may block.
 
 ## ours::task::Thread::Current::preempt
 

@@ -243,9 +243,8 @@ public solely for `ustl::RefCounted::destroy()`; callers must not invoke it.
 struct PendingDeletions final
 ```
 
-A thread's pending deletions (Dispatcher::rc_recycle()), under the name the task
-layer knows them by: a thread keeps a pointer to one without knowing what a
-dispatcher is.
+The objects a thread has been handed to delete while it was already deleting one
+(Dispatcher::rc_recycle()).
 
 ## ours::object::SoloDispatcher::SoloDispatcher
 

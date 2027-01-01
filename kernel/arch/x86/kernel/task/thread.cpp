@@ -20,8 +20,8 @@ auto X86Thread::switch_thread(Thread *prev, Thread *next) -> void {
 
     // Kernel threads never enter ring 3, so user FS and GS bases only need saving when leaving a
     // user thread and loading when entering one.
-    auto const save_prev = static_cast<bool>(prev->m_user_thread);
-    auto const load_next = static_cast<bool>(next->m_user_thread);
+    auto const save_prev = prev->is_user_thread();
+    auto const load_next = next->is_user_thread();
     if (save_prev || load_next) {
         if (FEATURE_HAS_FSGSBASE) {
             if (save_prev) {

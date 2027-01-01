@@ -180,7 +180,7 @@ vmours: file format elf64-x86-64
                 DW_AT_name\t("m_aspace")
                 DW_AT_data_member_location\t(0x58)
 0x00000144a:   DW_TAG_member
-                DW_AT_name\t("m_user_thread")
+                DW_AT_name\t("m_user_callbacks")
                 DW_AT_data_member_location\t(0x60)
 0x00000145:   DW_TAG_member
                 DW_AT_name\t("m_stack")
@@ -811,7 +811,7 @@ class SampleStableCpuIntegrationTests(unittest.TestCase):
         struct.pack_into("<Q", thread, 0x70 + 0x10, 0x4000)
         struct.pack_into("<Q", thread, 0x08 + 0x10, 0xffff800000203000)
         struct.pack_into("<Q", thread, 0x88, 42)
-        struct.pack_into("<H", thread, 0x9c, thread_state)
+        struct.pack_into("<B", thread, 0x9c, thread_state)
         eff = 0xd0 + 0x58 + 0x28
         struct.pack_into("<q", thread, eff + 0x00, 1 << 16)  # weight 1.0
         struct.pack_into("<I", thread, eff + 0x30, 0)  # Normal

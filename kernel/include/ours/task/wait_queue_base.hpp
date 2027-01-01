@@ -59,6 +59,16 @@ class WaiterState {
         return m_wait_mode;
     }
 
+    /// Whether the thread sleeps: it is parked on no queue, and its timeout or a signal wakes it.
+    ///
+    /// Pre:
+    ///   - The caller holds the thread's PI lock.
+    [[nodiscard]]
+    FORCE_INLINE
+    auto is_asleep() const -> bool {
+        return m_asleep;
+    }
+
     /// Answers the CPU the thread was put on (Scheduler::unpark_thread()).
     auto unsleep(Thread *, Status status) -> CpuNum;
 
@@ -139,6 +149,8 @@ class WaiterState {
     WaitQueueBase *m_waitqueue;
     Status m_blocked_status;
     Interruptible m_interruptible;
+    /// See is_asleep().
+    bool m_asleep = false;
     QueueKey m_queue_key;
     /// When the thread parked, which a change of its weight re-keys it from.
     SchedTime m_arrived;

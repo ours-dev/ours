@@ -12,10 +12,8 @@
 //     used to unsleep it a second time.
 //   - A sleeper that is not interruptible is not woken at all: it sleeps to
 //     its deadline and reads Ok.
-//   - A thread suspended or killed before it ever ran is started, so that it
-//     can meet the signal: its first interruptible sleep answers at once,
-//     InternalIrqRetry for a suspend and InternalIrqKilled for a kill. It
-//     used to be left Initial, with the signal set and nothing to act on it.
+//   - An interruptible sleep begun with a signal already pending answers at
+//     once, InternalIrqRetry for a suspend and InternalIrqKilled for a kill.
 //
 // The timer's window is the time between the early wake and the woken
 // thread reaching timer.cancel(), and in an ordinary run it is too short to
@@ -75,6 +73,8 @@ namespace {
             : interruptible(interruptible) {}
 
         task::Interruptible const interruptible;
+        /// Set by a sleeper that waits for its signal before it sleeps.
+        std::atomic<bool> started{false};
         /// Set by the sleeper before it sleeps, read by the others.
         TimePoint<> deadline;
         /// Written by the sleeper before |woken|, read after it.
@@ -134,7 +134,7 @@ namespace {
     /// which is what suspend_or_kill() decides by.
     auto is_asleep(task::Thread *const thread) -> bool {
         Guard<sync::ChainSpinLock, lockdep::IrqSave> const guard{thread->get_pi_lock()};
-        return thread->is_state_sleeping();
+        return thread->is_state_parked();
     }
 
     auto spawn_on(char const *const name, task::Thread::StartRoutine routine, void *const arg,
@@ -268,24 +268,37 @@ namespace {
         delete c;
     }
 
-    /// A sleeper spawned and never resumed, then suspended or killed (|kill|)
-    /// while it is still Initial.
-    auto check_signal_before_start(bool const kill) -> void {
+    /// As sleeper(), once a signal is pending for the thread.
+    auto sleeper_once_signalled(void *const arg) -> i32 {
+        static_cast<SleepCase *>(arg)->started.store(true, std::memory_order_release);
+        while (task::Thread::Current::get()->signals() == task::ThreadSignals::None) {
+            arch::spin_hint();
+        }
+        return sleeper(arg);
+    }
+
+    /// A sleeper suspended or killed (|kill|) while it runs, ahead of its sleep.
+    auto check_signal_before_sleep(bool const kill) -> void {
         auto *const c = new (mm::ALLOC_KERNEL) SleepCase{task::Interruptible::Yes};
         if (c == nullptr) {
-            FAIL("allocate the never-ran case");
+            FAIL("allocate the signalled case");
         }
         c->hog_done.store(true, std::memory_order_relaxed);
 
-        auto *const thread =
-            task::Thread::spawn("sleep-test-initial", sleeper, c, task::DEFAULT_PRIORITY);
+        auto *const thread = task::Thread::spawn("sleep-test-signalled", sleeper_once_signalled, c,
+                                                 task::DEFAULT_PRIORITY);
         if (thread == nullptr) {
             delete c;
-            FAIL("spawn the never-ran sleeper");
+            FAIL("spawn the signalled sleeper");
         }
         auto _ = thread->detach();
 
-        // No resume(): the signal is the first thing to reach the thread.
+        // Started first, and heard from: a signal ahead of the start never reaches the sleep. The
+        // thread says so itself, as on one CPU it is never Running while this one looks.
+        auto _ = thread->resume();
+        if (!poll_until([&] { return c->started.load(std::memory_order_acquire); })) {
+            FAIL("the sleeper to run");
+        }
         if (kill) {
             auto _ = thread->kill();
         } else {
@@ -296,21 +309,19 @@ namespace {
         }
 
         auto const want = kill ? Status::InternalIrqKilled : Status::InternalIrqRetry;
-        log::info("sleep:   the never-ran sleeper, {} first, answered {}",
+        log::info("sleep:   the sleeper, {} ahead of its sleep, answered {}",
                   kill ? "killed" : "suspended", to_string(c->woken_status));
         EXPECT_EQ(c->woken_status, want, "{}",
-                  kill ? "a thread killed before it ran starts, and its sleep answers "
-                         "InternalIrqKilled"
-                       : "a thread suspended before it ran starts, and its sleep answers "
-                         "InternalIrqRetry");
+                  kill ? "a sleep begun with a kill pending answers InternalIrqKilled"
+                       : "a sleep begun with a suspend pending answers InternalIrqRetry");
         delete c;
     }
 
     KTEST(Sleep, SuspendBeforeDeadline) {
         check_early_wake();
         check_uninterruptible_sleep();
-        check_signal_before_start(false);
-        check_signal_before_start(true);
+        check_signal_before_sleep(false);
+        check_signal_before_sleep(true);
     }
 } // namespace
 } // namespace ours

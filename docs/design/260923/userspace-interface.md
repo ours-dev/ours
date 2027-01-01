@@ -75,7 +75,7 @@ P0 期间有三条不变量：
 - **一把进程锁**（`Dispatcher::get_lock()`）同时保护 state、线程表和 suspend_count，删掉独立的 `m_thread_list_lock`。“线程变为可运行、挂进线程表、进程 Initial→Running”这三件事必须在同一段锁内完成。
 - **`task::Thread` 延迟到 start 时才创建。** ours 没有 Zircon 的 `Forget()`，一个从未启动的核心线程无法回收。tid 用 dispatcher 的 koid（改用 `spawn_etc`）。
 - **锁序**：Job → Process → ThreadDispatcher → `task::Thread::m_pi_lock` → runqueue。不引入全局 thread_lock。进程从 job 摘除（`remove_child_process`）必须在进程锁外进行，这是 Zircon fxbug 42105735 那个死锁的教训。
-- **最后一个引用**：运行中的进程由自己的线程保活（`task::Thread::m_user_thread → ThreadDispatcher → ProcessDispatcher`）；job 对子进程只持弱引用。
+- **最后一个引用**：运行中的进程由自己的线程保活（`task::Thread::m_user_callbacks → ThreadDispatcher → ProcessDispatcher`）；job 对子进程只持弱引用。
 - **退出码**是 i64，被杀码沿用 Zircon 的数值，命名为 `TASK_RETCODE_*`。
 - **用户态故障**（P1）：`faults.cpp` 的用户分支经 `task::Thread` 上调到 `ThreadDispatcher::on_user_exception()`。它打印“进程 / 线程 / koid / 异常类型 / rip / cr2”，然后以 `TASK_RETCODE_EXCEPTION_KILL` 杀掉进程。非 vDSO 陷入走同一条路径。
 

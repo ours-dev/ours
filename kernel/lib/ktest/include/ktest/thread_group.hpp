@@ -16,7 +16,6 @@
 #include <ours/status.hpp>
 #include <ours/task/scheduler_profiles.hpp>
 #include <ours/task/thread.hpp>
-#include <ustl/box.hpp>
 
 namespace ktest {
 
@@ -74,18 +73,8 @@ namespace internal {
         /// How long finish() waits before it calls the stop callback again.
         static constexpr auto STOP_AGAIN_AFTER = ours::Duration{ours::Milliseconds(50)};
 
-        /// What a thread starts with.
-        struct Member {
-            /// Null once finish() has to start the thread only to end it.
-            Thread::StartRoutine routine;
-            void *arg;
-            Thread *thread;
-        };
-
-        static auto run_member(void *arg) -> i32;
-
-        /// Boxed, since a thread keeps a pointer to its own.
-        ktl::Vec<ustl::Box<Member>> m_members;
+        /// The threads not joined yet.
+        ktl::Vec<Thread *> m_threads;
         std::source_location m_location;
     };
 

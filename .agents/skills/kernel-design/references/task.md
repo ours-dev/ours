@@ -341,6 +341,20 @@ clear: it signals the joiner, or queues the thread's own Dpc (2026-12-31,
 no Dpc worker, and the workers themselves are joined. A Dpc whose callback
 frees it or enqueues it again calls `DpcRunner::release()` first.
 
+A thread never started is ended by `kill()`, which lets go of it itself; a
+`suspend()` ahead of the start parks it before its entry. An exit goes through
+Dying, where no wait queue can be given to the thread any more, takes back
+those it owns, and only then is Dead (2026-12-31,
+`.agents/tasks/archive/2612/thread-life/DESIGN.md`).
+
+The task layer names nothing of the object layer. It knows a user thread by
+its `task::UserThreadCallbacks`, and keeps a pointer for a layer above in a
+`ThreadSlot` that the kept type names. The implementation is a member of
+`ThreadDispatcher`, not its base: a dispatcher has no vtable.
+
+The boot thread ends with the boot: `Thread::Current::become_idle()` switches
+to the boot CPU's idle thread, on that thread's own guarded stack.
+
 Tried and abandoned, the user's call of 2026-10-10
 (`.agents/tasks/thread-handle/DESIGN.md`): a move-only `JoinHandle` from
 `spawn()`, an `UnstartedThread` typestate in front of it, and freeing by the

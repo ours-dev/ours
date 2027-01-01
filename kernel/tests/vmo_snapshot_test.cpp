@@ -519,7 +519,7 @@ namespace {
     /// Waits until |thread| parks, for a few seconds at most: false then.
     auto parks(task::Thread *const thread) -> bool {
         auto const give_up = time::SteadyClock::now() + Seconds(5);
-        while (!(thread->state() & task::Thread::State::Parked)) {
+        while (!thread->is_state_parked()) {
             if (time::SteadyClock::now() >= give_up) {
                 return false;
             }

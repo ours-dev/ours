@@ -11,8 +11,7 @@ the kernel locks `sync::ChainSpinLock`. So every user of the protocol writes it 
 - Six retry loops draw `concurrent::ChainLockTokenGenerator::next()` themselves: four in
   `owned_wait_queue.cpp`, two in `mutex.cpp`. A token is then passed around as `held_token()`.
 - The four in `owned_wait_queue.cpp` keep interrupts and preemption off across retries.
-- Some sites take a second chain lock and only wait for it: `disown_all_queues()`
-  (`docs/repairs/261215/kernel-sync.md` item 3 names the deadlock), and the parks of `Event`,
+- Some sites take a second chain lock and only wait for it: `disown_all_queues()`, and the parks of `Event`,
   `Semaphore`, `RwLock` and `WaitQueueBase::park_thread()`, which are safe only because a plain
   queue ends every chain.
 - `concurrent::ChainLock::acquire_first_in_chain()` traps on an older holder (item 1 of the same

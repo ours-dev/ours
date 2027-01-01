@@ -249,10 +249,11 @@ class Dispatcher: public ustl::RefCounted<Dispatcher, ustl::sync::ThreadSafePoli
     friend struct PendingDeletions;
 };
 
-/// A thread's pending deletions (Dispatcher::rc_recycle()), under the name
-/// the task layer knows them by: a thread keeps a pointer to one without
-/// knowing what a dispatcher is.
+/// The objects a thread has been handed to delete while it was already deleting
+/// one (Dispatcher::rc_recycle()).
 struct PendingDeletions final {
+    constexpr static auto THREAD_SLOT = task::ThreadSlot::PendingDeletions;
+
     Dispatcher::DeletionList list;
 };
 
