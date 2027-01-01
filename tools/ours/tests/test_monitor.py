@@ -188,14 +188,6 @@ class Catalogue(unittest.TestCase):
         self.assertEqual(values[at["TLB 失效耗时占比"]], [1.0, 0.0])
         self.assertEqual(values[at["平均消息大小"]], [64.0, None])
 
-    def test_no_metric_is_worked_out_from_a_counter_the_kernel_never_moves(self):
-        # T-0011: declared, with nothing that adds to them.
-        never = {"schedule.idle_past", "schedule.preempt_past", "thread.suspend"}
-        for metric in catalogue.METRICS:
-            with self.subTest(metric=metric.title):
-                self.assertFalse(never.intersection(metric.needs))
-        self.assertFalse(never.intersection(catalogue.RESCHED_COUNTERS))
-
     def test_derived_rate_metrics_for_bandwidth_steal_overhead_and_resched_rate(self):
         counters = counted(
             "pm.node.local.hit", "pm.node.local.miss", "pm.zone.relief",

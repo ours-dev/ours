@@ -4,7 +4,7 @@
 
 ## Delivered
 
-On `feat/monitor-page` (`T-0021`), not merged, in three commits: the kernel's counters `5433b4319`, `profile` `0d76c4406`, and the monitor, with this file. Everything but the first item leaves `kernel/` alone:
+On `feat/monitor-page` (`T-0021`), merged by `fd6c86c93`, in three commits: the kernel's counters `5433b4319`, `profile` `0d76c4406`, and the monitor, with this file. Everything but the first item leaves `kernel/` alone:
 
 - **Kernel counters (2026-12-30)**: the page had no figure for system calls, context switches,
   interrupts, page faults, lock waits, messages or TLB shootdowns, and four allocator counters
@@ -81,6 +81,5 @@ On `feat/monitor-page` (`T-0021`), not merged, in three commits: the kernel's co
 
 ## Not done
 
-- **Counters that never move**: `schedule.idle_past`, `schedule.preempt_past` and `thread.suspend` (`T-0011`).
 - **What the page points at**: almost every small object is allocated under the node's lock while programs exchange messages (`T-0042`).
 - **Archiving**: this directory and `monitor-analysis` move to `.agents/tasks/archive/` once the branch is merged.

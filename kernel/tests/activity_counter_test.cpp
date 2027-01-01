@@ -5,6 +5,8 @@
 // its name says, and an interrupt is not counted where none can arrive. System
 // calls are checked from user space, by counters_checks.
 #include <ours/arch/aspace_layout.hpp>
+#include <ours/cpu.hpp>
+#include <ours/cpu_mask.hpp>
 #include <ours/mm/alloc_flags.hpp>
 #include <ours/mm/object_cache.hpp>
 #include <ours/mm/vm_area.hpp>
@@ -35,6 +37,20 @@
 namespace ours {
 namespace {
     constexpr auto PAUSE = Milliseconds(5);
+    /// Far longer than anything waited for here takes.
+    constexpr auto LOST_AFTER = Seconds(5);
+
+    template <typename Condition>
+    auto poll_until(Condition const &condition) -> bool {
+        auto const give_up = time::SteadyClock::now() + LOST_AFTER;
+        while (!condition()) {
+            if (time::SteadyClock::now() >= give_up) {
+                return false;
+            }
+            auto _ = task::Thread::Current::sleep_for(Milliseconds(1), task::Interruptible::No);
+        }
+        return true;
+    }
 
     /// The descriptor of the counter called |name|, or null when this kernel links none.
     [[nodiscard]]
@@ -101,6 +117,52 @@ namespace {
         return thread->join(&rc, time::Deadline::infinite()) == Status::Ok;
     }
 
+    /// A thread that keeps one CPU busy until this goes: it never blocks and never yields.
+    class Spinner final {
+      public:
+        explicit Spinner(CpuNum const cpu)
+            : m_thread(task::Thread::spawn("counter-spinner", spin, this, task::DEFAULT_PRIORITY)) {
+            if (m_thread != nullptr) {
+                m_thread->set_cpu_affinity_hard(CpuMask::of(cpu));
+                auto _ = m_thread->resume();
+            }
+        }
+        Spinner(Spinner const &) = delete;
+        auto operator=(Spinner const &) -> Spinner & = delete;
+        ~Spinner() {
+            m_stop.store(true, std::memory_order_release);
+            if (m_thread != nullptr) {
+                auto _ = m_thread->join(nullptr, time::Deadline::infinite());
+            }
+        }
+
+        /// Waits until it has run. False when it could not be started or never ran.
+        [[nodiscard]]
+        auto runs() const -> bool {
+            return m_thread != nullptr &&
+                   poll_until([this] { return m_ran.load(std::memory_order_acquire); });
+        }
+
+        [[nodiscard]]
+        auto thread() const -> task::Thread & {
+            return *m_thread;
+        }
+
+      private:
+        static auto spin(void *const arg) -> i32 {
+            auto &self = *static_cast<Spinner *>(arg);
+            self.m_ran.store(true, std::memory_order_release);
+            while (!self.m_stop.load(std::memory_order_acquire)) {
+                arch::spin_hint();
+            }
+            return 0;
+        }
+
+        std::atomic<bool> m_stop{false};
+        std::atomic<bool> m_ran{false};
+        task::Thread *m_thread;
+    };
+
     KTEST(ActivityCounter, SleepingSwitchesAwayAndBack) {
         auto const *const descriptor = find_counter("schedule.context_switches");
         ASSERT_TRUE(descriptor != nullptr, "the kernel counts context switches");
@@ -110,6 +172,83 @@ namespace {
         auto _ = task::Thread::Current::sleep_for(PAUSE, task::Interruptible::No);
         EXPECT_GE(switches.sum_across_all_cpus() - before, isize(2),
                   "one switch away from the sleeper and one back to it");
+    }
+
+    KTEST(ActivityCounter, SpinnersThatShareACpuArePreempted) {
+        auto const *const descriptor = find_counter("schedule.preempt_past");
+        ASSERT_TRUE(descriptor != nullptr, "the kernel counts preemptions");
+        gktl::Counter const preemptions{descriptor};
+        auto const cpu = static_cast<CpuNum>(Cpu::num_online_cpus() - 1);
+
+        Spinner const one{cpu};
+        Spinner const other{cpu};
+        ASSERT_TRUE(one.runs() && other.runs(), "both get a turn");
+
+        // Neither gives the CPU up, so each turn of the other takes it away.
+        auto const before = preemptions.get(cpu);
+        EXPECT_TRUE(poll_until([&] { return preemptions.get(cpu) - before >= 2; }),
+                    "each is taken off the CPU for the other");
+    }
+
+    KTEST(ActivityCounter, ASleeperLeavesItsCpuIdleAndIsNotPreempted) {
+        constexpr auto SLEEPS = isize{20};
+        auto const *const idle = find_counter("schedule.idle_past");
+        auto const *const preempt = find_counter("schedule.preempt_past");
+        auto const *const switches = find_counter("schedule.context_switches");
+        ASSERT_TRUE(idle != nullptr && preempt != nullptr && switches != nullptr);
+
+        // One CPU's counts, since the others run threads of their own. The switches are read first
+        // and last, so that they include every one the idle count does.
+        auto const cpu = static_cast<CpuNum>(Cpu::num_online_cpus() - 1);
+        auto *const self = task::Thread::Current::get();
+        auto const affinity = CpuMask(Cpu::online_mask());
+        self->set_cpu_affinity_hard(CpuMask::of(cpu));
+        auto const switches_before = gktl::Counter{switches}.get(cpu);
+        auto const idle_before = gktl::Counter{idle}.get(cpu);
+        auto const preempt_before = gktl::Counter{preempt}.get(cpu);
+        for (auto i = isize{0}; i < SLEEPS; ++i) {
+            auto _ = task::Thread::Current::sleep_for(Milliseconds(1), task::Interruptible::No);
+        }
+        auto const idled = gktl::Counter{idle}.get(cpu) - idle_before;
+        auto const preempted = gktl::Counter{preempt}.get(cpu) - preempt_before;
+        auto const switched = gktl::Counter{switches}.get(cpu) - switches_before;
+        self->set_cpu_affinity_hard(affinity);
+
+        // About one a sleep and none. Half of the sleeps is the margin for a thread of the system
+        // that runs there meanwhile.
+        EXPECT_GE(idled, SLEEPS / 2, "nothing else is there to run while it sleeps");
+        EXPECT_LT(preempted, SLEEPS / 2,
+                  "it gives the CPU up itself, and the idle thread wants none to lose");
+        EXPECT_LE(idled, switched, "going idle is a switch");
+    }
+
+    KTEST(ActivityCounter, AThreadThatStopsIsCountedAsSuspended) {
+        auto *const thread = task::Thread::spawn(
+            "counter-stopped", [](void *) -> i32 { return 0; }, nullptr, task::DEFAULT_PRIORITY);
+        ASSERT_TRUE(thread != nullptr);
+        Moved suspended{"thread.suspend"};
+
+        // Asked before its start, so it stops ahead of its entry.
+        EXPECT_EQ(thread->suspend(), Status::Ok);
+        EXPECT_EQ(suspended.by(), isize(0), "a request stops nothing yet");
+        EXPECT_EQ(thread->resume(), Status::Ok);
+        EXPECT_TRUE(poll_until([&] { return thread->is_state_suspended() && suspended.by() == 1; }),
+                    "it stops, and is counted");
+
+        EXPECT_EQ(thread->resume(), Status::Ok);
+        EXPECT_EQ(thread->join(nullptr, time::Deadline::infinite()), Status::Ok);
+        EXPECT_EQ(suspended.by(), isize(1), "going on is not another stop");
+    }
+
+    KTEST(ActivityCounter, ASuspendTakenBackInTimeIsNotCounted) {
+        Spinner const spinner{static_cast<CpuNum>(Cpu::num_online_cpus() - 1)};
+        ASSERT_TRUE(spinner.runs());
+        Moved suspended{"thread.suspend"};
+
+        // A kernel thread meets a suspend where it blocks, and this one never does.
+        EXPECT_EQ(spinner.thread().suspend(), Status::Ok);
+        EXPECT_EQ(spinner.thread().resume(), Status::Ok);
+        EXPECT_EQ(suspended.by(), isize(0));
     }
 
     KTEST(ActivityCounter, TheTimerThatEndsASleepIsAnInterrupt) {
