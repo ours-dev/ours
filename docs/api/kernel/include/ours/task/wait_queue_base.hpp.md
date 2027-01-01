@@ -213,3 +213,21 @@ capabilities by expression.
 **Postconditions**
 
 - `TA_RETURN_CAPABILITY(m_lock)`
+
+## ours::task::WaitQueueBase::owner
+
+```cpp
+auto owner() -> Thread *;
+```
+
+The thread that inherits the weight of this queue's waiters.
+
+**Returns**
+
+- the thread an OwnedWaitQueue was given to.
+- null: it has no owner, or is a plain WaitQueue, which never has one. A
+  priority inheritance chain ends here.
+
+**Preconditions**
+
+- `TA_REQUIRES(get_lock())`

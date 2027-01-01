@@ -75,6 +75,14 @@ auto WaitQueueBase::as_owned(Self *const queue) -> OwnedWaitQueue * {
     return static_cast<OwnedWaitQueue *>(queue);
 }
 
+auto WaitQueueBase::owner() -> Thread * {
+    DEBUG_ASSERT(m_lock.lock().is_held());
+    if (auto *const owned = as_owned(this); owned != nullptr) {
+        return owned->m_owner;
+    }
+    return nullptr;
+}
+
 auto WaitQueueBase::park_thread_preamble_locked(Thread *thread, time::Deadline deadline,
                                                 ThreadSignals sigmask, Interruptible interruptible,
                                                 WaiterState::Place const *const place) -> Status {

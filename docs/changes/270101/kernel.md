@@ -211,3 +211,42 @@ None was asked for.
 1. Why must `CpuState` have no destructor?
 2. Why does a `Mutex`'s policy turn interrupts off for a moment, and a `SpinLock`'s with `IrqSave` not?
 3. What does a `ChainLock` need that `BasicLockPolicy` does not give it?
+
+## Title: next_in_pi_chain() leaves the header, and a wait queue says who owns it (T-0099) (2027-01-01)
+
+**Files**
+- `kernel/include/ours/task/wait_queue_base.hpp`, `kernel/kernel/task/wait_queue_base.cpp`: `owner()`
+- `kernel/include/ours/task/owned_wait_queue.hpp`, `kernel/kernel/task/owned_wait_queue.cpp`: both forms of `next_in_pi_chain()` are functions of the `.cpp`
+- `kernel/tests/pi_chain_test.cpp`: `OnlyAnOwnedQueueHasAnOwner`
+- `.agents/skills/language/modern-cpp-development/references/conventions.md`: the rule
+
+**Symptom**
+None. The header of `OwnedWaitQueue` declared two private functions that its own `.cpp` alone calls.
+
+**Cause**
+The step from a queue to its owner reads a private member, and no interface gave the answer, so the step was made a member itself.
+
+**Change**
+`WaitQueueBase::owner()` answers for every queue: null for a plain `WaitQueue`. It requires the queue's lock, and a debug build asserts it, which the walks' exemption from the thread-safety analysis would otherwise hide. With it, both steps of a walk are functions in the anonymous namespace of `owned_wait_queue.cpp`.
+
+The rule is now in the conventions: a helper that one `.cpp` alone uses is in that file's anonymous namespace, and not in the header.
+
+**Reference**
+The user's decision.
+
+**Verification**
+The new test reads the owner of a plain queue, and of an owned one before, while and after it has one. `./ours commit` ran the checks, the host tests, both boots and the kernel tests of the files changed.
+
+**Deliberately not done**
+`walk_holds()`, `unlock_chain_from()`, `ipv_is_the_waiters_sum()` and `inherited_is_the_owned_sum()` are still private members that only the `.cpp` uses.
+
+**How it was found**
+The user read the two functions and asked why they were in the header.
+
+**The user's prediction**
+None was asked for. The user asked whether a plain queue can be in a chain: it can, as its last node.
+
+**Three questions you should be able to answer**
+1. Why can a plain `WaitQueue` only be the last node of a chain?
+2. Why must the queue's lock be held to read its owner?
+3. Why does `owner()` assert the lock as well as declare it?

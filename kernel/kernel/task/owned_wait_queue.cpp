@@ -41,6 +41,17 @@ namespace {
         return queue.get_lock().lock();
     }
 
+    /// The next node of the chain, null at its end: the queue a thread is blocked on, read under the
+    /// thread's PI lock, and the owner of a queue, read under the queue's lock.
+    auto next_in_pi_chain(Thread &thread) -> WaitQueueBase * {
+        return thread.waiter_state().wait_queue();
+    }
+
+    TA_NO_THREAD_SAFETY_ANALYSIS
+    auto next_in_pi_chain(WaitQueueBase &queue) -> Thread * {
+        return queue.owner();
+    }
+
     /// One attempt at |lock| that never waits: a lock anybody holds, older or
     /// younger, is Backoff. See OwnedWaitQueue::Waiting.
     auto take_without_waiting(sync::ChainLock &lock) -> sync::ChainLock::Result {
@@ -1021,18 +1032,6 @@ auto OwnedWaitQueue::complete_propagate(Upstream &upstream, Downstream &downstre
     }
 }
 
-auto OwnedWaitQueue::next_in_pi_chain(Thread &thread) -> WaitQueueBase * {
-    return thread.waiter_state().wait_queue();
-}
-
-auto OwnedWaitQueue::next_in_pi_chain(WaitQueueBase &queue) -> Thread * {
-    // A queue that is not an OwnedWaitQueue has no owner: the chain ends in it.
-    if (auto *const owq = as_owned(&queue); owq != nullptr) {
-        return owq->m_owner;
-    }
-    return nullptr;
-}
-
 template <OwnedWaitQueue::LockingBehavior Behavior, typename Applicant>
 TA_NO_THREAD_SAFETY_ANALYSIS auto OwnedWaitQueue::lock_pi_chain_common(Applicant *const start,
                                                                        Waiting const waiting)
@@ -1049,10 +1048,10 @@ TA_NO_THREAD_SAFETY_ANALYSIS auto OwnedWaitQueue::lock_pi_chain_common(Applicant
     WaitQueueBase *next_queue = nullptr;
     Thread *waiter = nullptr;
     if constexpr (IsSameV<Applicant, Thread>) {
-        next_queue = Self::next_in_pi_chain(*start);
+        next_queue = next_in_pi_chain(*start);
         waiter = start;
     } else {
-        next_thread = Self::next_in_pi_chain(*start);
+        next_thread = next_in_pi_chain(*start);
     }
 
     // How many locks this walk holds, which says whether a node it comes back
@@ -1078,7 +1077,7 @@ TA_NO_THREAD_SAFETY_ANALYSIS auto OwnedWaitQueue::lock_pi_chain_common(Applicant
             if (result == Result::Ok) {
                 ++taken;
                 waiter = next_thread;
-                next_queue = Self::next_in_pi_chain(*next_thread);
+                next_queue = next_in_pi_chain(*next_thread);
                 next_thread = nullptr;
             }
         } else {
@@ -1101,7 +1100,7 @@ TA_NO_THREAD_SAFETY_ANALYSIS auto OwnedWaitQueue::lock_pi_chain_common(Applicant
                     return PiChainLock{Result::Ok, nullptr, false};
                 }
                 ++taken;
-                next_thread = Self::next_in_pi_chain(*next_queue);
+                next_thread = next_in_pi_chain(*next_queue);
                 next_queue = nullptr;
             }
         }
@@ -1143,9 +1142,9 @@ TA_NO_THREAD_SAFETY_ANALYSIS auto OwnedWaitQueue::walk_holds(Applicant *const st
     Thread *next_thread = nullptr;
     WaitQueueBase *next_queue = nullptr;
     if constexpr (IsSameV<Applicant, Thread>) {
-        next_queue = Self::next_in_pi_chain(*start);
+        next_queue = next_in_pi_chain(*start);
     } else {
-        next_thread = Self::next_in_pi_chain(*start);
+        next_thread = next_in_pi_chain(*start);
     }
 
     for (usize i = 0; i < count; ++i) {
@@ -1153,13 +1152,13 @@ TA_NO_THREAD_SAFETY_ANALYSIS auto OwnedWaitQueue::walk_holds(Applicant *const st
             if (static_cast<void const *>(next_thread) == node) {
                 return true;
             }
-            next_queue = Self::next_in_pi_chain(*next_thread);
+            next_queue = next_in_pi_chain(*next_thread);
             next_thread = nullptr;
         } else if (next_queue != nullptr) {
             if (static_cast<void const *>(next_queue) == node) {
                 return true;
             }
-            next_thread = Self::next_in_pi_chain(*next_queue);
+            next_thread = next_in_pi_chain(*next_queue);
             next_queue = nullptr;
         } else {
             return false;
@@ -1178,9 +1177,9 @@ OwnedWaitQueue::unlock_pi_chain_common(Applicant *const start, void const *const
     Thread *next_thread = nullptr;
     WaitQueueBase *next_queue = nullptr;
     if constexpr (IsSameV<Applicant, Thread>) {
-        next_queue = Self::next_in_pi_chain(*start);
+        next_queue = next_in_pi_chain(*start);
     } else {
-        next_thread = Self::next_in_pi_chain(*start);
+        next_thread = next_in_pi_chain(*start);
     }
 
     // The walk's own: not the stop point, not |start| (a chain that loops
@@ -1202,7 +1201,7 @@ OwnedWaitQueue::unlock_pi_chain_common(Applicant *const start, void const *const
                 return;
             }
             auto *const released = next_thread;
-            next_queue = Self::next_in_pi_chain(*released);
+            next_queue = next_in_pi_chain(*released);
             next_thread = nullptr;
             lock.release();
         } else if (next_queue != nullptr) {
@@ -1211,7 +1210,7 @@ OwnedWaitQueue::unlock_pi_chain_common(Applicant *const start, void const *const
                 return;
             }
             auto *const released = next_queue;
-            next_thread = Self::next_in_pi_chain(*released);
+            next_thread = next_in_pi_chain(*released);
             next_queue = nullptr;
             lock.release();
         } else {

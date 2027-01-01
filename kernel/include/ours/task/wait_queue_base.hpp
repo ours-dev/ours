@@ -222,6 +222,15 @@ class WaitQueueBase {
         return m_lock;
     }
 
+    /// The thread that inherits the weight of this queue's waiters.
+    ///
+    /// Returns:
+    ///   - the thread an OwnedWaitQueue was given to.
+    ///   - null: it has no owner, or is a plain WaitQueue, which never has one. A priority
+    ///     inheritance chain ends here.
+    TA_REQUIRES(get_lock())
+    auto owner() -> Thread *;
+
   protected:
     enum class Type : u32 {
         Plain,

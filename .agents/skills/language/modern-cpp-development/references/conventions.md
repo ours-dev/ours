@@ -148,6 +148,11 @@ check them.
   not a requirement (the user's call of 2027-01-01): a declaration with nothing
   to deduce from, such as a member or an alias, names its type.
 
+- A helper that one `.cpp` alone uses is a function in that file's anonymous
+  namespace. Do not declare it in the header, not even as a `private` member
+  (the user's rule of 2027-01-01): every reader of the class then meets a step
+  of its implementation.
+
 ## Enums and flags
 
 1. Enum variants are `CamelCase` (`Status::Ok`).

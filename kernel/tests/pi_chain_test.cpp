@@ -227,6 +227,28 @@ namespace {
         lock.release();
     }
 
+    KTEST(PiChain, OnlyAnOwnedQueueHasAnOwner) {
+        task::WaitQueue plain;
+        {
+            Guard const guard{plain.get_lock(), IrqSave};
+            EXPECT_NULL(plain.owner(), "a plain queue has none");
+        }
+
+        OwnedWaitQueue owned;
+        auto const owner_of = [&owned] {
+            Guard const guard{owned.get_lock(), IrqSave};
+            return owned.owner();
+        };
+        EXPECT_NULL(owner_of(), "a new queue is given to nobody");
+
+        auto *const curr = Thread::Current::get();
+        ASSERT_TRUE(owned.assign_owner(curr) == Status::Ok, "give it to this thread");
+        EXPECT_TRUE(owner_of() == curr, "the thread it was given to");
+
+        ASSERT_TRUE(owned.assign_owner(nullptr) == Status::Ok, "take it back");
+        EXPECT_NULL(owner_of(), "nobody again");
+    }
+
     KTEST(PiChain, WalkLocksTheWholeChainAndPutsItBack) {
         auto *const fixture = new (mm::ALLOC_KERNEL) Fixture{};
         ASSERT_NONNULL(fixture, "allocate the fixture");

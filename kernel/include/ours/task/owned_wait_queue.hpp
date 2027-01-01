@@ -420,13 +420,6 @@ class OwnedWaitQueue final: public WaitQueueBase {
     TA_NO_THREAD_SAFETY_ANALYSIS static auto unlock_chain_from(Thread &head, void const *stop_point)
         -> void;
 
-    /// The next node of the chain: the queue a thread is blocked on, under the
-    /// thread's PI lock, and the owner of a queue, under the queue's lock.
-    /// Null at the end of the chain.
-    static auto next_in_pi_chain(Thread &thread) -> WaitQueueBase *;
-
-    static auto next_in_pi_chain(WaitQueueBase &queue) -> Thread *;
-
     /// Whether the figure kept equals the sum worked out from the inputs, for
     /// debug assertions: the queue's from its waiters' records, a thread's
     /// from the queues it owns.
