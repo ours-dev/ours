@@ -164,8 +164,7 @@ auto Scheduler::Pi::common(Upstream &upstream, Thread &thread,
     auto &context = thread.scheduler_state();
 
     auto resched_cpu = INVALID_CPU_NUM;
-    Impl::with_thread_rq(thread, [&](auto &guard) {
-        auto &scheduler = guard.scheduler();
+    Impl::with_thread_rq(thread, [&](Scheduler &scheduler) {
         scheduler.get_lock().assert_held();
 
         auto const at = scheduler.m_clock;
@@ -184,7 +183,7 @@ auto Scheduler::Pi::common(Upstream &upstream, Thread &thread,
 
         Impl::assert_thread_in_scheduler(scheduler, &thread);
 
-        // RunQueueGuard already charged the running thread at old_ep before any profile mutation.
+        // with_thread_rq() already charged the running thread at old_ep before any profile mutation.
         [[maybe_unused]]
         auto const dequeued = scheduler.dequeue_thread(&thread, DequeueOptions::Save);
         DEBUG_ASSERT(dequeued);
@@ -363,7 +362,9 @@ auto Scheduler::join_node_to_pi_graph(Upstream const &upstream, Target &target) 
                     upstream.scheduler_state().curr_cpu() == target.scheduler_state().curr_cpu();
             }
             if (!shares_rq) {
-                RunQueueGuard const charge_here{Scheduler::current()};
+                auto &here = Scheduler::current();
+                Guard const guard{here.get_lock(), IrqSave};
+                here.update_runtime();
             }
         }
     }

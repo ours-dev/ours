@@ -152,7 +152,7 @@ class VmAspace final: public ustl::RefCounted<VmAspace, ustl::sync::ThreadSafePo
     /// the claim or has registered already.
     [[nodiscard]]
     auto claim_vdso() -> bool {
-        Guard<sync::RwLock> guard{m_lock};
+        Guard guard{m_lock};
         if (!!(m_flags & Flags::Vdso)) {
             return false;
         }
@@ -162,7 +162,7 @@ class VmAspace final: public ustl::RefCounted<VmAspace, ustl::sync::ThreadSafePo
 
     /// Step 3 of a registration whose mapping failed: gives the claim back.
     auto release_vdso() -> void {
-        Guard<sync::RwLock> guard{m_lock};
+        Guard guard{m_lock};
         DEBUG_ASSERT(!m_vdso_mapping, "released after it was registered");
         m_flags &= ~Flags::Vdso;
     }
@@ -252,7 +252,7 @@ class VmAspace final: public ustl::RefCounted<VmAspace, ustl::sync::ThreadSafePo
     /// and protection mutations (`map`, `unmap`, `protect`, `destroy`, vDSO registration) take it
     /// exclusively (`Guard`). Lock order: `VmAspace::m_lock` (shared or exclusive) ->
     /// `VmObjectPaged::lock()` -> `VmObject::mappings_lock()` -> `PageTable::m_lock`.
-    mutable lockdep::Lock<sync::RwLock> m_lock{lockdep::lock_class<struct VmAspaceLock>()};
+    mutable lockdep::Lock<sync::RwLock> m_lock{lockdep::lock_class<struct VmAspaceLock>};
 
     /// For diagnostics.
     ktl::Name<32> m_name;

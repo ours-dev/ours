@@ -155,9 +155,10 @@
       ],
       "suites": [
         "ActivityCounter",
+        "BasicLockPolicy",
         "BlockWeight",
+        "ChainLock",
         "ChainLockTransaction",
-        "ChainSpinLock",
         "DeadlinePi",
         "DeadlinePiStress",
         "MutexHandoff",

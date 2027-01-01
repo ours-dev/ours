@@ -3,6 +3,7 @@
 #ifndef OURS_SYNC_MUTEX_HPP
 #define OURS_SYNC_MUTEX_HPP 1
 
+#include <ours/sync/basic_lock_policy.hpp>
 #include <ours/sync/config.hpp>
 #include <ours/sync/priv/lock_name_storage.hpp>
 #include <ours/task/owned_wait_queue.hpp>
@@ -10,9 +11,7 @@
 
 #include <atomic>
 
-#include <arch/auto_interrupt_disabler.hpp>
 #include <gktl/canary.hpp>
-#include <lockdep/lock_policy.hpp>
 #include <lockdep/lock_traits.hpp>
 #include <ustl/option.hpp>
 
@@ -161,27 +160,9 @@ class TA_CAPABILITY("CriticalMutex") CriticalMutex: protected Mutex {
   private:
 };
 
-struct MutexPolicy {
-    struct State {};
-
-    using ValidationGuard = ::arch::AutoInterruptDisabler;
-
-    static auto pre_validate(Mutex &, State &) -> void {}
-
-    TA_ACQUIRE(lock)
-    TA_NO_THREAD_SAFETY_ANALYSIS static auto acquire(Mutex &lock, State &) -> bool {
-        lock.acquire();
-        return true;
-    }
-
-    TA_RELEASE(lock)
-    TA_NO_THREAD_SAFETY_ANALYSIS static auto release(Mutex &lock, State &) -> void {
-        lock.release();
-    }
-};
-
 LOCK_DEP_TRAITS(Mutex, lockdep::ValidationOptions::None)
-auto lockdep_policy(Mutex *, lockdep::NoOption *) -> MutexPolicy;
+auto lockdep_policy(Mutex *, lockdep::OptionTag<lockdep::NoOption> *)
+    -> BasicLockPolicy<Mutex, lockdep::NoOption>;
 LOCK_DEP_TRAITS(CriticalMutex, lockdep::ValidationOptions::None)
 
 FORCE_INLINE

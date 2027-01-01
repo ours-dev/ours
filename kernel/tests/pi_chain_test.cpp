@@ -37,7 +37,7 @@
 #include <ours/ipi_service.hpp>
 #include <ours/lockdep.hpp>
 #include <ours/mm/alloc_flags.hpp>
-#include <ours/sync/chain_spin_lock.hpp>
+#include <ours/sync/chain_lock.hpp>
 #include <ours/sync/mutex.hpp>
 #include <ours/task/auto_preempt_disabler.hpp>
 #include <ours/task/owned_wait_queue.hpp>
@@ -48,7 +48,7 @@
 
 #include <atomic>
 
-#include "chain_spin_lock_test_access.hpp"
+#include "chain_lock_test_access.hpp"
 #include "mutex_test_access.hpp"
 #include "owned_wait_queue_test_access.hpp"
 #include "scheduler_test_access.hpp"
@@ -61,15 +61,15 @@
 
 namespace ours {
 namespace {
-    using Locks = sync::ChainSpinLockTestAccess;
+    using Locks = sync::ChainLockTestAccess;
     using Transaction = kconcurrent::ChainLockTransaction;
     using sync::MutexTestAccess;
     using task::OwnedWaitQueue;
     using task::OwnedWaitQueueTestAccess;
     using task::SchedulerTestAccess;
     using task::Thread;
-    using Token = sync::ChainSpinLockTestAccess::Token;
-    using Result = sync::ChainSpinLock::Result;
+    using Token = sync::ChainLockTestAccess::Token;
+    using Result = sync::ChainLock::Result;
 
     using TimePoint = decltype(time::SteadyClock::now());
 
@@ -138,8 +138,7 @@ namespace {
         for (usize i = 0; i < LENGTH; ++i) {
             while (true) {
                 {
-                    Guard<sync::ChainSpinLock, lockdep::IrqSave> const guard{
-                        fixture.queue[i].get_lock()};
+                    Guard const guard{fixture.queue[i].get_lock(), IrqSave};
                     if (!fixture.queue[i].is_empty()) {
                         break;
                     }
@@ -152,8 +151,7 @@ namespace {
 
             // It is in the queue, and holds its PI lock until the attempt that queued it ends.
             // A walk that met the lock before then would be told to back off.
-            Guard<sync::ChainSpinLock, lockdep::IrqSave> const unlocked{
-                fixture.thread[i]->get_pi_lock()};
+            Guard const unlocked{fixture.thread[i]->get_pi_lock(), IrqSave};
         }
 
         // Queue i is owned by thread i + 1: the chain runs through all of them.
@@ -190,7 +188,7 @@ namespace {
     /// The six locks of the chain in the order a walk takes them.
     constexpr usize NODES = 2 * LENGTH;
 
-    auto node_lock(Fixture &fixture, usize index) -> sync::ChainSpinLock & {
+    auto node_lock(Fixture &fixture, usize index) -> sync::ChainLock & {
         auto const i = index / 2;
         if (index % 2 == 0) {
             return fixture.thread[i]->get_pi_lock().lock();
@@ -215,18 +213,40 @@ namespace {
 
     /// Takes the first lock of a walk, which a walk's caller holds already.
     TA_NO_THREAD_SAFETY_ANALYSIS
-    auto take_first(sync::ChainSpinLock &lock) -> bool {
+    auto take_first(sync::ChainLock &lock) -> bool {
         return lock.acquire_in_chain() == Result::Ok;
     }
 
     TA_NO_THREAD_SAFETY_ANALYSIS
-    auto take_alone(sync::ChainSpinLock &lock) -> void {
+    auto take_alone(sync::ChainLock &lock) -> void {
         lock.acquire_first_in_chain();
     }
 
     TA_NO_THREAD_SAFETY_ANALYSIS
-    auto release(sync::ChainSpinLock &lock) -> void {
+    auto release(sync::ChainLock &lock) -> void {
         lock.release();
+    }
+
+    KTEST(PiChain, OnlyAnOwnedQueueHasAnOwner) {
+        task::WaitQueue plain;
+        {
+            Guard const guard{plain.get_lock(), IrqSave};
+            EXPECT_NULL(plain.owner(), "a plain queue has none");
+        }
+
+        OwnedWaitQueue owned;
+        auto const owner_of = [&owned] {
+            Guard const guard{owned.get_lock(), IrqSave};
+            return owned.owner();
+        };
+        EXPECT_NULL(owner_of(), "a new queue is given to nobody");
+
+        auto *const curr = Thread::Current::get();
+        ASSERT_TRUE(owned.assign_owner(curr) == Status::Ok, "give it to this thread");
+        EXPECT_TRUE(owner_of() == curr, "the thread it was given to");
+
+        ASSERT_TRUE(owned.assign_owner(nullptr) == Status::Ok, "take it back");
+        EXPECT_NULL(owner_of(), "nobody again");
     }
 
     KTEST(PiChain, WalkLocksTheWholeChainAndPutsItBack) {
@@ -535,7 +555,7 @@ namespace {
             release(node_lock(fixture, 0));
             return Transaction::Done{};
         };
-        Transaction::until_done(lockdep::IrqSave{}, attempt);
+        Transaction::until_done(lockdep::IrqSave, attempt);
     }
 
     /// One walk the other way round at its start: Q0, then T0, then the chain
@@ -568,7 +588,7 @@ namespace {
             release(node_lock(fixture, 1));
             return Transaction::Done{};
         };
-        Transaction::until_done(lockdep::IrqSave{}, attempt);
+        Transaction::until_done(lockdep::IrqSave, attempt);
     }
 
     struct WorkerArg {
@@ -719,7 +739,7 @@ namespace {
     /// the one it runs, holds the thread's PI lock for a moment, and an older holder answers "back
     /// off": the attempt then starts again under the same token, as the kernel's do.
     TA_NO_THREAD_SAFETY_ANALYSIS
-    auto take_both(sync::ChainSpinLock &first, sync::ChainSpinLock &second) -> bool {
+    auto take_both(sync::ChainLock &first, sync::ChainLock &second) -> bool {
         first.acquire_first_in_chain();
         if (second.acquire_in_chain() != Result::Ok) {
             first.release();
@@ -756,7 +776,7 @@ namespace {
             release(start);
             return held;
         };
-        return Transaction::until_done(lockdep::IrqSave{}, attempt);
+        return Transaction::until_done(lockdep::IrqSave, attempt);
     }
 
     /// The same for the edge from queue |q| to its owner, thread |t|. The
@@ -796,7 +816,7 @@ namespace {
             release(queue_lock);
             return held;
         };
-        return Transaction::until_done(lockdep::IrqSave{}, attempt);
+        return Transaction::until_done(lockdep::IrqSave, attempt);
     }
 
     struct Step {
@@ -1064,7 +1084,7 @@ namespace {
             release(last_queue_lock);
             return Transaction::Done{};
         };
-        Transaction::until_done(lockdep::IrqSave{}, take_runner);
+        Transaction::until_done(lockdep::IrqSave, take_runner);
 
         auto const want = worked_out(*fixture, edges);
         auto const &profile = OwnedWaitQueueTestAccess::profile_of(*thread);
@@ -1082,7 +1102,7 @@ namespace {
             release(last_queue_lock);
             return Transaction::Done{};
         };
-        Transaction::until_done(lockdep::IrqSave{}, let_runner_go);
+        Transaction::until_done(lockdep::IrqSave, let_runner_go);
         EXPECT_TRUE(profile.inherited.inherited_weight == Weight{},
                     "the runner gives it back when the queue is let go");
         EXPECT_TRUE(profile.effective.weight == profile.base.weight, "and runs at its own again");
@@ -1230,7 +1250,7 @@ namespace {
         auto started = time::SteadyClock::now();
         while (true) {
             {
-                Guard<sync::ChainSpinLock, lockdep::IrqSave> const guard{race->queue.get_lock()};
+                Guard const guard{race->queue.get_lock(), IrqSave};
                 if (!race->queue.is_empty()) {
                     break;
                 }
@@ -1340,7 +1360,7 @@ namespace {
     /// Whether |thread| is in |queue|, read under the queue's lock: what the
     /// park writes, it writes before it lets go of that lock.
     auto waits_in(Thread &thread, OwnedWaitQueue &queue) -> bool {
-        Guard<sync::ChainSpinLock, lockdep::IrqSave> const guard{queue.get_lock()};
+        Guard const guard{queue.get_lock(), IrqSave};
         return thread.waiter_state().wait_queue() == &queue;
     }
 
@@ -1898,7 +1918,7 @@ namespace {
             }
             return Transaction::Done{};
         };
-        Transaction::until_done(lockdep::IrqSaveAndPreemptDisable{}, attempt);
+        Transaction::until_done(lockdep::IrqSaveAndPreemptDisable, attempt);
         race.finished.fetch_add(1, std::memory_order_release);
         return 0;
     }

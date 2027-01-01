@@ -11,7 +11,7 @@
 
 namespace ours::time {
 lockdep::Lock<sync::Mutex> ClockSource::REGISTERED_SOURCES_MUTEX{
-    lockdep::lock_class<struct ClockSourceListLock>()};
+    lockdep::lock_class<struct ClockSourceListLock>};
 ClockSource::List ClockSource::REGISTERED_SOURCES;
 ClockSource *ClockSource::CURRENT_CLKSRC;
 
@@ -50,7 +50,7 @@ auto ClockSource::enroll(Self *self, usize hz, Rating rating) -> Status {
 
     Self *best = nullptr;
     {
-        Guard<sync::Mutex> guard(REGISTERED_SOURCES_MUTEX);
+        Guard guard{REGISTERED_SOURCES_MUTEX};
 
         if (self->m_managed_hook.is_linked()) {
             log::error("ClockSource {} was already enrolled.", self->m_name);

@@ -41,7 +41,7 @@ class I8253ClockDevice {
     /// zero reload value as two bytes to channel 0, which takes its reload value as a low byte then
     /// a high byte.
     auto shutdown() -> void {
-        Guard<sync::SpinLock, IrqSave> guard{m_lock};
+        Guard guard{m_lock, IrqSave};
         arch::outb(PIT_MODE, 0x30);
         arch::outb(PIT_CH0, 0); // LSB
         arch::outb(PIT_CH0, 0); // MSB
@@ -50,7 +50,7 @@ class I8253ClockDevice {
     /// Mode 4, software-triggered strobe: the counter runs down once per
     /// reload, so every event needs a set_next_event_tick() of its own.
     auto set_mode_oneshot() -> Status {
-        Guard<sync::SpinLock, IrqSave> guard{m_lock};
+        Guard guard{m_lock, IrqSave};
         arch::outb(PIT_MODE, 0x38);
         return Status::Ok;
     }
@@ -58,7 +58,7 @@ class I8253ClockDevice {
     /// Mode 2, rate generator: the counter reloads PIT_LATCH by itself and
     /// interrupts every 1/HZ with no further programming.
     auto set_mode_periodic() -> Status {
-        Guard<sync::SpinLock, IrqSave> guard{m_lock};
+        Guard guard{m_lock, IrqSave};
         arch::outb(PIT_MODE, 0x34);
         arch::outb(PIT_CH0, static_cast<u8>(PIT_LATCH & 0xffu));        // LSB
         arch::outb(PIT_CH0, static_cast<u8>((PIT_LATCH >> 8) & 0xffu)); // MSB
@@ -66,7 +66,7 @@ class I8253ClockDevice {
     }
 
     auto set_next_event_tick(Ticks delta) -> Status {
-        Guard<sync::SpinLock, IrqSave> guard{m_lock};
+        Guard guard{m_lock, IrqSave};
         arch::outb(PIT_CH0, static_cast<u8>(delta & 0xffu));        // LSB
         arch::outb(PIT_CH0, static_cast<u8>((delta >> 8) & 0xffu)); // MSB
         return Status::Ok;
@@ -87,7 +87,7 @@ class I8253ClockDevice {
     /// A thread holding the lock with interrupts on would meet that interrupt spinning on it from
     /// the same CPU.
     lockdep::Lock<sync::SpinLock> m_lock{
-        lockdep::lock_class<struct I8253ClockLock, lockdep::ValidationOptions::Leaf>()};
+        lockdep::lock_class<struct I8253ClockLock, lockdep::ValidationOptions::Leaf>};
 
     ClockEventDevice m_clkevt;
 };

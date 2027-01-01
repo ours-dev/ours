@@ -554,7 +554,11 @@ class PmZone {
     [[maybe_unused]]
     Flags m_flags;
 
-    lockdep::Lock<sync::SpinLock> m_lock{lockdep::lock_class<struct PmZoneLock>()};
+    /// Held with interrupts off, on the allocation and the free path alike: a frame freed from an
+    /// interrupt must not meet the lock held underneath it. IrqSave and not PreemptDisable, because
+    /// the PMM is used before there are threads to hold preemption off for. Under a
+    /// CpuLocal::Pinned, which has interrupts off already, NoIrqSave.
+    lockdep::Lock<sync::SpinLock> m_lock{lockdep::lock_class<struct PmZoneLock>};
     ZoneType m_type;
 
     Pfn m_start_pfn;

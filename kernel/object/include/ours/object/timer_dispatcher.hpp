@@ -117,9 +117,9 @@ class TimerDispatcher final: public TimerDispatcherBase {
     TA_REQUIRES(m_op_lock)
     auto raise_owed_signal() -> void;
 
-    mutable lockdep::Lock<sync::Mutex> m_op_lock{lockdep::lock_class<struct TimerOpMutex>()};
+    mutable lockdep::Lock<sync::Mutex> m_op_lock{lockdep::lock_class<struct TimerOpMutex>};
     mutable lockdep::Lock<sync::SpinLock> m_state_lock{
-        lockdep::lock_class<struct TimerStateSpinLock>()};
+        lockdep::lock_class<struct TimerStateSpinLock>};
     RingSink m_sink TA_GUARDED(m_state_lock){};
     Flags m_flags TA_GUARDED(m_state_lock) = Flags::None;
     /// The queued Dpc's reference to the object; empty when the Dpc is not queued.

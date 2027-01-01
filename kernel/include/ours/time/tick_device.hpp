@@ -9,8 +9,6 @@
 #include <ours/time/cfg.hpp>
 #include <ours/time/clock_event_device.hpp>
 
-#include <arch/auto_interrupt_disabler.hpp>
-
 namespace ours::time {
 class TickBroadcast;
 
@@ -222,16 +220,15 @@ class TickDevice::Current: public mm::CpuLocal::Current<TickDevice> {
     using Self = TickDevice::Current;
 
   public:
-    /// Override methods faster than the way through Current::get().*();
+    /// Faster than Current::get().is_mode_oneshot(): one instruction, so the mode is the one of the
+    /// CPU it runs on with nothing held off.
     FORCE_INLINE
     static auto is_mode_oneshot() -> bool {
-        arch::AutoInterruptDisabler guard;
         return mm::CpuLocal::read(CURRENT_INSTANCE.m_mode) == Mode::Oneshot;
     }
 
     FORCE_INLINE
     static auto is_mode_periodic() -> bool {
-        arch::AutoInterruptDisabler guard;
         return mm::CpuLocal::read(CURRENT_INSTANCE.m_mode) == Mode::Periodic;
     }
 };

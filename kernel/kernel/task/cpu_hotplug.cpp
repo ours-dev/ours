@@ -23,7 +23,7 @@ namespace ours::task {
 namespace {
     /// One CPU goes offline or comes back at a time: each step below
     /// assumes the CPU stays as the step before left it.
-    lockdep::Lock<sync::Mutex> HOTPLUG_LOCK{lockdep::lock_class<struct CpuHotplugLock>()};
+    lockdep::Lock<sync::Mutex> HOTPLUG_LOCK{lockdep::lock_class<struct CpuHotplugLock>};
 
 #ifdef CONFIG_CPU_HOTPLUG
     /// How long a CPU started again is given to arrive: far longer than it takes, and short enough
@@ -70,7 +70,7 @@ auto take_cpu_offline(CpuNum const cpu, [[maybe_unused]] time::Deadline const de
     return Status::NotSupported;
 #else
 
-    Guard<sync::Mutex> guard{HOTPLUG_LOCK};
+    Guard guard{HOTPLUG_LOCK};
     if (cpu == time::ClockSource::Default::cpunum()) {
         return Status::NotSupported;
     }
@@ -118,7 +118,7 @@ auto bring_cpu_online(CpuNum const cpu) -> Status {
 #ifndef CONFIG_CPU_HOTPLUG
     return Status::NotSupported;
 #else
-    Guard<sync::Mutex> guard{HOTPLUG_LOCK};
+    Guard guard{HOTPLUG_LOCK};
     auto &idler = IdlePowerThread::Current::get(cpu);
     if (idler.state() != IdlePowerThread::State::Offline) {
         return Status::BadState;

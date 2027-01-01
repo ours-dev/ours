@@ -64,7 +64,7 @@ class HpetClockSource {
   public:
     HpetClockSource()
         : m_canary(this)
-        , m_spinlock(lockdep::lock_class<struct HpetClockLock, lockdep::ValidationOptions::Leaf>())
+        , m_spinlock(lockdep::lock_class<struct HpetClockLock, lockdep::ValidationOptions::Leaf>)
         , m_clksrc("HPET-CLKSRC", &VTABLE)
         , m_cache(0) {}
 

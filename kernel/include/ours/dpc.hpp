@@ -195,7 +195,7 @@ class DpcQueue {
 
     sync::Event m_event;
 
-    lockdep::Lock<sync::SpinLock> m_lock{lockdep::lock_class<struct DpcQueueLock>()};
+    lockdep::Lock<sync::SpinLock> m_lock{lockdep::lock_class<struct DpcQueueLock>};
 
     ustl::collections::intrusive::List<Dpc> m_list TA_GUARDED(m_lock);
 

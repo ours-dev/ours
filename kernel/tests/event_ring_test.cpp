@@ -1501,7 +1501,7 @@ namespace {
         }
         auto _ = thread->resume();
         *parked = poll_until([&] {
-            Guard<sync::ChainSpinLock, lockdep::IrqSave> const guard{thread->get_pi_lock()};
+            Guard const guard{thread->get_pi_lock(), IrqSave};
             return thread->is_state_parked();
         });
         return thread;

@@ -3,20 +3,17 @@
 #ifndef KCONCURRENT_CHAIN_LOCK_TRANSACTION_HPP
 #define KCONCURRENT_CHAIN_LOCK_TRANSACTION_HPP 1
 
-#include <arch/interrupt.hpp>
 #include <arch/spin_hint.hpp>
 #include <concurrent/chain_lock_guard.hpp>
 #include <concurrent/chain_lock_transaction.hpp>
-#include <lockdep/state_saver.hpp>
-#include <ours/assert.hpp>
 #include <ours/compiler.hpp>
-#include <ours/sync/spin_lock.hpp>
+#include <ours/sync/basic_lock_policy.hpp>
 
 namespace kconcurrent {
 /// The kernel's chain lock transaction: the active one of each CPU, and what of the CPU's state an
 /// operation holds while it runs.
 ///
-/// A state saver is named by the tag a Guard of the same lock would be written with:
+/// A state saver is named by the option a Guard of the same lock would be written with:
 ///   - lockdep::IrqSave: interrupts off.
 ///   - lockdep::IrqSaveAndPreemptDisable: interrupts and preemption off.
 ///   - ours::sync::NoIrqSave: nothing; interrupts are off already.
@@ -28,7 +25,7 @@ class ChainLockTransaction: public concurrent::ChainLockTransaction<ChainLockTra
     friend Base;
 
   public:
-    template <typename Tag>
+    template <auto Option>
     struct StateSaver;
 
     struct Relax {
@@ -48,29 +45,12 @@ class ChainLockTransaction: public concurrent::ChainLockTransaction<ChainLockTra
     static auto set_active(ChainLockTransaction *transaction) -> void;
 };
 
-/// Each saver saves when constructed and restores when destroyed; relax() is what happens between
-/// two attempts.
-template <>
-struct ChainLockTransaction::StateSaver<ours::sync::NoIrqSave> {
-    StateSaver() {
-        save();
-    }
+/// Saves the CPU's state when constructed and restores it when destroyed; relax() is what happens
+/// between two attempts.
+template <auto Option>
+struct ChainLockTransaction::StateSaver {
+    static_assert(ours::sync::CpuState<Option>::IRQS_OFF, "an attempt runs with interrupts off");
 
-    auto relax() -> void {
-        restore();
-        arch::spin_hint();
-        save();
-    }
-
-    auto save() -> void {
-        DEBUG_ASSERT(arch::irqs_disabled());
-    }
-
-    auto restore() -> void {}
-};
-
-template <>
-struct ChainLockTransaction::StateSaver<lockdep::IrqSave> {
     StateSaver() {
         save();
     }
@@ -89,49 +69,15 @@ struct ChainLockTransaction::StateSaver<lockdep::IrqSave> {
     }
 
     auto save() -> void {
-        m_irq = arch::local_irq_save_state();
+        m_cpu_state.save();
     }
 
     auto restore() -> void {
-        arch::local_irq_restore_state(m_irq);
+        m_cpu_state.restore();
     }
 
   private:
-    arch::IrqSavedState m_irq{};
-};
-
-template <>
-struct ChainLockTransaction::StateSaver<lockdep::IrqSaveAndPreemptDisable> {
-    StateSaver() {
-        save();
-    }
-
-    ~StateSaver() {
-        restore();
-    }
-
-    StateSaver(StateSaver const &) = delete;
-    auto operator=(StateSaver const &) -> StateSaver & = delete;
-
-    auto relax() -> void {
-        restore();
-        arch::spin_hint();
-        save();
-    }
-
-    auto save() -> void {
-        m_irq = arch::local_irq_save_state();
-        ours::sync::spinlock::priv::disable_preemption();
-    }
-
-    /// Preemption first, so that a reschedule that waited for it runs with interrupts still off.
-    auto restore() -> void {
-        ours::sync::spinlock::priv::enable_preemption();
-        arch::local_irq_restore_state(m_irq);
-    }
-
-  private:
-    arch::IrqSavedState m_irq{};
+    ours::sync::CpuState<Option> m_cpu_state;
 };
 
 /// Holds one chain lock of the active transaction for a scope.

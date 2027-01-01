@@ -23,8 +23,7 @@ namespace {
     constexpr usize MAX_GROUPS = 2;
 
     // NOLINTNEXTLINE(readability-identifier-naming): UPPER_CASE, as every namespace-scope object.
-    lockdep::Lock<sync::SpinLock> GROUPS_LOCK{
-        lockdep::lock_class<struct TickBroadcastGroupsLock>()};
+    lockdep::Lock<sync::SpinLock> GROUPS_LOCK{lockdep::lock_class<struct TickBroadcastGroupsLock>};
     // NOLINTNEXTLINE(readability-identifier-naming): as above.
     TickBroadcast GROUPS[MAX_GROUPS];
 } // namespace
@@ -40,7 +39,7 @@ TickBroadcast::TickBroadcast()
 }
 
 auto TickBroadcast::for_device(ClockEventDevice &device) -> Self * {
-    Guard<sync::SpinLock, IrqSave> guard(GROUPS_LOCK);
+    Guard guard{GROUPS_LOCK, IrqSave};
 
     Self *unused = nullptr;
     for (auto &group: GROUPS) {
@@ -60,14 +59,14 @@ auto TickBroadcast::for_device(ClockEventDevice &device) -> Self * {
 }
 
 auto TickBroadcast::has_member(CpuNum cpu) -> bool {
-    Guard<sync::SpinLock, IrqSave> guard(m_lock);
+    Guard guard{m_lock, IrqSave};
     return m_members.test(cpu);
 }
 
 auto TickBroadcast::join(CpuNum cpu) -> Status {
     DEBUG_ASSERT(cpu < MAX_CPU);
 
-    Guard<sync::SpinLock, IrqSave> guard(m_lock);
+    Guard guard{m_lock, IrqSave};
     if (m_members.none()) {
         // The handler is put on the device once, by the first member the group
         // ever has, and never taken off: it is the group's for as long as the
@@ -98,7 +97,7 @@ auto TickBroadcast::join(CpuNum cpu) -> Status {
 }
 
 auto TickBroadcast::leave(CpuNum cpu) -> void {
-    Guard<sync::SpinLock, IrqSave> guard(m_lock);
+    Guard guard{m_lock, IrqSave};
     if (!m_members.test(cpu)) {
         return;
     }
@@ -121,7 +120,7 @@ auto TickBroadcast::leave(CpuNum cpu) -> void {
 }
 
 auto TickBroadcast::set_deadline(CpuNum cpu, TimePoint<> deadline) -> Status {
-    Guard<sync::SpinLock, IrqSave> guard(m_lock);
+    Guard guard{m_lock, IrqSave};
     DEBUG_ASSERT(m_members.test(cpu), "CPU[{}] set a deadline on a broadcast group it is not in",
                  cpu);
 
@@ -174,7 +173,7 @@ auto TickBroadcast::rearm_locked() -> Status {
 auto TickBroadcast::on_device_event() -> void {
     CpuMask due;
     {
-        Guard<sync::SpinLock, IrqSave> guard(m_lock);
+        Guard guard{m_lock, IrqSave};
         auto const now = SteadyClock::now();
 
         m_armed = INFINITE_TIME;

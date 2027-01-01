@@ -236,7 +236,7 @@ class PmNode {
     /// (CpuNodeMap::move()), so a reference could be rewritten under the caller, and a copy is the
     /// only thing that can be handed out without the lock.
     auto work_cpus() -> CpuMask {
-        Guard<sync::SpinLock, IrqSave> guard{get_lock()};
+        Guard guard{get_lock(), IrqSave};
         return m_work_cpus;
     }
 
@@ -343,8 +343,8 @@ class PmNode {
     auto drain_short_zones(ShortZones marked) -> usize;
 
     /// TA_RETURN_CAPABILITY ties the accessor to the member for the thread-safety analysis, so
-    /// `TA_GUARDED(get_lock())` on the masks below and a `Guard<sync::SpinLock, IrqSave>
-    /// guard{node->get_lock()}` at a call site name the same lock.
+    /// `TA_GUARDED(get_lock())` on the masks below and a
+    /// `Guard guard{node->get_lock(), IrqSave}` at a call site name the same lock.
     TA_RETURN_CAPABILITY(m_lock)
     FORCE_INLINE constexpr auto get_lock() -> lockdep::Lock<sync::SpinLock> & {
         return m_lock;
@@ -381,7 +381,7 @@ class PmNode {
     /// InitLevel::CpuLocal + 1, long before InitLevel::Threading gives the boot CPU a thread whose
     /// preemption could be held off, and work_cpus() reads it at run time; IrqSave is right in
     /// both.
-    lockdep::Lock<sync::SpinLock> m_lock{lockdep::lock_class<struct PmNodeLock>()};
+    lockdep::Lock<sync::SpinLock> m_lock{lockdep::lock_class<struct PmNodeLock>};
 
     /// The hardware and software CPU affinities; the rule is `m_hard_affinity & m_soft_affinity`.
     /// Not under m_lock: both are written in init(), before the node is marked Online, and the hard

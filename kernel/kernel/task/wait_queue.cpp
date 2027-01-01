@@ -72,7 +72,7 @@ auto WaitQueue::notify_up_to(usize const max_wake, Status const status, NotifySt
     AutoEagerReschedDisabler const until_all_are_ready;
     Thread::UnparkList woken;
     {
-        Guard<sync::ChainSpinLock, IrqSave> const guard{get_lock()};
+        Guard const guard{get_lock(), IrqSave};
         if (step) {
             step();
         }

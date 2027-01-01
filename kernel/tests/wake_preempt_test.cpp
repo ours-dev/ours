@@ -136,7 +136,7 @@ namespace {
         }
 
         auto size() -> usize {
-            Guard<sync::ChainSpinLock, IrqSave> const guard{queue.get_lock()};
+            Guard const guard{queue.get_lock(), IrqSave};
             return queue.size();
         }
     };

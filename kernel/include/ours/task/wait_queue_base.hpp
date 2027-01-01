@@ -4,7 +4,7 @@
 #define OURS_TASK_WAIT_QUEUE_BASE_HPP 1
 
 #include <ours/status.hpp>
-#include <ours/sync/chain_spin_lock.hpp>
+#include <ours/sync/chain_lock.hpp>
 #include <ours/sync/spin_lock.hpp>
 #include <ours/sync/types.hpp>
 #include <ours/task/scheduler_profiles.hpp>
@@ -216,12 +216,20 @@ class WaitQueueBase {
     }
 
     /// TA_RETURN_CAPABILITY lets `TA_REQUIRES(get_lock())` on a method be satisfied by a
-    /// `Guard<sync::ChainSpinLock, IrqSave> guard{m_lock}` in its caller: the analysis matches
+    /// `Guard guard{m_lock, IrqSave}` in its caller: the analysis matches
     /// capabilities by expression.
-    TA_RETURN_CAPABILITY(m_lock)
-    FORCE_INLINE auto get_lock() -> lockdep::Lock<sync::ChainSpinLock> & {
+    TA_RETURN_CAPABILITY(m_lock) FORCE_INLINE auto get_lock() -> lockdep::Lock<sync::ChainLock> & {
         return m_lock;
     }
+
+    /// The thread that inherits the weight of this queue's waiters.
+    ///
+    /// Returns:
+    ///   - the thread an OwnedWaitQueue was given to.
+    ///   - null: it has no owner, or is a plain WaitQueue, which never has one. A priority
+    ///     inheritance chain ends here.
+    TA_REQUIRES(get_lock())
+    auto owner() -> Thread *;
 
   protected:
     enum class Type : u32 {
@@ -317,7 +325,7 @@ class WaitQueueBase {
     /// Held with interrupts off, always: a timeout firing on this CPU takes it from its timer
     /// callback (handle_timeout(), through try_unpark_thread()) and would spin for ever on a holder
     /// it had interrupted.
-    lockdep::Lock<sync::ChainSpinLock> m_lock{lockdep::lock_class<struct WaitQueueLock>()};
+    lockdep::Lock<sync::ChainLock> m_lock{lockdep::lock_class<struct WaitQueueLock>};
     /// Hands out QueueKey::seq. Per-queue rather than global: it only has
     /// to order waiters against their own queue's peers.
     u64 m_next_seq;

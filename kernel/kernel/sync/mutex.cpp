@@ -247,9 +247,8 @@ auto Mutex::take_or_park(task::Thread *current_thread, WokenFrom &woken_from, bo
         auto &queue_lock = m_waiters.get_lock().lock();
 
         ChainGuard pi_guard{pi_lock};
-        if (auto const result = queue_lock.acquire_in_chain();
-            result != ChainSpinLock::Result::Ok) {
-            DEBUG_ASSERT(result == ChainSpinLock::Result::Backoff,
+        if (auto const result = queue_lock.acquire_in_chain(); result != ChainLock::Result::Ok) {
+            DEBUG_ASSERT(result == ChainLock::Result::Backoff,
                          "a thread does not park in a queue it holds");
             count_give_way();
             return Transaction::Action::Backoff;
@@ -506,7 +505,7 @@ auto Mutex::release_slowpath(Thread *current_thread, State old_mutex_state) -> v
         }
         return Transaction::Done{};
     };
-    Transaction::until_done(lockdep::IrqSaveAndPreemptDisable{}, attempt);
+    Transaction::until_done(lockdep::IrqSaveAndPreemptDisable, attempt);
 }
 
 auto Mutex::is_locked() const -> bool {

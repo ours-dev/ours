@@ -118,7 +118,7 @@ class MemoryReclaimer final {
     /// Held for one walk, reclaim()'s or the walk of a node record the thread took
     /// (reclaim_node_requests()), and nothing else. request() does not take it: the watchdog calls
     /// request() while holding its own mutex, and a walk sleeps in the locks it takes.
-    lockdep::Lock<sync::Mutex> m_reclaim_lock{lockdep::lock_class<struct MemoryReclaimerLock>()};
+    lockdep::Lock<sync::Mutex> m_reclaim_lock{lockdep::lock_class<struct MemoryReclaimerLock>};
 
     /// Orders the thread's take of a node record against the start of a
     /// Pause: take_short_zones() asks paused() and takes under it, and a
@@ -126,7 +126,7 @@ class MemoryReclaimer final {
     /// take, which reads counters and never sleeps, so a Pause waits out at
     /// most that, never a walk.
     lockdep::Lock<sync::SpinLock> m_take_lock{
-        lockdep::lock_class<struct MemoryReclaimerTakeLock, lockdep::ValidationOptions::Leaf>()};
+        lockdep::lock_class<struct MemoryReclaimerTakeLock, lockdep::ValidationOptions::Leaf>};
 
     /// The walk itself, zero pages and then pager pages on |nodes|, up to
     /// |frames|: what reclaim() does once it has decided to. Declared after

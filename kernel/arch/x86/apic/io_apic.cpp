@@ -48,7 +48,7 @@ namespace {
     // Namespace-scope objects are UPPER_CASE throughout this tree.
     // NOLINTNEXTLINE(readability-identifier-naming)
     lockdep::Lock<sync::SpinLock> IOAPIC_LOCK{
-        lockdep::lock_class<struct IoApicLock, lockdep::ValidationOptions::Leaf>()};
+        lockdep::lock_class<struct IoApicLock, lockdep::ValidationOptions::Leaf>};
 
     /// Finds the IO-APIC whose pins cover the global system interrupt
     /// `irqnum`: the one whose range [gsi_base, gsi_base + irq_count) holds
@@ -83,13 +83,13 @@ namespace {
 
     auto ioapic_mask_irq(irq::ControllerSource const &data) -> void {
         auto &ioapic = owner_of(data.source);
-        Guard<sync::SpinLock, IrqSave> const guard{IOAPIC_LOCK};
+        Guard const guard{IOAPIC_LOCK, IrqSave};
         ioapic.mask_irq(data.source);
     }
 
     auto ioapic_unmask_irq(irq::ControllerSource const &data) -> void {
         auto &ioapic = owner_of(data.source);
-        Guard<sync::SpinLock, IrqSave> const guard{IOAPIC_LOCK};
+        Guard const guard{IOAPIC_LOCK, IrqSave};
         ioapic.unmask_irq(data.source);
     }
 
@@ -110,7 +110,7 @@ namespace {
         }
 
         auto &ioapic = owner_of(data.source);
-        Guard<sync::SpinLock, IrqSave> const guard{IOAPIC_LOCK};
+        Guard const guard{IOAPIC_LOCK, IrqSave};
         ioapic.reconfigure_irq(data.source, apic_trigger, apic_polarity);
         return Status::Ok;
     }
@@ -122,7 +122,7 @@ namespace {
         auto &ioapic = owner_of(data.source);
         auto apic_trigger = arch::ApicTriggerMode::Edge;
         {
-            Guard<sync::SpinLock, IrqSave> const guard{IOAPIC_LOCK};
+            Guard const guard{IOAPIC_LOCK, IrqSave};
             apic_trigger = ioapic.trigger_mode(data.source);
         }
         if (apic_trigger == arch::ApicTriggerMode::Level) {
@@ -138,7 +138,7 @@ namespace {
     /// there.
     auto ioapic_is_masked(irq::ControllerSource const &data) -> bool {
         auto &ioapic = owner_of(data.source);
-        Guard<sync::SpinLock, IrqSave> const guard{IOAPIC_LOCK};
+        Guard const guard{IOAPIC_LOCK, IrqSave};
         return ioapic.is_masked(data.source);
     }
 
@@ -179,7 +179,7 @@ auto apic_configure_irq(HIrqNum global_irq, arch::ApicTriggerMode trimode,
     -> void {
     auto &ioapic = owner_of(global_irq);
     {
-        Guard<sync::SpinLock, IrqSave> const guard{IOAPIC_LOCK};
+        Guard const guard{IOAPIC_LOCK, IrqSave};
         ioapic.config_irq(global_irq, trimode, polarity, delmode, dstmode, dst, vector, mask);
     }
 
@@ -255,7 +255,7 @@ auto init_io_apic(ustl::views::Span<arch::IoApic> const &ioapics,
         // reset_mmio() reads the ID and version registers: a register
         // access like any other, so under LI too, although nothing else can
         // reach the IO-APICs this early.
-        Guard<sync::SpinLock, IrqSave> const guard{IOAPIC_LOCK};
+        Guard const guard{IOAPIC_LOCK, IrqSave};
         IOAPICS[i].reset_mmio(mmio_virt);
     }
 

@@ -16,7 +16,7 @@
 #include <ours/cpu.hpp>
 #include <ours/lockdep.hpp>
 #include <ours/mm/alloc_flags.hpp>
-#include <ours/sync/chain_spin_lock.hpp>
+#include <ours/sync/chain_lock.hpp>
 #include <ours/sync/spin_lock.hpp>
 #include <ours/task/scheduler.hpp>
 #include <ours/task/thread.hpp>
@@ -25,7 +25,7 @@
 
 #include <atomic>
 
-#include "chain_spin_lock_test_access.hpp"
+#include "chain_lock_test_access.hpp"
 #include "scheduler_test_access.hpp"
 #include "wait_queue_test_access.hpp"
 #include <arch/auto_interrupt_disabler.hpp>
@@ -73,15 +73,18 @@ namespace {
         concurrent::ChainLockTestAccess::drop(*BETWEEN.held);
     }
 
-    /// |Tag|'s state saver, watched from between its restore and its save.
-    template <typename Tag>
-    struct Watched {};
+    /// |Option|'s state saver, watched from between its restore and its save.
+    template <auto Option>
+    struct Watched {
+        static constexpr auto WATCHED = Option;
+    };
 } // namespace
 } // namespace ours
 
-template <typename Tag>
-struct kconcurrent::ChainLockTransaction::StateSaver<ours::Watched<Tag>>
-    : kconcurrent::ChainLockTransaction::StateSaver<Tag> {
+template <auto Option>
+    requires requires { Option.WATCHED; }
+struct kconcurrent::ChainLockTransaction::StateSaver<Option>
+    : kconcurrent::ChainLockTransaction::StateSaver<Option.WATCHED> {
     auto relax() -> void {
         this->restore();
         ours::between_attempts();
@@ -91,7 +94,7 @@ struct kconcurrent::ChainLockTransaction::StateSaver<ours::Watched<Tag>>
 
 namespace ours {
 namespace {
-    template <typename Tag>
+    template <auto Option>
     TA_NO_THREAD_SAFETY_ANALYSIS auto back_off_once(bool const holds_preemption) -> void {
         concurrent::ChainLock<ChainLockTransaction> first;
         concurrent::ChainLock<ChainLockTransaction> second;
@@ -108,19 +111,20 @@ namespace {
         concurrent::ChainLockToken tokens[2];
         auto attempts = 0u;
 
-        ChainLockTransaction::until_done(Watched<Tag>{}, [&]() -> ChainLockTransaction::Result<> {
-            inside[attempts] = observe();
-            tokens[attempts] = ChainLockTransaction::active_ref().token();
-            ++attempts;
+        ChainLockTransaction::until_done(
+            Watched<Option>{}, [&]() -> ChainLockTransaction::Result<> {
+                inside[attempts] = observe();
+                tokens[attempts] = ChainLockTransaction::active_ref().token();
+                ++attempts;
 
-            kconcurrent::ChainLockGuard<> const first_guard{first};
-            kconcurrent::ChainLockGuard<> second_guard{second,
-                                                       kconcurrent::ChainLockGuard<>::DEFER};
-            if (!second_guard.acquire_or_backoff()) {
-                return ChainLockTransaction::Action::Backoff;
-            }
-            return ChainLockTransaction::Done{};
-        });
+                kconcurrent::ChainLockGuard<> const first_guard{first};
+                kconcurrent::ChainLockGuard<> second_guard{second,
+                                                           kconcurrent::ChainLockGuard<>::DEFER};
+                if (!second_guard.acquire_or_backoff()) {
+                    return ChainLockTransaction::Action::Backoff;
+                }
+                return ChainLockTransaction::Done{};
+            });
         auto const after = observe();
 
         ASSERT_EQ(attempts, 2u, "the older holder sends the first attempt back");
@@ -164,16 +168,16 @@ namespace {
     using sync::ChainGuard;
     using task::Scheduler;
     using task::Thread;
-    using Result = sync::ChainSpinLock::Result;
+    using Result = sync::ChainLock::Result;
 
     KTEST(ChainLockTransaction, AChainLockCountsItselfInTheTransaction) {
-        sync::ChainSpinLock lock;
+        sync::ChainLock lock;
         u32 held = 0;
         u32 left = 1;
         ChainLockTransaction::until_done(
-            IrqSave{}, [&]() TA_NO_THREAD_SAFETY_ANALYSIS -> ChainLockTransaction::Result<> {
+            IrqSave, [&]() TA_NO_THREAD_SAFETY_ANALYSIS -> ChainLockTransaction::Result<> {
                 auto &transaction = ChainLockTransaction::active_ref();
-                if (lock.acquire_in_chain() == sync::ChainSpinLock::Result::Ok) {
+                if (lock.acquire_in_chain() == sync::ChainLock::Result::Ok) {
                     held = transaction.num_locks_held();
                     lock.release();
                     left = transaction.num_locks_held();
@@ -189,11 +193,11 @@ namespace {
         auto &lock = curr->get_pi_lock();
         EXPECT_FALSE(observe().transaction_active, "none before it");
         {
-            Guard<sync::ChainSpinLock, IrqSaveAndPreemptDisable> const guard{lock};
+            Guard const guard{lock, IrqSaveAndPreemptDisable};
             auto *const transaction = ChainLockTransaction::active();
             ASSERT_NONNULL(transaction, "a guard alone is a transaction");
             auto const token = transaction->token();
-            EXPECT_TRUE(sync::ChainSpinLockTestAccess::token_of(lock.lock()) == token,
+            EXPECT_TRUE(sync::ChainLockTestAccess::token_of(lock.lock()) == token,
                         "which holds the lock under its token");
             EXPECT_EQ(transaction->num_locks_held(), 1u, "counted in it");
             EXPECT_TRUE(transaction->is_finalized(), "as the whole of its set");
@@ -279,7 +283,7 @@ namespace {
     }
 
     auto has_a_waiter(task::WaitQueue &queue) -> bool {
-        Guard<sync::ChainSpinLock, IrqSave> const guard{queue.get_lock()};
+        Guard const guard{queue.get_lock(), IrqSave};
         return !queue.is_empty();
     }
 
@@ -308,7 +312,7 @@ namespace {
                 ChainGuard const guard{Thread::Current::get()->get_pi_lock().lock()};
                 return ChainLockTransaction::Done{};
             };
-            ChainLockTransaction::until_done(IrqSaveAndPreemptDisable{}, attempt);
+            ChainLockTransaction::until_done(IrqSaveAndPreemptDisable, attempt);
         }
         visitor.done.store(true, std::memory_order_release);
         return 0;
@@ -370,7 +374,7 @@ namespace {
         };
         // Not at once: the waiter is in the queue a little before its attempt has let its lock go.
         auto const taken = eventually([&] {
-            ChainLockTransaction::until_done(IrqSaveAndPreemptDisable{}, attempt);
+            ChainLockTransaction::until_done(IrqSaveAndPreemptDisable, attempt);
             return answer == Result::Ok;
         });
         EXPECT_TRUE(taken, "nothing holds the lock of a thread that is away");

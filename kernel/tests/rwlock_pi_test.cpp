@@ -24,7 +24,7 @@
 #include <ours/cpu_mask.hpp>
 #include <ours/lockdep.hpp>
 #include <ours/mm/alloc_flags.hpp>
-#include <ours/sync/chain_spin_lock.hpp>
+#include <ours/sync/chain_lock.hpp>
 #include <ours/sync/mutex.hpp>
 #include <ours/sync/rwlock.hpp>
 #include <ours/task/auto_preempt_disabler.hpp>
@@ -71,7 +71,7 @@ namespace {
 
     /// Whether |thread| is in a wait queue.
     auto waits(Thread &thread) -> bool {
-        Guard<sync::ChainSpinLock, lockdep::IrqSave> const guard{thread.get_pi_lock()};
+        Guard const guard{thread.get_pi_lock(), IrqSave};
         return thread.waiter_state().wait_queue() != nullptr;
     }
 

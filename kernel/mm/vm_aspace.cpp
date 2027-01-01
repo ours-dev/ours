@@ -8,7 +8,6 @@
 #include <ours/mm/vm_mapping.hpp>
 #include <ours/mm/vm_object_paged.hpp>
 
-#include <arch/auto_interrupt_disabler.hpp>
 #include <arch/interrupt.hpp>
 #include <gktl/init_hook.hpp>
 #include <heap/new.hpp>
@@ -20,7 +19,7 @@ static ObjectCache<VmAspace> ASPACE_CACHE;
 
 decltype(VmAspace::ALL_ASPACE_LIST) VmAspace::ALL_ASPACE_LIST;
 lockdep::Lock<sync::SpinLock> VmAspace::ALL_ASPACE_LIST_LOCK{
-    lockdep::lock_class<struct AllAspaceListLock, lockdep::ValidationOptions::Leaf>()};
+    lockdep::lock_class<struct AllAspaceListLock, lockdep::ValidationOptions::Leaf>};
 
 decltype(VmAspace::KERNEL_ASPACE) VmAspace::KERNEL_ASPACE;
 
@@ -51,7 +50,7 @@ VmAspace::~VmAspace() {
     DEBUG_ASSERT(!m_root_vma,
                  "aspace '{}' destroyed without destroy() -- or a reference cycle broke", name());
     {
-        Guard<sync::SpinLock, IrqSave> guard{ALL_ASPACE_LIST_LOCK};
+        Guard guard{ALL_ASPACE_LIST_LOCK, IrqSave};
         if (m_managed_hook.is_linked()) {
             auto _ = ALL_ASPACE_LIST.erase(ALL_ASPACE_LIST.iterator_to(*this));
         }
@@ -123,7 +122,7 @@ auto VmAspace::create(VirtAddr base, usize size, Kind kind, Flags flags, char co
         return status;
     }
     {
-        Guard<sync::SpinLock, IrqSave> guard{ALL_ASPACE_LIST_LOCK};
+        Guard guard{ALL_ASPACE_LIST_LOCK, IrqSave};
         ALL_ASPACE_LIST.push_back(*aspace);
     }
     *out = ustl::move(owned);
@@ -402,23 +401,12 @@ auto VmAspace::page_fault_internal(VirtAddr va, VmFault::Cause cause, usize extr
     // kernel in release builds as well: with the check compiled out, a violation
     // does not fail, it hangs on a mutex that can never be released to it.
     //
-    // The count is a fact about the CPU the caller is on, and a soft fault
-    // arrives with interrupts and preemption on: a thread preempted inside the
-    // read can be taken by an idle CPU and resume on another, having resolved
-    // the CPU on one and loaded the slot on the other. That reads the first
-    // CPU's count, non-zero whenever it is inside a spin lock or an interrupt
-    // handler, and this assertion would stop a kernel that did nothing wrong.
-    // So it is read once, with interrupts off, and the assertion tests and
-    // reports that one value (ASSERT renders its message only after the test
-    // failed, so a second read there could differ from the first).
-    //
-    // The block ends before the next assertion, which needs interrupts as the
-    // caller left them.
-    usize num_spin_locks = 0;
-    {
-        arch::AutoInterruptDisabler irq;
-        num_spin_locks = sync::SpinLock::num_held_cpu();
-    }
+    // The count is read by one instruction, from the CPU the thread is on then.
+    // It is not zero there only if this thread holds a lock: a holder keeps
+    // interrupts or preemption off, so no other thread's lock is counted on the
+    // CPU this one runs on. Read once, since ASSERT renders its message with a
+    // second read.
+    auto const num_spin_locks = sync::SpinLock::num_held_cpu();
     ASSERT(num_spin_locks == 0,
            "page fault at {:#x} resolved with {} spin lock(s) held on this CPU", va,
            num_spin_locks);

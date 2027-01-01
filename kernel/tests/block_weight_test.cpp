@@ -21,7 +21,7 @@
 #include <ours/cpu_mask.hpp>
 #include <ours/lockdep.hpp>
 #include <ours/mm/alloc_flags.hpp>
-#include <ours/sync/chain_spin_lock.hpp>
+#include <ours/sync/chain_lock.hpp>
 #include <ours/sync/mutex.hpp>
 #include <ours/task/auto_preempt_disabler.hpp>
 #include <ours/task/thread.hpp>
@@ -43,7 +43,7 @@ namespace {
     using kconcurrent::ChainLockTransaction;
     using task::SchedulerTestAccess;
     using task::Thread;
-    using ChainGuard = kconcurrent::ChainLockGuard<sync::ChainSpinLock>;
+    using ChainGuard = kconcurrent::ChainLockGuard<sync::ChainLock>;
 
     /// The test thread makes the changes, and the thread it changes sleeps elsewhere.
     constexpr CpuNum TEST_CPU = 0;
@@ -130,7 +130,7 @@ namespace {
                 auto _ = task::WaitQueueTestAccess::enqueue_locked(sleeper.queue, curr);
                 return ChainLockTransaction::Done{};
             };
-            ChainLockTransaction::until_done(lockdep::IrqSaveAndPreemptDisable{}, fall_asleep);
+            ChainLockTransaction::until_done(lockdep::IrqSaveAndPreemptDisable, fall_asleep);
 
             sleeper.asleep.store(true, std::memory_order_release);
             auto const leave_by = time::SteadyClock::now() + HELD_AT_MOST;

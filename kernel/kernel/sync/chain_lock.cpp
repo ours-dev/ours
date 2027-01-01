@@ -1,7 +1,7 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
 #include <ours/mm/cpu_local.hpp>
-#include <ours/sync/chain_spin_lock.hpp>
+#include <ours/sync/chain_lock.hpp>
 
 namespace ours::sync {
 namespace {
@@ -11,22 +11,22 @@ namespace {
     }
 } // namespace
 
-ChainSpinLock::~ChainSpinLock() {
+ChainLock::~ChainLock() {
     DEBUG_ASSERT(!is_locked());
 }
 
-auto ChainSpinLock::record_holder() -> void {
+auto ChainLock::record_holder() -> void {
     m_holder.store(holder_state(), std::memory_order_relaxed);
     spinlock::priv::note_lock_taken();
 }
 
-auto ChainSpinLock::forget_holder() -> void {
+auto ChainLock::forget_holder() -> void {
     spinlock::priv::note_lock_dropped();
     m_holder.store(0, std::memory_order_relaxed);
 }
 
 TA_NO_THREAD_SAFETY_ANALYSIS
-auto ChainSpinLock::acquire_in_chain() -> Result {
+auto ChainLock::acquire_in_chain() -> Result {
     auto const result = m_chain.acquire_in_chain();
     if (result == Result::Ok) {
         record_holder();
@@ -35,7 +35,7 @@ auto ChainSpinLock::acquire_in_chain() -> Result {
 }
 
 TA_NO_THREAD_SAFETY_ANALYSIS
-auto ChainSpinLock::try_acquire() -> Result {
+auto ChainLock::try_acquire() -> Result {
     auto const result = m_chain.try_acquire();
     if (result == Result::Ok) {
         record_holder();
@@ -44,7 +44,7 @@ auto ChainSpinLock::try_acquire() -> Result {
 }
 
 TA_NO_THREAD_SAFETY_ANALYSIS
-auto ChainSpinLock::acquire_first_in_chain() -> void {
+auto ChainLock::acquire_first_in_chain() -> void {
     // Re-acquiring from the holder's own CPU can never succeed; trap instead of spinning for good.
     DEBUG_ASSERT(!is_held());
 
@@ -52,12 +52,12 @@ auto ChainSpinLock::acquire_first_in_chain() -> void {
     record_holder();
 }
 
-auto ChainSpinLock::is_held_by_transaction() const -> bool {
+auto ChainLock::is_held_by_transaction() const -> bool {
     return m_chain.is_held_by_active();
 }
 
 TA_NO_THREAD_SAFETY_ANALYSIS
-auto ChainSpinLock::release() -> void {
+auto ChainLock::release() -> void {
     assert_held();
 
     forget_holder();
@@ -65,15 +65,15 @@ auto ChainSpinLock::release() -> void {
     m_chain.release();
 }
 
-auto ChainSpinLock::is_locked() const -> bool {
+auto ChainLock::is_locked() const -> bool {
     return !m_chain.is_unlocked();
 }
 
-auto ChainSpinLock::is_held() const -> bool {
+auto ChainLock::is_held() const -> bool {
     return m_holder.load(std::memory_order_relaxed) == holder_state();
 }
 
-auto ChainSpinLock::assert_held() const -> void {
+auto ChainLock::assert_held() const -> void {
     ASSERT(m_holder.load(std::memory_order_relaxed) == holder_state());
 }
 

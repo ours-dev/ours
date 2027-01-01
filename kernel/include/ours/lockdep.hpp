@@ -13,21 +13,18 @@
 
 namespace ours {
 /// Re-export lockdep's guard vocabulary and option tags into `namespace ours`
-/// so kernel call sites can write `Guard<SpinLock, IrqSave>`, `ScopedGuard`,
+/// so kernel call sites can write `Guard guard{lock, IrqSave}`, `ScopedGuard`,
 /// `Lock<Mutex>`, and `LockOrder` unqualified without defining shadow tags.
 using lockdep::ADOPT_LOCK;
 using lockdep::AdoptLock;
 using lockdep::assert_no_locks_held;
 using lockdep::Guard;
-using lockdep::IRQ_SAVE;
-using lockdep::IRQ_SAVE_AND_PREEMPT_DISABLE;
 using lockdep::IrqSave;
 using lockdep::IrqSaveAndPreemptDisable;
 using lockdep::Lock;
 using lockdep::lock_class;
 using lockdep::LockOrder;
 using lockdep::NullGuard;
-using lockdep::PREEMPT_DISABLE;
 using lockdep::PreemptDisable;
 using lockdep::ScopedGuard;
 

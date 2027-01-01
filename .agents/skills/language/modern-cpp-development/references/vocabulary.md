@@ -146,6 +146,19 @@ This repo has three library tiers, not one flat "the STL":
    directly. That's what feeds `system/lib/lockdep`'s cycle detection — a lock
    taken outside a Guard is invisible to lockdep.
 
+1. Every lock is taken with that one `Guard`. Do not write a guard class of a
+   module's own, nor an alias that hides the option (the user's rule of
+   2027-01-01): a change to the interface then has one place to be made, and
+   the site says what it does. A step that goes with the lock is a call after
+   it, as `Scheduler::update_runtime()` is. An exception needs a reason that
+   `Guard` cannot meet, and the user's agreement; `ChainGuard`, whose lock may
+   be refused, has one.
+
+1. `sync::BasicLockPolicy<Lock, Option>` is the ready-made policy of a lock that
+   is only acquired and released. It is optional: a lock with a state or steps
+   of its own writes its own policy, as `ChainLock` does, and can still save the
+   CPU's state with `sync::CpuState<Option>`.
+
 1. The same goes for every paired state change, not only locks: a stretch with
    interrupts on or off, or preemption off, is a scope with an RAII object --
    `arch::AutoInterruptEnabler`, `arch::AutoInterruptDisabler`,

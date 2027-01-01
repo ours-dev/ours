@@ -188,7 +188,7 @@ namespace {
     /// Whether |thread| is parked. Read under its PI lock, which guards the
     /// state; |thread| must be one nobody can have freed.
     auto is_parked(Thread *const thread) -> bool {
-        Guard<sync::ChainSpinLock, lockdep::IrqSave> const guard{thread->get_pi_lock()};
+        Guard const guard{thread->get_pi_lock(), IrqSave};
         return thread->is_state_parked();
     }
 

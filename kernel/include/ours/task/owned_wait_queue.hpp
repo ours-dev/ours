@@ -355,7 +355,7 @@ class OwnedWaitQueue final: public WaitQueueBase {
         /// the way is held by an older walk, and the caller has to let go of
         /// everything it holds, |start| included, and back off. Cycle: RefuseCycle met one. After either of the last
         /// two the walk holds nothing but |start|.
-        sync::ChainSpinLock::Result result;
+        sync::ChainLock::Result result;
 
         /// Under StopAtCycle, the node the walk came back to; its lock is
         /// held, from the walk's first visit. Null otherwise.
@@ -407,32 +407,6 @@ class OwnedWaitQueue final: public WaitQueueBase {
     template <typename Applicant>
     TA_NO_THREAD_SAFETY_ANALYSIS static auto unlock_pi_chain_common(Applicant *start,
                                                                     void const *stop_point) -> void;
-
-    /// Whether |node| is one of the first |count| nodes after |start|, the
-    /// ones a walk from |start| that took |count| locks holds.
-    template <typename Applicant>
-    TA_NO_THREAD_SAFETY_ANALYSIS static auto walk_holds(Applicant *start, usize count,
-                                                        void const *node) -> bool;
-
-    /// Lets go of |head|'s PI lock and of the chain a walk from it took,
-    /// stopping before |stop_point|: an owner's chain, which
-    /// lock_for_owner_replacement() takes head first.
-    TA_NO_THREAD_SAFETY_ANALYSIS static auto unlock_chain_from(Thread &head, void const *stop_point)
-        -> void;
-
-    /// The next node of the chain: the queue a thread is blocked on, under the
-    /// thread's PI lock, and the owner of a queue, under the queue's lock.
-    /// Null at the end of the chain.
-    static auto next_in_pi_chain(Thread &thread) -> WaitQueueBase *;
-
-    static auto next_in_pi_chain(WaitQueueBase &queue) -> Thread *;
-
-    /// Whether the figure kept equals the sum worked out from the inputs, for
-    /// debug assertions: the queue's from its waiters' records, a thread's
-    /// from the queues it owns.
-    auto ipv_is_the_waiters_sum() const -> bool;
-
-    static auto inherited_is_the_owned_sum(Thread &thread) -> bool;
 
     /// What a propagation wrote into |thread|, for the tests that check it.
     static auto profile_of(Thread &thread) -> Profile const &;

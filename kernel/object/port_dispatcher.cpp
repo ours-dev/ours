@@ -286,7 +286,7 @@ auto PortDispatcher::on_zero_handles() -> void {
 }
 
 auto PortDispatcher::dequeue_interrupt_packet(PortPacket *const out) -> bool {
-    Guard<sync::SpinLock, IrqSave> const guard{m_interrupt_lock};
+    Guard const guard{m_interrupt_lock, IrqSave};
     auto front = m_interrupt_packets.front();
     if (!front) {
         return false;
@@ -310,7 +310,7 @@ auto PortDispatcher::dequeue_interrupt_packet(PortPacket *const out) -> bool {
 auto PortDispatcher::queue_interrupt_packet(PortInterruptPacket *const packet,
                                             Instant const timestamp) -> bool {
     {
-        Guard<sync::SpinLock, IrqSave> const guard{m_interrupt_lock};
+        Guard const guard{m_interrupt_lock, IrqSave};
         if (packet->m_queue_hook.is_linked()) {
             return false;
         }
@@ -322,7 +322,7 @@ auto PortDispatcher::queue_interrupt_packet(PortInterruptPacket *const packet,
 }
 
 auto PortDispatcher::remove_interrupt_packet(PortInterruptPacket *const packet) -> bool {
-    Guard<sync::SpinLock, IrqSave> const guard{m_interrupt_lock};
+    Guard const guard{m_interrupt_lock, IrqSave};
     if (!packet->m_queue_hook.is_linked()) {
         return false;
     }

@@ -7,7 +7,7 @@
 #include <ours/cpu.hpp>
 #include <ours/cpu_mask.hpp>
 #include <ours/lockdep.hpp>
-#include <ours/sync/chain_spin_lock.hpp>
+#include <ours/sync/chain_lock.hpp>
 #include <ours/sync/spin_lock.hpp>
 #include <ours/task/fair.hpp>
 #include <ours/task/schedule.hpp>
@@ -45,19 +45,21 @@ struct SchedulerTestAccess {
     static auto deadline_state(Thread &thread) -> DeadlineDynamicState {
         auto &ctx = thread.scheduler_state();
         auto &scheduler = Scheduler::of(ctx.curr_cpu());
-        Guard<sync::SpinLock, IrqSave> guard{scheduler.get_lock()};
+        Guard guard{scheduler.get_lock(), IrqSave};
         return ctx.m_deadline;
     }
 
     static auto deadline_next_event(CpuNum const cpu) -> ustl::Option<SchedTime> {
         auto &scheduler = Scheduler::of(cpu);
-        task::RunQueueGuard guard{scheduler};
+        Guard guard{scheduler.get_lock(), IrqSave};
+        scheduler.update_runtime();
         return scheduler.m_deadline.next_event(scheduler.m_clock);
     }
 
     static auto deadline_next_event_delta(CpuNum const cpu) -> ustl::Option<SchedDuration> {
         auto &scheduler = Scheduler::of(cpu);
-        task::RunQueueGuard guard{scheduler};
+        Guard guard{scheduler.get_lock(), IrqSave};
+        scheduler.update_runtime();
         auto const at = scheduler.m_clock;
         if (auto const when = scheduler.m_deadline.next_event(at)) {
             return ustl::Option<SchedDuration>(*when - at);
@@ -75,36 +77,40 @@ struct SchedulerTestAccess {
 
     static auto charge_cpu(CpuNum const cpu) -> void {
         auto &scheduler = Scheduler::of(cpu);
-        task::RunQueueGuard guard{scheduler};
+        Guard guard{scheduler.get_lock(), IrqSave};
+        scheduler.update_runtime();
     }
 
     static auto request_reschedule(CpuNum const cpu) -> void {
         auto &scheduler = Scheduler::of(cpu);
-        Guard<sync::SpinLock, IrqSave> guard{scheduler.get_lock()};
+        Guard guard{scheduler.get_lock(), IrqSave};
         scheduler.request_reschedule();
     }
 
     static auto nominate_fair(CpuNum const cpu, Thread &curr, Thread &next) -> bool {
         auto &scheduler = Scheduler::of(cpu);
-        task::RunQueueGuard guard{scheduler};
+        Guard guard{scheduler.get_lock(), IrqSave};
+        scheduler.update_runtime();
         return scheduler.m_fair.yield_to_thread(curr, next);
     }
 
     static auto fair_nominee(CpuNum const cpu) -> Thread * {
         auto &scheduler = Scheduler::of(cpu);
-        Guard<sync::SpinLock, IrqSave> guard{scheduler.get_lock()};
+        Guard guard{scheduler.get_lock(), IrqSave};
         return scheduler.m_fair.m_nominated;
     }
 
     static auto fair_next_event(CpuNum const cpu) -> ustl::Option<SchedTime> {
         auto &scheduler = Scheduler::of(cpu);
-        task::RunQueueGuard guard{scheduler};
+        Guard guard{scheduler.get_lock(), IrqSave};
+        scheduler.update_runtime();
         return scheduler.m_fair.next_event(scheduler.m_clock);
     }
 
     static auto fair_next_event_delta(CpuNum const cpu) -> ustl::Option<SchedDuration> {
         auto &scheduler = Scheduler::of(cpu);
-        task::RunQueueGuard guard{scheduler};
+        Guard guard{scheduler.get_lock(), IrqSave};
+        scheduler.update_runtime();
         auto const now = scheduler.m_clock;
         if (auto const when = scheduler.m_fair.next_event(now)) {
             return ustl::Option<SchedDuration>(*when - now);
@@ -126,7 +132,7 @@ struct SchedulerTestAccess {
     /// How many threads on the global list are called |name|.
     static auto num_spawned(std::string_view const name) -> usize {
         auto found = usize{0};
-        Guard<sync::SpinLock, lockdep::IrqSave> const guard{Thread::SPAWNED_THREADS_LOCK};
+        Guard const guard{Thread::SPAWNED_THREADS_LOCK, IrqSave};
         for (auto const &thread: Thread::SPAWNED_THREADS) {
             if (std::string_view{thread.name()} == name) {
                 ++found;
@@ -144,7 +150,7 @@ struct SchedulerTestAccess {
     };
 
     static auto standing(Thread &thread) -> Standing {
-        Guard<sync::ChainSpinLock, lockdep::IrqSave> const guard{thread.get_pi_lock()};
+        Guard const guard{thread.get_pi_lock(), IrqSave};
         auto const &profile = thread.scheduler_state().m_profile;
         return {.base = profile.base.weight,
                 .inherited = profile.inherited.inherited_weight,
@@ -181,7 +187,7 @@ struct SchedulerTestAccess {
     static auto waiting_requests(CpuNum const cpu) -> Requests {
         auto &scheduler = Scheduler::of(cpu);
         Requests requests;
-        Guard<sync::SpinLock, IrqSave> guard{scheduler.get_lock()};
+        Guard guard{scheduler.get_lock(), IrqSave};
         auto &queue = scheduler.m_fair.m_queue;
         queue.for_each([&queue, &requests](SchedulerState &ctx) -> bool {
             if (requests.count == CAPACITY) {
@@ -209,7 +215,7 @@ struct SchedulerTestAccess {
 
     static auto running(CpuNum const cpu) -> Running {
         auto &scheduler = Scheduler::of(cpu);
-        Guard<sync::SpinLock, IrqSave> guard{scheduler.get_lock()};
+        Guard guard{scheduler.get_lock(), IrqSave};
         return running_locked(scheduler, scheduler.m_fair.m_queue);
     }
 
@@ -223,7 +229,7 @@ struct SchedulerTestAccess {
 
     static auto accounting_matches(CpuNum const cpu) -> bool {
         auto &scheduler = Scheduler::of(cpu);
-        Guard<sync::SpinLock, IrqSave> guard{scheduler.get_lock()};
+        Guard guard{scheduler.get_lock(), IrqSave};
         usize fair_count = 0;
         Weight fair_total{};
         scheduler.m_fair.m_queue.for_each([&](SchedulerState &ctx) -> bool {
@@ -262,7 +268,7 @@ struct SchedulerTestAccess {
     static auto snapshot(CpuNum const cpu) -> Snapshot {
         auto &scheduler = Scheduler::of(cpu);
         Snapshot shot;
-        Guard<sync::SpinLock, IrqSave> guard{scheduler.get_lock()};
+        Guard guard{scheduler.get_lock(), IrqSave};
         shot.switches = Scheduler::num_switches(cpu);
         shot.current = scheduler.m_curr_thread;
         scheduler.m_fair.m_queue.for_each([&shot](SchedulerState &ctx) -> bool {
@@ -283,7 +289,7 @@ struct SchedulerTestAccess {
 
     static auto load(CpuNum const cpu) -> Load {
         auto &scheduler = Scheduler::of(cpu);
-        Guard<sync::SpinLock, IrqSave> guard{scheduler.get_lock()};
+        Guard guard{scheduler.get_lock(), IrqSave};
         return {.num_runnable = scheduler.m_fair.num_runnable(), .weight = scheduler.m_fair.load()};
     }
 
@@ -307,7 +313,8 @@ struct SchedulerTestAccess {
 
     static auto place_waiting_again(CpuNum const cpu) -> Placements {
         auto &scheduler = Scheduler::of(cpu);
-        task::RunQueueGuard guard{scheduler};
+        Guard guard{scheduler.get_lock(), IrqSave};
+        scheduler.update_runtime();
         return place_again_locked(scheduler, scheduler.m_fair.m_queue);
     }
 

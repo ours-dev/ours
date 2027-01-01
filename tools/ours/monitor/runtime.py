@@ -44,7 +44,7 @@ STRUCT_SPECS = (
       "m_resource_lock", "m_flags", "m_state", "m_pi_lock", "m_scheduler_state",
       "m_waiter_state")),
     ("Stack", "Stack", "ours/mm/stack.hpp", ("m_base", "m_size")),
-    ("ChainSpinLock", "ChainSpinLock", "ours/sync/chain_spin_lock.hpp", ("m_holder",)),
+    ("ChainLock", "ChainLock", "ours/sync/chain_lock.hpp", ("m_holder",)),
     ("SchedulerState", "SchedulerState", "ours/task/scheduler_state.hpp",
      ("m_profile", "m_last_cpu", "m_placement", "m_wake_cpu")),
     ("Profile", "Profile", "ours/task/scheduler_profiles.hpp", ("effective",)),
@@ -502,7 +502,7 @@ class RuntimeReader:
         idle = "Idle" in flags
 
         resource_lock = _lock_holder(_u64(tbuf, tm["m_resource_lock"]))
-        pi_off = tm["m_pi_lock"] + self._s("ChainSpinLock").members["m_holder"]
+        pi_off = tm["m_pi_lock"] + self._s("ChainLock").members["m_holder"]
         pi_lock = _lock_holder(_u64(tbuf, pi_off))
 
         stack_off = tm["m_stack"]

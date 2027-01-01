@@ -75,6 +75,14 @@ auto WaitQueueBase::as_owned(Self *const queue) -> OwnedWaitQueue * {
     return static_cast<OwnedWaitQueue *>(queue);
 }
 
+auto WaitQueueBase::owner() -> Thread * {
+    DEBUG_ASSERT(m_lock.lock().is_held());
+    if (auto *const owned = as_owned(this); owned != nullptr) {
+        return owned->m_owner;
+    }
+    return nullptr;
+}
+
 auto WaitQueueBase::park_thread_preamble_locked(Thread *thread, time::Deadline deadline,
                                                 ThreadSignals sigmask, Interruptible interruptible,
                                                 WaiterState::Place const *const place) -> Status {
@@ -147,7 +155,7 @@ auto WaitQueueBase::try_unpark_thread(Thread *thread, Status status) -> bool {
     // analysis is off for the same reason.
     auto const chain =
         OwnedWaitQueue::lock_pi_chain_common<OwnedWaitQueue::LockingBehavior::StopAtCycle>(thread);
-    if (chain.result != sync::ChainSpinLock::Result::Ok) {
+    if (chain.result != sync::ChainLock::Result::Ok) {
         UNPARK_GIVE_WAYS.fetch_add(1, std::memory_order_relaxed);
         return false;
     }
@@ -284,6 +292,6 @@ auto WaitQueueBase::handle_timeout(time::Timer *timer, Thread *thread) -> void {
         }
         return Transaction::Done{};
     };
-    Transaction::until_done(ours::sync::NoIrqSave{}, attempt);
+    Transaction::until_done(ours::sync::NoIrqSave, attempt);
 }
 } // namespace ours::task

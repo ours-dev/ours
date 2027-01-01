@@ -23,7 +23,7 @@ struct TickBroadcastTestAccess {
     };
 
     static auto record_of(TickBroadcast &group, CpuNum const cpu) -> Record {
-        Guard<sync::SpinLock, IrqSave> guard(group.m_lock);
+        Guard guard{group.m_lock, IrqSave};
         Record record{.deadline = group.m_deadlines[cpu], .armed_for = ustl::NONE};
         if (group.m_armed != TickBroadcast::UNKNOWN_DEADLINE) {
             record.armed_for = group.m_armed;

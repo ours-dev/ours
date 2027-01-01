@@ -233,7 +233,7 @@ class Line final {
     }
 
     gktl::Canary m_canary;
-    lockdep::Lock<sync::SpinLock> m_lock{lockdep::lock_class<struct IrqLineLock>()};
+    lockdep::Lock<sync::SpinLock> m_lock{lockdep::lock_class<struct IrqLineLock>};
 
     LineFlags m_flags TA_GUARDED(m_lock);
     TriggerMode m_trigger TA_GUARDED(m_lock) = TriggerMode::Edge;

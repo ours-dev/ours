@@ -153,7 +153,7 @@ class PagerProxy final: public mm::PageProvider, public PortPacketOwner {
     };
     USTL_ENABLE_INNER_ENUM_BITMASK(Flags);
 
-    lockdep::Lock<sync::Mutex> m_lock{lockdep::lock_class<struct PagerProxyLock>()};
+    lockdep::Lock<sync::Mutex> m_lock{lockdep::lock_class<struct PagerProxyLock>};
     Flags m_flags TA_GUARDED(m_lock) = Flags::None;
     /// Set once, by the constructor. Not const: ustl::Arc passes its own
     /// constness through to the port, whose queue() changes it.

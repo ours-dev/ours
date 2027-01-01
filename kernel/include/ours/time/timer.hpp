@@ -6,7 +6,7 @@
 #include <ours/chrono.hpp>
 #include <ours/mm/cpu_local.hpp>
 #include <ours/platform/timer.hpp>
-#include <ours/sync/chain_spin_lock.hpp>
+#include <ours/sync/chain_lock.hpp>
 #include <ours/sync/spin_lock.hpp>
 #include <ours/syscall.hpp>
 #include <ours/time/mod.hpp>

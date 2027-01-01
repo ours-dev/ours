@@ -237,7 +237,7 @@ class HandleTable: public ustl::RefCounted<HandleTable, ustl::sync::ThreadSafePo
     /// not depend on it.
     u32 const m_random;
 
-    mutable lockdep::Lock<sync::Mutex> m_lock{lockdep::lock_class<struct HandleTableLock>()};
+    mutable lockdep::Lock<sync::Mutex> m_lock{lockdep::lock_class<struct HandleTableLock>};
     Handle::TableList m_handles TA_GUARDED(m_lock);
     u32 m_count TA_GUARDED(m_lock);
 };

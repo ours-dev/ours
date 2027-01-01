@@ -150,14 +150,14 @@
   second holder through `concurrent::ChainLockTestAccess`, the only other draw
   of a token. The design is
   `docs/design/261222/chain-lock-transaction.md`.
-- `m_pi_lock` is a `ChainSpinLock` (`ours/sync/chain_spin_lock.hpp`, the
+- `m_pi_lock` is a `ChainLock` (`ours/sync/chain_lock.hpp`, the
   user's decision of 2026-12-15, "follow Zircon with ChainLock"), wrapped in
   lockdep as before. A site that takes it with nothing else held uses the
   ordinary `Guard`, which is a transaction of that one lock: it waits and
   never backs off. A walk along a chain
   (`OwnedWaitQueue::lock_pi_chain_common()`) takes the locks in the caller's
   transaction (`acquire_in_chain()`) and backs off for an older one. A wait
-  queue's lock (`WaitQueueBase::m_lock`) is a `ChainSpinLock` too, since a
+  queue's lock (`WaitQueueBase::m_lock`) is a `ChainLock` too, since a
   lock that cannot say "back off" deadlocks a walk (the user's decision of
   2026-12-15). The walk's locks bypass lockdep, which reports same-class
   nesting as a cycle; the token order is what rules a cycle out. No site may
@@ -193,7 +193,7 @@
   then `park_and_assign_owner_locked()` or
   `cancel_park_and_assign_owner_locked()`) is one transaction, its token kept
   across retries: the parking thread's PI lock first
-  (`ChainSpinLock::acquire_first_in_chain()`), then the queue's, then the new
+  (`ChainLock::acquire_first_in_chain()`), then the queue's, then the new
   owner's chain, then the old owner's as far as it meets the new one or the
   parking thread (`lock_for_owner_replacement()`); on back-off everything goes
   and it begins again. The old owner's chain is taken without waiting for

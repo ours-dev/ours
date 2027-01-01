@@ -227,9 +227,9 @@ vmours: file format elf64-x86-64
                 DW_AT_data_member_location\t(0x10)
 
 0x00000170: DW_TAG_class_type
-              DW_AT_name\t("ChainSpinLock")
+              DW_AT_name\t("ChainLock")
               DW_AT_byte_size\t(0x10)
-              DW_AT_decl_file\t("./kernel/include/ours/sync/chain_spin_lock.hpp")
+              DW_AT_decl_file\t("./kernel/include/ours/sync/chain_lock.hpp")
 0x00000171:   DW_TAG_member
                 DW_AT_name\t("m_holder")
                 DW_AT_data_member_location\t(0x08)

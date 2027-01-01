@@ -311,7 +311,7 @@ class ClockEventDevice {
     USTL_DECLARE_LIST(Self, EnrolledList, EnrolledListOption);
     static inline EnrolledList GCED;
     static inline lockdep::Lock<sync::Mutex> GCED_MUTEX{
-        lockdep::lock_class<struct ClockEventDeviceLock>()};
+        lockdep::lock_class<struct ClockEventDeviceLock>};
 };
 
 struct ClockEventDevice::Vtable {

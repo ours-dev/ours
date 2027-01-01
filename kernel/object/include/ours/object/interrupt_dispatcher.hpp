@@ -224,7 +224,7 @@ class InterruptDispatcher: public Dispatcher {
     template <typename Derived>
     explicit InterruptDispatcher(std::in_place_type_t<Derived>)
         : Base(gktl::magic<Self>(), DispatcherRegistry::kind_of<Derived>(),
-               lockdep::lock_class<Self>())
+               lockdep::lock_class<Self>)
         , m_event(sync::Event::Options::AutoUnsignal) {}
     ~InterruptDispatcher() = default;
 
@@ -367,7 +367,7 @@ class InterruptDispatcher: public Dispatcher {
     auto deliver_ring_locked() -> bool;
 
     sync::Event m_event;
-    lockdep::Lock<sync::SpinLock> m_spinlock{lockdep::lock_class<struct InterruptDispatcherLock>()};
+    lockdep::Lock<sync::SpinLock> m_spinlock{lockdep::lock_class<struct InterruptDispatcherLock>};
     State m_state TA_GUARDED(m_spinlock) = State::Idle;
     /// Set by begin_wait() when it gives no answer, cleared by park() when the
     /// park returns; never set while bound. Only compared, never followed:

@@ -61,8 +61,7 @@ namespace {
         Scheduler::set_active(false);
         CpuNum queued_on = INVALID_CPU_NUM;
         {
-            Guard<sync::ChainSpinLock, lockdep::IrqSaveAndPreemptDisable> const guard{
-                thread.get_pi_lock()};
+            Guard const guard{thread.get_pi_lock(), IrqSaveAndPreemptDisable};
             queued_on = Scheduler::unpark_thread(&thread, UnparkOptions::ThisCpu);
         }
         Scheduler::set_active(true);

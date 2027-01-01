@@ -51,7 +51,7 @@ auto DomainRegistry::register_domain(DomainId const id,
     for (;;) {
         auto floor = VIrqNum{0};
         {
-            Guard<sync::SpinLock, IrqSave> const guard{m_lock};
+            Guard const guard{m_lock, IrqSave};
             auto index = usize{0};
             if (auto const status = claim_locked(id, &index); status != Status::Ok) {
                 return status;
@@ -74,7 +74,7 @@ auto DomainRegistry::register_domain(DomainId const id,
         auto status = Status::Ok;
         auto raced = false;
         {
-            Guard<sync::SpinLock, IrqSave> const guard{m_lock};
+            Guard const guard{m_lock, IrqSave};
             auto index = usize{0};
             status = claim_locked(id, &index);
             if (status == Status::Ok && endpoint.m_domain.read_with_irqs_off() != nullptr) {
@@ -109,7 +109,7 @@ auto DomainRegistry::unregister_domain(DomainId const id) -> Status {
     auto index = CAPACITY;
     Entry *entry = nullptr;
     {
-        Guard<sync::SpinLock, IrqSave> const guard{m_lock};
+        Guard const guard{m_lock, IrqSave};
         for (usize i = 0; i < CAPACITY; ++i) {
             if (m_slots[i].state != State::Free && m_slots[i].entry->id == id) {
                 if (m_slots[i].state == State::Removing) {
@@ -126,7 +126,7 @@ auto DomainRegistry::unregister_domain(DomainId const id) -> Status {
         return Status::NotFound;
     }
     if (auto const status = entry->domain->begin_removal(); status != Status::Ok) {
-        Guard<sync::SpinLock, IrqSave> const guard{m_lock};
+        Guard const guard{m_lock, IrqSave};
         m_slots[index].state = State::Live;
         return status;
     }
@@ -142,7 +142,7 @@ auto DomainRegistry::unregister_domain(DomainId const id) -> Status {
     // lock cannot race another writer inspecting a Removing entry.
     ustl::Box<Entry> retired;
     {
-        Guard<sync::SpinLock, IrqSave> const guard{m_lock};
+        Guard const guard{m_lock, IrqSave};
         retired = std::move(m_slots[index].entry);
         m_slots[index].state = State::Free;
     }

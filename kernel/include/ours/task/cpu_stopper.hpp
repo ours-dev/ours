@@ -73,7 +73,7 @@ class CpuStopper {
 
     gktl::Canary m_canary{this};
     State m_state;
-    lockdep::Lock<sync::SpinLock> m_lock{lockdep::lock_class<struct CpuStopperLock>()};
+    lockdep::Lock<sync::SpinLock> m_lock{lockdep::lock_class<struct CpuStopperLock>};
     task::Thread *m_worker;
 
     USTL_DECLARE_HOOK_OPTION(Work, Work::queue_hook, WorkHookOption);
