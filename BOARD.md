@@ -70,3 +70,4 @@ Written by `./ours ticket`; do not edit.
 | T-0064 | Low | done | 2027-03-01 | agents/claude/syscall-publish | kernel/lib/syscall | Every creating system call writes out by hand how a new handle reaches the program |
 | T-0065 | Low | open | 2027-03-01 | - | kernel/kernel/task | DpcRunner::cancel() answers NotFound for a running Dpc where its header promises BadState |
 | T-0066 | Low | open | 2027-03-01 | - | tools/ours | Two ktest runs of one worktree at the same time share the boot image directory, and one may not boot |
+| T-0067 | High | open | 2027-01-03 | - | kernel/lib/heap | [Refactor 01/14] Separate operator new/kmalloc from sleeping vmalloc and restore MemCache lockless fast path |
