@@ -14,35 +14,21 @@ VmAreaOrMapping::VmAreaOrMapping(u32 magic, VirtAddr base, usize size, VmaFlags 
                                  VmArea *parent, VmAspace *aspace, char const *name)
     : m_canary(magic)
     , m_name(name)
-    , m_base(base)
-    , m_size(size)
     , m_vmaf(vmaf)
     , m_parent(parent)
-    , m_aspace(aspace) {}
+    , m_aspace(aspace)
+    , m_base(base)
+    , m_size(size) {}
 
 auto VmAreaOrMapping::validate_mmuflags(MmuFlags mmuf) const -> bool {
-    VmaFlags vmaf{};
-    if (!!(mmuf & MmuFlags::Readable)) {
-        vmaf |= VmaFlags::Read;
-    }
-    if (!!(mmuf & MmuFlags::Writable)) {
-        vmaf |= VmaFlags::Write;
-    }
-    if (!!(mmuf & MmuFlags::Executable)) {
-        vmaf |= VmaFlags::Exec;
-    }
-
-    auto const perm_allowed = (m_vmaf & VmaFlags::PermMask);
-    if (((vmaf & VmaFlags::PermMask) | perm_allowed) != perm_allowed) {
+    if (!!(mmuf & ~(MmuFlags::PermMask | MmuFlags::User))) {
         return false;
     }
-
-    // A qualifying MMU flag carries at least one permission.
-    return !!(mmuf & MmuFlags::PermMask);
+    return !!(mmuf & MmuFlags::PermMask) && validate_vmaflags(permissions_of(mmuf));
 }
 
-auto VmAreaOrMapping::destroy() -> Status {
-    m_state = State::Inactive;
+auto VmAreaOrMapping::destroy(RetiredMappings &) -> Status {
+    set_state_locked(State::Inactive);
     if (m_parent) {
         m_parent->get_lock().assert_held();
         m_parent->unlink_child_locked(*this);

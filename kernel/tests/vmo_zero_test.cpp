@@ -1,7 +1,7 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
 //
-// VmoZero: what VmObject::zero() leaves reading zero, and what it keeps.
+// VmoZero: what VmObjectPaged::zero() leaves reading zero, and what it keeps.
 //
 // One test for each thing a slot of the range can be: a page of the node's own,
 // a page an ancestor shows, a hole, a pinned page. A range off a page boundary

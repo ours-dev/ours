@@ -100,7 +100,7 @@ auto x86_setup_gdt() -> void {
         VirtAddr::Anywhere, // Wherever the VMM has room
         PAGE_SIZE,
         mm::MmuFlags::Readable, // Read only
-        mm::MapOptions::Resident | mm::MapOptions::Sealed, "k:GDT");
+        mm::CachePolicy::Cached, mm::MapOptions::Resident | mm::MapOptions::Sealed, "k:GDT");
     ASSERT(result, "Failed to create readonly GDT");
 
     PGDT = reinterpret_cast<decltype(PGDT)>((*result)->base());

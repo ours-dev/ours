@@ -7,6 +7,7 @@
 #include <ours/mm/types.hpp>
 #include <ours/mm/vm_area_or_mapping.hpp>
 #include <ours/mm/vm_fault.hpp>
+#include <ours/mm/vm_object.hpp>
 #include <ours/status.hpp>
 
 #include <type_traits>
@@ -69,9 +70,12 @@ class VmArea final: public VmAreaOrMapping {
     /// mapping's base(). With |MapOptions::Resident| the mapping is populated immediately rather
     /// than left for a page fault to resolve.
 
-    /// Map |size| bytes of physical memory starting at |phys_base|.
-    auto map_phys(PhysAddr phys_base, VirtAddr where, usize size, MmuFlags, MapOptions,
-                  char const *name) -> ktl::Result<ustl::Arc<VmMapping>>;
+    /// Map |size| bytes of physical memory starting at |phys_base|. |cache_policy|
+    /// says what the memory is: a device's registers, or RAM the kernel maps cached
+    /// as well.
+    auto map_phys(PhysAddr phys_base, VirtAddr where, usize size, MmuFlags,
+                  CachePolicy cache_policy, MapOptions, char const *name)
+        -> ktl::Result<ustl::Arc<VmMapping>>;
 
     /// Map |size| bytes of anonymous memory.
     auto map_anon(VirtAddr where, usize size, MmuFlags, MapOptions, char const *name)
@@ -85,15 +89,21 @@ class VmArea final: public VmAreaOrMapping {
     /// |mmuf| is the initial protection. The mapping retains the permission
     /// ceiling |ceiling & permissions()| for later protect() calls.
     ///
-    /// The mapping is registered before the selected mode installs entries.
-    /// Lazy registers it for demand faults. A failed immediate installation
-    /// tears the mapping down before returning its error.
+    /// The caller gets the mapping whole or not at all. Lazy leaves every page to a
+    /// fault. Resident and Commit take the range first and then put the pages in
+    /// without the address space's lock, where Commit may wait for a page source. Until
+    /// that is done a fault in the range is NotFound, an unmap or protect that touches
+    /// it is BadState and a mapping over it is AlreadyExists; a failure gives the range
+    /// back. BadState when the area was destroyed meanwhile.
     auto map_vmo(VirtAddr where, usize size, usize vmo_ofs, MmuFlags mmuf, VmaFlags ceiling,
                  ustl::Arc<VmObject> vmo, MapOptions option, char const *name)
         -> ktl::Result<ustl::Arc<VmMapping>>;
 
     /// Tear down everything mapped in [base, base + size). AccessDenied, with nothing torn down, if
-    /// a sealed mapping (MapOptions::Sealed) overlaps the range. A sub-area wholly inside the range
+    /// a sealed mapping (MapOptions::Sealed) overlaps the range, and BadState if one that
+    /// map_vmo() is still putting pages into does. A mapping covered in part shrinks, or splits
+    /// when it has pages on both sides, and the addresses are free; OutOfMem when there is no
+    /// memory for the second part, with nothing torn down. A sub-area wholly inside the range
     /// is destroyed when |scope| allows it and refuses the whole call (InvArgs) when it does not;
     /// one only partly inside always refuses it. BadState once this area has been destroyed, asked
     /// under the address space lock.
@@ -160,6 +170,8 @@ class VmArea final: public VmAreaOrMapping {
 
     auto contains(VirtAddr addr) const -> bool;
 
+    /// The mapping |va| falls in, null where there is none or one still being
+    /// published.
     TA_REQUIRES_SHARED(get_lock())
     auto find_mapping_locked(VirtAddr va) -> VmMapping *;
 
@@ -194,12 +206,13 @@ class VmArea final: public VmAreaOrMapping {
     /// already held and the range was validated against this area. See
     /// unmap() for |scope|.
     TA_REQUIRES(get_lock())
-    auto unmap_locked(VirtAddr base, usize size, UnmapScope scope) -> Status;
+    auto unmap_locked(VirtAddr base, usize size, UnmapScope scope, RetiredMappings &retired)
+        -> Status;
 
-    /// Whether a sealed mapping overlaps [base, base + size); the aspace lock
-    /// held. See unmap().
+    /// Whether every mapping overlapping [base, base + size) may change: AccessDenied for a
+    /// sealed one, BadState for one that is being published.
     TA_REQUIRES(get_lock())
-    auto has_sealed_mapping_locked(VirtAddr base, usize size) -> bool;
+    auto check_mappings_locked(VirtAddr base, usize size) -> Status;
 
     /// Fan a protect() down to the children overlapping [base, base + size),
     /// assuming the aspace lock is already held.
@@ -212,12 +225,13 @@ class VmArea final: public VmAreaOrMapping {
     auto can_protect_locked(VirtAddr base, usize size, MmuFlags mmuf) -> bool;
 
     TA_REQUIRES(get_lock())
-    auto destroy() -> Status override;
+    auto destroy(RetiredMappings &retired) -> Status override;
 
   private:
-    /// Registers a mapping and leaves page-table installation to the caller.
+    /// Registers a mapping: Active for a Lazy |option|, and Publishing for the others,
+    /// whose pages are the caller's to put in.
     auto create_mapping(VirtAddr where, usize size, usize vmo_ofs, MmuFlags mmuf, VmaFlags ceiling,
-                        ustl::Arc<VmObject> vmo, char const *name, MapOptions option,
+                        ustl::Arc<VmObject> const &vmo, char const *name, MapOptions option,
                         ustl::Arc<VmMapping> *out) -> Status;
 
     // ObjectCache<VmArea> placement-news T; VmArea's constructor stays

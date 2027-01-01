@@ -325,14 +325,14 @@ class VmCowPages: public ustl::RefCounted<VmCowPages, ustl::sync::ThreadSafePoli
     [[nodiscard]]
     TA_REQUIRES(m_lock) auto find_block_locked(u64 offset) -> ustl::Option<FoundBlock>;
 
-    /// The lock of every VmObjectPaged over these pages: over the page tree and, through
-    /// VmObject::lock() (this same mutex for a paged VMO), over each such object's list of
-    /// mappings. It lives with the pages because more than one object can sit on one set of pages:
+    /// The lock of every VmObjectPaged over these pages (VmObjectPaged::lock()): over the page
+    /// tree. Each such object's list of mappings has a lock of its own, taken inside this one
+    /// (VmObject::mappings_lock()). It lives with the pages because more than one object can sit on one set of pages:
     /// a slice child shares its parent's VmCowPages, and a lock in the object would give parent and
     /// child different mutexes over the same page tree. The mutex is the tree's (HierarchyState),
     /// so one lock covers the walk from a leaf to the pages it reads; a VmCowPages with no
     /// relatives is a tree of one.
-    TA_RETURN_CAPABILITY(m_lock) FORCE_INLINE auto lock() -> lockdep::Lock<sync::Mutex> & {
+    TA_RETURN_CAPABILITY(m_lock) FORCE_INLINE auto lock() const -> lockdep::Lock<sync::Mutex> & {
         return m_lock;
     }
 
@@ -876,7 +876,7 @@ class VmCowPages: public ustl::RefCounted<VmCowPages, ustl::sync::ThreadSafePoli
 
     // Not TA_GUARDED over m_pages: the pages are walked by Cursor, which the analysis cannot tie
     // back to this lock. The entry points that make a cursor or commit require it instead.
-    lockdep::Lock<sync::Mutex> m_lock{
+    mutable lockdep::Lock<sync::Mutex> m_lock{
         lockdep::lock_class<struct VmCowPagesLock, lockdep::ValidationOptions::Nestable>};
     u64 const m_lock_order;
 

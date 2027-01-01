@@ -7,8 +7,8 @@
 
 namespace ours::object {
 EventRingDispatcher::EventRingDispatcher(u64 const ring_id, ustl::Arc<EndpointDispatcher> endpoint,
-                                         ustl::Arc<mm::VmObject> vmo, TeardownFn const teardown,
-                                         void *const context)
+                                         ustl::Arc<mm::VmObjectPaged> vmo,
+                                         TeardownFn const teardown, void *const context)
     : m_ring_id(ring_id)
     , m_endpoint(ustl::move(endpoint))
     , m_vmo(ustl::move(vmo))
@@ -16,7 +16,7 @@ EventRingDispatcher::EventRingDispatcher(u64 const ring_id, ustl::Arc<EndpointDi
     , m_context(context) {}
 
 auto EventRingDispatcher::create(u64 const ring_id, ustl::Arc<EndpointDispatcher> endpoint,
-                                 ustl::Arc<mm::VmObject> vmo, TeardownFn const teardown,
+                                 ustl::Arc<mm::VmObjectPaged> vmo, TeardownFn const teardown,
                                  void *const context, KernelHandle<EventRingDispatcher> *const out,
                                  Rights *const rights) -> Status {
     if (ring_id == 0u || !endpoint || !vmo || out == nullptr || rights == nullptr) {

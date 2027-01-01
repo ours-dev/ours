@@ -106,6 +106,22 @@ class VmAspace final: public ustl::RefCounted<VmAspace, ustl::sync::ThreadSafePo
     /// NotFound if no mapping holds it, BadState once the space is destroyed.
     auto find_mapping(VirtAddr va, ustl::Arc<VmMapping> *out) -> Status;
 
+    /// What is mapped at an address: |object| from byte |offset| on, for |size| bytes
+    /// up to the end of its mapping.
+    struct Window {
+        ustl::Arc<VmObject> object;
+        usize offset;
+        usize size;
+    };
+
+    /// What [va, ...) shows, from one look under the lock. The object outlives it, and
+    /// the mapping need not.
+    ///
+    /// Returns:
+    ///   - NotFound if nothing is mapped there, or a range with no object behind it.
+    ///   - BadState once the space is destroyed.
+    auto find_window(VirtAddr va) -> ktl::Result<Window>;
+
     /// The vDSO of this address space: the mapping of its code, the only place the kernel accepts a
     /// `syscall` from (vdso_contains()). Registered once, from the mapping of the vDSO's VMO and by
     /// nothing else (object::VmaDispatcher::map()), in three steps, since the mapping itself takes
@@ -235,7 +251,7 @@ class VmAspace final: public ustl::RefCounted<VmAspace, ustl::sync::ThreadSafePo
     /// CPUs fault concurrently on disjoint VMOs without serializing on one address space lock; tree
     /// and protection mutations (`map`, `unmap`, `protect`, `destroy`, vDSO registration) take it
     /// exclusively (`Guard`). Lock order: `VmAspace::m_lock` (shared or exclusive) ->
-    /// `VmObject::lock()` -> `PageTable::m_lock`.
+    /// `VmObjectPaged::lock()` -> `VmObject::mappings_lock()` -> `PageTable::m_lock`.
     mutable lockdep::Lock<sync::RwLock> m_lock{lockdep::lock_class<struct VmAspaceLock>};
 
     /// For diagnostics.

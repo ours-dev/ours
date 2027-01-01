@@ -50,7 +50,7 @@
 namespace ours {
 namespace {
 
-    auto make_vmo(usize const size) -> ustl::Arc<mm::VmObject> {
+    auto make_vmo(usize const size) -> ustl::Arc<mm::VmObjectPaged> {
         ustl::Arc<mm::VmObjectPaged> vmo;
         if (mm::VmObjectPaged::create(mm::ALLOC_USER, size, mm::VmoFlags::Lazy, &vmo) !=
             Status::Ok) {
@@ -193,8 +193,7 @@ namespace {
             }
             EXPECT_TRUE(status == Status::Ok &&
                             aspace.arch_aspace().query(at, &pa, &flags) == Status::NotFound &&
-                            aspace.soft_fault(at, mm::VmFault::Cause::Absent) ==
-                                Status::AccessDenied &&
+                            aspace.soft_fault(at, mm::VmFault::Cause::Absent) == Status::NotFound &&
                             aspace.arch_aspace().query(at - PAGE_SIZE, &pa, &flags) == Status::Ok,
                         "partial unmap removes the target translation and prevents a refault");
         }
@@ -393,15 +392,13 @@ namespace {
         if (!sealed || !plain || area_status != Status::Ok) {
             FAIL("vmaseal.test: FAILED -- setup");
         }
-        ustl::Arc<mm::VmMapping> duplicate;
+        auto const duplicate = root->map_vmo(PLAIN, PAGE_SIZE, 0, flags, PERMS, make_vmo(PAGE_SIZE),
+                                             mm::MapOptions::Lazy, "duplicate mapping");
+        EXPECT_TRUE(duplicate.is_err() && duplicate.unwrap_err() == Status::AlreadyExists,
+                    "a mapping cannot go where another one is");
         ustl::Arc<mm::VmArea> duplicate_area;
         {
             Guard guard{root->get_lock()};
-            auto const status = mm::VmMapping::create(root.as_ptr_mut(), PLAIN, PAGE_SIZE, PERMS,
-                                                      make_vmo(PAGE_SIZE), 0, flags,
-                                                      "duplicate mapping", &duplicate);
-            EXPECT_TRUE(status == Status::AlreadyExists && !duplicate,
-                        "failed tree insertion does not publish a mapping");
             EXPECT_TRUE(mm::VmArea::create(PLAIN, PAGE_SIZE, PERMS, root.as_ptr_mut(),
                                            aspace.as_ptr_mut(), "duplicate area",
                                            &duplicate_area) == Status::AlreadyExists &&
@@ -422,15 +419,9 @@ namespace {
             "protect rejects empty ranges, ranges outside the area and invalid permissions");
         auto &plain_mapping = **plain;
         EXPECT_TRUE(
-            plain_mapping.map(PLAIN, 0, mm::MapOptions::Resident) == Status::InvArgs &&
-                plain_mapping.map(PLAIN + PAGE_SIZE, PAGE_SIZE, mm::MapOptions::Resident) ==
-                    Status::InvArgs &&
-                plain_mapping.protect(PLAIN, 0, flags) == Status::InvArgs &&
+            plain_mapping.protect(PLAIN, 0, flags) == Status::InvArgs &&
                 plain_mapping.protect(PLAIN + PAGE_SIZE, PAGE_SIZE, flags) == Status::InvArgs &&
-                plain_mapping.protect(PLAIN, PAGE_SIZE, mm::MmuFlags::User) == Status::InvArgs &&
-                plain_mapping.unmap(PLAIN, 0, mm::UnmapOptions::None) == Status::InvArgs &&
-                plain_mapping.unmap(PLAIN + PAGE_SIZE, PAGE_SIZE, mm::UnmapOptions::None) ==
-                    Status::InvArgs,
+                plain_mapping.protect(PLAIN, PAGE_SIZE, mm::MmuFlags::User) == Status::InvArgs,
             "a direct mapping operation validates its range and permissions");
         EXPECT_TRUE(aspace->soft_fault(PLAIN, mm::VmFault::Cause::Absent) == Status::Ok,
                     "fault lookup caches the plain mapping before teardown");
@@ -447,9 +438,6 @@ namespace {
             root->protect(SEALED, 2 * PAGE_SIZE, mm::MmuFlags::Readable | mm::MmuFlags::User) ==
                 Status::AccessDenied,
             "protect of a sealed mapping is AccessDenied");
-        EXPECT_TRUE(sealed.unwrap()->unmap(SEALED, PAGE_SIZE, mm::UnmapOptions::None) ==
-                        Status::AccessDenied,
-                    "unmap through the sealed mapping is AccessDenied");
         EXPECT_TRUE(sealed.unwrap()->protect(SEALED, PAGE_SIZE, flags) == Status::AccessDenied,
                     "protect through the sealed mapping is AccessDenied");
 
@@ -471,12 +459,9 @@ namespace {
         EXPECT_TRUE(!plain.unwrap()->is_active(), "and the plain mapping is gone");
         EXPECT_TRUE(aspace->soft_fault(PLAIN, mm::VmFault::Cause::Absent) == Status::NotFound,
                     "the next fault cannot find the removed mapping in the address-space cache");
-        EXPECT_TRUE(
-            plain_mapping.map(PLAIN, PAGE_SIZE, mm::MapOptions::Resident) == Status::BadState &&
-                plain_mapping.protect(PLAIN, PAGE_SIZE, flags) == Status::BadState &&
-                plain_mapping.unmap(PLAIN, PAGE_SIZE, mm::UnmapOptions::None) == Status::BadState &&
-                root->destroy_child(plain_mapping) == Status::BadState,
-            "a retained mapping cannot be changed or destroyed again after removal");
+        EXPECT_TRUE(plain_mapping.protect(PLAIN, PAGE_SIZE, flags) == Status::BadState &&
+                        root->destroy_child(plain_mapping) == Status::BadState,
+                    "a retained mapping cannot be changed or destroyed again after removal");
 
         check_protect_preflight(*aspace);
         check_registration_undo(*aspace);

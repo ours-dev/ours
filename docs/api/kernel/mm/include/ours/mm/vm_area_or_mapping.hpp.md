@@ -24,6 +24,17 @@ constexpr auto permissions_of(MmuFlags mmuf) -> VmaFlags;
 extract_permissions() the other way: the VmaFlags permission bits that |mmuf|
 asks for. What a ceiling is compared against.
 
+## ours::mm::VmAreaOrMapping::base
+
+```cpp
+FORCE_INLINE
+auto base() const -> VirtAddr;
+```
+
+An area's range never changes. A mapping's shrinks when part of it is unmapped,
+under the lock of the address space: read without it, base() and size() are a
+snapshot and need not belong together.
+
 ## ours::mm::VmAreaOrMapping::name
 
 ```cpp
@@ -147,6 +158,15 @@ costs O(1) amortised: the tree remembers the next key, erases, and looks the key
 up again, since an erase can rebalance and no iterator survives that. Use it
 only on the steps that erase. Drops the set's reference, so the area may be gone
 when this returns unless the caller holds one of its own.
+
+## ours::mm::VmaSet::refresh
+
+```cpp
+auto refresh(IterMut pos) -> void;
+```
+
+The area at |pos| has shrunk (VmAreaOrMapping::narrow_locked()): what the set
+keeps of the gaps around it is worked out again. Iterators stay valid.
 
 ## ours::mm::VmaSet::seek
 

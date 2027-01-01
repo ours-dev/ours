@@ -13,12 +13,12 @@ Whoever has the content of a sourced VMO's pages. The kernel cannot make such a
 page on the spot, as it does a zero page for an anonymous VMO: the bytes are in
 a file, or in a user process that serves them. So the PageSource hands each
 request it cannot merge into one already outstanding to the provider, which
-answers later by supplying the pages to the VMO (VmObject::supply_pages()) or
-failing them (PageSource::on_pages_failed()). The source calls every method here
-with its own lock held, so none of them may call back into the source or the
-VMO. A provider with a thread of its own copies what it needs out of a request
-under its own lock (offset() and len()) and does not touch the request after
-letting go of it: from then on the faulting thread can see it completed or
+answers later by supplying the pages to the VMO (VmObjectPaged::supply_pages())
+or failing them (PageSource::on_pages_failed()). The source calls every method
+here with its own lock held, so none of them may call back into the source or
+the VMO. A provider with a thread of its own copies what it needs out of a
+request under its own lock (offset() and len()) and does not touch the request
+after letting go of it: from then on the faulting thread can see it completed or
 cancel it, and return, and the request lives on that thread's stack.
 
 ## ours::mm::PageProvider::owner_id

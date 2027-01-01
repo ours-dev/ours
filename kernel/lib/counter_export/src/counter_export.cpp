@@ -42,7 +42,7 @@ namespace {
                   std::to_underlying(gktl::Counter::Flags::Monotonic));
 } // namespace
 
-auto make_counts() -> ustl::Result<ustl::Arc<mm::VmObject>, Status> {
+auto make_counts() -> ustl::Result<ustl::Arc<mm::VmObjectPhysical>, Status> {
     auto const stride = gktl::Counter::storage_bytes();
 
     auto runs = std::array<mm::PhysRun, mm::VmObjectPhysical::MAX_RUNS>{};
@@ -72,15 +72,15 @@ auto make_counts() -> ustl::Result<ustl::Arc<mm::VmObject>, Status> {
     // Cached, because the kernel maps these same frames cached through the physmap: one frame under
     // two cache attributes is undefined on x86.
     ustl::Arc<mm::VmObjectPhysical> vmo;
-    auto const status = mm::VmObjectPhysical::create(
-        std::span{runs}.first(count), mm::VmoFlags::Pinned | mm::VmoFlags::Cached, &vmo);
+    auto const status =
+        mm::VmObjectPhysical::create(std::span{runs}.first(count), mm::CachePolicy::Cached, &vmo);
     if (status != Status::Ok) {
         return ustl::err(status);
     }
-    return ustl::ok(ustl::Arc<mm::VmObject>(ustl::move(vmo)));
+    return ustl::ok(ustl::move(vmo));
 }
 
-auto make_names() -> ustl::Result<ustl::Arc<mm::VmObject>, Status> {
+auto make_names() -> ustl::Result<ustl::Arc<mm::VmObjectPaged>, Status> {
     if (gktl::Counter::count() != gktl::Counter::slot_count()) {
         return ustl::err(Status::BadState);
     }
@@ -110,6 +110,6 @@ auto make_names() -> ustl::Result<ustl::Arc<mm::VmObject>, Status> {
         status != Status::Ok) {
         return ustl::err(status);
     }
-    return ustl::ok(ustl::Arc<mm::VmObject>(ustl::move(vmo)));
+    return ustl::ok(ustl::move(vmo));
 }
 } // namespace counter_export

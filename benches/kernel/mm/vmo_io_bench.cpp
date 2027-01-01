@@ -139,7 +139,7 @@ namespace {
         pages.finalize();
 
         if (auto const status = vmo->supply_pages(0, num_pages * PAGE_SIZE, &pages,
-                                                  mm::VmObject::SupplyOptions::Default);
+                                                  mm::VmObjectPaged::SupplyOptions::Default);
             status != Status::Ok) {
             return status;
         }

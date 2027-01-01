@@ -247,7 +247,9 @@ namespace {
     auto remove_write(ustl::Arc<mm::VmObjectPaged> &vmo, usize const offset, usize const len)
         -> void {
         Guard guard{vmo->lock(), vmo->lock_order()};
-        vmo->range_change_locked(offset, len, mm::RangeOp::RemoveWrite);
+        mm::TlbShootdownBatch batch;
+        vmo->range_change(offset, len, mm::RangeOp::RemoveWrite, batch);
+        batch.flush();
     }
 
     // Removing Write from the page tables of the mappings of an object, from the
@@ -1266,7 +1268,7 @@ namespace {
                     "the address space of the mapped clone checks is destroyed");
     }
 
-    // A clone whose page tables are filled in at once (VmMapping::map()): what they
+    // A clone whose page tables are filled in at once (MapOptions::Resident): what they
     // hold is the pages the clone has -- its own writable, the shared ones
     // read-only -- without a page copied, and a hole is left to fault.
     auto check_committed_clone_mapping() -> void {
@@ -1327,7 +1329,7 @@ namespace {
                     "the address space of the committed clone checks is destroyed");
     }
 
-    // What VmMapping::map() maps. Without MapOptions::Commit, the pages an object
+    // What VmArea::map_vmo() puts in the page tables. Without MapOptions::Commit, the pages an object
     // has and nothing else: a hole is left to fault, and nothing is committed.
     // With it, every page made the object's own first: a clone's are copies.
     auto check_map_options() -> void {
@@ -1393,15 +1395,6 @@ namespace {
                                             mm::MapOptions::Lazy, "lazy map");
             EXPECT_TRUE(registered.is_ok() && !present(CHECK_AT),
                         "invalid options left the range free, and Lazy leaves the PTE absent");
-            if (registered) {
-                auto &mapping = **registered;
-                auto const lazy_status = mapping.map(CHECK_AT, PAGE_SIZE, mm::MapOptions::Lazy);
-                auto const sealed_status = mapping.map(
-                    CHECK_AT, PAGE_SIZE, mm::MapOptions::Resident | mm::MapOptions::Sealed);
-                EXPECT_TRUE(lazy_status == Status::InvArgs && sealed_status == Status::InvArgs &&
-                                !present(CHECK_AT),
-                            "explicit installation rejects Lazy and creation flags");
-            }
         }
 
         // A clone of two committed pages, committed and mapped on creation.

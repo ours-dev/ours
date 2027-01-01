@@ -68,10 +68,20 @@ the per-CPU frame cache, which is meant to run without it. Reference: Zircon's
 
 ## VmObject
 
-- Offsets in the `VmObject` interface (`read`, `write`, `commit_range` and
-  their helpers) are byte offsets typed `usize`, never virtual addresses or
-  page offsets: an object has no virtual address, and `VmObjectPhysical` need
-  not be page aligned. This supersedes the earlier `VirtAddr` spelling now
+- `VmObject` is what every kind of memory has: size, name, koid, cache policy
+  and its list of mappings. What only pages can do (read, write, commit, pin,
+  clone, resize, a pager's supply) is on `VmObjectPaged`, and
+  `VmoDispatcher::on_paged()` is the one place that answers NotSupported for
+  the other kind. Code that needs pages takes an `Arc<VmObjectPaged>`; the
+  base class gets no virtual operation and no stub (T-0073, 2027-01-01).
+- The cache attribute of memory is its object's (`CachePolicy`), fixed while a
+  mapping exists, and never a permission: `VmMapping::effective_mmu_flags()`
+  adds it to every entry, and an access flag word that carries it is InvArgs
+  (T-0073).
+- Offsets in the `VmObjectPaged` interface (`read`, `write`, `commit_range`
+  and their helpers) are byte offsets typed `usize`, never virtual addresses
+  or page offsets: an object has no virtual address, and `VmObjectPhysical`
+  need not be page aligned. This supersedes the earlier `VirtAddr` spelling now
   that VirtAddr is a distinct strong type (2026-11-03).
 - Never use a bounce page between user memory and a kernel object. Copy
   directly between the VMO page (through the physmap) and the user buffer while
@@ -116,12 +126,13 @@ destructor; the per-node lock design is in
 
 ## VMO decommit (user decision, 2026-12-15)
 
-`VmObject::decommit()` frees the pages of a range and leaves it reading zero,
-and only for a node that has no parent and no page source: a hole of any other
-node reads what is above it or what the source supplies, not zero. A clone puts
-a hidden node above the origin, so a cloned VMO refuses until its clone is gone
-and the hidden node is merged away; what zeroes a range of such a VMO is the
-`Zero` operation (`mm::VmObject::zero()`). A pinned page in
+`VmObjectPaged::decommit()` frees the pages of a range and leaves it reading
+zero, and only for a node that has no parent and no page source: a hole of any
+other node reads what is above it or what the source supplies, not zero. A
+clone puts a hidden node above the origin, so a cloned VMO refuses until its
+clone is gone and the hidden node is merged away; what zeroes a range of such
+a VMO is the
+`Zero` operation (`mm::VmObjectPaged::zero()`). A pinned page in
 the range is BadState. Reference: Zircon `VmCowPages::DecommitRange()`. A slice
 here is a window over the same node, so a decommit through one frees the pages
 of its window, which a write of zeros through it could do too; Zircon refuses
@@ -163,12 +174,34 @@ Detached with Closed under its source lock. Both stop new page requests.
 The VMM uses one scoped MapOptions bitmask. ModeMask selects Lazy when
 zero, Resident for existing pages, or Commit for owned pages. Creation
 rejects conflicting modes and unknown bits before registration. Sealed
-combines with any one mode. Explicit installation accepts only Resident
-or Commit. The user ABI translates MapRange to Resident.
+combines with any one mode. The user ABI translates MapRange to Resident.
 
 Use Sealed for mappings whose address and permissions must survive ordinary
 unmap and protect requests. Use VMO pinning to express physical residency.
 The kernel still tears down sealed mappings during address-space destruction.
+
+## Mapping life (T-0073, 2027-01-01)
+
+- A mapping that fills its range is Publishing meanwhile: it holds its
+  addresses (a map over them is AlreadyExists), no fault or lookup finds it,
+  and an unmap or protect that touches it is BadState. The filling runs
+  without the address space's lock, so a Commit may wait for a page source,
+  and it looks at the state under a lock of the object before every batch:
+  the teardown of the address space makes the mapping Inactive under the same
+  lock, and nothing is installed after that.
+- Unmapping part of a mapping gives the addresses back. An end is trimmed in
+  place; a hole makes a second mapping for the part behind, with everything
+  that allocates ahead of the page tables. Never mark a hole as a region
+  without permission: a later protect would bring the pages back. Reference:
+  Zircon `VmMapping::UnmapLocked()`.
+- Lock order: the address space, the pages (`VmObjectPaged::lock()`), the
+  object's list (`VmObject::mappings_lock()`), the page tables. A change to
+  a mapping's range, offset, permissions or state holds the first three
+  (`VmMapping::with_object_locked()`). The list lock alone is not enough: an
+  operation on the pages clears entries first and invalidates TLBs at its
+  end, under the pages' lock.
+- The objects of destroyed mappings are let go of after the address space's
+  lock (`RetiredMappings`, declared ahead of the guard).
 
 ## Page aging (decided 2026-10-25, built 2026-10-30)
 

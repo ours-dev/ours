@@ -12,7 +12,7 @@
 // known order, so the checks can say exactly what the provider should have
 // seen at each point.
 //
-// Seven groups of checks:
+// Eight groups of checks:
 //
 //   - PageSource on its own, with requests on this thread's stack: what a
 //     request asks for after it is cut against the ones outstanding, which
@@ -30,6 +30,10 @@
 //     handing ShouldWait to their caller.
 //   - A populate mapping of a VMO half supplied: it maps what is there, asks
 //     for nothing, and leaves the rest to a fault that asks.
+//   - A commit mapping of one: it sleeps until the missing page is supplied and
+//     has every page in the page tables after. Meanwhile its range is taken but
+//     shows nothing; a failed page, or the end of the address space, ends it and
+//     leaves nothing behind.
 //   - A hand-over: take_pages() out of an anonymous VMO and supply_pages() of
 //     what it took, a page, a zero marker, a gap and a page, into one with a
 //     source, waking a read that waits on the gap.
@@ -429,7 +433,7 @@ namespace {
             }
         }
         pages.finalize();
-        return vmo.supply_pages(offset, len, &pages, mm::VmObject::SupplyOptions::Default);
+        return vmo.supply_pages(offset, len, &pages, mm::VmObjectPaged::SupplyOptions::Default);
     }
 
     /// One access to a page that may not be there yet, by a thread of its own,
@@ -740,6 +744,135 @@ namespace {
         auto _ = root->unmap(base, 4 * P);
     }
 
+    /// map_vmo() with Commit, by a thread of its own, since it may sleep until the
+    /// pages are supplied.
+    struct Commit {
+        ustl::Arc<mm::VmArea> area;
+        ustl::Arc<mm::VmObjectPaged> vmo;
+        VirtAddr where{};
+        usize size = 0;
+        usize offset = 0;
+        Status status = Status::InternalError;
+    };
+
+    constexpr auto COMMIT_FLAGS =
+        mm::MmuFlags::Readable | mm::MmuFlags::Writable | mm::MmuFlags::User;
+
+    auto commit_routine(void *const arg) -> i32 {
+        auto &commit = *static_cast<Commit *>(arg);
+        auto const mapped = commit.area->map_vmo(commit.where, commit.size, commit.offset,
+                                                 COMMIT_FLAGS, mm::VmaFlags::PermMask, commit.vmo,
+                                                 mm::MapOptions::Commit, "pagesource.test commit");
+        commit.status = mapped.is_ok() ? Status::Ok : mapped.unwrap_err();
+        return 0;
+    }
+
+    auto start(Commit *const commit) -> Thread * {
+        auto *const thread =
+            Thread::spawn("pagesource-commit", commit_routine, commit, task::DEFAULT_PRIORITY);
+        if (thread != nullptr) {
+            auto _ = thread->resume();
+        }
+        return thread;
+    }
+
+    /// A mapping made with Commit over pages nobody has supplied.
+    auto check_commit(mm::VmAspace &aspace, Rig &rig) -> void {
+        constexpr u64 P = PAGE_SIZE;
+        constexpr auto READ = mm::MmuFlags::Readable | mm::MmuFlags::User;
+        auto &source = *rig.source;
+        auto &provider = *rig.provider;
+
+        ustl::Arc<mm::VmObjectPaged> vmo;
+        ASSERT_OK(mm::VmObjectPaged::with_source(rig.source, mm::ALLOC_USER, 3 * P,
+                                                 mm::VmoFlags::Lazy, &vmo),
+                  "make the VMO to commit");
+        ASSERT_OK(supply(*vmo, 0, P), "page 0 is supplied, pages 1 and 2 are not");
+
+        auto root = aspace.root_vma();
+        auto const where = root->base() + 16_mb;
+        auto const in_tables = [](mm::VmAspace &space, VirtAddr const va) -> bool {
+            PhysAddr pa{};
+            mm::MmuFlags flags{};
+            return space.arch_aspace().query(va, &pa, &flags) == Status::Ok;
+        };
+        auto const waits_for = [&](u64 const offset) -> bool {
+            return poll_until([&] { return source.nr_raised() == 1; }) &&
+                   is(provider.take(), offset, P);
+        };
+        ustl::Arc<mm::VmMapping> found;
+
+        // The page fails: the range is free again.
+        {
+            Commit failing{.area = root, .vmo = vmo, .where = where, .size = 2 * P};
+            auto *const thread = start(&failing);
+            EXPECT_TRUE(waits_for(P), "a commit asks for the page nobody supplied, and waits");
+            source.on_pages_failed(P, P, Status::BadState);
+            auto const done = thread != nullptr && finish(thread, source);
+            EXPECT_TRUE(done && failing.status == Status::BadState &&
+                            aspace.find_mapping(where, &found) == Status::NotFound &&
+                            !in_tables(aspace, where) && source.nr_raised() == 0,
+                        "a failed page fails the map, which leaves no mapping and no entry");
+        }
+
+        // The page comes.
+        {
+            Commit waiting{.area = root, .vmo = vmo, .where = where, .size = 2 * P};
+            auto *const thread = start(&waiting);
+            EXPECT_TRUE(waits_for(P), "the same place can be mapped again, and waits again");
+            EXPECT_TRUE(aspace.find_mapping(where, &found) == Status::NotFound &&
+                            aspace.soft_fault(where, mm::VmFault::Cause::Absent) ==
+                                Status::NotFound,
+                        "a mapping that is still being filled is not found, by a fault either");
+            EXPECT_TRUE(root->unmap(where, 2 * P) == Status::BadState &&
+                            root->protect(where, 2 * P, READ) == Status::BadState,
+                        "nor can it be unmapped or changed");
+            auto const over = root->map_vmo(where + P, P, 0, READ, mm::VmaFlags::PermMask, vmo,
+                                            mm::MapOptions::Lazy, "pagesource.test over");
+            EXPECT_TRUE(over.is_err() && over.unwrap_err() == Status::AlreadyExists,
+                        "but its range is taken");
+            auto const elsewhere =
+                root->map_vmo(where + 4 * P, P, 0, READ, mm::VmaFlags::PermMask, vmo,
+                              mm::MapOptions::Resident, "pagesource.test elsewhere");
+            EXPECT_TRUE(elsewhere.is_ok() && root->unmap(where + 4 * P, P) == Status::Ok,
+                        "the rest of the address space can be used meanwhile");
+
+            EXPECT_TRUE(supply(*vmo, P, P) == Status::Ok, "page 1 is supplied");
+            auto const done = thread != nullptr && finish(thread, source);
+            EXPECT_TRUE(done && waiting.status == Status::Ok && in_tables(aspace, where) &&
+                            in_tables(aspace, where + P) && provider.nr_queued() == 0 &&
+                            aspace.find_mapping(where, &found) == Status::Ok,
+                        "the commit succeeds, with both pages in the page tables");
+            found.reset();
+            Access reader{.va = where + P};
+            auto *const read = start(&aspace, &reader);
+            EXPECT_TRUE(read != nullptr && finish(read, source) && reader.status == Status::Ok &&
+                            reader.value == pattern(P),
+                        "and the supplied bytes are read through it");
+            EXPECT_TRUE(root->unmap(where, 2 * P) == Status::Ok && !in_tables(aspace, where + P),
+                        "it is unmapped as any other");
+        }
+
+        // The address space goes first.
+        {
+            ustl::Arc<mm::VmAspace> doomed;
+            ASSERT_OK(mm::VmAspace::create(USER_ASPACE_BASE, USER_ASPACE_RESTRICTED_SIZE,
+                                           mm::VmasKind::User, mm::VmasFlags::None,
+                                           "pagesource.test doomed", &doomed),
+                      "an address space to take away");
+            Commit orphaned{
+                .area = doomed->root_vma(), .vmo = vmo, .where = where, .size = 2 * P, .offset = P};
+            auto *const thread = start(&orphaned);
+            EXPECT_TRUE(waits_for(2 * P), "a commit in a second address space waits for page 2");
+            EXPECT_TRUE(doomed->destroy() == Status::Ok && !vmo->has_mappings(),
+                        "its address space is destroyed without waiting for it");
+            EXPECT_TRUE(supply(*vmo, 2 * P, P) == Status::Ok, "page 2 is supplied after that");
+            auto const done = thread != nullptr && finish(thread, source);
+            EXPECT_TRUE(done && orphaned.status == Status::BadState && !vmo->has_mappings(),
+                        "the commit answers BadState and maps nothing");
+        }
+    }
+
     /// A populate mapping of a VMO with a source, half supplied: it maps the
     /// supplied page and asks the provider for nothing, and the page nobody
     /// supplied is left to a fault, which asks for it.
@@ -761,24 +894,8 @@ namespace {
         auto root = aspace.root_vma();
         auto const flags = mm::MmuFlags::Readable | mm::MmuFlags::Writable | mm::MmuFlags::User;
         auto const where = root->base() + 16_mb;
-        auto const commit = root->map_vmo(where, 2 * P, 0, flags, mm::VmaFlags::PermMask, vmo,
-                                          mm::MapOptions::Commit, "pager commit");
-        ustl::Arc<mm::VmMapping> leftover;
-        EXPECT_TRUE(commit.is_err() && commit.unwrap_err() == Status::ShouldWait &&
-                        aspace.find_mapping(where, &leftover) == Status::NotFound &&
-                        source.nr_raised() == 0 && provider.nr_queued() == 0,
-                    "a failed immediate commit releases the address and withdraws its request");
-
-        auto const partial = root->map_vmo(where, 2 * P, P, flags, mm::VmaFlags::PermMask, vmo,
-                                           mm::MapOptions::Commit, "partial commit");
         PhysAddr pa{};
         mm::MmuFlags mmuf{};
-        EXPECT_TRUE(partial.is_err() && partial.unwrap_err() == Status::ShouldWait &&
-                        aspace.find_mapping(where, &leftover) == Status::NotFound &&
-                        aspace.arch_aspace().query(where, &pa, &mmuf) == Status::NotFound &&
-                        source.nr_raised() == 0 && provider.nr_queued() == 0,
-                    "a pager hole after a resident page leaves no mapping or outstanding request");
-
         auto const sent_before = provider.nr_sent();
         auto mapping = root->map_vmo(where, 2 * P, 0, flags, mm::VmaFlags::PermMask,
                                      ustl::Arc<mm::VmObject>(vmo), mm::MapOptions::Resident,
@@ -914,8 +1031,8 @@ namespace {
                 !present_at(aux_base + 3 * P, &unused),
             "take_pages() leaves the object nothing in the range, and its mapping no entry");
         auto const sent_before = provider.nr_sent();
-        EXPECT_TRUE(dst->supply_pages(0, 4 * P, &pages, mm::VmObject::SupplyOptions::Default) ==
-                        Status::Ok,
+        EXPECT_TRUE(dst->supply_pages(0, 4 * P, &pages,
+                                      mm::VmObjectPaged::SupplyOptions::Default) == Status::Ok,
                     "what it took is supplied to the object with the source");
 
         auto const done = thread != nullptr && finish(thread, source);
@@ -1084,6 +1201,10 @@ namespace {
         Rig populate_rig;
         ASSERT_OK(make_rig(&populate_rig), "make a page source for the populate checks");
         check_populate(*aspace, populate_rig);
+
+        Rig commit_rig;
+        ASSERT_OK(make_rig(&commit_rig), "make a page source for the commit checks");
+        check_commit(*aspace, commit_rig);
 
         // And one for the hand-over, for the same reason.
         Rig take_rig;

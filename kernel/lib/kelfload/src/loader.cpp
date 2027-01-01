@@ -56,11 +56,11 @@ namespace {
     constexpr u32 PT_LOAD = 1;
 
     /// The ImageWriter for an image backed by a VMO: |context| is the
-    /// mm::VmObject, and |offset| is already an offset into it, because the
+    /// mm::VmObjectPaged, and |offset| is already an offset into it, because the
     /// VMO starts at the image's lowest address.
     auto write_through_vmo(void *const context, usize const offset, void const *const bytes,
                            usize const size) -> Status {
-        return static_cast<mm::VmObject *>(context)->write(bytes, offset, size);
+        return static_cast<mm::VmObjectPaged *>(context)->write(bytes, offset, size);
     }
 
     /// How a debug line spells |mapping|'s protection. Every mapping is
@@ -134,7 +134,7 @@ auto Loader::load(Bytes const bytes, char const *const name, ImageVmo &out) -> S
         return status;
     }
     // A reference of its own: the dispatcher hands its VMO out read-only.
-    auto memory = vmo.dispatcher()->vmo();
+    auto memory = vmo.dispatcher()->paged();
 
     // A new VMO reads as zero everywhere, which gives .bss its zeroes: the gap between filesz and
     // memsz is never written. Each segment's file bytes go to its offset from the lowest address.
@@ -177,7 +177,7 @@ auto Loader::map_segments(ImageVmo &image, Bytes const file, VirtAddr const at,
     }
 
     auto &vmo = image.vmo;
-    auto memory = vmo.dispatcher()->vmo();
+    auto memory = vmo.dispatcher()->paged();
     for (auto const &mapping: mappings) {
         // Through the dispatcher, not through the VmArea it stands for: a VmArea knows what a
         // mapping is allowed to be, but cannot know who is asking, and every syscall::vma_map has

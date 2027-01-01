@@ -265,7 +265,8 @@ namespace {
 
     /// A handle to |made|, one of the two VMOs counter_export builds, with what COUNTERS_RIGHTS
     /// allows and no more; empty, said why, when |made| is not a VMO or no handle can be made.
-    auto counter_handle(ustl::Result<ustl::Arc<mm::VmObject>, Status> const &made,
+    template <typename Vmo>
+    auto counter_handle(ustl::Result<ustl::Arc<Vmo>, Status> const &made,
                         std::string_view const what) -> ustl::Box<object::Handle> {
         if (made.is_err()) {
             log::warn("userabi: not handing the counters over, no VMO for {}: {}", what,

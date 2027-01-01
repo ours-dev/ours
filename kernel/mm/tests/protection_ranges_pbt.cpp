@@ -131,6 +131,19 @@ auto check_against_oracle(ProtectionRanges const &ranges, std::vector<MmuFlags> 
     return pbt::Outcome::pass();
 }
 
+/// Whether |part|, which tracks [|first|, |first| + |count|) alone, agrees with the
+/// oracle there.
+auto part_matches_oracle(ProtectionRanges const &part, std::vector<MmuFlags> const &oracle,
+                         usize const first, usize const count) -> bool {
+    part.validate();
+    for (auto page = first; page < first + count; ++page) {
+        if (part.flags_at(WINDOW_BASE + page * PAGE) != oracle[page]) {
+            return false;
+        }
+    }
+    return true;
+}
+
 TEST(ProtectionRangesPbt, RandomizedUpdatesMatchPerPageOracle) {
     auto const config = pbt::Config::from_env(/*default_iterations=*/200);
 
@@ -223,6 +236,20 @@ TEST(ProtectionRangesPbt, RandomizedUpdatesMatchPerPageOracle) {
                     }
                     if (cursor != base + size) {
                         return pbt::Outcome::fail("subrange enumerator incomplete");
+                    }
+
+                    // The same part, made once by copying it and once by cutting a
+                    // copy of the whole down to it.
+                    auto part = ranges.copy_window(base, size);
+                    auto whole = ranges.copy_window(WINDOW_BASE, WINDOW_SIZE);
+                    if (part.is_err() || whole.is_err()) {
+                        return pbt::Outcome::fail("copy_window failed");
+                    }
+                    whole.unwrap().narrow(base, size);
+                    if (!part_matches_oracle(part.unwrap(), oracle, op.first_page, op.page_count) ||
+                        !part_matches_oracle(whole.unwrap(), oracle, op.first_page,
+                                             op.page_count)) {
+                        return pbt::Outcome::fail("a part disagrees with the whole");
                     }
                 }
 

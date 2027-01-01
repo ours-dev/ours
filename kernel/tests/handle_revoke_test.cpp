@@ -268,8 +268,8 @@ namespace {
         KernelHandle<EventRingDispatcher> ring;
         Rights ring_rights = Rights::None;
         ASSERT_TRUE(EventRingDispatcher::create(RING_ID, endpoint.release(),
-                                                vmo.dispatcher()->vmo(), on_teardown, &state, &ring,
-                                                &ring_rights) == Status::Ok,
+                                                vmo.dispatcher()->paged(), on_teardown, &state,
+                                                &ring, &ring_rights) == Status::Ok,
                     "make ring dispatcher");
         EXPECT_TRUE(ring.dispatcher()->related_koid() == endpoint_koid,
                     "ring relates to its endpoint");

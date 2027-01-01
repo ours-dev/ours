@@ -33,13 +33,13 @@ enum class VmoOp : u32 {
     Commit = 1,
 
     /// Frees the pages of the range and leaves it reading zero. Built:
-    /// mm::VmObject::decommit().
+    /// mm::VmObjectPaged::decommit().
     Decommit = 2,
 
     /// Makes any byte range read zero, as writing zeros would, without
     /// committing a page to hold them; a VMO that has a parent needs it where
     /// Decommit is refused. NotSupported for a VMO with a page source:
-    /// mm::VmObject::zero().
+    /// mm::VmObjectPaged::zero().
     Zero = 3,
 };
 

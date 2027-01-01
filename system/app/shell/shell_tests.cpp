@@ -8138,8 +8138,9 @@ auto check_unmap_sealed(ours::Uandle const job, ours::Uandle const vdso) -> bool
 ///     request lands there again, and a load through it reads the new VMO,
 ///     not the old one that the first load put in the TLB;
 ///   - a range with nothing in it is Ok;
-///   - part of a mapping: its first and last pages go, the middle still
-///     reads, and unmapping the rest frees the whole range;
+///   - part of a mapping: its middle page goes and the two around it still
+///     read; the hole takes another VMO's page at once, which reads its own; and
+///     unmapping the whole range takes all three;
 ///   - a sub-region: through its own handle, a range past its end, before its
 ///     start or running out of it is InvArgs, and its mapping can be unmapped;
 ///     through the root's, a range over half of it is InvArgs, one over all of
@@ -8217,18 +8218,26 @@ auto check_vma_unmap(ours::Uandle const vma, ours::Uandle const job, ours::Uandl
     }
     ok &= expect("shell: vma_unmap(it) = ", ours::vma_unmap(vma, first, PAGE), Status::Ok);
 
-    // Part: the pages inside the range go and the rest stays. The mapping
-    // keeps its range until all of it is gone, and then the whole is free.
+    // Part: the page inside the range goes, its place is free, and the rest stays.
     ours::VirtAddr pages{};
     ok &= expect("shell: vma_map(R, Specific, 3 pages) = ",
                  ours::vma_map(vma, SPECIFIC_R, TRIMMED, three, 0, 3 * PAGE, &pages), Status::Ok);
     if (pages == root_base + TRIMMED) {
-        ok &= expect("shell: vma_unmap(its last page) = ",
-                     ours::vma_unmap(vma, pages + 2 * PAGE, PAGE), Status::Ok);
-        ok &= expect("shell: vma_unmap(its first page) = ", ours::vma_unmap(vma, pages, PAGE),
-                     Status::Ok);
-        if (byte_at(pages + PAGE) != marks[2]) {
-            auto _ = ort::debug_line("shell: the middle page did not stay mapped");
+        // Loaded first, so that the TLB has the page the hole takes away.
+        ok &= byte_at(pages + PAGE) == marks[2];
+        ok &=
+            expect("shell: vma_unmap(its middle page) = ", ours::vma_unmap(vma, pages + PAGE, PAGE),
+                   Status::Ok);
+        ours::VirtAddr hole{};
+        ok &=
+            expect("shell: vma_map(R, Specific, the hole) = ",
+                   ours::vma_map(vma, SPECIFIC_R, TRIMMED + PAGE, one, 0, PAGE, &hole), Status::Ok);
+        if (hole != pages + PAGE || byte_at(hole) != marks[0]) {
+            auto _ = ort::debug_line("shell: the hole does not read the VMO mapped into it");
+            ok = false;
+        }
+        if (byte_at(pages) != marks[1] || byte_at(pages + 2 * PAGE) != marks[3]) {
+            auto _ = ort::debug_line("shell: the pages around the hole did not stay mapped");
             ok = false;
         }
         ok &= expect("shell: vma_unmap(all 3 pages) = ", ours::vma_unmap(vma, pages, 3 * PAGE),

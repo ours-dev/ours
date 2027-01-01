@@ -68,7 +68,7 @@ class PagerDispatcher final: public PagerDispatcherBase {
                       u64 aux_offset) -> Status;
 
     /// Detaches |vmo|, which must be one of this pager's (InvArgs otherwise),
-    /// from this pager: mm::VmObject::detach_source(). Its port gets Complete.
+    /// from this pager: mm::VmObjectPaged::detach_source(). Its port gets Complete.
     auto detach_vmo(VmoDispatcher &vmo) -> Status;
 
     /// No handle is left to supply anything: every VMO still tied to this
@@ -82,7 +82,7 @@ class PagerDispatcher final: public PagerDispatcherBase {
         WriteBackPostamble,
     };
 
-    auto operate_range(Operation op, ustl::Arc<mm::VmObject> vmo, usize offset, usize len,
+    auto operate_range(Operation op, ustl::Arc<mm::VmObjectPaged> vmo, usize offset, usize len,
                        usize priv_data) -> Status;
 
   private:

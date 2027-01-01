@@ -4,7 +4,7 @@
 #define OURS_OBJECT_BTI_DISPATCHER_HPP 1
 
 #include <ours/bti.hpp>
-#include <ours/mm/vm_object.hpp>
+#include <ours/mm/vm_object_paged.hpp>
 #include <ours/object/dispatcher.hpp>
 #include <ours/object/handle.hpp>
 #include <ours/object/iommu_dispatcher.hpp>
@@ -59,10 +59,10 @@ class BtiDispatcher final: public BtiDispatcherBase {
     struct Pin {
         using Self = Pin;
 
-        Pin(ustl::Arc<mm::VmObject> pinned_vmo, u64 start, u64 length)
+        Pin(ustl::Arc<mm::VmObjectPaged> pinned_vmo, u64 start, u64 length)
             : vmo(ustl::move(pinned_vmo)), offset(start), size(length) {}
 
-        ustl::Arc<mm::VmObject> vmo;
+        ustl::Arc<mm::VmObjectPaged> vmo;
         u64 offset;
         u64 size;
 
@@ -110,8 +110,8 @@ class BtiDispatcher final: public BtiDispatcherBase {
     ///   - InvArgs for an offset or size that is not whole pages, an empty
     ///     range, an option bit that means nothing, no Perm bit, or Compress
     ///     with Contiguous;
-    ///   - OutOfRange past the end of the VMO; NotSupported for a VMO that is
-    ///     not memory of the kernel's own (a window onto a device); NoResource
+    ///   - OutOfRange past the end of the VMO; NotSupported for an empty |vmo|,
+    ///     which is what a window onto a device has (VmoDispatcher::paged()); NoResource
     ///     for a page already pinned as many times as it can be;
     ///   - BadState for a BTI that has lost its last handle or is in a fault
     ///     state, and for Contiguous over memory that is not one run;
@@ -121,7 +121,7 @@ class BtiDispatcher final: public BtiDispatcherBase {
     /// permissions is the rights on its handle to |vmo|, which the system call
     /// checks before it gets here: this layer asks the Perm bits for nothing
     /// but that one is set.
-    auto pin(ustl::Arc<mm::VmObject> vmo, u64 offset, u64 size, BtiPinOptions options,
+    auto pin(ustl::Arc<mm::VmObjectPaged> vmo, u64 offset, u64 size, BtiPinOptions options,
              KernelHandle<PmtDispatcher> &pmt_out, Rights &rights_out) -> Status;
 
     /// Lets go of every pin in the quarantine: the pages may move and be freed
