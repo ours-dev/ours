@@ -73,7 +73,7 @@ Written by `./ours ticket`; do not edit.
 | T-0067 | High | done | 2027-01-03 | agents/claude/kernel-refactor | kernel/lib/heap | [Refactor 01/14] Separate operator new/kmalloc from sleeping vmalloc and restore MemCache lockless fast path |
 | T-0068 | High | done | 2027-01-03 | agents/claude/kernel-refactor | system/lib/ustl | [Refactor 02/14] Give ustl::Vec and ktl::Allocator raw-storage RAII element lifetimes and Gaf-aware fallible growth |
 | T-0069 | High | done | 2027-01-03 | agents/claude/kernel-refactor | kernel/lib/ktest | [Refactor 03/14] Add RAII thread/environment guards, cross-thread failure accounting, and per-run KTEST_F lifetimes |
-| T-0070 | High | open | 2027-01-03 | - | kernel/kernel/task | [Refactor 04/14] Move thread exit handoff off dying stack, restore Dpc::State::Running/cancel_sync, and make hotplug transactional |
+| T-0070 | High | claimed | 2027-01-03 | agents/claude/kernel-refactor | kernel/kernel/task | [Refactor 04/14] Move thread exit handoff off dying stack, restore Dpc::State::Running/cancel_sync, and make hotplug transactional |
 | T-0071 | High | open | 2027-01-03 | - | kernel/kernel/task | [Refactor 05/14] Split per-CPU reschedule pending from PreemptionState and encapsulate WaitQueue batch wakeups |
 | T-0072 | High | open | 2027-01-03 | - | kernel/kernel/task | [Refactor 06/14] Retire BOOT_THREAD onto guarded Idle/0 stack, decouple Thread from object, and wire PI exit teardown |
 | T-0073 | High | open | 2027-01-03 | - | kernel/mm | [Refactor 07/14] Enforce VMO CachePolicy in VmMapping, split/trim partial unmap(), and stage map_vmo() via Publishing state |
