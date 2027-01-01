@@ -164,11 +164,11 @@ $$L(X, t) = s - (f - t) \cdot U$$
 - The four `Scheduler` PI operations (`thread_base_profile_changed`,
   `upstream_thread_base_profile_changed`, `join_node_to_pi_graph`,
   `split_node_from_pi_graph`) merge and split conserved CBS lag at PI graph
-  sinks under `RunQueueGuard`:
+  sinks under the run queue lock:
   - `join_node_to_pi_graph` charges a local running `Deadline` contender on its
     own CPU before lending its remaining slice to a remote CPU or unowned wait
     queue, then merges `(L_up, f_up)` into the final sink.
-  - `split_node_from_pi_graph` charges the final sink under `RunQueueGuard` and
+  - `split_node_from_pi_graph` charges the final sink under its run queue lock and
     returns $\Delta L = \lfloor L_{\text{total}} \cdot U_{\text{lost}} / U_{\text{old}} \rfloor$
     in 128-bit arithmetic to `upstream`, leaving $L_{\text{total}} - \Delta L$
     on `target`.
@@ -192,7 +192,7 @@ $$L(X, t) = s - (f - t) \cdot U$$
 ```text
 ChainLockTransaction (IRQs + preemption off)
   ├── Thread::m_pi_lock <──> WaitQueueBase::m_lock   (token / chain-walk order)
-  │     └── Scheduler::m_rqlock                      (RunQueueGuard via with_thread_rq)
+  │     └── Scheduler::m_rqlock                      (Guard, in with_thread_rq)
   │           └── TimerQueue::m_lock                 (set_preemption_deadline)
   └── ISchedule::Puller::pull_from (outside PI locks)
         ├── victim.m_rqlock  (detach -> Placement::Migrating, then release)
@@ -212,7 +212,7 @@ naturally via EDF ordering.
 
 Rejected: `complete_propagate` walks upstream-to-downstream and visits
 intermediate `OwnedWaitQueue`s before acquiring the final running owner's
-`RunQueueGuard` and charging its live CPU consumption. Sink-anchored lag
+run queue lock and charging its live CPU consumption. Sink-anchored lag
 conservation charges the final sink first and returns exact proportional lag to
 `upstream` across arbitrary chain depths.
 

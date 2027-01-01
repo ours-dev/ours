@@ -51,13 +51,15 @@ struct SchedulerTestAccess {
 
     static auto deadline_next_event(CpuNum const cpu) -> ustl::Option<SchedTime> {
         auto &scheduler = Scheduler::of(cpu);
-        task::RunQueueGuard guard{scheduler};
+        Guard guard{scheduler.get_lock(), IrqSave};
+        scheduler.update_runtime();
         return scheduler.m_deadline.next_event(scheduler.m_clock);
     }
 
     static auto deadline_next_event_delta(CpuNum const cpu) -> ustl::Option<SchedDuration> {
         auto &scheduler = Scheduler::of(cpu);
-        task::RunQueueGuard guard{scheduler};
+        Guard guard{scheduler.get_lock(), IrqSave};
+        scheduler.update_runtime();
         auto const at = scheduler.m_clock;
         if (auto const when = scheduler.m_deadline.next_event(at)) {
             return ustl::Option<SchedDuration>(*when - at);
@@ -75,7 +77,8 @@ struct SchedulerTestAccess {
 
     static auto charge_cpu(CpuNum const cpu) -> void {
         auto &scheduler = Scheduler::of(cpu);
-        task::RunQueueGuard guard{scheduler};
+        Guard guard{scheduler.get_lock(), IrqSave};
+        scheduler.update_runtime();
     }
 
     static auto request_reschedule(CpuNum const cpu) -> void {
@@ -86,7 +89,8 @@ struct SchedulerTestAccess {
 
     static auto nominate_fair(CpuNum const cpu, Thread &curr, Thread &next) -> bool {
         auto &scheduler = Scheduler::of(cpu);
-        task::RunQueueGuard guard{scheduler};
+        Guard guard{scheduler.get_lock(), IrqSave};
+        scheduler.update_runtime();
         return scheduler.m_fair.yield_to_thread(curr, next);
     }
 
@@ -98,13 +102,15 @@ struct SchedulerTestAccess {
 
     static auto fair_next_event(CpuNum const cpu) -> ustl::Option<SchedTime> {
         auto &scheduler = Scheduler::of(cpu);
-        task::RunQueueGuard guard{scheduler};
+        Guard guard{scheduler.get_lock(), IrqSave};
+        scheduler.update_runtime();
         return scheduler.m_fair.next_event(scheduler.m_clock);
     }
 
     static auto fair_next_event_delta(CpuNum const cpu) -> ustl::Option<SchedDuration> {
         auto &scheduler = Scheduler::of(cpu);
-        task::RunQueueGuard guard{scheduler};
+        Guard guard{scheduler.get_lock(), IrqSave};
+        scheduler.update_runtime();
         auto const now = scheduler.m_clock;
         if (auto const when = scheduler.m_fair.next_event(now)) {
             return ustl::Option<SchedDuration>(*when - now);
@@ -307,7 +313,8 @@ struct SchedulerTestAccess {
 
     static auto place_waiting_again(CpuNum const cpu) -> Placements {
         auto &scheduler = Scheduler::of(cpu);
-        task::RunQueueGuard guard{scheduler};
+        Guard guard{scheduler.get_lock(), IrqSave};
+        scheduler.update_runtime();
         return place_again_locked(scheduler, scheduler.m_fair.m_queue);
     }
 

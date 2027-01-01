@@ -15,7 +15,8 @@ namespace ours::task {
 struct Scheduler::Impl {
     /// Runs |f| under the lock of the run queue |thread| is on.
     ///
-    /// Behavior: |f| gets the guard. Retries while |thread| is between two run queues.
+    /// Behavior: |f| gets the scheduler, with its running thread charged. Retries while |thread|
+    /// is between two run queues.
     template <auto Option = sync::NoIrqSave, typename F>
     static auto with_thread_rq(Thread &thread, F f) -> void;
 
@@ -52,12 +53,13 @@ auto Scheduler::Impl::with_thread_rq(Thread &thread, F f) -> void {
         auto const cpu = state.curr_cpu();
         auto &self = of(cpu);
         {
-            RunQueueGuard guard{self, Option};
+            Guard guard{self.get_lock(), Option};
+            self.update_runtime();
             // A Migrating thread sits between two run queue locks and still names the source CPU;
             // spin with the lock dropped until attach_thread() lands it.
             auto const at = state.placement();
             if (at.cpu == cpu && at.state != Placement::State::Migrating) {
-                f(guard);
+                f(self);
                 return;
             }
         }

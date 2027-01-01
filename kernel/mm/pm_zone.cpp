@@ -17,16 +17,6 @@
 #include <ustl/bit.hpp>
 namespace ours::mm {
 namespace {
-    /// The zone lock is taken with interrupts off, on the allocation and the free path alike. A
-    /// Guard with no option saves no state (it neither disables interrupts nor holds off
-    /// preemption), so a thread preempted holding a zone lock would meet it "held by this CPU" when
-    /// the next thread on that CPU frees a frame in the zone: the debug build asserts
-    /// (SpinLock::acquire(), !is_held()), a release build spins until it is itself preempted.
-    /// IrqSave rather than PreemptDisable: the PMM is used before there are threads to hold
-    /// preemption off for, and a frame freed from an interrupt must not meet the lock held
-    /// underneath it either.
-    using ZoneGuard = Guard<sync::SpinLock, IrqSave>;
-
     /// The gap between two of a zone's watermarks, as a fraction of the zone:
     /// WATERMARK_SCALE out of WATERMARK_SCALE_UNIT, so 0.1% by default.
     ///
@@ -380,7 +370,7 @@ auto PmZone::alloc_frames(usize order) -> ustl::Option<PmFrame &> {
     // failure, drain this CPU's local cache so cached lower-order blocks can
     // coalesce, then retry once.
     {
-        ZoneGuard guard{m_lock};
+        Guard guard{m_lock, IrqSave};
         auto const taken = m_buddy.allocate(order);
         if (taken) {
             m_free_frames.fetch_sub(usize{1} << order);
@@ -392,7 +382,7 @@ auto PmZone::alloc_frames(usize order) -> ustl::Option<PmFrame &> {
         // Fall through to retry regardless of whether Low floor was crossed.
     }
     if (m_pcpu_ready.load(std::memory_order_acquire)) {
-        ZoneGuard guard{m_lock};
+        Guard guard{m_lock, IrqSave};
         auto const taken = m_buddy.allocate(order);
         if (taken) {
             m_free_frames.fetch_sub(usize{1} << order);
@@ -419,7 +409,7 @@ auto PmZone::count_free_frames() -> usize {
     auto _ = drain_local_pcpu();
     usize total = 0;
     {
-        ZoneGuard guard{m_lock};
+        Guard guard{m_lock, IrqSave};
         for (usize order = 0; order < FrameBuddy::NUM_ORDERS; ++order) {
             total += m_buddy.free_count(order) << order;
         }
@@ -439,7 +429,7 @@ auto PmZone::FreeBlockProfile::with_block(usize const order) const -> FreeBlockP
 auto PmZone::free_block_profile() -> FreeBlockProfile {
     auto _ = drain_local_pcpu();
     FreeBlockProfile profile;
-    ZoneGuard guard{m_lock};
+    Guard guard{m_lock, IrqSave};
     for (FrameBuddy::Order order = 0; order < FrameBuddy::NUM_ORDERS; ++order) {
         profile.m_blocks[order] = m_buddy.free_count(order);
     }
@@ -456,7 +446,7 @@ auto PmZone::contains(usize order) -> bool {
             return true;
         }
     }
-    ZoneGuard guard{m_lock};
+    Guard guard{m_lock, IrqSave};
     // Some free block of at least |order|, which is at most one emptiness
     // test per order above it.
     for (auto o = order; o < FrameBuddy::NUM_ORDERS; ++o) {
@@ -521,7 +511,7 @@ auto PmZone::free_frames(PmFrame &frame) -> bool {
     // releases with an allocation between them both see no crossing.
     auto const before = [&] {
         auto const pfn = frame_to_pfn(&frame);
-        ZoneGuard guard{m_lock};
+        Guard guard{m_lock, IrqSave};
         m_buddy.release(&frame, pfn, order);
         return m_free_frames.fetch_add(count);
     }();
@@ -565,7 +555,7 @@ auto PmZone::adopt(Pfn start, Pfn const end) -> usize {
         // One block at a time under the lock, so interrupts are never held
         // off for a whole range; the count as free_frames() keeps it.
         auto const before = [&] {
-            ZoneGuard guard{m_lock};
+            Guard guard{m_lock, IrqSave};
             m_buddy.release(frame, start, order);
             return m_free_frames.fetch_add(count);
         }();

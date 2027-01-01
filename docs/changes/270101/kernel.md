@@ -45,3 +45,52 @@ The user expected to find guards that earlier sessions had added for nothing.
 1. Why may `num_held_cpu()` be read with interrupts on, and `CpuLocal::access()` not?
 2. In `Thread::Current::sleep_etc()` interrupts are off and preemption is held off as well. What would go wrong without the second?
 3. `MemoryReclaimer::Pause` takes a lock and does nothing under it. Why is that guard needed?
+
+## Title: one Guard for every lock: RunQueueGuard and ZoneGuard are gone (T-0093) (2027-01-01)
+
+**Files**
+- `kernel/include/ours/task/scheduler.hpp`: `RunQueueGuard`, and the comment of `update_runtime()`
+- `kernel/kernel/task/scheduler.cpp`, `scheduler_impl.hpp`, `scheduler_pi.cpp`, `kernel/tests/scheduler_test_access.hpp`: its 15 uses
+- `kernel/mm/pm_zone.cpp`: `ZoneGuard`, with its 7 uses; the reason for the option moved to the lock in `pm_zone.hpp`
+- `.agents/skills/language/modern-cpp-development/references/vocabulary.md`: the rule
+
+**Symptom**
+The run queue lock was taken in two ways, 8 kernel sites each, and only the type's name said which of them charges the running thread.
+
+**Cause**
+A step that is not locking, the charge, was put in a lock's guard. That made a second guard type, with its own constructors, deduction guides and `unguard()`, to be changed whenever `Guard` is.
+
+**Change**
+
+```cpp
+// before
+RunQueueGuard guard{self, sync::NoIrqSave};
+
+// after
+Guard guard{self.get_lock(), sync::NoIrqSave};
+self.update_runtime();
+```
+
+The function given to `with_thread_rq()` and `with_target_rq()` gets the `Scheduler` and not a guard, which it only asked for its scheduler. Every site that charged still does, at the same point.
+
+**Reference**
+Linux writes `rq_lock(rq, &rf); update_rq_clock(rq);`.
+
+**Verification**
+`./ours commit` ran the checks, the host tests, both boots and the kernel tests of the files changed.
+
+**Deliberately not done**
+- `SharedGuard` stays: making it an option of `Guard` changes lockdep's interface.
+- `ChainGuard`, `ScopedGuard`, `IrqRcuReadGuard` and `MemoryWatchdog::Hold` stay. The first may be refused its lock, the second sorts several, the third takes none, and the last wakes a thread after it lets go.
+- A scope that forgets the charge is caught by `is_current_charged()` in a debug build, where it queues or dequeues a thread. One that only reads `m_clock` is not.
+
+**How it was found**
+The user refused a guard of a module's own.
+
+**The user's prediction**
+One `Guard` keeps changes to the interface small.
+
+**Three questions you should be able to answer**
+1. Why does `reschedule_common()` call `unguard()` and not `unlock()`?
+2. Why must `update_runtime()` come before a thread's profile changes?
+3. Which locks of the run queue are taken without a charge, and why is that right?
