@@ -10,7 +10,6 @@
 #include <ustl/function/function.hpp>
 #include <ustl/option.hpp>
 #include <ustl/result.hpp>
-#include <ustl/traits/is_same.hpp>
 
 namespace ours::task {
 template <typename Upstream, typename Downstream>

@@ -107,7 +107,7 @@ type.
 
 ```cpp
 template <typename F>
-    requires ustl::traits::Invocable<F, PmZone &>
+    requires std::invocable<F, PmZone &>
 static auto for_each(F &&f) -> void;
 ```
 

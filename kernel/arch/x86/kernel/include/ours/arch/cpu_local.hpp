@@ -7,10 +7,10 @@
 #include <ours/mm/cfg.hpp>
 #include <ours/types.hpp>
 
+#include <type_traits>
+
 #include <arch/x86/fsgs.hpp>
 #include <arch/x86/msr.hpp>
-#include <ustl/traits/integral.hpp>
-#include <ustl/traits/ptr.hpp>
 
 namespace ours {
 struct ArchCpuLocal {
@@ -36,7 +36,7 @@ struct ArchCpuLocal {
     template <typename T>
     FORCE_INLINE
     static auto install(T offset) -> void {
-        static_assert(ustl::traits::IsIntegralV<T> || ustl::traits::IsPtrV<T>);
+        static_assert(std::is_integral_v<T> || std::is_pointer_v<T>);
 
         using namespace arch;
         ::arch::MsrIo::write(::arch::MsrRegAddr::IA32GsBase, offset);

@@ -24,7 +24,9 @@
 #include <ours/node_mask.hpp>
 #include <ours/types.hpp>
 
-#include <ustl/traits/is_invocable.hpp>
+#include <concepts>
+#include <type_traits>
+
 #include <ustl/util/move.hpp>
 
 namespace ours::mm {
@@ -104,8 +106,8 @@ inline auto num_possible_nodes() -> usize {
 /// visits every node; one returning a value stops at the first result that
 /// tests true and yields it.
 template <typename F>
-    requires ustl::traits::Invocable<F, NodeId>
-auto for_each_nid(NodeState const state, F &&f) -> ustl::traits::InvokeResultT<F, NodeId> {
+    requires std::invocable<F, NodeId>
+auto for_each_nid(NodeState const state, F &&f) -> std::invoke_result_t<F, NodeId> {
     return node_mask(state).for_each(ustl::forward<F>(f));
 }
 
@@ -113,8 +115,8 @@ auto for_each_nid(NodeState const state, F &&f) -> ustl::traits::InvokeResultT<F
 /// that was brought up can be in (Online or Memory): Possible names ids that
 /// may have no node.
 template <typename F>
-    requires ustl::traits::Invocable<F, PmNode &>
-auto for_each_node(NodeState const state, F &&f) -> ustl::traits::InvokeResultT<F, PmNode &> {
+    requires std::invocable<F, PmNode &>
+auto for_each_node(NodeState const state, F &&f) -> std::invoke_result_t<F, PmNode &> {
     return node_mask(state).for_each([&f](NodeId const nid) {
         auto *const node = find_node(nid);
         DEBUG_ASSERT(node, "node {} is in a state only a node brought up can be in, and is not",

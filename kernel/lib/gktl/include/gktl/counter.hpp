@@ -15,6 +15,7 @@
 #include <atomic>
 #include <limits>
 #include <span>
+#include <type_traits>
 
 #include <ours/mm/cpu_local.hpp>
 
@@ -199,7 +200,7 @@ class Counter {
   private:
     template <typename U, typename F>
     FORCE_INLINE
-    auto operate_across_all_cpus(U initial, F &&f) -> ustl::traits::InvokeResultT<F, U, isize> {
+    auto operate_across_all_cpus(U initial, F &&f) -> std::invoke_result_t<F, U, isize> {
         return ours::mm::CpuLocal::fold(slot(), initial, [&](ours::CpuNum, isize &counter, U acc) {
             std::atomic_ref slot{counter};
             return ustl::function::invoke(ustl::move(f), acc, slot.load(std::memory_order_relaxed));
