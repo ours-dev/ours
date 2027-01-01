@@ -226,7 +226,8 @@
         "Ioport",
         "Port",
         "Resource",
-        "ThreadJoin"
+        "ThreadJoin",
+        "TimerObject"
       ]
     },
     {

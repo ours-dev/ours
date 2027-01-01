@@ -16,6 +16,14 @@ target. Thread-context arm, cancel, and teardown operations serialize on
 `m_op_lock` so `time::Timer::cancel()` always runs with `m_state_lock` dropped,
 preventing deadlocks with expiration callbacks running in interrupt context.
 
+An expiry does two things, in two contexts. Its handler, in interrupt context,
+delivers the completion to the ring. `Signals::Signaled` is raised under a
+Mutex, so the handler only records that it is owed and queues a Dpc, which
+raises it in a thread. Whoever holds `m_op_lock` settles what is owed: the Dpc,
+or an arm or a cancel that came before it, which raises the signal for the
+observers and then clears it, so no expiry goes untold and none shows after a
+cancel.
+
 ## ours::object::TimerDispatcher::RingSink
 
 ```cpp
@@ -56,7 +64,8 @@ expiration to |sink|.
 **Behavior**
 
 cancels any prior arming and invokes its `release` callback before installing
-|sink|.
+|sink|. `Signals::Signaled` is raised after the completion is delivered, by a
+Dpc, so a reader of the completion may not see it yet.
 
 **Returns**
 

@@ -3,6 +3,7 @@
 #ifndef OURS_OBJECT_TIMER_DISPATCHER_HPP
 #define OURS_OBJECT_TIMER_DISPATCHER_HPP 1
 
+#include <ours/dpc.hpp>
 #include <ours/lockdep.hpp>
 #include <ours/object/dispatcher.hpp>
 #include <ours/object/handle.hpp>
@@ -28,6 +29,12 @@ using TimerDispatcherBase = SoloDispatcher<TimerDispatcher, RIGHTS_DEFAULT_TIMER
 /// Thread-context arm, cancel, and teardown operations serialize on `m_op_lock` so
 /// `time::Timer::cancel()` always runs with `m_state_lock` dropped, preventing deadlocks with
 /// expiration callbacks running in interrupt context.
+///
+/// An expiry does two things, in two contexts. Its handler, in interrupt context, delivers the
+/// completion to the ring. `Signals::Signaled` is raised under a Mutex, so the handler only records
+/// that it is owed and queues a Dpc, which raises it in a thread. Whoever holds `m_op_lock` settles
+/// what is owed: the Dpc, or an arm or a cancel that came before it, which raises the signal for
+/// the observers and then clears it, so no expiry goes untold and none shows after a cancel.
 class TimerDispatcher final: public TimerDispatcherBase {
     using Base = TimerDispatcherBase;
     using Self = TimerDispatcher;
@@ -67,7 +74,8 @@ class TimerDispatcher final: public TimerDispatcherBase {
     /// |sink|.
     ///
     /// Behavior: cancels any prior arming and invokes its `release` callback before installing
-    /// |sink|.
+    /// |sink|. `Signals::Signaled` is raised after the completion is delivered, by a Dpc, so a
+    /// reader of the completion may not see it yet.
     ///
     /// Returns:
     ///   - `Status::Ok`: timer armed; ownership of |sink|'s reserved slot transfers to the timer.
@@ -90,13 +98,33 @@ class TimerDispatcher final: public TimerDispatcherBase {
     TimerDispatcher() = default;
     ~TimerDispatcher();
 
+    /// The object's yes/no facts, as one word, written under m_state_lock.
+    enum class Flags : u8 {
+        None,
+        /// The last handle is gone: no arming, and no signal for an expiry.
+        Closed = 0_bit,
+        /// An expiry has still to raise Signals::Signaled.
+        SignalOwed = 1_bit,
+    };
+    USTL_ENABLE_INNER_ENUM_BITMASK(Flags);
+
     static auto on_timer_expired(Self *self, time::Timer *timer) -> time::Timer::HandlerResult;
+
+    /// The Dpc's callback. It may drop the last reference to the object.
+    static auto on_signal_dpc(Dpc *dpc) -> void;
+
+    /// Raises Signals::Signaled if an expiry still owes it.
+    TA_REQUIRES(m_op_lock)
+    auto raise_owed_signal() -> void;
 
     mutable lockdep::Lock<sync::Mutex> m_op_lock{lockdep::lock_class<struct TimerOpMutex>()};
     mutable lockdep::Lock<sync::SpinLock> m_state_lock{
         lockdep::lock_class<struct TimerStateSpinLock>()};
     RingSink m_sink TA_GUARDED(m_state_lock){};
-    bool m_closed TA_GUARDED(m_state_lock) = false;
+    Flags m_flags TA_GUARDED(m_state_lock) = Flags::None;
+    /// The queued Dpc's reference to the object; empty when the Dpc is not queued.
+    ustl::Arc<Self> m_signal_dpc_ref TA_GUARDED(m_state_lock);
+    Dpc m_signal_dpc{&Self::on_signal_dpc, this};
     time::Timer m_timer{time::ClockId::Monotonic};
 };
 } // namespace ours::object
