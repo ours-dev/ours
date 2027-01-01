@@ -50,6 +50,9 @@ using ours::sync::SpinLock;
 
 namespace ours::task {
 namespace {
+    // Of the context switches: those to the idle thread, and those that took the CPU from a thread
+    // that would have gone on. A switch is both when that thread may not stay, by its budget or its
+    // affinity, and no other is there to run.
     GKTL_COUNTER(SCHEDULE_IDLE_PAST, "schedule.idle_past");
     GKTL_COUNTER(SCHEDULE_PREEMPT_PAST, "schedule.preempt_past");
     GKTL_COUNTER(SCHEDULE_CONTEXT_SWITCHES, "schedule.context_switches");
@@ -848,6 +851,12 @@ auto Scheduler::reschedule_common(Thread *curr, Mode mode) -> void {
 
     curr->scheduler_state().record_context_switch(is_blocking);
     SCHEDULE_CONTEXT_SWITCHES.add(1);
+    if (next == m_idle_thread) {
+        SCHEDULE_IDLE_PAST.add(1);
+    }
+    if (mode == Mode::Preempt && curr != m_idle_thread) {
+        SCHEDULE_PREEMPT_PAST.add(1);
+    }
 
     guard.unguard();
 

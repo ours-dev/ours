@@ -27,6 +27,8 @@ namespace {
 GKTL_COUNTER(THREAD_SPAWN_COUNT, "thread.spawn");
 GKTL_COUNTER(THREAD_JOIN_COUNT, "thread.join");
 GKTL_COUNTER(THREAD_RESUME_COUNT, "thread.resume");
+// Threads that stopped for a suspend(), not the requests: one may be taken back, or overtaken by a
+// kill, before its thread meets it.
 GKTL_COUNTER(THREAD_SUSPEND_COUNT, "thread.suspend");
 GKTL_COUNTER(THREAD_DESTROY_COUNT, "thread.destroy");
 } // namespace
@@ -748,6 +750,7 @@ auto Thread::Current::do_suspend() -> void {
             } else if (!!(current_thread->signals() & ThreadSignals::Suspend)) {
                 current_thread->clear_signal(ThreadSignals::Suspend);
                 current_thread->set_state_suspended();
+                THREAD_SUSPEND_COUNT.add(1);
                 parks = true;
             }
         }

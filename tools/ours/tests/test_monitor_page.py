@@ -239,15 +239,24 @@ class Health(unittest.TestCase):
                 self.assertTrue(item["title"] and item["line"] and item["meaning"])
 
 
+def declared_counters():
+    """(name, how often its source names it again) of each counter of the kernel."""
+    for source in (ROOT / "kernel").rglob("*.cpp"):
+        if "tests" not in source.parts:
+            code = re.sub(r"//[^\n]*", "", source.read_text("utf-8"))
+            for symbol, name in re.findall(
+                    r'^\s*GKTL_COUNTER\w*\(\s*(\w+),\s*"([^"]+)"', code, re.M):
+                yield name, len(re.findall(rf"\b{symbol}\b", code)) - 1
+
+
 class Explained(unittest.TestCase):
     def test_every_counter_of_the_kernel_has_a_name_and_a_meaning(self):
-        declared = set()
-        for source in (ROOT / "kernel").rglob("*.cpp"):
-            if "tests" not in source.parts:
-                declared.update(re.findall(
-                    r'^\s*GKTL_COUNTER\w*\(\s*\w+,\s*"([^"]+)"', source.read_text("utf-8"), re.M))
+        declared = {name for name, _ in declared_counters()}
         self.assertGreater(len(declared), 50)
         self.assertEqual(declared - set(explain.COUNTERS), set())
+
+    def test_no_counter_of_the_kernel_is_declared_and_left_at_zero(self):
+        self.assertEqual([name for name, uses in declared_counters() if uses == 0], [])
 
     def test_every_metric_and_total_has_a_meaning(self):
         self.assertEqual({metric.title for metric in catalogue.METRICS}, set(explain.METRICS))
