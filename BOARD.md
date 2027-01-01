@@ -104,3 +104,4 @@ Written by `./ours ticket`; do not edit.
 | T-0098 | Low | done | 2027-03-02 | agents/claude/guard-option-values | kernel/sync | Every lock writes out how the CPU's state is saved around it |
 | T-0099 | Low | done | 2027-03-02 | agents/claude/guard-option-values | kernel/task | next_in_pi_chain() is declared in a header that only its own .cpp needs |
 | T-0100 | Low | done | 2027-03-02 | agents/claude/guard-option-values | kernel/task | Four more helpers of OwnedWaitQueue are in its header for its own .cpp |
+| T-0101 | Low | open | 2027-03-03 | - | tools/ours/emu | The debugger check calls a thread that is just parking stuck: Parked with no wait queue |
