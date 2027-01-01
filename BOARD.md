@@ -60,3 +60,4 @@ Written by `./ours ticket`; do not edit.
 | T-0054 | Medium | open | 2027-01-14 | - | kernel/kernel/task | A CPU whose Dpc workers do not stop in time stays online without them |
 | T-0055 | Medium | open | 2027-01-14 | - | kernel/mm | Frames in per-CPU caches can leave a waiting allocation asleep with nothing bound to end its wait |
 | T-0056 | Medium | open | 2027-01-14 | - | kernel/mm | Draining a per-CPU cache can bring a zone back above Low without waking the waiter |
+| T-0057 | Medium | open | 2027-01-14 | - | kernel/arch/x86 | InvariantTsc is never set, so the TSC clock source is never enrolled |
