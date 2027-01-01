@@ -1,8 +1,11 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
+#include <ours/cpu.hpp>
+#include <ours/cpu_mask.hpp>
 #include <ours/event_ring.hpp>
 #include <ours/interrupt.hpp>
 #include <ours/irq/mod.hpp>
+#include <ours/lockdep.hpp>
 #include <ours/mm/alloc_flags.hpp>
 #include <ours/object/endpoint_dispatcher.hpp>
 #include <ours/object/event_ring_dispatcher.hpp>
@@ -20,6 +23,7 @@
 #include <ours/status.hpp>
 #include <ours/sync/event.hpp>
 #include <ours/task/auto_preempt_disabler.hpp>
+#include <ours/task/scheduler.hpp>
 #include <ours/task/thread.hpp>
 #include <ours/time/clock.hpp>
 #include <ours/types.hpp>
@@ -29,9 +33,11 @@
 #include <atomic>
 #include <utility>
 
+#include <arch/spin_hint.hpp>
 #include <event_ring_k/event_broker.hpp>
 #include <heap/new.hpp>
 #include <ktest/ktest.hpp>
+#include <ustl/option.hpp>
 
 namespace ours {
 namespace {
@@ -1456,6 +1462,264 @@ namespace {
                                   })
                         .has_value());
         EXPECT_EQ(25ull, last_val);
+    }
+
+    /// How long a wakeup may take before the test calls it lost.
+    constexpr auto LOST_AFTER = Seconds(2);
+
+    auto lost_deadline() -> time::Deadline {
+        return time::Deadline::at(time::SteadyClock::now() + LOST_AFTER);
+    }
+
+    template <typename Condition>
+    auto poll_until(Condition const &condition) -> bool {
+        auto const give_up = time::SteadyClock::now() + LOST_AFTER;
+        while (!condition()) {
+            if (time::SteadyClock::now() >= give_up) {
+                return false;
+            }
+            auto _ = Thread::Current::sleep_for(Milliseconds(1), task::Interruptible::No);
+        }
+        return true;
+    }
+
+    /// Starts a thread on |cpu|, or on any for none(), and returns once it has parked.
+    auto spawn_parked(char const *const name, task::ThreadStartRoutine const entry, void *const arg,
+                      ustl::Option<CpuNum> const cpu, bool *const parked) -> Thread * {
+        auto *const thread = Thread::spawn(name, entry, arg, task::DEFAULT_PRIORITY);
+        if (thread == nullptr) {
+            return nullptr;
+        }
+        if (cpu.is_some()) {
+            thread->set_cpu_affinity_hard(CpuMask::of(*cpu));
+        }
+        auto _ = thread->resume();
+        *parked = poll_until([&] {
+            Guard<sync::ChainSpinLock, lockdep::IrqSave> const guard{thread->get_pi_lock()};
+            return thread->is_state_parked();
+        });
+        return thread;
+    }
+
+    /// Keeps the calling thread on its CPU, and every other thread off another one from occupy()
+    /// to vacate(): a thread woken there is runnable and does not run.
+    class TwoCpus final {
+      public:
+        TwoCpus() {
+            {
+                task::AutoPreemptDisabler const no_preemption;
+                m_here = Cpu::id();
+                Thread::Current::get()->set_cpu_affinity_hard(CpuMask::of(m_here));
+            }
+            task::Scheduler::peek_active_mask().for_each([&](CpuNum const cpu) {
+                if (cpu != m_here && m_other.is_none()) {
+                    m_other = ustl::some(cpu);
+                }
+            });
+        }
+
+        ~TwoCpus() {
+            vacate();
+            Thread::Current::get()->set_cpu_affinity_hard(cpu_all_mask());
+        }
+
+        TwoCpus(TwoCpus const &) = delete;
+        auto operator=(TwoCpus const &) -> TwoCpus & = delete;
+
+        [[nodiscard]]
+        auto other() const -> ustl::Option<CpuNum> {
+            return m_other;
+        }
+
+        [[nodiscard]]
+        auto occupy() -> bool {
+            m_occupier = Thread::spawn("er-occupier", occupier, this, task::DEFAULT_PRIORITY);
+            if (m_occupier == nullptr) {
+                return false;
+            }
+            m_occupier->set_cpu_affinity_hard(CpuMask::of(*m_other));
+            auto _ = m_occupier->resume();
+            return poll_until([this] { return m_occupied.load(std::memory_order_acquire); });
+        }
+
+        auto vacate() -> void {
+            if (m_occupier == nullptr) {
+                return;
+            }
+            m_vacate.store(true, std::memory_order_release);
+            i32 ignored = 0;
+            auto _ = m_occupier->join(&ignored, time::Deadline::infinite());
+            m_occupier = nullptr;
+        }
+
+      private:
+        static auto occupier(void *const arg) -> i32 {
+            auto &self = *static_cast<TwoCpus *>(arg);
+            task::AutoPreemptDisabler const no_preemption;
+            self.m_occupied.store(true, std::memory_order_release);
+            while (!self.m_vacate.load(std::memory_order_acquire)) {
+                arch::spin_hint();
+            }
+            return 0;
+        }
+
+        CpuNum m_here = INVALID_CPU_NUM;
+        ustl::Option<CpuNum> m_other;
+        Thread *m_occupier = nullptr;
+        std::atomic<bool> m_occupied{false};
+        std::atomic<bool> m_vacate{false};
+    };
+
+    enum class WaitsFor : u8 {
+        /// The ring's own thread, for a completion.
+        Completion,
+        /// A thread that sends to the ring, for room on its full queue.
+        Space,
+    };
+
+    /// What became of the two threads of wait_across_reuse().
+    struct AcrossReuse {
+        /// Everything the scenario needs was made, and both threads parked when they should.
+        bool staged = false;
+        bool same_slot = false;
+        Status old_waiter = Status::InternalError;
+        bool new_waiter_woken = false;
+        Status new_waiter = Status::InternalError;
+    };
+
+    /// The slot of |ring|, or none() if |table| has no such ring.
+    auto slot_of(HandleTable &table, ours::Uandle const ring) -> ustl::Option<u32> {
+        ustl::Arc<EventRingDispatcher> dispatcher;
+        if (table.get_dispatcher(ring, Rights::Read, &dispatcher) != Status::Ok) {
+            return ustl::none();
+        }
+        return ustl::some(static_cast<u32>(dispatcher->ring_id()));
+    }
+
+    /// A ring is closed under a thread that waits at it, and another table's ring is made in its
+    /// slot and waited at, before the first thread has run again. Leaves no thread behind.
+    auto wait_across_reuse(WaitsFor const what, TwoCpus &cpus) -> AcrossReuse {
+        AcrossReuse seen{};
+        bool const space = what == WaitsFor::Space;
+        CallPair old;
+        DomainTables next;
+        if (old.open() != Status::Ok || next.open() != Status::Ok) {
+            return seen;
+        }
+        auto const queue_one_way = [&](ours::Uandle const target, u32 const count) -> bool {
+            for (u32 i = 0; i < count; ++i) {
+                if (!old.client()
+                         .push_sq(
+                             SubmissionEntry::make_one_way(target, /*ordinal=*/1, i + 1u, u64{i}))
+                         .has_value()) {
+                    return false;
+                }
+            }
+            return true;
+        };
+        // Fills the target's queue, and leaves one more entry for a sender to wait with.
+        auto const fill = [&](ours::Uandle const target) -> bool {
+            return queue_one_way(target, EVENT_RING_CAPACITY) &&
+                   old.enter_client() == EVENT_RING_CAPACITY && queue_one_way(target, 1);
+        };
+
+        WaiterArgs old_reader{.table = old.tables.server, .ring_cap = old.server_cap};
+        WaitSendArgs old_sender{.table = old.tables.client, .ring_cap = old.client_cap};
+        WaiterArgs new_reader{};
+        WaitSendArgs new_sender{.table = old.tables.client, .ring_cap = old.client_cap};
+        bool old_parked = false;
+        bool new_parked = false;
+        i32 ignored = 0;
+
+        if (space && !fill(old.send)) {
+            return seen;
+        }
+        auto *const old_waiter = space ? spawn_parked("er-old-send", &ring_wait_send_thread,
+                                                      &old_sender, cpus.other(), &old_parked)
+                                       : spawn_parked("er-old-wait", &ring_waiter_thread,
+                                                      &old_reader, cpus.other(), &old_parked);
+        if (old_waiter == nullptr) {
+            return seen;
+        }
+        bool staged = cpus.occupy() && old_parked;
+
+        auto const old_slot = slot_of(*old.tables.server, old.server_cap);
+        old.tables.server->close(old.server_cap).reset();
+        ours::Uandle ring = ours::Uandle::Invalid;
+        KernelHandle<VmoDispatcher> vmo;
+        Rights rights = Rights::None;
+        EventBroker::SharedPage *page = nullptr;
+        staged = next.create_ring(SERVER_DOMAIN, EventRingCreateOptions::None, &ring, &vmo, &rights,
+                                  &page) == Status::Ok &&
+                 staged;
+        auto const new_slot = slot_of(*next.server, ring);
+        seen.same_slot = old_slot.is_some() && new_slot.is_some() && *old_slot == *new_slot;
+
+        Thread *new_waiter = nullptr;
+        if (staged && !space) {
+            new_reader.table = next.server;
+            new_reader.ring_cap = ring;
+            new_waiter = spawn_parked("er-new-wait", &ring_waiter_thread, &new_reader, ustl::none(),
+                                      &new_parked);
+        }
+        cpus.vacate();
+        auto _ = old_waiter->join(&ignored, time::Deadline::infinite());
+        seen.old_waiter =
+            (space ? old_sender.status : old_reader.status).load(std::memory_order_acquire);
+
+        if (staged && space &&
+            fill(next.give(*next.server, ring, Rights::Write, CallPair::BADGE,
+                           *old.tables.client))) {
+            new_waiter = spawn_parked("er-new-send", &ring_wait_send_thread, &new_sender,
+                                      ustl::none(), &new_parked);
+        }
+        if (new_waiter == nullptr) {
+            return seen;
+        }
+        seen.staged = new_parked;
+        if (space) {
+            ours::EventRingView view{*page, ring};
+            auto _ = take_answers(view);
+            auto _ = CallPair::enter(next.server, ring);
+        } else {
+            auto _ = EventBroker::global().post_irq(*next.server, ring, 1, 1);
+        }
+        seen.new_waiter_woken = new_waiter->join(&ignored, lost_deadline()) == Status::Ok;
+        if (!seen.new_waiter_woken) {
+            // Closing a ring wakes whoever waits at it.
+            next.server->close(ring).reset();
+            auto _ = new_waiter->join(&ignored, time::Deadline::infinite());
+        }
+        seen.new_waiter =
+            (space ? new_sender.status : new_reader.status).load(std::memory_order_acquire);
+        return seen;
+    }
+
+    KTEST(EventRing, AThreadLeavingAClosedRingTakesNoWakeupFromTheNextRingsReader) {
+        TwoCpus cpus;
+        if (cpus.other().is_none()) {
+            KTEST_SKIP("one active CPU, nowhere to hold the old ring's thread back");
+        }
+        auto const seen = wait_across_reuse(WaitsFor::Completion, cpus);
+        ASSERT_TRUE(seen.staged);
+        ASSERT_TRUE(seen.same_slot);
+        EXPECT_EQ(Status::Cancelled, seen.old_waiter);
+        EXPECT_TRUE(seen.new_waiter_woken);
+        EXPECT_OK(seen.new_waiter);
+    }
+
+    KTEST(EventRing, ASenderLeavingAClosedRingTakesNoWakeupFromTheNextRingsSender) {
+        TwoCpus cpus;
+        if (cpus.other().is_none()) {
+            KTEST_SKIP("one active CPU, nowhere to hold the old ring's sender back");
+        }
+        auto const seen = wait_across_reuse(WaitsFor::Space, cpus);
+        ASSERT_TRUE(seen.staged);
+        ASSERT_TRUE(seen.same_slot);
+        // Its message is dropped, as any sent to a ring that is gone.
+        EXPECT_OK(seen.old_waiter);
+        EXPECT_TRUE(seen.new_waiter_woken);
+        EXPECT_OK(seen.new_waiter);
     }
 
     KTEST(EventRing, TimerDispatcherAndAtomicSqeChain) {

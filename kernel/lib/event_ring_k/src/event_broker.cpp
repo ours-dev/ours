@@ -114,21 +114,18 @@ auto EventBroker::release_async_slots(RingId const ring_id, u32 const count) noe
         return;
     }
     auto &rt = m_ring_runtimes[ring_id.index];
-    bool wake_senders = false;
     {
         Guard<sync::SpinLock, IrqSaveAndPreemptDisable> const guard{rt.cq_lock};
-        if (rt.live_generation == ring_id.generation) {
-            if (rt.reserved_async_slots > count) {
-                rt.reserved_async_slots -= count;
-            } else {
-                rt.reserved_async_slots = 0u;
-            }
-            wake_senders = (rt.space_waiters.load(std::memory_order_acquire) > 0u);
+        if (rt.live_generation != ring_id.generation) {
+            return;
+        }
+        if (rt.reserved_async_slots > count) {
+            rt.reserved_async_slots -= count;
+        } else {
+            rt.reserved_async_slots = 0u;
         }
     }
-    if (wake_senders) {
-        rt.space_wake_event.signal();
-    }
+    rt.space_waiters.wake_all();
 }
 
 auto EventBroker::fail_call(LocalReplyEntry const &call, Status const why) noexcept -> void {
@@ -359,9 +356,7 @@ auto EventBroker::place_cqe(RingId const ring_id, CompletionEntry const &cqe,
     if (consume_reserved_async && rt.reserved_async_slots > 0u) {
         --rt.reserved_async_slots;
     }
-    if (rt.cq_waiters > 0u) {
-        rt.wake_event.signal();
-    }
+    rt.cq_waiters.wake_all();
     return tail;
 }
 
@@ -523,7 +518,6 @@ auto EventBroker::activate_ring_runtime(RingId const ring_id, void *const base,
         rt.view = DynamicRingView{base, capacity};
         rt.kernel_cq_tail = 0;
         rt.reserved_async_slots = 0;
-        rt.cq_waiters = 0;
         rt.reply_used_mask = 0;
         for (auto &g: rt.reply_gens) {
             if ((g & 1u) != 0u) {
@@ -531,9 +525,7 @@ auto EventBroker::activate_ring_runtime(RingId const ring_id, void *const base,
             }
         }
     }
-    rt.space_waiters.store(0u, std::memory_order_release);
-    rt.wake_event.unsignal();
-    rt.space_wake_event.unsignal();
+    // The waiters stay as they are: a thread of the slot's last ring may still be counted there.
     rt.fast_generation.store(ring_id.generation, std::memory_order_release);
 }
 
@@ -557,9 +549,9 @@ auto EventBroker::teardown_ring_runtime(u32 const ring_index) noexcept -> void {
                 g = (g + 1u) & REPLY_GENERATION_MASK;
             }
         }
-        rt.wake_event.signal();
+        rt.cq_waiters.wake_all();
     }
-    rt.space_wake_event.signal();
+    rt.space_waiters.wake_all();
 
     // The calls this ring was still to answer. Nothing records a new one on a ring whose
     // live_generation is 0, and m_lock, held here, keeps the index from being activated again, so
@@ -941,9 +933,7 @@ auto EventBroker::commit_fast_inline_run(object::HandleTable &caller_table,
         } else {
             dst_rt.reserved_async_slots = 0u;
         }
-        if (dst_rt.cq_waiters > 0u) {
-            dst_rt.wake_event.signal();
-        }
+        dst_rt.cq_waiters.wake_all();
         return RouteOutcome::Delivered;
     }
 
@@ -1216,9 +1206,7 @@ auto EventBroker::commit_fast_inline_run(object::HandleTable &caller_table,
 
         dst_rt.kernel_cq_tail = tail + static_cast<u32>(committed);
         cq_ctrl.tail.store(tail + static_cast<u32>(committed), std::memory_order_release);
-        if (dst_rt.cq_waiters > 0u) {
-            dst_rt.wake_event.signal();
-        }
+        dst_rt.cq_waiters.wake_all();
         *committed_out = static_cast<u32>(committed);
         return RouteOutcome::Delivered;
     }();
@@ -1672,6 +1660,28 @@ auto EventBroker::commit_chain_transaction(ustl::Arc<object::HandleTable> caller
 // Main `enter_ring` Entry Point & Synthetic IRQ Posting
 // =============================================================================
 
+auto EventBroker::wait_for_space(RingId const ring_id, time::Deadline const &deadline) noexcept
+    -> Status {
+    auto &rt = m_ring_runtimes[ring_id.index];
+    // Before the look at the head: the ring's owner moves it without a lock, and only then wakes
+    // whoever is waiting.
+    auto const waiting = rt.space_waiters.enter();
+    {
+        Guard<sync::SpinLock, IrqSave> const guard{rt.cq_lock};
+        if (rt.live_generation != ring_id.generation || !rt.view.valid()) {
+            return Status::PeerClosed;
+        }
+        auto const cap = rt.view.capacity();
+        auto const user_head = rt.view.cq_ctrl().head.load(std::memory_order_acquire);
+        auto const used = rt.kernel_cq_tail - user_head;
+        auto const total_free = used < cap ? (cap - used) : 0u;
+        if (total_free > rt.reserved_async_slots) {
+            return Status::Ok;
+        }
+    }
+    return waiting.park(deadline);
+}
+
 auto EventBroker::enter_ring(ustl::Arc<object::HandleTable> caller_table,
                              ours::Uandle const ring_handle, u32 const max_submit,
                              EventRingEnterOptions const options, Instant const deadline,
@@ -1712,9 +1722,7 @@ auto EventBroker::enter_ring(ustl::Arc<object::HandleTable> caller_table,
     }
     // If any sender was parked in WaitSend waiting for us to drain CQ entries in user space, wake
     // them immediately now that user space has re-entered the kernel.
-    if (rt.space_waiters.load(std::memory_order_acquire) > 0u) {
-        rt.space_wake_event.signal();
-    }
+    rt.space_waiters.wake_all();
 
     auto const wait_deadline = to_kernel_deadline(deadline);
     bool const wait_send = !!(options & EventRingEnterOptions::WaitSend);
@@ -1886,29 +1894,7 @@ auto EventBroker::enter_ring(ustl::Arc<object::HandleTable> caller_table,
             return Status::ShouldWait;
         }
 
-        auto &dst_rt = m_ring_runtimes[blocked_dst.index];
-        bool should_sleep = false;
-        dst_rt.space_waiters.fetch_add(1u, std::memory_order_acq_rel);
-        {
-            Guard<sync::SpinLock, IrqSave> const dst_guard{dst_rt.cq_lock};
-            if (dst_rt.live_generation != blocked_dst.generation || !dst_rt.view.valid()) {
-                dst_rt.space_waiters.fetch_sub(1u, std::memory_order_acq_rel);
-                return Status::PeerClosed;
-            }
-            auto const cap = dst_rt.view.capacity();
-            auto const user_head = dst_rt.view.cq_ctrl().head.load(std::memory_order_acquire);
-            auto const used = dst_rt.kernel_cq_tail - user_head;
-            auto const total_free = used < cap ? (cap - used) : 0u;
-            if (total_free <= dst_rt.reserved_async_slots) {
-                dst_rt.space_wake_event.unsignal();
-                should_sleep = true;
-            }
-        }
-        Status wait_st = Status::Ok;
-        if (should_sleep) {
-            wait_st = dst_rt.space_wake_event.wait(wait_deadline);
-        }
-        dst_rt.space_waiters.fetch_sub(1u, std::memory_order_acq_rel);
+        auto const wait_st = wait_for_space(blocked_dst, wait_deadline);
         if (wait_st != Status::Ok) {
             *submitted_out = total_delivered;
             *cq_ready_out = 0;
@@ -1921,43 +1907,35 @@ auto EventBroker::enter_ring(ustl::Arc<object::HandleTable> caller_table,
     bool const wait_cq =
         !!(options & EventRingEnterOptions::Wait) && (!out_of_slots || blocked_dst == ring_id);
     for (;;) {
-        {
-            Guard<sync::SpinLock, IrqSave> const cq_guard{rt.cq_lock};
-            if (rt.live_generation != ring_id.generation || !rt.view.valid()) {
-                return Status::Cancelled;
-            }
-            auto const cap = rt.view.capacity();
-            auto &cq_ctrl = rt.view.cq_ctrl();
-            if (cq_ctrl.capacity != cap) {
-                return Status::BadState;
-            }
-            auto const user_head = cq_ctrl.head.load(std::memory_order_acquire);
-            auto const shared_tail = cq_ctrl.tail.load(std::memory_order_relaxed);
-            auto const ready = rt.kernel_cq_tail - user_head;
-            if (shared_tail != rt.kernel_cq_tail || ready > cap) {
-                return Status::BadState;
-            }
-            if (ready > 0u || !wait_cq) {
-                *submitted_out = total_delivered;
-                *cq_ready_out = ready;
-                return Status::Ok;
-            }
-            if (deadline <= 0) {
-                *submitted_out = total_delivered;
-                *cq_ready_out = 0;
-                return Status::TimeOut;
-            }
-            ++rt.cq_waiters;
-            rt.wake_event.unsignal();
+        Guard<sync::SpinLock, IrqSave> cq_guard{rt.cq_lock};
+        if (rt.live_generation != ring_id.generation || !rt.view.valid()) {
+            return Status::Cancelled;
         }
+        auto const cap = rt.view.capacity();
+        auto &cq_ctrl = rt.view.cq_ctrl();
+        if (cq_ctrl.capacity != cap) {
+            return Status::BadState;
+        }
+        auto const user_head = cq_ctrl.head.load(std::memory_order_acquire);
+        auto const shared_tail = cq_ctrl.tail.load(std::memory_order_relaxed);
+        auto const ready = rt.kernel_cq_tail - user_head;
+        if (shared_tail != rt.kernel_cq_tail || ready > cap) {
+            return Status::BadState;
+        }
+        if (ready > 0u || !wait_cq) {
+            *submitted_out = total_delivered;
+            *cq_ready_out = ready;
+            return Status::Ok;
+        }
+        if (deadline <= 0) {
+            *submitted_out = total_delivered;
+            *cq_ready_out = 0;
+            return Status::TimeOut;
+        }
+        auto const waiting = rt.cq_waiters.enter();
+        cq_guard.unlock();
 
-        auto const st = rt.wake_event.wait(wait_deadline);
-        {
-            Guard<sync::SpinLock, IrqSave> const cq_guard{rt.cq_lock};
-            if (rt.cq_waiters > 0u) {
-                --rt.cq_waiters;
-            }
-        }
+        auto const st = waiting.park(wait_deadline);
         if (st != Status::Ok) {
             *submitted_out = total_delivered;
             *cq_ready_out = 0;
