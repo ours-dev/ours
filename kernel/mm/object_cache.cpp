@@ -7,7 +7,6 @@
 
 #include <cstring>
 
-#include <arch/auto_interrupt_disabler.hpp>
 #include <gktl/counter.hpp>
 #include <gktl/defer.hpp>
 #include <heap/new.hpp>
@@ -661,9 +660,9 @@ auto MemCache::CpuCache::on_mem_cache_free(MemCache &cache) -> void {
 
     // A cpu's active slab is on no list, so once the per-cpu areas are gone
     // nothing refers to it any more. Return its detached freelist before
-    // destroying so SlabHandle::destroy() sees exact num_inuse == 0.
+    // destroying so SlabHandle::destroy() sees exact num_inuse == 0. Nothing is held off: a cache
+    // being destroyed has no user left on any CPU.
     cache.m_cpu_caches.for_each([](CpuNum, CpuCache &self) {
-        arch::AutoInterruptDisabler const irq_disabler;
         if (self.m_active) {
             auto *const slab = self.m_active;
             SlabHandle::return_freelist(slab, self.m_freelist, self.m_num_free);

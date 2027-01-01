@@ -22,7 +22,6 @@
 #include <string_view>
 #include <utility>
 
-#include <arch/auto_interrupt_disabler.hpp>
 #include <arch/interrupt.hpp>
 #include <gktl/command.hpp>
 #include <hsien/runner.hpp>
@@ -60,15 +59,12 @@ struct KernelServices {
                 .count());
     }
 
-    /// The count is the running CPU's, so it is read with interrupts off: a thread moved to
-    /// another CPU in the middle of the read would answer with a count not its own. A test that
-    /// keeps a lock and is moved before this reads is not caught; nothing counts locks by thread.
+    /// The count is the running CPU's, read by one instruction. A test that keeps a lock and is
+    /// moved to another CPU before this reads is not caught; nothing counts locks by thread.
     [[nodiscard]]
     auto atomic_context() const -> AtomicContext {
-        auto const irqs_off = ::arch::irqs_disabled();
-        ::arch::AutoInterruptDisabler const no_interrupts;
         return {.spin_locks_held = ::ours::sync::SpinLock::num_held_cpu(),
-                .irqs_disabled = irqs_off};
+                .irqs_disabled = ::arch::irqs_disabled()};
     }
 
     [[nodiscard]]

@@ -198,7 +198,7 @@ auto IoBitmap::load(IoBitmap &next) -> void {
     auto &tss = this_tss();
 
     if (auto *const previous = loaded.bitmap; previous != nullptr) {
-        Guard guard{previous->m_lock, IrqSave};
+        Guard guard{previous->m_lock, sync::NoIrqSave};
         if (loaded.version == previous->m_version) {
             previous->close_in(tss);
         } else {
@@ -208,7 +208,7 @@ auto IoBitmap::load(IoBitmap &next) -> void {
         }
     }
 
-    Guard guard{next.m_lock, IrqSave};
+    Guard guard{next.m_lock, sync::NoIrqSave};
     next.open_in(tss);
     loaded = Loaded{.bitmap = &next, .version = next.m_version};
 }
@@ -227,7 +227,7 @@ auto IoBitmap::stale_here() -> bool {
     if (bitmap == nullptr) {
         return false;
     }
-    Guard guard{bitmap->m_lock, IrqSave};
+    Guard guard{bitmap->m_lock, sync::NoIrqSave};
     return loaded.version != bitmap->m_version;
 }
 

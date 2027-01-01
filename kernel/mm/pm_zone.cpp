@@ -313,7 +313,7 @@ auto PmZone::drain_local_pcpu() -> bool {
     }
 
     auto const [before, drained] = [&] -> std::pair<usize, usize> {
-        ZoneGuard guard{m_lock};
+        Guard guard{m_lock, sync::NoIrqSave};
         auto const frames = drain_pcpu_locked(*pcpu);
         if (frames == 0) {
             return {0, 0};
@@ -345,7 +345,7 @@ auto PmZone::alloc_frames(usize order) -> ustl::Option<PmFrame &> {
         auto const batch = pcpu_batch_blocks(order);
         auto const floor = normal_low_floor();
 
-        ZoneGuard guard{m_lock};
+        Guard guard{m_lock, sync::NoIrqSave};
         auto taken = m_buddy.allocate(order);
         if (!taken && pcpu->cached_frames() != 0) {
             if (auto const drained = drain_pcpu_locked(*pcpu); drained != 0) {
@@ -490,7 +490,7 @@ auto PmZone::free_frames(PmFrame &frame) -> bool {
         // the tail back to the buddy under a single zone lock hold.
         auto const batch = pcpu_batch_blocks(order);
         auto const [before, drained] = [&] -> std::pair<usize, usize> {
-            ZoneGuard guard{m_lock};
+            Guard guard{m_lock, sync::NoIrqSave};
             usize freed_frames = 0;
             for (usize i = 0; i < batch; ++i) {
                 auto popped = pcpu->pop_back(order);

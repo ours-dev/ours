@@ -94,7 +94,7 @@ Still written out, because there is no argument to deduce from: a guard that is 
 `./ours commit` ran the checks, the host tests, both boots and the kernel tests of the files changed. `-Wthread-safety -Werror` follows the short form.
 
 **Deliberately not done**
-Which of these guards are needed at all is a separate change (`kernel-guards.md`).
+Which of these guards are needed at all is a separate change (`kernel.md`).
 
 **How it was found**
 None.

@@ -231,7 +231,7 @@ auto TimerQueue::take_over_from(CpuNum const cpu) -> void {
     from.m_canary.verify<Self>();
 
     {
-        ScopedGuard guard{IrqSave, from.m_lock, self.m_lock};
+        ScopedGuard guard{sync::NoIrqSave, from.m_lock, self.m_lock};
         from.m_lock.assert_held();
         self.m_lock.assert_held();
         DEBUG_ASSERT(from.m_running == nullptr, "CPU[{}] went offline in a timer's handler", cpu);
@@ -290,7 +290,7 @@ auto TimerQueue::activate_timer(Timer &timer, Deadline deadline, Timer::Handler 
     self.m_canary.verify<Self>();
 
     {
-        Guard guard{self.m_lock, IrqSave};
+        Guard guard{self.m_lock, sync::NoIrqSave};
 
         ASSERT(!timer.is_linked(), "Timer activated while still queued");
 

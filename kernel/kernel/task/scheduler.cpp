@@ -156,7 +156,8 @@ auto ISchedule::Puller::pull_from(CpuNum const victim_cpu, SelectFn const &selec
     -> ustl::Option<usize> {
     auto &thief = Scheduler::of(m_thief);
     thief.m_canary.verify<Scheduler>();
-    AutoPreemptDisabler const no_preemption;
+    DEBUG_ASSERT(Thread::Current::preemption_state().is_held_off_by_scope(),
+                 "Scheduler::balance() holds preemption off for every pull");
 
     std::array<Thread *, MAX_BATCH> batch{};
     usize count = 0;

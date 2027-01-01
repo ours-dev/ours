@@ -169,4 +169,5 @@ FORCE_INLINE
 static auto is_mode_oneshot() -> bool;
 ```
 
-Override methods faster than the way through Current::get().*();
+Faster than Current::get().is_mode_oneshot(): one instruction, so the mode is
+the one of the CPU it runs on with nothing held off.
