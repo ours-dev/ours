@@ -1,7 +1,7 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
-#ifndef EVENT_RING_K_RING_WAITERS_HPP
-#define EVENT_RING_K_RING_WAITERS_HPP 1
+#ifndef OURS_OBJECT_RING_WAITERS_HPP
+#define OURS_OBJECT_RING_WAITERS_HPP 1
 
 #include <ours/status.hpp>
 #include <ours/task/wait_queue.hpp>
@@ -10,8 +10,8 @@
 
 #include <atomic>
 
-namespace ours::event_ring_k {
-/// The threads that wait at one ring slot for one thing, its completions or its free room, and the
+namespace ours::object {
+/// The threads that wait at one event ring for one thing, its completions or its free room, and the
 /// wakeups sent to them.
 ///
 /// Two counters, and neither is ever reset. m_count is how many waits are under way, so a wakeup
@@ -19,10 +19,7 @@ namespace ours::event_ring_k {
 /// began with and does not park once that has moved on, so a wakeup that comes between a look at
 /// the condition and the park is not lost, and no other waiter can take it back.
 ///
-/// It belongs to the slot, not to the ring in it. A thread of a closed ring may still be leaving
-/// when the next ring takes the slot: it is counted until it has left, and all the next ring's
-/// waiters have from it is a wakeup for nothing. So a wakeup means "look again", never "it is
-/// there", and a waiter looks at its ring's generation with the rest of its condition.
+/// A wakeup means "look again", never "it is there".
 class RingWaiters final {
   public:
     /// One wait, counted from RingWaiters::enter() until it is destroyed.
@@ -70,7 +67,7 @@ class RingWaiters final {
 
     /// Ends every wait under way, parked or about to be.
     ///
-    /// Behavior: may be called in interrupt context and under a ring's `cq_lock`.
+    /// Behavior: may be called in interrupt context and under the ring's lock.
     FORCE_INLINE
     auto wake_all() -> void {
         if (m_count.load(std::memory_order_seq_cst) != 0u) {
@@ -86,6 +83,6 @@ class RingWaiters final {
     std::atomic<u32> m_wakes{0};
     task::WaitQueue m_queue{};
 };
-} // namespace ours::event_ring_k
+} // namespace ours::object
 
-#endif // #ifndef EVENT_RING_K_RING_WAITERS_HPP
+#endif // #ifndef OURS_OBJECT_RING_WAITERS_HPP

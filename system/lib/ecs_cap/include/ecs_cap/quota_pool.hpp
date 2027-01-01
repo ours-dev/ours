@@ -8,9 +8,9 @@
 #include <array>
 #include <atomic>
 #include <bit>
-#include <expected>
 
 #include <ecs_cap/entity_id.hpp>
+#include <ustl/result.hpp>
 
 namespace ecs_cap {
 /// Hierarchical slot-budget ledger with O(1) bitmask node allocation, O(1) leaf-session
@@ -32,15 +32,15 @@ class QuotaLedger final {
 
     /// Allocates a top-level quota pool that allows up to |limit| live slots.
     [[nodiscard]]
-    auto create_root(u32 const limit) noexcept -> std::expected<QuotaId, Err> {
+    auto create_root(u32 const limit) noexcept -> ustl::Result<QuotaId, Err> {
         return allocate_node(NO_PARENT, limit);
     }
 
     /// Derives a child quota pool bounded by |limit| beneath |parent|.
     [[nodiscard]]
-    auto derive(QuotaId const parent, u32 const limit) noexcept -> std::expected<QuotaId, Err> {
+    auto derive(QuotaId const parent, u32 const limit) noexcept -> ustl::Result<QuotaId, Err> {
         if (!is_active(parent)) {
-            return std::unexpected(is_known(parent) ? Err::Revoked : Err::InvalidId);
+            return ustl::err(is_known(parent) ? Err::Revoked : Err::InvalidId);
         }
         return allocate_node(parent.index, limit);
     }
@@ -75,12 +75,12 @@ class QuotaLedger final {
     /// Charges one slot along |id| and all of its ancestors, rolling back partial charges if any
     /// ancestor is revoked or at its limit.
     [[nodiscard]]
-    auto try_charge(QuotaId const id) noexcept -> std::expected<void, Err> {
+    auto try_charge(QuotaId const id) noexcept -> ustl::Result<void, Err> {
         if (!is_known(id)) {
-            return std::unexpected(Err::InvalidId);
+            return ustl::err(Err::InvalidId);
         }
         if (!m_active[id.index].load(std::memory_order_acquire)) {
-            return std::unexpected(Err::Revoked);
+            return ustl::err(Err::Revoked);
         }
 
         std::array<u32, MaxPools> charged_chain{};
@@ -89,16 +89,16 @@ class QuotaLedger final {
         while (cur != NO_PARENT) {
             if (!m_active[cur].load(std::memory_order_acquire)) {
                 rollback(charged_chain, depth);
-                return std::unexpected(Err::Revoked);
+                return ustl::err(Err::Revoked);
             }
             if (!try_increment_within_limit(cur)) {
                 rollback(charged_chain, depth);
-                return std::unexpected(Err::QuotaExhausted);
+                return ustl::err(Err::QuotaExhausted);
             }
             charged_chain[depth++] = cur;
             cur = m_parents[cur];
         }
-        return {};
+        return ustl::ok();
     }
 
     /// Refunds one slot along |id| and all of its ancestors. Remains valid even after |id| has
@@ -117,13 +117,13 @@ class QuotaLedger final {
     /// Marks |id| and all of its descendant quota pools inactive. Strictly O(1) when |id| is a
     /// leaf quota pool (`m_children[id.index] == 0`).
     [[nodiscard]]
-    auto revoke(QuotaId const id) noexcept -> std::expected<void, Err> {
+    auto revoke(QuotaId const id) noexcept -> ustl::Result<void, Err> {
         if (!is_known(id)) {
-            return std::unexpected(Err::InvalidId);
+            return ustl::err(Err::InvalidId);
         }
         m_active[id.index].store(false, std::memory_order_release);
         if (m_children[id.index].load(std::memory_order_acquire) == 0u) {
-            return {};
+            return ustl::ok();
         }
 
         // Propagate inactivity across only live occupied bits in m_live_mask.
@@ -147,7 +147,7 @@ class QuotaLedger final {
                 }
             }
         }
-        return {};
+        return ustl::ok();
     }
 
     /// Immediately recycles a single revoked leaf quota node whose charge count and child count
@@ -229,7 +229,7 @@ class QuotaLedger final {
     }
 
     [[nodiscard]]
-    auto allocate_node(u32 const parent, u32 const limit) noexcept -> std::expected<QuotaId, Err> {
+    auto allocate_node(u32 const parent, u32 const limit) noexcept -> ustl::Result<QuotaId, Err> {
         for (usize w = 0; w < WORDS; ++w) {
             auto const valid = word_valid_mask(w);
             u64 free_bits = (~m_live_mask[w].load(std::memory_order_relaxed)) & valid;
@@ -252,12 +252,12 @@ class QuotaLedger final {
                     }
                     m_active[i].store(true, std::memory_order_release);
                     m_live_mask[w].fetch_or(u64{1} << bit, std::memory_order_release);
-                    return QuotaId{.index = i, .generation = gen + 1u};
+                    return ustl::ok(QuotaId{.index = i, .generation = gen + 1u});
                 }
                 free_bits = (~m_live_mask[w].load(std::memory_order_relaxed)) & valid;
             }
         }
-        return std::unexpected(Err::PoolFull);
+        return ustl::err(Err::PoolFull);
     }
 
     [[nodiscard]]

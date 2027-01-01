@@ -35,11 +35,26 @@ the server's end of its channel (user decision, 2026-12-22,
 - Code that makes a handle from another one must carry the badge
   (`Handle::clone`, `Handle::replace`), never `make_from_existing` on its
   object: that would hand a revoked holder a fresh handle.
-- An endpoint is a dispatcher that holds numbers its attachers chose and knows
-  nothing of rings; a dead worker is skipped on selection and pruned on attach.
-- Whatever outlives the lookup keeps the badge's serial, and records it under
-  the lock the revoker's pass takes, after checking the flag there
-  (`EventBroker::revoke_badge`).
+- An endpoint holds `Weak` references to the rings that serve it, under its
+  own lock. Who sends takes all the open ones in one hold of it, so a service
+  that attaches the next worker before it detaches the last is never without.
+- The calls made under a badge and not answered yet are on a list in the
+  `Badge`. `Badge::revoke()` sets the flag under the list's lock and
+  `add_calls()` looks at it there, so no call is added after a revocation.
+
+## Event rings (T-0076, 2027-01-01)
+
+- A ring is `EventRingDispatcher` and nothing beside it: queues, calls, waiters
+  and locks are its members, and the object is not used for a second ring.
+- A completion that comes later holds an `EventRingReservation` from the day it
+  is promised: an interrupt's, a timer's, an answer's. A new source does too.
+- A chain, or an entry with handles, is prepared and then committed.
+  `prepare()` changes nothing another thread can see; `commit()` holds every
+  table concerned, in address order. So a refusal has nothing to put back.
+- Lock order: a ring's submission lock, the handle tables', an interrupt's or a
+  timer's, a ring's own (never two rings'), a badge's.
+- The name of a reply (`ReplyName`) is no handle. Minting, duplicating and
+  revoking it answer `AccessDenied`; `uandle_close` ends the call.
 
 ## Holders of a dispatcher (T-0075, 2027-01-01)
 

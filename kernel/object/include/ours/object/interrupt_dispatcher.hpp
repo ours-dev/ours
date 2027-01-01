@@ -7,6 +7,7 @@
 #include <ours/interrupt.hpp>
 #include <ours/lockdep.hpp>
 #include <ours/object/dispatcher.hpp>
+#include <ours/object/event_ring_reservation.hpp>
 #include <ours/object/handle.hpp>
 #include <ours/object/port_dispatcher.hpp>
 #include <ours/sync/event.hpp>
@@ -138,41 +139,22 @@ class InterruptDispatcher: public Dispatcher {
     [[nodiscard]]
     auto unbind(ustl::Arc<PortDispatcher> const &port) -> Status;
 
-    /// Opaque EventRing delivery target bound to this interrupt instead of a PortDispatcher.
-    /// `deliver` and `unread` run under m_spinlock (L2), `deliver` in interrupt context too;
-    /// `release` returns the ring's reserved async completion slot on unbind or destroy.
+    /// Binds the interrupt to the event ring |slot| is on, where each interrupt arrives as a
+    /// completion with |key|.
     ///
-    /// `deliver` answers the position of the completion it queued, or nothing when the ring is
-    /// gone; `unread` says whether the completion at a position is still on the queue.
-    struct RingSink {
-        using DeliverFn = auto (*)(void *context, u64 ring_id, u64 key, Instant timestamp)
-            -> ustl::Option<u32>;
-        using UnreadFn = auto (*)(void *context, u64 ring_id, u32 position) -> bool;
-        using ReleaseFn = auto (*)(void *context, u64 ring_id) -> void;
-
-        DeliverFn deliver = nullptr;
-        UnreadFn unread = nullptr;
-        ReleaseFn release = nullptr;
-        void *context = nullptr;
-        u64 ring_id = 0;
-        u64 key = 0;
-
-        [[nodiscard]]
-        auto bound() const noexcept -> bool {
-            return deliver != nullptr;
-        }
-    };
-
-    /// Binds the interrupt to an EventRing through |sink|, delivering interrupts via
-    /// `sink.deliver` until `unbind_ring()` or `destroy()`.
+    /// Behavior: an interrupt pending already goes out at once. The slot stays set aside until
+    /// unbind_ring() or destroy(): an interrupt is sent only once the last one's completion has been
+    /// read (ack()), so one slot serves them all.
     ///
     /// Returns:
-    /// - `Status::Ok` on bind (delivering any already-pending interrupt immediately).
-    /// - `Status::InvArgs` if `sink.deliver` is null.
-    /// - `Status::Cancelled` if destroyed; `Status::BadState` if a waiter is parked;
-    ///   `Status::AlreadyBound` if already bound to a port or ring.
+    ///   - Ok: bound.
+    ///   - Cancelled: destroyed. BadState: a thread waits on it. AlreadyBound: to a port or a ring.
+    ///     The slot is given back.
+    ///
+    /// Pre:
+    ///   - |slot| holds one.
     [[nodiscard]]
-    auto bind_ring(RingSink sink) -> Status;
+    auto bind_ring(EventRingReservation slot, u64 key) -> Status;
 
     /// Unbinds the interrupt from its EventRing and releases the ring's reserved slot.
     ///
@@ -343,6 +325,11 @@ class InterruptDispatcher: public Dispatcher {
     [[nodiscard]]
     auto park() -> Status;
 
+    [[nodiscard]]
+    TA_REQUIRES(m_spinlock) auto is_bound_to_ring() const -> bool {
+        return static_cast<bool>(m_ring.slot.ring());
+    }
+
     /// Delivers the pending interrupt, the time of which the caller has just
     /// recorded: as a packet to the bound port, or by signalling a waiter.
     /// What trigger() and handle_interrupt() share once each has its time.
@@ -361,8 +348,7 @@ class InterruptDispatcher: public Dispatcher {
     TA_REQUIRES(m_spinlock)
     auto send_packet_locked() -> bool;
 
-    /// Sends the pending interrupt to the bound EventRing through m_ring_sink and clears the
-    /// pending time on success.
+    /// Sends the pending interrupt to the bound event ring and clears the pending time on success.
     TA_REQUIRES(m_spinlock)
     auto deliver_ring_locked() -> bool;
 
@@ -380,9 +366,17 @@ class InterruptDispatcher: public Dispatcher {
     /// is unbound or freed.
     ustl::Arc<PortDispatcher> m_port TA_GUARDED(m_spinlock);
     PortInterruptPacket m_port_packet;
-    RingSink m_ring_sink TA_GUARDED(m_spinlock){};
-    /// Where the last completion sent to the bound EventRing stands on its queue.
-    ustl::Option<u32> m_ring_position TA_GUARDED(m_spinlock);
+
+    /// The event ring the interrupt is bound to, if any.
+    struct RingBinding {
+        /// Empty of slots once the object is destroyed, when it only keeps the ring until a thread
+        /// drops it: what destroys the object may be an interrupt.
+        EventRingReservation slot;
+        u64 key = 0;
+        /// Where the last completion sent there stands on its queue.
+        ustl::Option<u32> last_position;
+    };
+    RingBinding m_ring TA_GUARDED(m_spinlock);
 };
 
 } // namespace ours::object

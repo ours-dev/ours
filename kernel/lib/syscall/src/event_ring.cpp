@@ -3,7 +3,6 @@
 #include <syscall/handlers.hpp>
 
 #include "publish.hpp"
-#include <event_ring_k/event_broker.hpp>
 #include <ours/event_ring.hpp>
 #include <ours/object/endpoint_dispatcher.hpp>
 #include <ours/object/event_ring_dispatcher.hpp>
@@ -16,11 +15,10 @@
 #include <ours/types.hpp>
 
 namespace ours::syscall {
-using event_ring_k::EventBroker;
+using object::EventRingDispatcher;
 using object::KernelHandle;
 using object::ProcessDispatcher;
 using object::TimerDispatcher;
-using object::VmoDispatcher;
 
 namespace {
     constexpr u32 VALID_RING_ENTER_OPTIONS = std::to_underlying(EventRingEnterOptions::Wait) |
@@ -87,20 +85,13 @@ auto event_ring_create(EventRingCreateOptions const options,
     if (process == nullptr) {
         return Status::BadState;
     }
-    auto &broker = EventBroker::global();
-
-    KernelHandle<object::EventRingDispatcher> ring;
-    Rights ring_rights = Rights::None;
-    KernelHandle<VmoDispatcher> vmo;
-    Rights vmo_rights = Rights::None;
-    if (auto const st = broker.create_ring(process->handle_table_arc(), options, &ring,
-                                           &ring_rights, &vmo, &vmo_rights);
-        st != Status::Ok) {
-        return st;
+    auto made = EventRingDispatcher::create(process->handle_table_arc(), options);
+    if (!made) {
+        return made.unwrap_err();
     }
-
-    return publish_pair({.object = ustl::move(ring), .rights = ring_rights, .out = ring_out},
-                        {.object = ustl::move(vmo), .rights = vmo_rights, .out = vmo_out});
+    return publish_pair(
+        {.object = ustl::move(made->ring), .rights = made->ring_rights, .out = ring_out},
+        {.object = ustl::move(made->memory), .rights = made->memory_rights, .out = vmo_out});
 }
 
 /// Derives a narrower or one-way badged `Uandle` from |src_handle| (`BadHandle > AccessDenied >
@@ -142,13 +133,20 @@ auto uandle_revoke(ours::Uandle const target_handle, ours::Uandle const notify_r
         }
     }
 
-    auto &broker = EventBroker::global();
     auto const badge = target.badge->value();
-    auto status = broker.revoke_badge(target);
-    if (status == Status::Ok && notify_disp) {
-        status = broker.post_badge_revoked(*notify_disp, badge);
+    if (auto const status = target.revoke(); status != Status::Ok || !notify_disp) {
+        return status;
     }
-    return status;
+    return notify_disp->post({
+        .kind = CompletionKind::BadgeRevoked,
+        .mode = PayloadMode::Inline,
+        .inline_size = 0,
+        .status = 0,
+        .correlation_id = 0,
+        .sender_badge = badge,
+        .reply = ours::Uandle::Invalid,
+        .ordinal = 0,
+    });
 }
 
 /// Enters |ring| to flush up to |max_submit| SQ descriptors and optionally block for send credits
@@ -180,22 +178,21 @@ auto event_ring_enter(ours::Uandle const ring, u32 const max_submit,
         return Status::InvArgs;
     }
 
-    u32 submitted = 0;
-    u32 cq_ready = 0;
-    auto const st =
-        EventBroker::global().enter_ring(process->handle_table_arc(), *ring_disp, ring, max_submit,
-                                         options, deadline, &submitted, &cq_ready);
+    EventRingDispatcher::Progress done;
+    auto const st = ring_disp->enter(process->handle_table_arc(), ring, max_submit, options,
+                                     time::Deadline::from_instant(deadline), &done);
     if (st != Status::Ok && st != Status::TimeOut && st != Status::ShouldWait) {
         return st;
     }
 
     if (!submitted_out.is_null()) {
-        if (auto const copy_st = submitted_out.copy_to_user(submitted); copy_st != Status::Ok) {
+        if (auto const copy_st = submitted_out.copy_to_user(done.num_submitted);
+            copy_st != Status::Ok) {
             return copy_st;
         }
     }
     if (!cq_ready_out.is_null()) {
-        if (auto const copy_st = cq_ready_out.copy_to_user(cq_ready); copy_st != Status::Ok) {
+        if (auto const copy_st = cq_ready_out.copy_to_user(done.num_ready); copy_st != Status::Ok) {
             return copy_st;
         }
     }

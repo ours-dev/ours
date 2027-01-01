@@ -8,7 +8,6 @@
 #include <ours/types.hpp>
 
 #include <array>
-#include <expected>
 #include <utility>
 
 #include <cstring>
@@ -17,6 +16,7 @@
 #include <ecs_cap/entity_id.hpp>
 #include <ecs_cap/quota_pool.hpp>
 #include <ecs_cap/soa_pool.hpp>
+#include <ustl/result.hpp>
 
 namespace event_ring {
 struct SandboxTag {};
@@ -217,7 +217,7 @@ class RingRouter final {
 
     [[nodiscard]]
     auto create_sandbox(ecs_cap::QuotaId const quota) noexcept
-        -> std::expected<SandboxId, ecs_cap::Err> {
+        -> ustl::Result<SandboxId, ecs_cap::Err> {
         return m_sandboxes.allocate(m_quotas, quota, SandboxMeta{.quota = quota});
     }
 
@@ -231,25 +231,25 @@ class RingRouter final {
 
     [[nodiscard]]
     auto insert_cap(SandboxId const sb, ecs_cap::Capability const &cap) noexcept
-        -> std::expected<ours::Uandle, ours::RingErr> {
+        -> ustl::Result<ours::Uandle, ours::RingErr> {
         auto *const table = cap_table(sb);
         if (table == nullptr) {
-            return std::unexpected(ours::RingErr::InvalidSandbox);
+            return ustl::err(ours::RingErr::InvalidSandbox);
         }
         auto const slot = table->insert(cap);
         if (!slot.has_value()) {
-            return std::unexpected(ours::RingErr::CapError);
+            return ustl::err(ours::RingErr::CapError);
         }
-        return slot_to_uandle(*slot);
+        return ustl::ok(slot_to_uandle(*slot));
     }
 
     [[nodiscard]]
     auto resolve_cap(SandboxId const sb, ours::Uandle const h,
                      ecs_cap::Rights const required = ecs_cap::Rights::None) noexcept
-        -> std::expected<ecs_cap::Capability, ecs_cap::Err> {
+        -> ustl::Result<ecs_cap::Capability, ecs_cap::Err> {
         auto *const table = cap_table(sb);
         if (table == nullptr) {
-            return std::unexpected(ecs_cap::Err::InvalidId);
+            return ustl::err(ecs_cap::Err::InvalidId);
         }
         return table->resolve(uandle_to_slot(h), required);
     }
@@ -257,15 +257,15 @@ class RingRouter final {
     /// Allocates an EventRing owned by |sb| and installs full default authority into |sb|'s table.
     [[nodiscard]]
     auto create_ring(SandboxId const sb) noexcept
-        -> std::expected<RingEndpointHandle, ours::RingErr> {
+        -> ustl::Result<RingEndpointHandle, ours::RingErr> {
         auto const meta = m_sandboxes.template column<SandboxMeta>(sb);
         if (!meta.has_value()) {
-            return std::unexpected(ours::RingErr::InvalidSandbox);
+            return ustl::err(ours::RingErr::InvalidSandbox);
         }
         auto const quota = (*meta)->quota;
         auto const ring_id = m_rings.allocate(m_quotas, quota, RingMeta{.owner = sb});
         if (!ring_id.has_value()) {
-            return std::unexpected(ours::RingErr::CapError);
+            return ustl::err(ours::RingErr::CapError);
         }
         m_ring_pages[ring_id->index].reset();
 
@@ -277,23 +277,23 @@ class RingRouter final {
         auto const slot = m_cap_tables[sb.index].insert(cap);
         if (!slot.has_value()) {
             auto _ = m_rings.destroy(m_quotas, *ring_id);
-            return std::unexpected(ours::RingErr::CapError);
+            return ustl::err(ours::RingErr::CapError);
         }
-        return RingEndpointHandle{.ring_id = *ring_id, .handle = slot_to_uandle(*slot)};
+        return ustl::ok(RingEndpointHandle{.ring_id = *ring_id, .handle = slot_to_uandle(*slot)});
     }
 
     /// Allocates a decoupled logical Endpoint owned by |sb| and installs full default authority.
     [[nodiscard]]
     auto create_endpoint(SandboxId const sb) noexcept
-        -> std::expected<LogicalEndpointHandle, ours::RingErr> {
+        -> ustl::Result<LogicalEndpointHandle, ours::RingErr> {
         auto const meta = m_sandboxes.template column<SandboxMeta>(sb);
         if (!meta.has_value()) {
-            return std::unexpected(ours::RingErr::InvalidSandbox);
+            return ustl::err(ours::RingErr::InvalidSandbox);
         }
         auto const quota = (*meta)->quota;
         auto const ep_id = m_endpoints.allocate(m_quotas, quota, EndpointMeta{.owner = sb});
         if (!ep_id.has_value()) {
-            return std::unexpected(ours::RingErr::CapError);
+            return ustl::err(ours::RingErr::CapError);
         }
         auto const cap = ecs_cap::Capability::make(
             ecs_cap::PrimitiveKind::Endpoint,
@@ -303,9 +303,10 @@ class RingRouter final {
         auto const slot = m_cap_tables[sb.index].insert(cap);
         if (!slot.has_value()) {
             auto _ = m_endpoints.destroy(m_quotas, *ep_id);
-            return std::unexpected(ours::RingErr::CapError);
+            return ustl::err(ours::RingErr::CapError);
         }
-        return LogicalEndpointHandle{.endpoint_id = *ep_id, .handle = slot_to_uandle(*slot)};
+        return ustl::ok(
+            LogicalEndpointHandle{.endpoint_id = *ep_id, .handle = slot_to_uandle(*slot)});
     }
 
     /// Reserves |slots| completion credits on |ring_id| exclusively for asynchronous Oneshot kernel
@@ -313,13 +314,13 @@ class RingRouter final {
     /// starve or drop asynchronous wakeups.
     [[nodiscard]]
     auto reserve_async_slots(EventRingId const ring_id, u32 const slots) noexcept
-        -> std::expected<void, ours::RingErr> {
+        -> ustl::Result<void, ours::RingErr> {
         auto const meta = m_rings.template column<RingMeta>(ring_id);
         if (!meta.has_value() || slots >= RingCapacity) {
-            return std::unexpected(ours::RingErr::InvalidRing);
+            return ustl::err(ours::RingErr::InvalidRing);
         }
         (*meta)->reserved_async_slots = slots;
-        return {};
+        return ustl::ok();
     }
 
     /// Mints a one-way badged write/send `Uandle` from |server_target| in |server_sb| and installs
@@ -327,37 +328,37 @@ class RingRouter final {
     [[nodiscard]]
     auto grant_badged_send(SandboxId const server_sb, ours::Uandle const server_target,
                            SandboxId const client_sb, u64 const client_badge) noexcept
-        -> std::expected<ours::Uandle, ours::RingErr> {
+        -> ustl::Result<ours::Uandle, ours::RingErr> {
         auto *const server_caps = cap_table(server_sb);
         auto *const client_caps = cap_table(client_sb);
         auto const client_meta = m_sandboxes.template column<SandboxMeta>(client_sb);
         if (server_caps == nullptr || client_caps == nullptr || !client_meta.has_value()) {
-            return std::unexpected(ours::RingErr::InvalidSandbox);
+            return ustl::err(ours::RingErr::InvalidSandbox);
         }
         auto const base = server_caps->resolve(uandle_to_slot(server_target),
                                                ecs_cap::Rights::Send | ecs_cap::Rights::Mint);
         if (!base.has_value()) {
-            return std::unexpected(ours::RingErr::CapError);
+            return ustl::err(ours::RingErr::CapError);
         }
         auto badged = base->attenuate(ecs_cap::Rights::Send, client_badge);
         if (!badged.has_value()) {
-            return std::unexpected(ours::RingErr::CapError);
+            return ustl::err(ours::RingErr::CapError);
         }
         badged->quota = (*client_meta)->quota;
         auto const installed = client_caps->insert(*badged);
         if (!installed.has_value()) {
-            return std::unexpected(ours::RingErr::CapError);
+            return ustl::err(ours::RingErr::CapError);
         }
-        return slot_to_uandle(*installed);
+        return ustl::ok(slot_to_uandle(*installed));
     }
 
     /// Enqueues a submission entry into |endpoint|'s user-writable submission ring.
     [[nodiscard]]
     auto submit(SandboxId const sb, RingEndpointHandle const endpoint,
-                ours::SubmissionEntry const &sqe) noexcept -> std::expected<void, ours::RingErr> {
+                ours::SubmissionEntry const &sqe) noexcept -> ustl::Result<void, ours::RingErr> {
         auto const pages = resolve_owned_pages(sb, endpoint.ring_id);
         if (!pages.has_value()) {
-            return std::unexpected(pages.error());
+            return ustl::err(pages.error());
         }
         ours::SpscRingView<ours::SubmissionEntry> sq{(*pages)->sq_ctrl, (*pages)->sq_entries};
         return sq.try_push(sqe);
@@ -371,11 +372,11 @@ class RingRouter final {
     [[nodiscard]]
     auto flush_submissions(SandboxId const sb, RingEndpointHandle const endpoint,
                            usize const budget = RingCapacity) noexcept
-        -> std::expected<usize, ours::RingErr> {
+        -> ustl::Result<usize, ours::RingErr> {
         auto const sender_meta = m_sandboxes.template column<SandboxMeta>(sb);
         auto const pages = resolve_owned_pages(sb, endpoint.ring_id);
         if (!sender_meta.has_value() || !pages.has_value()) {
-            return std::unexpected(ours::RingErr::InvalidRing);
+            return ustl::err(ours::RingErr::InvalidRing);
         }
         auto const sender_quota = (*sender_meta)->quota;
         auto &sender_caps = m_cap_tables[sb.index];
@@ -383,7 +384,7 @@ class RingRouter final {
         ours::SpscRingView<ours::SubmissionEntry> sq{(*pages)->sq_ctrl, (*pages)->sq_entries};
         auto const avail_res = sq.available();
         if (!avail_res.has_value()) {
-            return std::unexpected(avail_res.error());
+            return ustl::err(avail_res.error());
         }
         auto const limit =
             *avail_res < budget ? static_cast<u32>(*avail_res) : static_cast<u32>(budget);
@@ -438,17 +439,17 @@ class RingRouter final {
             }
         }
         sq.advance_head(cursor);
-        return delivered;
+        return ustl::ok(delivered);
     }
 
     /// Drains up to |budget| completion entries from |endpoint|'s completion ring.
     template <typename Fn>
     [[nodiscard]]
     auto drain_completions(RingEndpointHandle const endpoint, usize const budget,
-                           Fn &&consume) noexcept -> std::expected<usize, ours::RingErr> {
+                           Fn &&consume) noexcept -> ustl::Result<usize, ours::RingErr> {
         auto const pages = resolve_pages(endpoint.ring_id);
         if (!pages.has_value()) {
-            return std::unexpected(pages.error());
+            return ustl::err(pages.error());
         }
         ours::SpscRingView<ours::CompletionEntry> cq{(*pages)->cq_ctrl, (*pages)->cq_entries};
         return cq.drain(budget, std::forward<Fn>(consume));
@@ -458,10 +459,10 @@ class RingRouter final {
     /// reserved asynchronous Oneshot CQ slots).
     [[nodiscard]]
     auto post_irq(EventRingId const target_ring, u64 const irq_vector, u64 const timestamp) noexcept
-        -> std::expected<void, ours::RingErr> {
+        -> ustl::Result<void, ours::RingErr> {
         auto const pages = resolve_pages(target_ring);
         if (!pages.has_value()) {
-            return std::unexpected(pages.error());
+            return ustl::err(pages.error());
         }
         ours::CompletionEntry cqe{
             .kind = ours::CompletionKind::IrqFired,
@@ -481,10 +482,10 @@ class RingRouter final {
     /// Delivers a monotonic timer expiration completion directly into |target_ring|.
     [[nodiscard]]
     auto post_timer(EventRingId const target_ring, u64 const timer_badge,
-                    u64 const timestamp) noexcept -> std::expected<void, ours::RingErr> {
+                    u64 const timestamp) noexcept -> ustl::Result<void, ours::RingErr> {
         auto const pages = resolve_pages(target_ring);
         if (!pages.has_value()) {
-            return std::unexpected(pages.error());
+            return ustl::err(pages.error());
         }
         ours::CompletionEntry cqe{
             .kind = ours::CompletionKind::TimerExpired,
@@ -505,10 +506,10 @@ class RingRouter final {
     [[nodiscard]]
     auto post_signal(EventRingId const target_ring, u64 const signal_badge,
                      ours::SignalObservedPayload const &obs) noexcept
-        -> std::expected<void, ours::RingErr> {
+        -> ustl::Result<void, ours::RingErr> {
         auto const pages = resolve_pages(target_ring);
         if (!pages.has_value()) {
-            return std::unexpected(pages.error());
+            return ustl::err(pages.error());
         }
         ours::CompletionEntry cqe{
             .kind = ours::CompletionKind::SignalObserved,
@@ -530,9 +531,9 @@ class RingRouter final {
     [[nodiscard]]
     auto revoke_quota_and_notify(ecs_cap::QuotaId const quota, EventRingId const server_ring,
                                  u64 const revoked_badge) noexcept
-        -> std::expected<void, ours::RingErr> {
+        -> ustl::Result<void, ours::RingErr> {
         if (!m_quotas.revoke(quota).has_value()) {
-            return std::unexpected(ours::RingErr::CapError);
+            return ustl::err(ours::RingErr::CapError);
         }
         for (auto &table: m_cap_tables) {
             table.sweep_revoked(m_quotas);
@@ -545,7 +546,7 @@ class RingRouter final {
 
         auto const pages = resolve_pages(server_ring);
         if (!pages.has_value()) {
-            return std::unexpected(pages.error());
+            return ustl::err(pages.error());
         }
         ours::CompletionEntry const notice{
             .kind = ours::CompletionKind::BadgeRevoked,
@@ -590,21 +591,21 @@ class RingRouter final {
 
     [[nodiscard]]
     auto resolve_pages(EventRingId const ring_id) noexcept
-        -> std::expected<RingPages *, ours::RingErr> {
+        -> ustl::Result<RingPages *, ours::RingErr> {
         if (!m_rings.template column<RingMeta>(ring_id).has_value()) {
-            return std::unexpected(ours::RingErr::InvalidRing);
+            return ustl::err(ours::RingErr::InvalidRing);
         }
-        return &m_ring_pages[ring_id.index];
+        return ustl::ok(&m_ring_pages[ring_id.index]);
     }
 
     [[nodiscard]]
     auto resolve_owned_pages(SandboxId const sb, EventRingId const ring_id) noexcept
-        -> std::expected<RingPages *, ours::RingErr> {
+        -> ustl::Result<RingPages *, ours::RingErr> {
         auto const meta = m_rings.template column<RingMeta>(ring_id);
         if (!meta.has_value() || (*meta)->owner != sb) {
-            return std::unexpected(ours::RingErr::InvalidRing);
+            return ustl::err(ours::RingErr::InvalidRing);
         }
-        return &m_ring_pages[ring_id.index];
+        return ustl::ok(&m_ring_pages[ring_id.index]);
     }
 
     [[nodiscard]]
@@ -846,23 +847,23 @@ class RingRouter final {
 
     [[nodiscard]]
     auto select_endpoint_worker(ServiceEndpointId const ep_id, u64 const badge) noexcept
-        -> std::expected<EventRingId, RouteOutcome> {
+        -> ustl::Result<EventRingId, RouteOutcome> {
         auto const ep_meta = m_endpoints.template column<EndpointMeta>(ep_id);
         if (!ep_meta.has_value()) {
-            return std::unexpected(RouteOutcome::Rejected);
+            return ustl::err(RouteOutcome::Rejected);
         }
         auto &meta = **ep_meta;
         if (meta.worker_count == 0u) {
-            return std::unexpected(RouteOutcome::Backpressured);
+            return ustl::err(RouteOutcome::Backpressured);
         }
         if (meta.worker_count == 1u) {
             auto const single = meta.workers[0];
             if (!m_rings.template column<RingMeta>(single).has_value()) {
                 meta.workers[0] = {};
                 meta.worker_count = 0u;
-                return std::unexpected(RouteOutcome::Backpressured);
+                return ustl::err(RouteOutcome::Backpressured);
             }
-            return single;
+            return ustl::ok(single);
         }
         u32 const start = badge != 0u
                               ? static_cast<u32>((badge ^ (badge >> 32u)) % meta.worker_count)
@@ -871,10 +872,10 @@ class RingRouter final {
             auto const candidate = meta.workers[(start + off) % meta.worker_count];
             if (m_rings.template column<RingMeta>(candidate).has_value() &&
                 cq_unreserved_free(candidate) > 0u) {
-                return candidate;
+                return ustl::ok(candidate);
             }
         }
-        return std::unexpected(RouteOutcome::Backpressured);
+        return ustl::err(RouteOutcome::Backpressured);
     }
 
     [[nodiscard]]

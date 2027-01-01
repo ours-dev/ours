@@ -421,7 +421,7 @@ Builds a submission unbinding |signal_source|.
 ```cpp
 template <InlinePayload T>
 [[nodiscard]]
-auto read_inline() const noexcept -> std::expected<T, RingErr>;
+auto read_inline() const noexcept -> ustl::Result<T, RingErr>;
 ```
 
 Decodes an inline payload of type `T`.
@@ -430,7 +430,7 @@ Decodes an inline payload of type `T`.
 
 ```cpp
 [[nodiscard]]
-auto read_frame_slice() const noexcept -> std::expected<FrameSliceDesc, RingErr>;
+auto read_frame_slice() const noexcept -> ustl::Result<FrameSliceDesc, RingErr>;
 ```
 
 Decodes a `FrameSliceDesc` payload.
@@ -439,7 +439,7 @@ Decodes a `FrameSliceDesc` payload.
 
 ```cpp
 [[nodiscard]]
-auto read_handle_transfer() const noexcept -> std::expected<HandleTransferDesc, RingErr>;
+auto read_handle_transfer() const noexcept -> ustl::Result<HandleTransferDesc, RingErr>;
 ```
 
 Decodes a `HandleTransferDesc` payload.
@@ -458,7 +458,7 @@ completion ring.
 ```cpp
 template <InlinePayload T>
 [[nodiscard]]
-auto read_inline() const noexcept -> std::expected<T, RingErr>;
+auto read_inline() const noexcept -> ustl::Result<T, RingErr>;
 ```
 
 Decodes an inline payload of type `T`.
@@ -467,7 +467,7 @@ Decodes an inline payload of type `T`.
 
 ```cpp
 [[nodiscard]]
-auto read_frame_slice() const noexcept -> std::expected<FrameSliceDesc, RingErr>;
+auto read_frame_slice() const noexcept -> ustl::Result<FrameSliceDesc, RingErr>;
 ```
 
 Decodes a `FrameSliceDesc` payload.
@@ -476,7 +476,7 @@ Decodes a `FrameSliceDesc` payload.
 
 ```cpp
 [[nodiscard]]
-auto read_handle_transfer() const noexcept -> std::expected<HandleTransferDesc, RingErr>;
+auto read_handle_transfer() const noexcept -> ustl::Result<HandleTransferDesc, RingErr>;
 ```
 
 Decodes a `HandleTransferDesc` payload.
@@ -676,7 +676,7 @@ Returns the underlying `DynamicRingView`.
 
 ```cpp
 [[nodiscard]]
-auto push_sq(SubmissionEntry const &sqe) noexcept -> std::expected<void, RingErr>;
+auto push_sq(SubmissionEntry const &sqe) noexcept -> ustl::Result<void, RingErr>;
 ```
 
 Enqueues a submission descriptor onto this ring's submission queue.
@@ -686,7 +686,7 @@ Enqueues a submission descriptor onto this ring's submission queue.
 ```cpp
 [[nodiscard]]
 auto bind_interrupt(Uandle const irq, u64 const key, u32 const line_options = 0,
-                    u32 const correlation_id = 0) noexcept -> std::expected<void, RingErr>;
+                    u32 const correlation_id = 0) noexcept -> ustl::Result<void, RingErr>;
 ```
 
 Enqueues an `InterruptOp::Bind` targeting this ring.
@@ -696,7 +696,7 @@ Enqueues an `InterruptOp::Bind` targeting this ring.
 ```cpp
 [[nodiscard]]
 auto ack_interrupt(Uandle const irq, u32 const correlation_id = 0) noexcept
-    -> std::expected<void, RingErr>;
+    -> ustl::Result<void, RingErr>;
 ```
 
 Enqueues an `InterruptOp::Ack` for |irq|.
@@ -706,7 +706,7 @@ Enqueues an `InterruptOp::Ack` for |irq|.
 ```cpp
 [[nodiscard]]
 auto unbind_interrupt(Uandle const irq, u32 const correlation_id = 0) noexcept
-    -> std::expected<void, RingErr>;
+    -> ustl::Result<void, RingErr>;
 ```
 
 Enqueues an `InterruptOp::Unbind` for |irq|.
@@ -716,7 +716,7 @@ Enqueues an `InterruptOp::Unbind` for |irq|.
 ```cpp
 [[nodiscard]]
 auto trigger_interrupt(Uandle const irq, u64 const timestamp,
-                       u32 const correlation_id = 0) noexcept -> std::expected<void, RingErr>;
+                       u32 const correlation_id = 0) noexcept -> ustl::Result<void, RingErr>;
 ```
 
 Enqueues an `InterruptOp::Trigger` for virtual |irq| with |timestamp|.
@@ -726,7 +726,7 @@ Enqueues an `InterruptOp::Trigger` for virtual |irq| with |timestamp|.
 ```cpp
 [[nodiscard]]
 auto arm_timer(Uandle const timer, u64 const key, Instant const deadline,
-               u32 const correlation_id = 0) noexcept -> std::expected<void, RingErr>;
+               u32 const correlation_id = 0) noexcept -> ustl::Result<void, RingErr>;
 ```
 
 Enqueues a `TimerOp::ArmAbsolute` targeting this ring.
@@ -736,7 +736,7 @@ Enqueues a `TimerOp::ArmAbsolute` targeting this ring.
 ```cpp
 [[nodiscard]]
 auto cancel_timer(Uandle const timer, u32 const correlation_id = 0) noexcept
-    -> std::expected<void, RingErr>;
+    -> ustl::Result<void, RingErr>;
 ```
 
 Enqueues a `TimerOp::Cancel` for |timer|.
@@ -746,7 +746,7 @@ Enqueues a `TimerOp::Cancel` for |timer|.
 ```cpp
 [[nodiscard]]
 auto attach_endpoint(Uandle const endpoint, u32 const correlation_id = 0) noexcept
-    -> std::expected<void, RingErr>;
+    -> ustl::Result<void, RingErr>;
 ```
 
 Enqueues an `EndpointOp::AttachRing` attaching this ring to |endpoint|.
@@ -756,7 +756,7 @@ Enqueues an `EndpointOp::AttachRing` attaching this ring to |endpoint|.
 ```cpp
 [[nodiscard]]
 auto detach_endpoint(Uandle const endpoint, u32 const correlation_id = 0) noexcept
-    -> std::expected<void, RingErr>;
+    -> ustl::Result<void, RingErr>;
 ```
 
 Enqueues an `EndpointOp::DetachRing` detaching this ring from |endpoint|.
@@ -767,7 +767,7 @@ Enqueues an `EndpointOp::DetachRing` detaching this ring from |endpoint|.
 template <InlinePayload T>
 [[nodiscard]]
 auto send(Uandle const target, u64 const ordinal, u32 const correlation_id,
-          T const &value) noexcept -> std::expected<void, RingErr>;
+          T const &value) noexcept -> ustl::Result<void, RingErr>;
 ```
 
 Enqueues a two-way inline RPC targeting |target| with replies routed back to
@@ -779,7 +779,7 @@ this ring.
 template <InlinePayload T>
 [[nodiscard]]
 auto send_one_way(Uandle const target, u64 const ordinal, u32 const correlation_id,
-                  T const &value) noexcept -> std::expected<void, RingErr>;
+                  T const &value) noexcept -> ustl::Result<void, RingErr>;
 ```
 
 Enqueues a one-way inline message targeting |target|.
@@ -790,7 +790,7 @@ Enqueues a one-way inline message targeting |target|.
 template <InlinePayload T>
 [[nodiscard]]
 auto reply(CompletionEntry const &request, T const &value) noexcept
-    -> std::expected<void, RingErr>;
+    -> ustl::Result<void, RingErr>;
 ```
 
 Enqueues an inline RPC reply matching |request|'s reply handle, ordinal, and
@@ -846,7 +846,7 @@ Submits all pending submission entries and waits until a completion arrives or
 template <typename Sb, typename Ep>
 [[nodiscard]]
 auto submit(Sb const , Ep const , SubmissionEntry const &sqe) noexcept
-    -> std::expected<void, RingErr>;
+    -> ustl::Result<void, RingErr>;
 ```
 
 Adapter conforming to `svc_coro::CoroServiceHost::pump_protocol`.
@@ -856,7 +856,7 @@ Adapter conforming to `svc_coro::CoroServiceHost::pump_protocol`.
 ```cpp
 template <typename Fn>
 [[nodiscard]]
-auto drain_cq(usize const budget, Fn &&consume) noexcept -> std::expected<usize, RingErr>;
+auto drain_cq(usize const budget, Fn &&consume) noexcept -> ustl::Result<usize, RingErr>;
 ```
 
 Drains up to |budget| completion entries from this ring's completion queue.
@@ -866,7 +866,7 @@ Drains up to |budget| completion entries from this ring's completion queue.
 ```cpp
 template <typename Fn>
 [[nodiscard]]
-auto drain_cq(Fn &&consume) noexcept -> std::expected<usize, RingErr>;
+auto drain_cq(Fn &&consume) noexcept -> ustl::Result<usize, RingErr>;
 ```
 
 Drains all currently ready completion entries from this ring's completion queue.
@@ -877,7 +877,7 @@ Drains all currently ready completion entries from this ring's completion queue.
 template <typename Ep, typename Fn>
 [[nodiscard]]
 auto drain_completions(Ep const , usize const budget, Fn &&consume) noexcept
-    -> std::expected<usize, RingErr>;
+    -> ustl::Result<usize, RingErr>;
 ```
 
 Adapter conforming to `svc_coro::CoroServiceHost::pump_protocol`.

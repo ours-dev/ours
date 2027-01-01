@@ -200,37 +200,21 @@ namespace {
             EXPECT_TRUE(!!(base1->signals() & Signals::PeerClosed));
         }
 
-        // EventRingDispatcher: mint_target + related_koid + teardown on_zero_handles.
+        // EventRingDispatcher: mint_target + related_koid + close on_zero_handles.
         {
-            KernelHandle<EndpointDispatcher> endpoint_kh;
-            Rights ep_rights = Rights::None;
-            ASSERT_EQ(EndpointDispatcher::create(&endpoint_kh, &ep_rights), Status::Ok);
-            auto endpoint = endpoint_kh.dispatcher();
-
-            KernelHandle<VmoDispatcher> vmo_kh;
-            Rights vmo_rights = Rights::None;
-            ASSERT_EQ(VmoDispatcher::create_resident(PAGE_SIZE, vmo_kh, vmo_rights), Status::Ok);
-            auto backing_vmo = vmo_kh.dispatcher()->paged();
-
-            u64 torn_down_id = 0;
-            KernelHandle<EventRingDispatcher> ring_kh;
-            Rights ring_rights = Rights::None;
-            ASSERT_EQ(EventRingDispatcher::create(
-                          42u, ustl::move(endpoint_kh), backing_vmo,
-                          [](void *const ctx, u64 const ring_id) -> void {
-                              *static_cast<u64 *>(ctx) = ring_id;
-                          },
-                          &torn_down_id, &ring_kh, &ring_rights),
-                      Status::Ok);
-
-            ustl::Arc<Dispatcher> ring_base = ring_kh.dispatcher();
-            EXPECT_EQ(ring_base->related_koid(), endpoint->koid());
+            auto made = EventRingDispatcher::create(
+                ustl::Arc<HandleTable>::adopt(new (mm::ALLOC_KERNEL) HandleTable()),
+                EventRingCreateOptions::None);
+            ASSERT_TRUE(made.is_ok());
+            auto const ring = made->ring.dispatcher();
+            ustl::Arc<Dispatcher> ring_base = made->ring.dispatcher();
+            EXPECT_EQ(ring_base->related_koid(), ring->endpoint()->koid());
             auto target = ring_base->mint_target();
             ASSERT_TRUE(static_cast<bool>(target));
-            EXPECT_EQ(target->koid(), endpoint->koid());
+            EXPECT_EQ(target->koid(), ring->endpoint()->koid());
 
-            ring_kh.reset();
-            EXPECT_EQ(torn_down_id, 42u);
+            made->ring.reset();
+            EXPECT_FALSE(ring->is_open());
         }
 
         // VirtualInterruptDispatcher: static InterruptDispatcher dispatch through Dispatcher base.

@@ -6,6 +6,7 @@
 #include <ours/dpc.hpp>
 #include <ours/lockdep.hpp>
 #include <ours/object/dispatcher.hpp>
+#include <ours/object/event_ring_reservation.hpp>
 #include <ours/object/handle.hpp>
 #include <ours/sync/mutex.hpp>
 #include <ours/sync/spin_lock.hpp>
@@ -25,7 +26,7 @@ using TimerDispatcherBase = SoloDispatcher<TimerDispatcher, RIGHTS_DEFAULT_TIMER
 
 /// A monotonic oneshot timer exposed as a kernel object.
 ///
-/// The dispatcher owns a `time::Timer` and an optional opaque `RingSink` delivery target.
+/// The dispatcher owns a `time::Timer` and, while armed, a slot on the ring its expiry goes to.
 /// Thread-context arm, cancel, and teardown operations serialize on `m_op_lock` so
 /// `time::Timer::cancel()` always runs with `m_state_lock` dropped, preventing deadlocks with
 /// expiration callbacks running in interrupt context.
@@ -40,26 +41,6 @@ class TimerDispatcher final: public TimerDispatcherBase {
     using Self = TimerDispatcher;
 
   public:
-    /// Opaque EventRing delivery target armed on this timer.
-    /// `deliver` runs in interrupt context upon expiration after releasing `m_state_lock`, taking
-    /// ownership of the ring's reserved completion slot; `release` returns that slot when the
-    /// timer is cancelled, re-armed, or closed before firing.
-    struct RingSink {
-        using DeliverFn = auto (*)(void *context, u64 ring_id, u64 key, Instant now) -> void;
-        using ReleaseFn = auto (*)(void *context, u64 ring_id) -> void;
-
-        DeliverFn deliver = nullptr;
-        ReleaseFn release = nullptr;
-        void *context = nullptr;
-        u64 ring_id = 0;
-        u64 key = 0;
-
-        [[nodiscard]]
-        auto bound() const noexcept -> bool {
-            return deliver != nullptr && release != nullptr;
-        }
-    };
-
     /// Creates a new disarmed monotonic `TimerDispatcher` into |out| with default rights in
     /// |rights|.
     ///
@@ -70,26 +51,26 @@ class TimerDispatcher final: public TimerDispatcherBase {
     [[nodiscard]]
     static auto create(KernelHandle<TimerDispatcher> *out, Rights *rights) -> Status;
 
-    /// Arms this timer for |deadline|, replacing any prior arming and delivering expiration to
-    /// |sink|.
+    /// Arms this timer for |deadline|, in place of any arming before it, to deliver its expiry as a
+    /// completion with |key| in |slot|.
     ///
-    /// Behavior: cancels any prior arming and invokes its `release` callback before installing
-    /// |sink|. `Signals::Signaled` is raised after the completion is delivered, by a Dpc, so a
+    /// Behavior: `Signals::Signaled` is raised after the completion is delivered, by a Dpc, so a
     /// reader of the completion may not see it yet.
     ///
     /// Returns:
-    ///   - `Status::Ok`: timer armed; ownership of |sink|'s reserved slot transfers to the timer.
-    ///   - `Status::InvArgs`: |sink| lacks a valid `deliver` or `release` callback.
-    ///   - `Status::Cancelled`: the timer's last handle has already closed.
+    ///   - Ok: armed.
+    ///   - Cancelled: the timer's last handle has closed. The slot is given back.
+    ///
+    /// Pre:
+    ///   - |slot| holds one.
     [[nodiscard]]
-    auto arm_ring(time::Deadline deadline, RingSink sink) -> Status;
+    auto arm_ring(time::Deadline deadline, EventRingReservation slot, u64 key) -> Status;
 
     /// Cancels any pending arming, waits for any in-flight expiration handler to finish, clears
-    /// `Signals::Signaled`, and releases any still-unconsumed `RingSink` credit.
+    /// `Signals::Signaled`, and gives back the slot of an arming that did not expire.
     auto cancel() -> void;
 
-    /// Marks the timer closed, cancels any armed timer, and releases any unconsumed `RingSink`
-    /// credit when the last user handle closes.
+    /// Marks the timer closed, and cancels any arming, when the last user handle closes.
     auto on_zero_handles() -> void;
 
   private:
@@ -113,6 +94,10 @@ class TimerDispatcher final: public TimerDispatcherBase {
     /// The Dpc's callback. It may drop the last reference to the object.
     static auto on_signal_dpc(Dpc *dpc) -> void;
 
+    /// Takes the slot of the last arming out, for the caller to drop with no spin lock held.
+    [[nodiscard]]
+    TA_REQUIRES(m_op_lock) auto take_slot() -> EventRingReservation;
+
     /// Raises Signals::Signaled if an expiry still owes it.
     TA_REQUIRES(m_op_lock)
     auto raise_owed_signal() -> void;
@@ -120,7 +105,10 @@ class TimerDispatcher final: public TimerDispatcherBase {
     mutable lockdep::Lock<sync::Mutex> m_op_lock{lockdep::lock_class<struct TimerOpMutex>};
     mutable lockdep::Lock<sync::SpinLock> m_state_lock{
         lockdep::lock_class<struct TimerStateSpinLock>};
-    RingSink m_sink TA_GUARDED(m_state_lock){};
+    /// Where the expiry goes. Spent by it, in interrupt context, and then kept for a thread to drop
+    /// with the next arming, a cancel or the Dpc.
+    EventRingReservation m_slot TA_GUARDED(m_state_lock);
+    u64 m_key TA_GUARDED(m_state_lock) = 0;
     Flags m_flags TA_GUARDED(m_state_lock) = Flags::None;
     /// The queued Dpc's reference to the object; empty when the Dpc is not queued.
     ustl::Arc<Self> m_signal_dpc_ref TA_GUARDED(m_state_lock);

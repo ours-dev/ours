@@ -180,6 +180,14 @@ class Handle final {
         return (m_rights & desired) == desired;
     }
 
+    /// Takes away every right |rights| does not name.
+    ///
+    /// Behavior: the handle stays what it was otherwise: the same object, badge, account and slot.
+    ///
+    /// Pre:
+    ///   - the handle is in no table, and grants |rights|.
+    auto narrow(Rights rights) -> void;
+
     /// Empty for a handle no badged mint made.
     [[nodiscard]]
     auto badge() const -> ustl::Arc<Badge> const & {
@@ -229,7 +237,8 @@ class Handle final {
     /// to; empty for a handle the kernel made on its own behalf.
     ustl::Arc<HandleAccount> m_account;
     ustl::Arc<Badge> m_badge;
-    Rights const m_rights;
+    /// Changed by narrow() alone, when no table lends the handle out.
+    Rights m_rights;
     u32 const m_base_value;
 
     /// Links this handle into the one HandleTable it is in. Guarded by that

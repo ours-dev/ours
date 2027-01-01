@@ -34,15 +34,15 @@
 #include <utility>
 
 #include <arch/spin_hint.hpp>
-#include <event_ring_k/event_broker.hpp>
 #include <heap/new.hpp>
 #include <ktest/ktest.hpp>
 #include <ktest/thread_group.hpp>
+#include <logz4/log.hpp>
 #include <ustl/option.hpp>
 
 namespace ours {
 namespace {
-    using event_ring_k::EventBroker;
+    using object::Dispatcher;
     using object::EndpointDispatcher;
     using object::EventRingDispatcher;
     using object::Handle;
@@ -57,6 +57,64 @@ namespace {
 
     constexpr KoId SERVER_DOMAIN = 0xE710'0001ull;
     constexpr KoId CLIENT_DOMAIN = 0xE710'0002ull;
+
+    using SharedPage = SharedRingPage<EVENT_RING_CAPACITY>;
+
+    /// What event_ring_create does, short of the handles, with where the kernel sees the queues.
+    auto make_ring(ustl::Arc<HandleTable> receiver, EventRingCreateOptions const options,
+                   KernelHandle<EventRingDispatcher> *const ring, Rights *const ring_rights,
+                   KernelHandle<VmoDispatcher> *const memory, Rights *const memory_rights,
+                   SharedPage **const page) -> Status {
+        auto made = EventRingDispatcher::create(ustl::move(receiver), options);
+        if (!made) {
+            return made.unwrap_err();
+        }
+        *page = reinterpret_cast<SharedPage *>(&made->ring.dispatcher()->view().sq_ctrl());
+        *ring = ustl::move(made->ring);
+        *ring_rights = made->ring_rights;
+        *memory = ustl::move(made->memory);
+        *memory_rights = made->memory_rights;
+        return Status::Ok;
+    }
+
+    /// What event_ring_enter does for a program whose handles are in |table|.
+    auto enter_ring(ustl::Arc<HandleTable> table, ours::Uandle const handle, u32 const max_submit,
+                    EventRingEnterOptions const options, Instant const deadline,
+                    u32 *const submitted, u32 *const cq_ready) -> Status {
+        ustl::Arc<EventRingDispatcher> ring;
+        if (auto const status = table->get_dispatcher(handle, Rights::Read, &ring);
+            status != Status::Ok) {
+            return status;
+        }
+        EventRingDispatcher::Progress done;
+        auto const status = ring->enter(ustl::move(table), handle, max_submit, options,
+                                        time::Deadline::from_instant(deadline), &done);
+        *submitted = done.num_submitted;
+        *cq_ready = done.num_ready;
+        return status;
+    }
+
+    auto enter_ring(ustl::Arc<HandleTable> table, ours::Uandle const handle, u32 const max_submit,
+                    EventRingEnterOptions const options, u32 *const submitted, u32 *const cq_ready)
+        -> Status {
+        return enter_ring(ustl::move(table), handle, max_submit, options, INSTANT_INFINITE,
+                          submitted, cq_ready);
+    }
+
+    /// Queues an interrupt's completion that no slot was set aside for.
+    auto post_irq(HandleTable &table, ours::Uandle const handle, u64 const vector,
+                  u64 const timestamp) -> Status {
+        ustl::Arc<EventRingDispatcher> ring;
+        if (auto const status = table.get_dispatcher(handle, Rights::Read, &ring);
+            status != Status::Ok) {
+            return status;
+        }
+        CompletionEntry cqe{.kind = CompletionKind::IrqFired,
+                            .inline_size = sizeof(timestamp),
+                            .sender_badge = vector};
+        std::memcpy(cqe.payload.data(), &timestamp, sizeof(timestamp));
+        return ring->post(cqe);
+    }
 
     struct EchoReq {
         u64 lhs = 0;
@@ -118,13 +176,11 @@ namespace {
 
         auto create_ring(KoId const domain, EventRingCreateOptions const options,
                          ours::Uandle *const ring_out, KernelHandle<VmoDispatcher> *const vmo_out,
-                         Rights *const vmo_rights_out, EventBroker::SharedPage **const page_out)
-            -> Status {
+                         Rights *const vmo_rights_out, SharedPage **const page_out) -> Status {
             KernelHandle<EventRingDispatcher> ring_kh;
             Rights ring_rights = Rights::None;
-            if (auto const st = EventBroker::global().create_ring(table_arc_for(domain), options,
-                                                                  &ring_kh, &ring_rights, vmo_out,
-                                                                  vmo_rights_out, page_out);
+            if (auto const st = make_ring(table_arc_for(domain), options, &ring_kh, &ring_rights,
+                                          vmo_out, vmo_rights_out, page_out);
                 st != Status::Ok) {
                 return st;
             }
@@ -224,13 +280,13 @@ namespace {
                     return st;
                 }
             }
-            auto &broker = EventBroker::global();
             auto const badge = target.badge->value();
-            auto st = broker.revoke_badge(target);
-            if (st == Status::Ok && notify_disp) {
-                st = broker.post_badge_revoked(*notify_disp, badge);
+            auto const st = target.revoke();
+            if (st != Status::Ok || !notify_disp) {
+                return st;
             }
-            return st;
+            return notify_disp->post(
+                CompletionEntry{.kind = CompletionKind::BadgeRevoked, .sender_badge = badge});
         }
     };
 
@@ -245,8 +301,8 @@ namespace {
         ours::Uandle send = ours::Uandle::Invalid;
         KernelHandle<VmoDispatcher> server_vmo;
         KernelHandle<VmoDispatcher> client_vmo;
-        EventBroker::SharedPage *server_page = nullptr;
-        EventBroker::SharedPage *client_page = nullptr;
+        SharedPage *server_page = nullptr;
+        SharedPage *client_page = nullptr;
 
         auto open() -> Status {
             if (auto const st = tables.open(); st != Status::Ok) {
@@ -290,9 +346,8 @@ namespace {
         static auto enter(ustl::Arc<HandleTable> const &table, ours::Uandle const ring) -> u32 {
             u32 submitted = 0;
             u32 cq_ready = 0;
-            auto _ = EventBroker::global().enter_ring(table, ring, EVENT_RING_CAPACITY,
-                                                      EventRingEnterOptions::None, &submitted,
-                                                      &cq_ready);
+            auto _ = enter_ring(table, ring, EVENT_RING_CAPACITY, EventRingEnterOptions::None,
+                                &submitted, &cq_ready);
             return submitted;
         }
 
@@ -314,14 +369,13 @@ namespace {
     }
 
     KTEST(EventRing, PinnedSharedVmoAndCrossDomainBadgedRpc) {
-        auto &broker = EventBroker::global();
         DomainTables tables;
         ASSERT_OK(tables.open());
 
         ours::Uandle server_cap = ours::Uandle::Invalid;
         KernelHandle<VmoDispatcher> server_vmo;
         Rights server_vmo_rights = Rights::None;
-        EventBroker::SharedPage *server_page = nullptr;
+        SharedPage *server_page = nullptr;
         ASSERT_OK(tables.create_ring(SERVER_DOMAIN, EventRingCreateOptions::None, &server_cap,
                                      &server_vmo, &server_vmo_rights, &server_page));
         ASSERT_NE(ours::Uandle::Invalid, server_cap);
@@ -337,7 +391,7 @@ namespace {
         ours::Uandle client_cap = ours::Uandle::Invalid;
         KernelHandle<VmoDispatcher> client_vmo;
         Rights client_vmo_rights = Rights::None;
-        EventBroker::SharedPage *client_page = nullptr;
+        SharedPage *client_page = nullptr;
         ASSERT_OK(tables.create_ring(CLIENT_DOMAIN, EventRingCreateOptions::None, &client_cap,
                                      &client_vmo, &client_vmo_rights, &client_page));
         ASSERT_NONNULL(client_page);
@@ -355,9 +409,8 @@ namespace {
                   tables.client->mint(client_send_cap, Rights::Write, 0xFA4Eull, &forged));
         u32 submitted = 0;
         u32 cq_ready = 0;
-        EXPECT_EQ(Status::BadType,
-                  broker.enter_ring(tables.client, client_send_cap, 0, EventRingEnterOptions::None,
-                                    &submitted, &cq_ready));
+        EXPECT_EQ(Status::BadType, enter_ring(tables.client, client_send_cap, 0,
+                                              EventRingEnterOptions::None, &submitted, &cq_ready));
 
         ours::EventRingView client_ep{*client_page, client_cap};
         ours::EventRingView server_ep{*server_page, server_cap};
@@ -368,13 +421,13 @@ namespace {
                                                             EchoReq{.lhs = 19, .rhs = 23}))
                         .has_value());
 
-        ASSERT_OK(broker.enter_ring(tables.client, client_cap, 16, EventRingEnterOptions::None,
-                                    &submitted, &cq_ready));
+        ASSERT_OK(enter_ring(tables.client, client_cap, 16, EventRingEnterOptions::None, &submitted,
+                             &cq_ready));
         EXPECT_EQ(1u, submitted);
         EXPECT_EQ(0u, cq_ready);
 
-        ASSERT_OK(broker.enter_ring(tables.server, server_cap, 0, EventRingEnterOptions::None,
-                                    &submitted, &cq_ready));
+        ASSERT_OK(enter_ring(tables.server, server_cap, 0, EventRingEnterOptions::None, &submitted,
+                             &cq_ready));
         EXPECT_EQ(0u, submitted);
         EXPECT_EQ(1u, cq_ready);
 
@@ -407,8 +460,8 @@ namespace {
                             EchoResp{.sum = 999, .echoed_badge = 0}))
                         .has_value());
 
-        ASSERT_OK(broker.enter_ring(tables.server, server_cap, 16, EventRingEnterOptions::None,
-                                    &submitted, &cq_ready));
+        ASSERT_OK(enter_ring(tables.server, server_cap, 16, EventRingEnterOptions::None, &submitted,
+                             &cq_ready));
         EXPECT_EQ(1u, submitted);
 
         EchoResp observed{};
@@ -426,21 +479,20 @@ namespace {
     }
 
     KTEST(EventRing, ZeroCopyFrameSliceBorrowingAndSessionRevocation) {
-        auto &broker = EventBroker::global();
         DomainTables tables;
         ASSERT_OK(tables.open());
 
         ours::Uandle server_cap = ours::Uandle::Invalid;
         KernelHandle<VmoDispatcher> server_vmo;
         Rights server_rights = Rights::None;
-        EventBroker::SharedPage *server_page = nullptr;
+        SharedPage *server_page = nullptr;
         ASSERT_OK(tables.create_ring(SERVER_DOMAIN, EventRingCreateOptions::None, &server_cap,
                                      &server_vmo, &server_rights, &server_page));
 
         ours::Uandle client_cap = ours::Uandle::Invalid;
         KernelHandle<VmoDispatcher> client_vmo;
         Rights client_rights = Rights::None;
-        EventBroker::SharedPage *client_page = nullptr;
+        SharedPage *client_page = nullptr;
         ASSERT_OK(tables.create_ring(CLIENT_DOMAIN, EventRingCreateOptions::None, &client_cap,
                                      &client_vmo, &client_rights, &client_page));
 
@@ -476,8 +528,8 @@ namespace {
 
         u32 submitted = 0;
         u32 cq_ready = 0;
-        ASSERT_OK(broker.enter_ring(tables.client, client_cap, 16, EventRingEnterOptions::None,
-                                    &submitted, &cq_ready));
+        ASSERT_OK(enter_ring(tables.client, client_cap, 16, EventRingEnterOptions::None, &submitted,
+                             &cq_ready));
         EXPECT_EQ(1u, submitted);
 
         ours::Uandle borrowed_ro_cap = ours::Uandle::Invalid;
@@ -545,8 +597,8 @@ namespace {
                         .push_sq(SubmissionEntry::make_reply(pending_reply, /*ordinal=*/11,
                                                              /*correlation_id=*/501, u64{1}))
                         .has_value());
-        ASSERT_OK(broker.enter_ring(tables.server, server_cap, 16, EventRingEnterOptions::None,
-                                    &submitted, &cq_ready));
+        ASSERT_OK(enter_ring(tables.server, server_cap, 16, EventRingEnterOptions::None, &submitted,
+                             &cq_ready));
         EXPECT_EQ(0u, submitted);
 
         // Closing the borrowed VMO handle drops it cleanly from SERVER_DOMAIN's table.
@@ -557,24 +609,23 @@ namespace {
     }
 
     KTEST(EventRing, UnifiedIrqDeliveryAndCorruptedRingDefense) {
-        auto &broker = EventBroker::global();
         DomainTables tables;
         ASSERT_OK(tables.open());
 
         ours::Uandle ring_cap = ours::Uandle::Invalid;
         KernelHandle<VmoDispatcher> ring_vmo;
         Rights vmo_rights = Rights::None;
-        EventBroker::SharedPage *ring_page = nullptr;
+        SharedPage *ring_page = nullptr;
         ASSERT_OK(tables.create_ring(SERVER_DOMAIN, EventRingCreateOptions::None, &ring_cap,
                                      &ring_vmo, &vmo_rights, &ring_page));
 
-        ASSERT_OK(broker.post_irq(*tables.server, ring_cap, /*irq_vector=*/42,
-                                  /*timestamp=*/987'654'321ull));
+        ASSERT_OK(post_irq(*tables.server, ring_cap, /*irq_vector=*/42,
+                           /*timestamp=*/987'654'321ull));
 
         u32 submitted = 0;
         u32 cq_ready = 0;
-        ASSERT_OK(broker.enter_ring(tables.server, ring_cap, 0, EventRingEnterOptions::None,
-                                    &submitted, &cq_ready));
+        ASSERT_OK(enter_ring(tables.server, ring_cap, 0, EventRingEnterOptions::None, &submitted,
+                             &cq_ready));
         EXPECT_EQ(1u, cq_ready);
 
         ours::EventRingView ep{*ring_page, ring_cap};
@@ -594,49 +645,46 @@ namespace {
         auto const saved_sq_head = ring_page->sq_ctrl.head.load(std::memory_order_relaxed);
         ring_page->sq_ctrl.tail.store(static_cast<u32>(EVENT_RING_CAPACITY + 5),
                                       std::memory_order_release);
-        EXPECT_EQ(Status::BadState,
-                  broker.enter_ring(tables.server, ring_cap, 16, EventRingEnterOptions::None,
-                                    &submitted, &cq_ready));
+        EXPECT_EQ(Status::BadState, enter_ring(tables.server, ring_cap, 16,
+                                               EventRingEnterOptions::None, &submitted, &cq_ready));
         ring_page->sq_ctrl.tail.store(saved_sq_head, std::memory_order_release);
 
         // Simulate untrusted shared-memory tampering altering kernel-owned CQ tail.
         auto const saved_cq_tail = ring_page->cq_ctrl.tail.load(std::memory_order_relaxed);
         ring_page->cq_ctrl.tail.store(saved_cq_tail + 7u, std::memory_order_release);
-        EXPECT_EQ(Status::BadState,
-                  broker.enter_ring(tables.server, ring_cap, 0, EventRingEnterOptions::None,
-                                    &submitted, &cq_ready));
-        EXPECT_EQ(Status::BadState, broker.post_irq(*tables.server, ring_cap, 43, 123ull));
+        EXPECT_EQ(Status::BadState, enter_ring(tables.server, ring_cap, 0,
+                                               EventRingEnterOptions::None, &submitted, &cq_ready));
+        EXPECT_EQ(Status::BadState, post_irq(*tables.server, ring_cap, 43, 123ull));
         ring_page->cq_ctrl.tail.store(saved_cq_tail, std::memory_order_release);
 
-        ASSERT_OK(broker.enter_ring(tables.server, ring_cap, 16, EventRingEnterOptions::None,
-                                    &submitted, &cq_ready));
+        ASSERT_OK(enter_ring(tables.server, ring_cap, 16, EventRingEnterOptions::None, &submitted,
+                             &cq_ready));
         EXPECT_EQ(0u, submitted);
         EXPECT_EQ(0u, cq_ready);
     }
 
     KTEST(EventRing, InBandCapabilityTransferAndFullCqRollback) {
-        auto &broker = EventBroker::global();
         DomainTables tables;
         ASSERT_OK(tables.open());
 
         ours::Uandle listener_cap = ours::Uandle::Invalid;
         KernelHandle<VmoDispatcher> listener_vmo;
         Rights listener_rights = Rights::None;
-        EventBroker::SharedPage *listener_page = nullptr;
+        SharedPage *listener_page = nullptr;
         ASSERT_OK(tables.create_ring(SERVER_DOMAIN, EventRingCreateOptions::None, &listener_cap,
                                      &listener_vmo, &listener_rights, &listener_page));
 
         ours::Uandle session_ring_cap = ours::Uandle::Invalid;
         KernelHandle<VmoDispatcher> session_vmo;
         Rights session_rights = Rights::None;
-        EventBroker::SharedPage *session_page = nullptr;
+        SharedPage *session_page = nullptr;
         ASSERT_OK(tables.create_ring(SERVER_DOMAIN, EventRingCreateOptions::None, &session_ring_cap,
                                      &session_vmo, &session_rights, &session_page));
 
         ours::Uandle client_cap = ours::Uandle::Invalid;
         KernelHandle<VmoDispatcher> client_vmo;
         Rights client_rights = Rights::None;
-        EventBroker::SharedPage *client_page = nullptr;
+        SharedPage *client_page = nullptr;
         ASSERT_OK(tables.create_ring(CLIENT_DOMAIN, EventRingCreateOptions::None, &client_cap,
                                      &client_vmo, &client_rights, &client_page));
 
@@ -672,8 +720,8 @@ namespace {
 
         u32 submitted = 0;
         u32 cq_ready = 0;
-        ASSERT_OK(broker.enter_ring(tables.client, client_cap, 16, EventRingEnterOptions::None,
-                                    &submitted, &cq_ready));
+        ASSERT_OK(enter_ring(tables.client, client_cap, 16, EventRingEnterOptions::None, &submitted,
+                             &cq_ready));
         EXPECT_EQ(1u, submitted);
 
         ours::Uandle reply_tok = ours::Uandle::Invalid;
@@ -699,9 +747,9 @@ namespace {
         // Fill client_ep's CQ as far as anything but the pending call's answer can: the slot kept
         // for that answer stays free.
         for (usize i = 0; i + 1u < EVENT_RING_CAPACITY; ++i) {
-            ASSERT_OK(broker.post_irq(*tables.client, client_cap, 100u + i, 5000ull + i));
+            ASSERT_OK(post_irq(*tables.client, client_cap, 100u + i, 5000ull + i));
         }
-        EXPECT_EQ(Status::ShouldWait, broker.post_irq(*tables.client, client_cap, 200u, 5200ull));
+        EXPECT_EQ(Status::ShouldWait, post_irq(*tables.client, client_cap, 200u, 5200ull));
 
         // A reply that cannot be delivered -- it transfers a handle that names nothing -- leaves
         // reply_tok as it was.
@@ -711,8 +759,8 @@ namespace {
                         .push_sq(SubmissionEntry::make_handle_transfer_reply(
                             reply_tok, nothing_desc, /*ordinal=*/300, /*correlation_id=*/77))
                         .has_value());
-        ASSERT_OK(broker.enter_ring(tables.server, listener_cap, 16, EventRingEnterOptions::None,
-                                    &submitted, &cq_ready));
+        ASSERT_OK(enter_ring(tables.server, listener_cap, 16, EventRingEnterOptions::None,
+                             &submitted, &cq_ready));
         EXPECT_EQ(0u, submitted);
 
         auto const session_reply_desc = HandleTransferDesc::mint_badged(
@@ -721,8 +769,8 @@ namespace {
                         .push_sq(SubmissionEntry::make_handle_transfer_reply(
                             reply_tok, session_reply_desc, /*ordinal=*/300, /*correlation_id=*/77))
                         .has_value());
-        ASSERT_OK(broker.enter_ring(tables.server, listener_cap, 16, EventRingEnterOptions::None,
-                                    &submitted, &cq_ready));
+        ASSERT_OK(enter_ring(tables.server, listener_cap, 16, EventRingEnterOptions::None,
+                             &submitted, &cq_ready));
         EXPECT_EQ(1u, submitted);
 
         ours::Uandle client_session_send = ours::Uandle::Invalid;
@@ -748,8 +796,8 @@ namespace {
                         .push_sq(SubmissionEntry::make_one_way(client_session_send, /*ordinal=*/301,
                                                                /*correlation_id=*/1, u64{777ull}))
                         .has_value());
-        ASSERT_OK(broker.enter_ring(tables.client, client_cap, 16, EventRingEnterOptions::None,
-                                    &submitted, &cq_ready));
+        ASSERT_OK(enter_ring(tables.client, client_cap, 16, EventRingEnterOptions::None, &submitted,
+                             &cq_ready));
         EXPECT_EQ(1u, submitted);
 
         u64 session_badge = 0;
@@ -773,29 +821,28 @@ namespace {
         u32 submitted = 0;
         u32 ready = 0;
         w.about_to_enter.signal();
-        auto const st = EventBroker::global().enter_ring(
-            w.table, w.ring_cap, /*max_submit=*/0, EventRingEnterOptions::Wait, &submitted, &ready);
+        auto const st = enter_ring(w.table, w.ring_cap, /*max_submit=*/0,
+                                   EventRingEnterOptions::Wait, &submitted, &ready);
         w.cq_ready.store(ready, std::memory_order_relaxed);
         w.status.store(st, std::memory_order_release);
         return 0;
     }
 
     KTEST(EventRing, BlockingWaitWakeupAndTeardownCancellation) {
-        auto &broker = EventBroker::global();
         DomainTables tables;
         ASSERT_OK(tables.open());
 
         ours::Uandle server_cap = ours::Uandle::Invalid;
         KernelHandle<VmoDispatcher> server_vmo;
         Rights server_rights = Rights::None;
-        EventBroker::SharedPage *server_page = nullptr;
+        SharedPage *server_page = nullptr;
         ASSERT_OK(tables.create_ring(SERVER_DOMAIN, EventRingCreateOptions::None, &server_cap,
                                      &server_vmo, &server_rights, &server_page));
 
         ours::Uandle client_cap = ours::Uandle::Invalid;
         KernelHandle<VmoDispatcher> client_vmo;
         Rights client_rights = Rights::None;
-        EventBroker::SharedPage *client_page = nullptr;
+        SharedPage *client_page = nullptr;
         ASSERT_OK(tables.create_ring(CLIENT_DOMAIN, EventRingCreateOptions::None, &client_cap,
                                      &client_vmo, &client_rights, &client_page));
 
@@ -824,8 +871,8 @@ namespace {
                         .has_value());
         u32 submitted = 0;
         u32 cq_ready = 0;
-        ASSERT_OK(broker.enter_ring(tables.client, client_cap, 16, EventRingEnterOptions::None,
-                                    &submitted, &cq_ready));
+        ASSERT_OK(enter_ring(tables.client, client_cap, 16, EventRingEnterOptions::None, &submitted,
+                             &cq_ready));
         EXPECT_EQ(1u, submitted);
 
         i32 retcode = 0;
@@ -849,14 +896,13 @@ namespace {
     }
 
     KTEST(EventRing, CapImportVmoAndRingBridge) {
-        auto &broker = EventBroker::global();
         DomainTables tables;
         ASSERT_OK(tables.open());
 
         ours::Uandle server_cap = ours::Uandle::Invalid;
         KernelHandle<VmoDispatcher> server_vmo;
         Rights server_rights = Rights::None;
-        EventBroker::SharedPage *server_page = nullptr;
+        SharedPage *server_page = nullptr;
         ASSERT_OK(tables.create_ring(SERVER_DOMAIN, EventRingCreateOptions::None, &server_cap,
                                      &server_vmo, &server_rights, &server_page));
 
@@ -871,8 +917,8 @@ namespace {
                                                Rights::Duplicate | Rights::Mint,
                                            &worker_ring_h));
         auto const worker_ring_cap = tables.client->add(ustl::move(worker_ring_h));
-        ASSERT_OK(broker.enter_ring(tables.client, worker_ring_cap, 0, EventRingEnterOptions::None,
-                                    &submitted, &cq_ready));
+        ASSERT_OK(enter_ring(tables.client, worker_ring_cap, 0, EventRingEnterOptions::None,
+                             &submitted, &cq_ready));
 
         auto const server_send =
             tables.give(*tables.server, server_cap, Rights::Write, 0, *tables.server);
@@ -881,7 +927,7 @@ namespace {
         ours::Uandle sup_ring_cap = ours::Uandle::Invalid;
         KernelHandle<VmoDispatcher> sup_ring_vmo;
         Rights sup_ring_rights = Rights::None;
-        EventBroker::SharedPage *sup_ring_page = nullptr;
+        SharedPage *sup_ring_page = nullptr;
         ASSERT_OK(tables.create_ring(SERVER_DOMAIN, EventRingCreateOptions::None, &sup_ring_cap,
                                      &sup_ring_vmo, &sup_ring_rights, &sup_ring_page));
 
@@ -904,8 +950,8 @@ namespace {
                                                        ours::Rights::Read, static_cast<u8>(0u)),
                             /*ordinal=*/55, /*correlation_id=*/1))
                         .has_value());
-        ASSERT_OK(broker.enter_ring(tables.server, sup_ring_cap, 16, EventRingEnterOptions::None,
-                                    &submitted, &cq_ready));
+        ASSERT_OK(enter_ring(tables.server, sup_ring_cap, 16, EventRingEnterOptions::None,
+                             &submitted, &cq_ready));
         EXPECT_EQ(0u, submitted);
 
         // With Transfer, the delegated InterruptDispatcher installs in CLIENT_DOMAIN and binds!
@@ -917,8 +963,8 @@ namespace {
                                                        static_cast<u8>(0u)),
                             /*ordinal=*/56, /*correlation_id=*/2))
                         .has_value());
-        ASSERT_OK(broker.enter_ring(tables.server, sup_ring_cap, 16, EventRingEnterOptions::None,
-                                    &submitted, &cq_ready));
+        ASSERT_OK(enter_ring(tables.server, sup_ring_cap, 16, EventRingEnterOptions::None,
+                             &submitted, &cq_ready));
         EXPECT_EQ(1u, submitted);
 
         ours::Uandle worker_hw_slot = ours::Uandle::Invalid;
@@ -935,20 +981,19 @@ namespace {
                         .push_sq(SubmissionEntry::make_interrupt_bind(worker_hw_slot,
                                                                       worker_ep.handle(), 0x99ull))
                         .has_value());
-        ASSERT_OK(broker.enter_ring(tables.client, worker_ring_cap, 16, EventRingEnterOptions::None,
-                                    &submitted, &cq_ready));
+        ASSERT_OK(enter_ring(tables.client, worker_ring_cap, 16, EventRingEnterOptions::None,
+                             &submitted, &cq_ready));
         EXPECT_EQ(1u, submitted);
     }
 
     KTEST(EventRing, PhysicalAndVirtualHwTokenSqeLifecycle) {
-        auto &broker = EventBroker::global();
         DomainTables tables;
         ASSERT_OK(tables.open());
 
         ours::Uandle ring_cap = ours::Uandle::Invalid;
         KernelHandle<VmoDispatcher> ring_vmo;
         Rights ring_rights = Rights::None;
-        EventBroker::SharedPage *ring_page = nullptr;
+        SharedPage *ring_page = nullptr;
         ASSERT_OK(tables.create_ring(SERVER_DOMAIN, EventRingCreateOptions::None, &ring_cap,
                                      &ring_vmo, &ring_rights, &ring_page));
         ours::EventRingView ep{*ring_page, ring_cap};
@@ -966,8 +1011,8 @@ namespace {
                 .has_value());
         u32 submitted = 0;
         u32 cq_ready = 0;
-        ASSERT_OK(broker.enter_ring(tables.server, ring_cap, 16, EventRingEnterOptions::None,
-                                    &submitted, &cq_ready));
+        ASSERT_OK(enter_ring(tables.server, ring_cap, 16, EventRingEnterOptions::None, &submitted,
+                             &cq_ready));
         EXPECT_EQ(2u, submitted);
         EXPECT_EQ(1u, cq_ready);
 
@@ -986,14 +1031,14 @@ namespace {
             ep.push_sq(SubmissionEntry::make_interrupt_trigger(virt_slot, 2222ull)).has_value());
         ASSERT_TRUE(
             ep.push_sq(SubmissionEntry::make_interrupt_trigger(virt_slot, 3333ull)).has_value());
-        ASSERT_OK(broker.enter_ring(tables.server, ring_cap, 16, EventRingEnterOptions::None,
-                                    &submitted, &cq_ready));
+        ASSERT_OK(enter_ring(tables.server, ring_cap, 16, EventRingEnterOptions::None, &submitted,
+                             &cq_ready));
         EXPECT_EQ(2u, submitted);
         EXPECT_EQ(0u, cq_ready);
 
         ASSERT_TRUE(ep.push_sq(SubmissionEntry::make_interrupt_ack(virt_slot)).has_value());
-        ASSERT_OK(broker.enter_ring(tables.server, ring_cap, 16, EventRingEnterOptions::None,
-                                    &submitted, &cq_ready));
+        ASSERT_OK(enter_ring(tables.server, ring_cap, 16, EventRingEnterOptions::None, &submitted,
+                             &cq_ready));
         EXPECT_EQ(1u, submitted);
         EXPECT_EQ(1u, cq_ready);
         seen_ts = 0;
@@ -1003,8 +1048,8 @@ namespace {
         EXPECT_EQ(2222ull, seen_ts);
 
         ASSERT_TRUE(ep.push_sq(SubmissionEntry::make_interrupt_ack(virt_slot)).has_value());
-        ASSERT_OK(broker.enter_ring(tables.server, ring_cap, 16, EventRingEnterOptions::None,
-                                    &submitted, &cq_ready));
+        ASSERT_OK(enter_ring(tables.server, ring_cap, 16, EventRingEnterOptions::None, &submitted,
+                             &cq_ready));
         EXPECT_EQ(1u, submitted);
         EXPECT_EQ(0u, cq_ready);
 
@@ -1025,8 +1070,8 @@ namespace {
         ASSERT_TRUE(
             ep.push_sq(SubmissionEntry::make_interrupt_bind(phys_slot, ep.handle(), 0x33ull))
                 .has_value());
-        ASSERT_OK(broker.enter_ring(tables.server, ring_cap, 16, EventRingEnterOptions::None,
-                                    &submitted, &cq_ready));
+        ASSERT_OK(enter_ring(tables.server, ring_cap, 16, EventRingEnterOptions::None, &submitted,
+                             &cq_ready));
         EXPECT_EQ(1u, submitted);
         auto mask_state = irq::is_masked_for_test(free_line);
         EXPECT_TRUE(mask_state.is_ok() && !*mask_state);
@@ -1055,8 +1100,8 @@ namespace {
 
         // First Ack flushes the coalesced interrupt and keeps the level line masked.
         ASSERT_TRUE(ep.push_sq(SubmissionEntry::make_interrupt_ack(phys_slot)).has_value());
-        ASSERT_OK(broker.enter_ring(tables.server, ring_cap, 16, EventRingEnterOptions::None,
-                                    &submitted, &cq_ready));
+        ASSERT_OK(enter_ring(tables.server, ring_cap, 16, EventRingEnterOptions::None, &submitted,
+                             &cq_ready));
         EXPECT_EQ(1u, submitted);
         EXPECT_EQ(1u, cq_ready);
         mask_state = irq::is_masked_for_test(free_line);
@@ -1065,8 +1110,8 @@ namespace {
 
         // Second Ack with nothing pending calls finalize_oneshot and unmasks the physical line.
         ASSERT_TRUE(ep.push_sq(SubmissionEntry::make_interrupt_ack(phys_slot)).has_value());
-        ASSERT_OK(broker.enter_ring(tables.server, ring_cap, 16, EventRingEnterOptions::None,
-                                    &submitted, &cq_ready));
+        ASSERT_OK(enter_ring(tables.server, ring_cap, 16, EventRingEnterOptions::None, &submitted,
+                             &cq_ready));
         EXPECT_EQ(1u, submitted);
         mask_state = irq::is_masked_for_test(free_line);
         EXPECT_TRUE(mask_state.is_ok() && !*mask_state);
@@ -1074,8 +1119,8 @@ namespace {
         // Unbind and close, then restore free_line to Edge + ActiveHigh + Masked for subsequent
         // IRQ suites.
         ASSERT_TRUE(ep.push_sq(SubmissionEntry::make_interrupt_unbind(phys_slot)).has_value());
-        ASSERT_OK(broker.enter_ring(tables.server, ring_cap, 16, EventRingEnterOptions::None,
-                                    &submitted, &cq_ready));
+        ASSERT_OK(enter_ring(tables.server, ring_cap, 16, EventRingEnterOptions::None, &submitted,
+                             &cq_ready));
         EXPECT_EQ(1u, submitted);
         ASSERT_TRUE(static_cast<bool>(tables.server->close(phys_hw)));
 
@@ -1091,7 +1136,6 @@ namespace {
     }
 
     KTEST(EventRing, EndpointMpmcWorkersHotRebindAndMultiPageCapacity) {
-        auto &broker = EventBroker::global();
 
         DomainTables tables;
         ASSERT_OK(tables.open());
@@ -1102,7 +1146,7 @@ namespace {
         ours::Uandle w0_cap = ours::Uandle::Invalid;
         KernelHandle<VmoDispatcher> w0_vmo;
         Rights w0_rights = Rights::None;
-        EventBroker::SharedPage *w0_base = nullptr;
+        SharedPage *w0_base = nullptr;
         ASSERT_OK(tables.create_ring(SERVER_DOMAIN, EventRingCreateOptions::Cap64, &w0_cap, &w0_vmo,
                                      &w0_rights, &w0_base));
         EXPECT_EQ(event_ring_vmo_bytes_for_capacity(64), w0_vmo.dispatcher()->size());
@@ -1110,14 +1154,14 @@ namespace {
         ours::Uandle w1_cap = ours::Uandle::Invalid;
         KernelHandle<VmoDispatcher> w1_vmo;
         Rights w1_rights = Rights::None;
-        EventBroker::SharedPage *w1_base = nullptr;
+        SharedPage *w1_base = nullptr;
         ASSERT_OK(tables.create_ring(SERVER_DOMAIN, EventRingCreateOptions::Cap64, &w1_cap, &w1_vmo,
                                      &w1_rights, &w1_base));
 
         ours::Uandle client_cap = ours::Uandle::Invalid;
         KernelHandle<VmoDispatcher> client_vmo;
         Rights client_rights = Rights::None;
-        EventBroker::SharedPage *client_base = nullptr;
+        SharedPage *client_base = nullptr;
         ASSERT_OK(tables.create_ring(CLIENT_DOMAIN, EventRingCreateOptions::Cap64, &client_cap,
                                      &client_vmo, &client_rights, &client_base));
 
@@ -1134,8 +1178,8 @@ namespace {
                 .has_value());
         u32 submitted = 0;
         u32 cq_ready = 0;
-        ASSERT_OK(broker.enter_ring(tables.server, w0_cap, 8, EventRingEnterOptions::None,
-                                    &submitted, &cq_ready));
+        ASSERT_OK(enter_ring(tables.server, w0_cap, 8, EventRingEnterOptions::None, &submitted,
+                             &cq_ready));
         EXPECT_EQ(2u, submitted);
 
         // Grant two badged client handles whose low bits hash to worker 0 and worker 1.
@@ -1156,8 +1200,8 @@ namespace {
                                                         EchoReq{.lhs = i, .rhs = 100}))
                     .has_value());
         }
-        ASSERT_OK(broker.enter_ring(tables.client, client_cap, 32, EventRingEnterOptions::None,
-                                    &submitted, &cq_ready));
+        ASSERT_OK(enter_ring(tables.client, client_cap, 32, EventRingEnterOptions::None, &submitted,
+                             &cq_ready));
         EXPECT_EQ(20u, submitted);
 
         u32 w0_count = 0;
@@ -1177,8 +1221,8 @@ namespace {
             ASSERT_TRUE(drained.has_value());
             u32 w_sub = 0;
             u32 w_rdy = 0;
-            ASSERT_OK(broker.enter_ring(tables.server, w_cap, 32, EventRingEnterOptions::None,
-                                        &w_sub, &w_rdy));
+            ASSERT_OK(
+                enter_ring(tables.server, w_cap, 32, EventRingEnterOptions::None, &w_sub, &w_rdy));
             EXPECT_EQ(*drained, w_sub);
         };
         service_worker(w0_ring, w0_cap, w0_count);
@@ -1201,22 +1245,22 @@ namespace {
         ASSERT_TRUE(
             w0_ring.push_sq(SubmissionEntry::make_endpoint_detach(ep_slot, w1_ring.handle()))
                 .has_value());
-        ASSERT_OK(broker.enter_ring(tables.server, w0_cap, 4, EventRingEnterOptions::None,
-                                    &submitted, &cq_ready));
+        ASSERT_OK(enter_ring(tables.server, w0_cap, 4, EventRingEnterOptions::None, &submitted,
+                             &cq_ready));
         EXPECT_EQ(1u, submitted);
         ASSERT_TRUE(static_cast<bool>(tables.server->close(w0_cap)));
 
         ours::Uandle w2_cap = ours::Uandle::Invalid;
         KernelHandle<VmoDispatcher> w2_vmo;
         Rights w2_rights = Rights::None;
-        EventBroker::SharedPage *w2_base = nullptr;
+        SharedPage *w2_base = nullptr;
         ASSERT_OK(tables.create_ring(SERVER_DOMAIN, EventRingCreateOptions::None, &w2_cap, &w2_vmo,
                                      &w2_rights, &w2_base));
         ours::EventRingView w2_ep{*w2_base, w2_cap};
         ASSERT_TRUE(w2_ep.push_sq(SubmissionEntry::make_endpoint_attach(ep_slot, w2_ep.handle()))
                         .has_value());
-        ASSERT_OK(broker.enter_ring(tables.server, w2_cap, 4, EventRingEnterOptions::None,
-                                    &submitted, &cq_ready));
+        ASSERT_OK(enter_ring(tables.server, w2_cap, 4, EventRingEnterOptions::None, &submitted,
+                             &cq_ready));
         EXPECT_EQ(1u, submitted);
 
         ASSERT_TRUE(
@@ -1224,8 +1268,8 @@ namespace {
                 .push_sq(SubmissionEntry::make_one_way(c_odd, /*ordinal=*/401,
                                                        /*correlation_id=*/99, u64{0xCAFEull}))
                 .has_value());
-        ASSERT_OK(broker.enter_ring(tables.client, client_cap, 4, EventRingEnterOptions::None,
-                                    &submitted, &cq_ready));
+        ASSERT_OK(enter_ring(tables.client, client_cap, 4, EventRingEnterOptions::None, &submitted,
+                             &cq_ready));
         EXPECT_EQ(1u, submitted);
 
         u64 hot_rebound_badge = 0;
@@ -1333,30 +1377,28 @@ namespace {
         u32 sub = 0;
         u32 rdy = 0;
         w.started.signal();
-        auto const st = EventBroker::global().enter_ring(w.table, w.ring_cap, /*max_submit=*/16,
-                                                         EventRingEnterOptions::WaitSend,
-                                                         INSTANT_INFINITE, &sub, &rdy);
+        auto const st = enter_ring(w.table, w.ring_cap, /*max_submit=*/16,
+                                   EventRingEnterOptions::WaitSend, INSTANT_INFINITE, &sub, &rdy);
         w.submitted.store(sub, std::memory_order_relaxed);
         w.status.store(st, std::memory_order_release);
         return 0;
     }
 
     KTEST(EventRing, ReservedAsyncIrqUnderRpcFloodInPlaceBackpressureAndWaitSend) {
-        auto &broker = EventBroker::global();
         DomainTables tables;
         ASSERT_OK(tables.open());
 
         ours::Uandle server_cap = ours::Uandle::Invalid;
         KernelHandle<VmoDispatcher> server_vmo;
         Rights server_rights = Rights::None;
-        EventBroker::SharedPage *server_page = nullptr;
+        SharedPage *server_page = nullptr;
         ASSERT_OK(tables.create_ring(SERVER_DOMAIN, EventRingCreateOptions::None, &server_cap,
                                      &server_vmo, &server_rights, &server_page));
 
         ours::Uandle client_cap = ours::Uandle::Invalid;
         KernelHandle<VmoDispatcher> client_vmo;
         Rights client_rights = Rights::None;
-        EventBroker::SharedPage *client_page = nullptr;
+        SharedPage *client_page = nullptr;
         ASSERT_OK(tables.create_ring(CLIENT_DOMAIN, EventRingCreateOptions::None, &client_cap,
                                      &client_vmo, &client_rights, &client_page));
 
@@ -1379,16 +1421,16 @@ namespace {
                 .has_value());
         u32 submitted = 0;
         u32 cq_ready = 0;
-        ASSERT_OK(broker.enter_ring(tables.server, server_cap, 4, EventRingEnterOptions::None,
-                                    &submitted, &cq_ready));
+        ASSERT_OK(enter_ring(tables.server, server_cap, 4, EventRingEnterOptions::None, &submitted,
+                             &cq_ready));
         EXPECT_EQ(1u, submitted);
 
         // Deadline timeout check on an empty CQ with EventRingEnterOptions::Wait.
         auto const past_deadline = static_cast<Instant>(
             (time::SteadyClock::now() + Milliseconds(2)).time_since_epoch().count());
         EXPECT_EQ(Status::TimeOut,
-                  broker.enter_ring(tables.server, server_cap, 0, EventRingEnterOptions::Wait,
-                                    past_deadline, &submitted, &cq_ready));
+                  enter_ring(tables.server, server_cap, 0, EventRingEnterOptions::Wait,
+                             past_deadline, &submitted, &cq_ready));
 
         // Client floods all 16 SQ slots toward server_ring.
         for (u32 i = 0; i < EVENT_RING_CAPACITY; ++i) {
@@ -1398,8 +1440,8 @@ namespace {
                                                                    static_cast<u64>(i + 10u)))
                             .has_value());
         }
-        ASSERT_OK(broker.enter_ring(tables.client, client_cap, 16, EventRingEnterOptions::None,
-                                    &submitted, &cq_ready));
+        ASSERT_OK(enter_ring(tables.client, client_cap, 16, EventRingEnterOptions::None, &submitted,
+                             &cq_ready));
         // Exactly 15 user RPCs fit; the 16th remains intact in place at client sq_ctrl.head!
         EXPECT_EQ(15u, submitted);
         EXPECT_EQ(15u, client_page->sq_ctrl.head.load(std::memory_order_acquire));
@@ -1407,8 +1449,8 @@ namespace {
 
         // Non-blocking / immediate-deadline WaitSend times out while preserving the 16th SQE.
         EXPECT_EQ(Status::TimeOut,
-                  broker.enter_ring(tables.client, client_cap, 16, EventRingEnterOptions::WaitSend,
-                                    /*deadline=*/0, &submitted, &cq_ready));
+                  enter_ring(tables.client, client_cap, 16, EventRingEnterOptions::WaitSend,
+                             /*deadline=*/0, &submitted, &cq_ready));
         EXPECT_EQ(0u, submitted);
         EXPECT_EQ(15u, client_page->sq_ctrl.head.load(std::memory_order_acquire));
 
@@ -1417,8 +1459,8 @@ namespace {
         ASSERT_TRUE(
             server_ep.push_sq(SubmissionEntry::make_interrupt_trigger(hw_slot, 0x9999'1234ull))
                 .has_value());
-        ASSERT_OK(broker.enter_ring(tables.server, server_cap, 4, EventRingEnterOptions::None,
-                                    &submitted, &cq_ready));
+        ASSERT_OK(enter_ring(tables.server, server_cap, 4, EventRingEnterOptions::None, &submitted,
+                             &cq_ready));
         EXPECT_EQ(1u, submitted);
         EXPECT_EQ(16u, cq_ready);
 
@@ -1451,8 +1493,8 @@ namespace {
                         .has_value());
         EXPECT_EQ(15u, rpc_seen);
         EXPECT_EQ(1u, irq_seen);
-        ASSERT_OK(broker.enter_ring(tables.server, server_cap, 0, EventRingEnterOptions::None,
-                                    &submitted, &cq_ready));
+        ASSERT_OK(enter_ring(tables.server, server_cap, 0, EventRingEnterOptions::None, &submitted,
+                             &cq_ready));
 
         i32 retcode = 0;
         ASSERT_OK(threads.join(sender, &retcode, Seconds(3)));
@@ -1470,280 +1512,21 @@ namespace {
         EXPECT_EQ(25ull, last_val);
     }
 
-    /// How long a wakeup may take before the test calls it lost.
-    constexpr auto LOST_AFTER = Seconds(2);
-
-    auto lost_deadline() -> time::Deadline {
-        return time::Deadline::at(time::SteadyClock::now() + LOST_AFTER);
-    }
-
-    template <typename Condition>
-    auto poll_until(Condition const &condition) -> bool {
-        auto const give_up = time::SteadyClock::now() + LOST_AFTER;
-        while (!condition()) {
-            if (time::SteadyClock::now() >= give_up) {
-                return false;
-            }
-            auto _ = Thread::Current::sleep_for(Milliseconds(1), task::Interruptible::No);
-        }
-        return true;
-    }
-
-    /// Starts a thread on |cpu|, or on any for none(), and returns once it has parked.
-    auto spawn_parked(char const *const name, task::ThreadStartRoutine const entry, void *const arg,
-                      ustl::Option<CpuNum> const cpu, bool *const parked) -> Thread * {
-        auto *const thread = Thread::spawn(name, entry, arg, task::DEFAULT_PRIORITY);
-        if (thread == nullptr) {
-            return nullptr;
-        }
-        if (cpu.is_some()) {
-            thread->set_cpu_affinity_hard(CpuMask::of(*cpu));
-        }
-        auto _ = thread->resume();
-        *parked = poll_until([&] {
-            Guard const guard{thread->get_pi_lock(), IrqSave};
-            return thread->is_state_parked();
-        });
-        return thread;
-    }
-
-    /// Keeps the calling thread on its CPU, and every other thread off another one from occupy()
-    /// to vacate(): a thread woken there is runnable and does not run.
-    class TwoCpus final {
-      public:
-        TwoCpus() {
-            {
-                task::AutoPreemptDisabler const no_preemption;
-                m_here = Cpu::id();
-                Thread::Current::get()->set_cpu_affinity_hard(CpuMask::of(m_here));
-            }
-            task::Scheduler::peek_active_mask().for_each([&](CpuNum const cpu) {
-                if (cpu != m_here && m_other.is_none()) {
-                    m_other = ustl::some(cpu);
-                }
-            });
-        }
-
-        ~TwoCpus() {
-            vacate();
-            Thread::Current::get()->set_cpu_affinity_hard(cpu_all_mask());
-        }
-
-        TwoCpus(TwoCpus const &) = delete;
-        auto operator=(TwoCpus const &) -> TwoCpus & = delete;
-
-        [[nodiscard]]
-        auto other() const -> ustl::Option<CpuNum> {
-            return m_other;
-        }
-
-        [[nodiscard]]
-        auto occupy() -> bool {
-            m_occupier = Thread::spawn("er-occupier", occupier, this, task::DEFAULT_PRIORITY);
-            if (m_occupier == nullptr) {
-                return false;
-            }
-            m_occupier->set_cpu_affinity_hard(CpuMask::of(*m_other));
-            auto _ = m_occupier->resume();
-            return poll_until([this] { return m_occupied.load(std::memory_order_acquire); });
-        }
-
-        auto vacate() -> void {
-            if (m_occupier == nullptr) {
-                return;
-            }
-            m_vacate.store(true, std::memory_order_release);
-            i32 ignored = 0;
-            auto _ = m_occupier->join(&ignored, time::Deadline::infinite());
-            m_occupier = nullptr;
-        }
-
-      private:
-        static auto occupier(void *const arg) -> i32 {
-            auto &self = *static_cast<TwoCpus *>(arg);
-            task::AutoPreemptDisabler const no_preemption;
-            self.m_occupied.store(true, std::memory_order_release);
-            while (!self.m_vacate.load(std::memory_order_acquire)) {
-                arch::spin_hint();
-            }
-            return 0;
-        }
-
-        CpuNum m_here = INVALID_CPU_NUM;
-        ustl::Option<CpuNum> m_other;
-        Thread *m_occupier = nullptr;
-        std::atomic<bool> m_occupied{false};
-        std::atomic<bool> m_vacate{false};
-    };
-
-    enum class WaitsFor : u8 {
-        /// The ring's own thread, for a completion.
-        Completion,
-        /// A thread that sends to the ring, for room on its full queue.
-        Space,
-    };
-
-    /// What became of the two threads of wait_across_reuse().
-    struct AcrossReuse {
-        /// Everything the scenario needs was made, and both threads parked when they should.
-        bool staged = false;
-        bool same_slot = false;
-        Status old_waiter = Status::InternalError;
-        bool new_waiter_woken = false;
-        Status new_waiter = Status::InternalError;
-    };
-
-    /// The slot of |ring|, or none() if |table| has no such ring.
-    auto slot_of(HandleTable &table, ours::Uandle const ring) -> ustl::Option<u32> {
-        ustl::Arc<EventRingDispatcher> dispatcher;
-        if (table.get_dispatcher(ring, Rights::Read, &dispatcher) != Status::Ok) {
-            return ustl::none();
-        }
-        return ustl::some(static_cast<u32>(dispatcher->ring_id()));
-    }
-
-    /// A ring is closed under a thread that waits at it, and another table's ring is made in its
-    /// slot and waited at, before the first thread has run again. Leaves no thread behind.
-    auto wait_across_reuse(WaitsFor const what, TwoCpus &cpus) -> AcrossReuse {
-        AcrossReuse seen{};
-        bool const space = what == WaitsFor::Space;
-        CallPair old;
-        DomainTables next;
-        if (old.open() != Status::Ok || next.open() != Status::Ok) {
-            return seen;
-        }
-        auto const queue_one_way = [&](ours::Uandle const target, u32 const count) -> bool {
-            for (u32 i = 0; i < count; ++i) {
-                if (!old.client()
-                         .push_sq(
-                             SubmissionEntry::make_one_way(target, /*ordinal=*/1, i + 1u, u64{i}))
-                         .has_value()) {
-                    return false;
-                }
-            }
-            return true;
-        };
-        // Fills the target's queue, and leaves one more entry for a sender to wait with.
-        auto const fill = [&](ours::Uandle const target) -> bool {
-            return queue_one_way(target, EVENT_RING_CAPACITY) &&
-                   old.enter_client() == EVENT_RING_CAPACITY && queue_one_way(target, 1);
-        };
-
-        WaiterArgs old_reader{.table = old.tables.server, .ring_cap = old.server_cap};
-        WaitSendArgs old_sender{.table = old.tables.client, .ring_cap = old.client_cap};
-        WaiterArgs new_reader{};
-        WaitSendArgs new_sender{.table = old.tables.client, .ring_cap = old.client_cap};
-        bool old_parked = false;
-        bool new_parked = false;
-        i32 ignored = 0;
-
-        if (space && !fill(old.send)) {
-            return seen;
-        }
-        auto *const old_waiter = space ? spawn_parked("er-old-send", &ring_wait_send_thread,
-                                                      &old_sender, cpus.other(), &old_parked)
-                                       : spawn_parked("er-old-wait", &ring_waiter_thread,
-                                                      &old_reader, cpus.other(), &old_parked);
-        if (old_waiter == nullptr) {
-            return seen;
-        }
-        bool staged = cpus.occupy() && old_parked;
-
-        auto const old_slot = slot_of(*old.tables.server, old.server_cap);
-        old.tables.server->close(old.server_cap).reset();
-        ours::Uandle ring = ours::Uandle::Invalid;
-        KernelHandle<VmoDispatcher> vmo;
-        Rights rights = Rights::None;
-        EventBroker::SharedPage *page = nullptr;
-        staged = next.create_ring(SERVER_DOMAIN, EventRingCreateOptions::None, &ring, &vmo, &rights,
-                                  &page) == Status::Ok &&
-                 staged;
-        auto const new_slot = slot_of(*next.server, ring);
-        seen.same_slot = old_slot.is_some() && new_slot.is_some() && *old_slot == *new_slot;
-
-        Thread *new_waiter = nullptr;
-        if (staged && !space) {
-            new_reader.table = next.server;
-            new_reader.ring_cap = ring;
-            new_waiter = spawn_parked("er-new-wait", &ring_waiter_thread, &new_reader, ustl::none(),
-                                      &new_parked);
-        }
-        cpus.vacate();
-        auto _ = old_waiter->join(&ignored, time::Deadline::infinite());
-        seen.old_waiter =
-            (space ? old_sender.status : old_reader.status).load(std::memory_order_acquire);
-
-        if (staged && space &&
-            fill(next.give(*next.server, ring, Rights::Write, CallPair::BADGE,
-                           *old.tables.client))) {
-            new_waiter = spawn_parked("er-new-send", &ring_wait_send_thread, &new_sender,
-                                      ustl::none(), &new_parked);
-        }
-        if (new_waiter == nullptr) {
-            return seen;
-        }
-        seen.staged = new_parked;
-        if (space) {
-            ours::EventRingView view{*page, ring};
-            auto _ = take_answers(view);
-            auto _ = CallPair::enter(next.server, ring);
-        } else {
-            auto _ = EventBroker::global().post_irq(*next.server, ring, 1, 1);
-        }
-        seen.new_waiter_woken = new_waiter->join(&ignored, lost_deadline()) == Status::Ok;
-        if (!seen.new_waiter_woken) {
-            // Closing a ring wakes whoever waits at it.
-            next.server->close(ring).reset();
-            auto _ = new_waiter->join(&ignored, time::Deadline::infinite());
-        }
-        seen.new_waiter =
-            (space ? new_sender.status : new_reader.status).load(std::memory_order_acquire);
-        return seen;
-    }
-
-    KTEST(EventRing, AThreadLeavingAClosedRingTakesNoWakeupFromTheNextRingsReader) {
-        TwoCpus cpus;
-        if (cpus.other().is_none()) {
-            KTEST_SKIP("one active CPU, nowhere to hold the old ring's thread back");
-        }
-        auto const seen = wait_across_reuse(WaitsFor::Completion, cpus);
-        ASSERT_TRUE(seen.staged);
-        ASSERT_TRUE(seen.same_slot);
-        EXPECT_EQ(Status::Cancelled, seen.old_waiter);
-        EXPECT_TRUE(seen.new_waiter_woken);
-        EXPECT_OK(seen.new_waiter);
-    }
-
-    KTEST(EventRing, ASenderLeavingAClosedRingTakesNoWakeupFromTheNextRingsSender) {
-        TwoCpus cpus;
-        if (cpus.other().is_none()) {
-            KTEST_SKIP("one active CPU, nowhere to hold the old ring's sender back");
-        }
-        auto const seen = wait_across_reuse(WaitsFor::Space, cpus);
-        ASSERT_TRUE(seen.staged);
-        ASSERT_TRUE(seen.same_slot);
-        // Its message is dropped, as any sent to a ring that is gone.
-        EXPECT_OK(seen.old_waiter);
-        EXPECT_TRUE(seen.new_waiter_woken);
-        EXPECT_OK(seen.new_waiter);
-    }
-
     KTEST(EventRing, TimerDispatcherAndAtomicSqeChain) {
-        auto &broker = EventBroker::global();
         DomainTables tables;
         ASSERT_OK(tables.open());
 
         ours::Uandle server_cap = ours::Uandle::Invalid;
         KernelHandle<VmoDispatcher> server_vmo;
         Rights server_rights = Rights::None;
-        EventBroker::SharedPage *server_page = nullptr;
+        SharedPage *server_page = nullptr;
         ASSERT_OK(tables.create_ring(SERVER_DOMAIN, EventRingCreateOptions::None, &server_cap,
                                      &server_vmo, &server_rights, &server_page));
 
         ours::Uandle client_cap = ours::Uandle::Invalid;
         KernelHandle<VmoDispatcher> client_vmo;
         Rights client_rights = Rights::None;
-        EventBroker::SharedPage *client_page = nullptr;
+        SharedPage *client_page = nullptr;
         ASSERT_OK(tables.create_ring(CLIENT_DOMAIN, EventRingCreateOptions::None, &client_cap,
                                      &client_vmo, &client_rights, &client_page));
 
@@ -1774,8 +1557,8 @@ namespace {
                         .has_value());
         u32 submitted = 0;
         u32 cq_ready = 0;
-        ASSERT_OK(broker.enter_ring(tables.server, server_cap, 4, EventRingEnterOptions::Wait,
-                                    wait_limit, &submitted, &cq_ready));
+        ASSERT_OK(enter_ring(tables.server, server_cap, 4, EventRingEnterOptions::Wait, wait_limit,
+                             &submitted, &cq_ready));
         EXPECT_EQ(1u, submitted);
         EXPECT_EQ(1u, cq_ready);
         // The signal follows the completion, from a Dpc.
@@ -1804,8 +1587,8 @@ namespace {
                                                                  0x5151ull, far_future))
                         .has_value());
         ASSERT_TRUE(server_ep.push_sq(SubmissionEntry::make_timer_cancel(timer_slot)).has_value());
-        ASSERT_OK(broker.enter_ring(tables.server, server_cap, 4, EventRingEnterOptions::None,
-                                    &submitted, &cq_ready));
+        ASSERT_OK(enter_ring(tables.server, server_cap, 4, EventRingEnterOptions::None, &submitted,
+                             &cq_ready));
         EXPECT_EQ(2u, submitted);
         EXPECT_EQ(0u, cq_ready);
         EXPECT_EQ(Signals::None, timer_ref->signals() & Signals::Signaled);
@@ -1820,8 +1603,8 @@ namespace {
                         .push_sq(SubmissionEntry::make_timer_arm(timer_slot, server_ep.handle(),
                                                                  0x5152ull, far_future))
                         .has_value());
-        ASSERT_OK(broker.enter_ring(tables.server, server_cap, 4, EventRingEnterOptions::None,
-                                    &submitted, &cq_ready));
+        ASSERT_OK(enter_ring(tables.server, server_cap, 4, EventRingEnterOptions::None, &submitted,
+                             &cq_ready));
         EXPECT_EQ(1u, submitted);
 
         for (u32 i = 0; i < 16u; ++i) {
@@ -1830,8 +1613,8 @@ namespace {
                     .push_sq(SubmissionEntry::make_one_way(client_to_server, /*ordinal=*/1u, i, i))
                     .has_value());
         }
-        ASSERT_OK(broker.enter_ring(tables.client, client_cap, 16, EventRingEnterOptions::None,
-                                    &submitted, &cq_ready));
+        ASSERT_OK(enter_ring(tables.client, client_cap, 16, EventRingEnterOptions::None, &submitted,
+                             &cq_ready));
         EXPECT_EQ(15u, submitted);
 
         auto closed_timer = tables.server->close(timer_slot);
@@ -1839,8 +1622,8 @@ namespace {
         closed_timer.reset();
         timer_ref.reset();
 
-        ASSERT_OK(broker.enter_ring(tables.client, client_cap, 16, EventRingEnterOptions::None,
-                                    &submitted, &cq_ready));
+        ASSERT_OK(enter_ring(tables.client, client_cap, 16, EventRingEnterOptions::None, &submitted,
+                             &cq_ready));
         EXPECT_EQ(1u, submitted);
 
         ASSERT_TRUE(server_ep.drain_cq(16, [](CompletionEntry const &) {}).has_value());
@@ -1879,11 +1662,11 @@ namespace {
                                                        /*tag=*/2),
                             /*ordinal=*/600, /*correlation_id=*/2))
                         .has_value());
-        ASSERT_OK(broker.enter_ring(tables.client, client_cap, 8, EventRingEnterOptions::None,
-                                    &submitted, &cq_ready));
+        ASSERT_OK(enter_ring(tables.client, client_cap, 8, EventRingEnterOptions::None, &submitted,
+                             &cq_ready));
         EXPECT_EQ(0u, submitted);
-        ASSERT_OK(broker.enter_ring(tables.server, server_cap, 0, EventRingEnterOptions::None,
-                                    &submitted, &cq_ready));
+        ASSERT_OK(enter_ring(tables.server, server_cap, 0, EventRingEnterOptions::None, &submitted,
+                             &cq_ready));
         EXPECT_EQ(0u, cq_ready);
         ustl::Arc<VmoDispatcher> restored_vmo;
         ASSERT_OK(tables.client->get_dispatcher(f1, Rights::Read | Rights::Write, &restored_vmo));
@@ -1907,8 +1690,8 @@ namespace {
                                                        static_cast<u8>(22u)),
                             /*ordinal=*/601, /*correlation_id=*/22))
                         .has_value());
-        ASSERT_OK(broker.enter_ring(tables.client, client_cap, 8, EventRingEnterOptions::None,
-                                    &submitted, &cq_ready));
+        ASSERT_OK(enter_ring(tables.client, client_cap, 8, EventRingEnterOptions::None, &submitted,
+                             &cq_ready));
         EXPECT_EQ(2u, submitted);
         EXPECT_EQ(Status::BadHandle,
                   tables.client->get_dispatcher(f1, Rights::Read, &restored_vmo));
@@ -1954,8 +1737,7 @@ namespace {
         auto const request = take_answers(server);
         ASSERT_EQ(1u, request.count);
 
-        ASSERT_OK(
-            EventBroker::global().cancel_reply_handle(*pair.tables.server, request.at[0].reply));
+        ASSERT_OK(EventRingDispatcher::cancel_reply(*pair.tables.server, request.at[0].reply));
 
         auto client = pair.client();
         auto const got = take_answers(client);
@@ -1999,7 +1781,6 @@ namespace {
     }
 
     KTEST(EventRing, CallsBeyondTheReplyRingsRoomStayQueued) {
-        auto &broker = EventBroker::global();
         CallPair pair;
         ASSERT_OK(pair.open());
         auto server = pair.server();
@@ -2015,8 +1796,8 @@ namespace {
         ASSERT_EQ(EVENT_RING_CAPACITY - 1u, requests.count);
 
         // Nothing else can take the kept slots, so an answer is never held back.
-        ASSERT_OK(broker.post_irq(*pair.tables.client, pair.client_cap, 1, 1));
-        EXPECT_EQ(Status::ShouldWait, broker.post_irq(*pair.tables.client, pair.client_cap, 2, 2));
+        ASSERT_OK(post_irq(*pair.tables.client, pair.client_cap, 1, 1));
+        EXPECT_EQ(Status::ShouldWait, post_irq(*pair.tables.client, pair.client_cap, 2, 2));
         for (usize i = 0; i < requests.count; ++i) {
             ASSERT_TRUE(
                 server.push_sq(SubmissionEntry::make_reply(requests.at[i].reply, 1, 0, EchoResp{}))
@@ -2075,7 +1856,7 @@ namespace {
         auto client = pair.client();
 
         for (u32 i = 0; i < MESSAGES; ++i) {
-            ASSERT_OK(EventBroker::global().post_irq(*pair.tables.client, pair.client_cap, i, i));
+            ASSERT_OK(post_irq(*pair.tables.client, pair.client_cap, i, i));
         }
         for (u32 i = 0; i < EVENT_RING_CAPACITY; ++i) {
             ASSERT_TRUE(pair.call(pair.send, i + 1u));
@@ -2093,7 +1874,6 @@ namespace {
     }
 
     KTEST(EventRing, ATimerArmedOverAFullQueueStillFires) {
-        auto &broker = EventBroker::global();
         CallPair pair;
         ASSERT_OK(pair.open());
         auto client = pair.client();
@@ -2106,7 +1886,7 @@ namespace {
         auto const timer_cap = pair.tables.client->add(ustl::move(handle));
 
         for (u32 i = 0; i < EVENT_RING_CAPACITY; ++i) {
-            ASSERT_OK(broker.post_irq(*pair.tables.client, pair.client_cap, i, i));
+            ASSERT_OK(post_irq(*pair.tables.client, pair.client_cap, i, i));
         }
         auto const from_now = [](Milliseconds const wait) {
             return static_cast<Instant>(
@@ -2124,9 +1904,8 @@ namespace {
 
         u32 submitted = 0;
         u32 cq_ready = 0;
-        EXPECT_OK(broker.enter_ring(pair.tables.client, pair.client_cap, 1,
-                                    EventRingEnterOptions::Wait, from_now(Milliseconds(500)),
-                                    &submitted, &cq_ready));
+        EXPECT_OK(enter_ring(pair.tables.client, pair.client_cap, 1, EventRingEnterOptions::Wait,
+                             from_now(Milliseconds(500)), &submitted, &cq_ready));
         auto const fired = take_answers(client);
         ASSERT_EQ(1u, fired.count);
         EXPECT_EQ(CompletionKind::TimerExpired, fired.at[0].kind);
@@ -2196,20 +1975,19 @@ namespace {
     }
 
     KTEST(EventRing, FailedChainRollsBackItsReplyHandlesWithoutDeadlock) {
-        auto &broker = EventBroker::global();
         DomainTables tables;
         ASSERT_OK(tables.open());
 
         ours::Uandle server_cap = ours::Uandle::Invalid;
         KernelHandle<VmoDispatcher> server_vmo;
         Rights server_vmo_rights = Rights::None;
-        EventBroker::SharedPage *server_page = nullptr;
+        SharedPage *server_page = nullptr;
         ASSERT_OK(tables.create_ring(SERVER_DOMAIN, EventRingCreateOptions::None, &server_cap,
                                      &server_vmo, &server_vmo_rights, &server_page));
         ours::Uandle client_cap = ours::Uandle::Invalid;
         KernelHandle<VmoDispatcher> client_vmo;
         Rights client_vmo_rights = Rights::None;
-        EventBroker::SharedPage *client_page = nullptr;
+        SharedPage *client_page = nullptr;
         // Large enough to keep an answer's slot for every call the server can hold.
         ASSERT_OK(tables.create_ring(CLIENT_DOMAIN, EventRingCreateOptions::Cap128, &client_cap,
                                      &client_vmo, &client_vmo_rights, &client_page));
@@ -2237,23 +2015,23 @@ namespace {
 
         // The reply check: a ring sends to itself and then replies with a handle already used up.
         ASSERT_TRUE(server_ep.push_sq(request(server_self_send, server_cap, 1)).has_value());
-        ASSERT_OK(broker.enter_ring(tables.server, server_cap, 8, EventRingEnterOptions::None,
-                                    &submitted, &cq_ready));
+        ASSERT_OK(enter_ring(tables.server, server_cap, 8, EventRingEnterOptions::None, &submitted,
+                             &cq_ready));
         ASSERT_EQ(1u, submitted);
         ours::Uandle spent = ours::Uandle::Invalid;
         ASSERT_TRUE(server_ep.drain_cq(8, [&](CompletionEntry const &cqe) { spent = cqe.reply; })
                         .has_value());
         ASSERT_TRUE(server_ep.push_sq(response(spent)).has_value());
-        ASSERT_OK(broker.enter_ring(tables.server, server_cap, 8, EventRingEnterOptions::None,
-                                    &submitted, &cq_ready));
+        ASSERT_OK(enter_ring(tables.server, server_cap, 8, EventRingEnterOptions::None, &submitted,
+                             &cq_ready));
         ASSERT_EQ(1u, submitted);
         ASSERT_TRUE(server_ep.drain_cq(8, [](CompletionEntry const &) {}).has_value());
 
         ASSERT_TRUE(
             server_ep.push_sq(request(server_self_send, server_cap, 2).with_chain()).has_value());
         ASSERT_TRUE(server_ep.push_sq(response(spent)).has_value());
-        ASSERT_OK(broker.enter_ring(tables.server, server_cap, 8, EventRingEnterOptions::None,
-                                    &submitted, &cq_ready));
+        ASSERT_OK(enter_ring(tables.server, server_cap, 8, EventRingEnterOptions::None, &submitted,
+                             &cq_ready));
         EXPECT_EQ(0u, submitted);
         // Only the refused chain's call comes back.
         auto const refused = take_answers(server_ep);
@@ -2261,12 +2039,12 @@ namespace {
         EXPECT_TRUE(is_failure(refused.at[0], 2, Status::Cancelled));
 
         // The minting check: the server holds every reply slot but one, and a chain asks for two.
-        constexpr u32 SLOTS = EventBroker::LOCAL_REPLIES_PER_RING;
+        constexpr u32 SLOTS = EventRingDispatcher::MAX_CALLS;
         ours::Uandle held = ours::Uandle::Invalid;
         for (u32 sent = 0; sent < SLOTS - 1; ++sent) {
             ASSERT_TRUE(client_ep.push_sq(request(client_send, client_cap, sent)).has_value());
-            ASSERT_OK(broker.enter_ring(tables.client, client_cap, 1, EventRingEnterOptions::None,
-                                        &submitted, &cq_ready));
+            ASSERT_OK(enter_ring(tables.client, client_cap, 1, EventRingEnterOptions::None,
+                                 &submitted, &cq_ready));
             ASSERT_EQ(1u, submitted);
             ASSERT_TRUE(server_ep.drain_cq(8, [&](CompletionEntry const &cqe) { held = cqe.reply; })
                             .has_value());
@@ -2274,29 +2052,28 @@ namespace {
         ASSERT_TRUE(
             client_ep.push_sq(request(client_send, client_cap, 100).with_chain()).has_value());
         ASSERT_TRUE(client_ep.push_sq(request(client_send, client_cap, 101)).has_value());
-        ASSERT_OK(broker.enter_ring(tables.client, client_cap, 8, EventRingEnterOptions::None,
-                                    &submitted, &cq_ready));
+        ASSERT_OK(enter_ring(tables.client, client_cap, 8, EventRingEnterOptions::None, &submitted,
+                             &cq_ready));
         EXPECT_EQ(0u, submitted);
 
         // One reply frees a second slot: the chain, still queued, now goes through whole.
         ASSERT_TRUE(server_ep.push_sq(response(held)).has_value());
-        ASSERT_OK(broker.enter_ring(tables.server, server_cap, 8, EventRingEnterOptions::None,
-                                    &submitted, &cq_ready));
+        ASSERT_OK(enter_ring(tables.server, server_cap, 8, EventRingEnterOptions::None, &submitted,
+                             &cq_ready));
         ASSERT_EQ(1u, submitted);
-        ASSERT_OK(broker.enter_ring(tables.client, client_cap, 8, EventRingEnterOptions::None,
-                                    &submitted, &cq_ready));
+        ASSERT_OK(enter_ring(tables.client, client_cap, 8, EventRingEnterOptions::None, &submitted,
+                             &cq_ready));
         EXPECT_EQ(2u, submitted);
     }
 
     KTEST(EventRing, InterruptDispatcherRingBindingExcludesPortAndReleasesCredit) {
-        auto &broker = EventBroker::global();
         DomainTables tables;
         ASSERT_OK(tables.open());
 
         ours::Uandle ring_cap = ours::Uandle::Invalid;
         KernelHandle<VmoDispatcher> ring_vmo;
         Rights ring_rights = Rights::None;
-        EventBroker::SharedPage *ring_page = nullptr;
+        SharedPage *ring_page = nullptr;
         ASSERT_OK(tables.create_ring(SERVER_DOMAIN, EventRingCreateOptions::None, &ring_cap,
                                      &ring_vmo, &ring_rights, &ring_page));
         ours::EventRingView ep{*ring_page, ring_cap};
@@ -2308,8 +2085,8 @@ namespace {
                         .has_value());
         u32 submitted = 0;
         u32 cq_ready = 0;
-        ASSERT_OK(broker.enter_ring(tables.server, ring_cap, 4, EventRingEnterOptions::None,
-                                    &submitted, &cq_ready));
+        ASSERT_OK(enter_ring(tables.server, ring_cap, 4, EventRingEnterOptions::None, &submitted,
+                             &cq_ready));
         EXPECT_EQ(1u, submitted);
 
         // A ring-bound interrupt rejects wait() and port bind() while bound.
@@ -2327,9 +2104,9 @@ namespace {
         // ring so all 16 CQ slots are available again.
         ASSERT_TRUE(static_cast<bool>(tables.server->close(irq_h)));
         for (u32 i = 0; i < EVENT_RING_CAPACITY; ++i) {
-            ASSERT_OK(broker.post_irq(*tables.server, ring_cap, i, i));
+            ASSERT_OK(post_irq(*tables.server, ring_cap, i, i));
         }
-        EXPECT_EQ(Status::ShouldWait, broker.post_irq(*tables.server, ring_cap, 99, 99));
+        EXPECT_EQ(Status::ShouldWait, post_irq(*tables.server, ring_cap, 99, 99));
 
         // Firing or destroying an interrupt whose bound ring has already closed is harmless.
         ours::Uandle irq2_h = ours::Uandle::Invalid;
@@ -2337,8 +2114,8 @@ namespace {
         ASSERT_TRUE(ep.drain_cq(EVENT_RING_CAPACITY, [](CompletionEntry const &) {}).has_value());
         ASSERT_TRUE(ep.push_sq(SubmissionEntry::make_interrupt_bind(irq2_h, ep.handle(), 0x43ull))
                         .has_value());
-        ASSERT_OK(broker.enter_ring(tables.server, ring_cap, 4, EventRingEnterOptions::None,
-                                    &submitted, &cq_ready));
+        ASSERT_OK(enter_ring(tables.server, ring_cap, 4, EventRingEnterOptions::None, &submitted,
+                             &cq_ready));
         EXPECT_EQ(1u, submitted);
         ASSERT_TRUE(static_cast<bool>(tables.server->close(ring_cap)));
 
@@ -2371,7 +2148,6 @@ namespace {
     }
 
     KTEST(EventRing, MoreThanSixtyFourTablesCanUseEventRings) {
-        auto &broker = EventBroker::global();
         auto server = ustl::Arc<HandleTable>::adopt(new (mm::ALLOC_KERNEL) HandleTable());
         ASSERT_TRUE(static_cast<bool>(server));
 
@@ -2379,9 +2155,9 @@ namespace {
         Rights server_rights = Rights::None;
         KernelHandle<VmoDispatcher> server_vmo;
         Rights vmo_rights = Rights::None;
-        EventBroker::SharedPage *server_page = nullptr;
-        ASSERT_OK(broker.create_ring(server, EventRingCreateOptions::None, &server_kh,
-                                     &server_rights, &server_vmo, &vmo_rights, &server_page));
+        SharedPage *server_page = nullptr;
+        ASSERT_OK(make_ring(server, EventRingCreateOptions::None, &server_kh, &server_rights,
+                            &server_vmo, &vmo_rights, &server_page));
         auto server_h = Handle::make(ustl::move(server_kh), server_rights, Handle::Charge::Nobody);
         ASSERT_TRUE(static_cast<bool>(server_h));
         auto const server_cap = server->add(ustl::move(server_h));
@@ -2393,9 +2169,9 @@ namespace {
         KernelHandle<EventRingDispatcher> shared_client_kh;
         Rights client_rights = Rights::None;
         KernelHandle<VmoDispatcher> client_vmo;
-        EventBroker::SharedPage *client_page = nullptr;
-        ASSERT_OK(broker.create_ring(server, EventRingCreateOptions::None, &shared_client_kh,
-                                     &client_rights, &client_vmo, &vmo_rights, &client_page));
+        SharedPage *client_page = nullptr;
+        ASSERT_OK(make_ring(server, EventRingCreateOptions::None, &shared_client_kh, &client_rights,
+                            &client_vmo, &vmo_rights, &client_page));
         auto seed_client_h =
             Handle::make(ustl::move(shared_client_kh), client_rights, Handle::Charge::Nobody);
         ASSERT_TRUE(static_cast<bool>(seed_client_h));
@@ -2422,8 +2198,8 @@ namespace {
                             .has_value());
             u32 submitted = 0;
             u32 cq_ready = 0;
-            ASSERT_OK(broker.enter_ring(clients[i], client_cap, 4, EventRingEnterOptions::None,
-                                        &submitted, &cq_ready));
+            ASSERT_OK(enter_ring(clients[i], client_cap, 4, EventRingEnterOptions::None, &submitted,
+                                 &cq_ready));
             EXPECT_EQ(1u, submitted);
 
             u64 seen_badge = 0;
@@ -2437,6 +2213,403 @@ namespace {
             auto _ = c->clean();
         }
         auto _ = server->clean();
+    }
+
+    constexpr auto RIGHTS_OF_A_PAYLOAD =
+        Rights::Read | Rights::Duplicate | Rights::Transfer | Rights::Wait;
+
+    /// Counts what its object tells it.
+    class CountingObserver final: public object::SignalObserver {
+      public:
+        auto on_match(Signals const) -> void override {
+            matched += 1;
+        }
+
+        auto on_cancel(Signals const) -> void override {
+            cancelled += 1;
+        }
+
+        u32 matched = 0;
+        u32 cancelled = 0;
+    };
+
+    [[nodiscard]]
+    auto names_a_vmo(HandleTable &table, ours::Uandle const value) -> bool {
+        ustl::Arc<VmoDispatcher> found;
+        return table.get_dispatcher(value, Rights::None, &found) == Status::Ok;
+    }
+
+    KTEST(EventRing, ARefusedChainLeavesTheRingItWouldHaveMovedWithItsSender) {
+        CallPair pair;
+        ASSERT_OK(pair.open());
+        auto &tables = pair.tables;
+
+        // The ring to move, and the server's way to send to it.
+        auto moved = ours::Uandle::Invalid;
+        KernelHandle<VmoDispatcher> moved_vmo;
+        Rights rights = Rights::None;
+        SharedPage *moved_page = nullptr;
+        ASSERT_OK(tables.create_ring(CLIENT_DOMAIN, EventRingCreateOptions::None, &moved,
+                                     &moved_vmo, &rights, &moved_page));
+        auto const to_moved = tables.give(*tables.client, moved, Rights::Write, 9, *tables.server);
+        ASSERT_NE(ours::Uandle::Invalid, to_moved);
+
+        CountingObserver waiting;
+        ustl::Arc<Dispatcher> watched;
+        ASSERT_OK(tables.client->attach_observer(moved, &waiting, Signals::User0, &watched));
+
+        // Move the ring to the server, then send to a service without a worker: refused whole.
+        auto nobody = ours::Uandle::Invalid;
+        ASSERT_OK(tables.make_endpoint(CLIENT_DOMAIN, &nobody));
+        HandleTransferDesc const transfer{.op = HandleTransferOp::Move,
+                                          .count = 1,
+                                          .rights_mask = Rights::SameRights,
+                                          .handles = {moved}};
+        ASSERT_TRUE(
+            pair.client()
+                .push_sq(SubmissionEntry::make_handle_transfer_one_way(pair.send, transfer, 1, 1)
+                             .with_chain())
+                .has_value());
+        ASSERT_TRUE(
+            pair.client().push_sq(SubmissionEntry::make_one_way(nobody, 1, 2, u64{0})).has_value());
+        EXPECT_EQ(0u, pair.enter_client());
+
+        auto server = pair.server();
+        auto const server_got = take_answers(server);
+        EXPECT_EQ(0u, server_got.count, "the server is told nothing");
+        ustl::Arc<EventRingDispatcher> ring;
+        EXPECT_OK(tables.client->get_dispatcher(moved, Rights::Read, &ring),
+                  "the sender has its ring, under the value it had");
+        EXPECT_EQ(0u, waiting.cancelled, "and the wait it made through it");
+
+        // A handle sent to the ring goes to the process that holds it.
+        auto const payload =
+            Handle::make(ustl::move(pair.server_vmo), RIGHTS_OF_A_PAYLOAD, Handle::Charge::Nobody);
+        ASSERT_TRUE(static_cast<bool>(payload));
+        ustl::Box<Handle> copy = Handle::clone(*payload, RIGHTS_OF_A_PAYLOAD);
+        ASSERT_TRUE(static_cast<bool>(copy));
+        auto const payload_value = tables.server->add(ustl::move(copy));
+        HandleTransferDesc const gift{.op = HandleTransferOp::Duplicate,
+                                      .count = 1,
+                                      .rights_mask = Rights::SameRights,
+                                      .handles = {payload_value}};
+        ASSERT_TRUE(
+            pair.server()
+                .push_sq(SubmissionEntry::make_handle_transfer_one_way(to_moved, gift, 1, 3))
+                .has_value());
+        EXPECT_EQ(1u, pair.enter_server());
+        ours::EventRingView moved_ep{*moved_page, moved};
+        auto const got = take_answers(moved_ep);
+        ASSERT_EQ(1u, got.count);
+        auto const received = got.at[0].read_handle_transfer();
+        ASSERT_TRUE(received.has_value());
+        EXPECT_TRUE(names_a_vmo(*tables.client, received->handles[0]),
+                    "the handle is in the table of the ring's holder");
+        EXPECT_FALSE(names_a_vmo(*tables.server, received->handles[0]), "and in no other");
+
+        auto ignored = Signals::None;
+        auto _ = watched->detach_observer(&waiting, &ignored);
+    }
+
+    KTEST(EventRing, AMoveHeldBackForRoomChangesNothingUntilItGoesThrough) {
+        CallPair pair;
+        ASSERT_OK(pair.open());
+        auto &tables = pair.tables;
+        auto payload =
+            Handle::make(ustl::move(pair.client_vmo), RIGHTS_OF_A_PAYLOAD, Handle::Charge::Nobody);
+        ASSERT_TRUE(static_cast<bool>(payload));
+        auto const moved = tables.client->add(ustl::move(payload));
+        CountingObserver waiting;
+        ustl::Arc<Dispatcher> watched;
+        ASSERT_OK(tables.client->attach_observer(moved, &waiting, Signals::User0, &watched));
+
+        // The server's queue is full of messages it has not read.
+        for (usize i = 0; i < EVENT_RING_CAPACITY; ++i) {
+            ASSERT_TRUE(pair.client()
+                            .push_sq(SubmissionEntry::make_one_way(pair.send, 1,
+                                                                   static_cast<u32>(i), u64{0}))
+                            .has_value());
+        }
+        ASSERT_EQ(EVENT_RING_CAPACITY, usize{pair.enter_client()});
+
+        HandleTransferDesc const transfer{.op = HandleTransferOp::Move,
+                                          .count = 1,
+                                          .rights_mask = Rights::Read | Rights::Transfer,
+                                          .handles = {moved}};
+        ASSERT_TRUE(
+            pair.client()
+                .push_sq(SubmissionEntry::make_handle_transfer_one_way(pair.send, transfer, 1, 99))
+                .has_value());
+        for (auto tries = 0; tries < 3; ++tries) {
+            EXPECT_EQ(0u, pair.enter_client(), "no room: the move stays queued");
+        }
+        EXPECT_TRUE(names_a_vmo(*tables.client, moved), "the sender has the handle");
+        EXPECT_EQ(0u, waiting.cancelled, "and the wait it made through it");
+
+        auto server = pair.server();
+        EXPECT_EQ(EVENT_RING_CAPACITY, take_answers(server).count);
+        EXPECT_EQ(1u, pair.enter_client(), "with room it goes through");
+        EXPECT_FALSE(names_a_vmo(*tables.client, moved), "the sender has it no more");
+        EXPECT_EQ(1u, waiting.cancelled, "its wait has ended, once");
+        auto const got = take_answers(server);
+        ASSERT_EQ(1u, got.count);
+        auto const received = got.at[0].read_handle_transfer();
+        ASSERT_TRUE(received.has_value());
+        ustl::Arc<VmoDispatcher> found;
+        Rights held = Rights::None;
+        EXPECT_OK(tables.server->get_dispatcher_with_rights(received->handles[0], Rights::None,
+                                                            &found, &held));
+        EXPECT_TRUE(held == (Rights::Read | Rights::Transfer), "with the rights asked for");
+    }
+
+    /// Looks a value up in a table, over and over, as a thread of the process would.
+    struct Spy {
+        HandleTable &table;
+        ours::Uandle value = ours::Uandle::Invalid;
+        std::atomic<bool> stop{false};
+        u32 looks = 0;
+        u32 found = 0;
+    };
+
+    auto spy_routine(void *const arg) -> i32 {
+        auto &spy = *static_cast<Spy *>(arg);
+        while (!spy.stop.load(std::memory_order_acquire)) {
+            ustl::Arc<VmoDispatcher> object;
+            spy.found += spy.table.get_dispatcher(spy.value, Rights::None, &object) == Status::Ok;
+            spy.looks += 1;
+        }
+        return 0;
+    }
+
+    KTEST(EventRing, AReceiverNeverSeesAHandleOfAChainThatIsRefused) {
+        if (Cpu::num_online_cpus() < 2) {
+            KTEST_SKIP("needs two CPUs");
+        }
+        CallPair pair;
+        ASSERT_OK(pair.open());
+        auto &tables = pair.tables;
+        auto payload =
+            Handle::make(ustl::move(pair.client_vmo), RIGHTS_OF_A_PAYLOAD, Handle::Charge::Nobody);
+        ASSERT_TRUE(static_cast<bool>(payload));
+        // A moved handle stays the same one, so its value there is known before it arrives.
+        Spy spy{.table = *tables.server, .value = tables.server->value_of(*payload)};
+        auto const moved = tables.client->add(ustl::move(payload));
+        auto nobody = ours::Uandle::Invalid;
+        ASSERT_OK(tables.make_endpoint(CLIENT_DOMAIN, &nobody));
+
+        auto *const thread =
+            Thread::spawn("event-ring-spy", spy_routine, &spy, task::DEFAULT_PRIORITY);
+        ASSERT_NONNULL(thread);
+        auto _ = thread->resume();
+        HandleTransferDesc const transfer{.op = HandleTransferOp::Move,
+                                          .count = 1,
+                                          .rights_mask = Rights::SameRights,
+                                          .handles = {moved}};
+        u32 chains = 0;
+        auto const until = time::SteadyClock::now() + Milliseconds(300);
+        while (time::SteadyClock::now() < until) {
+            if (!pair.client().push_sq(
+                    SubmissionEntry::make_handle_transfer_one_way(pair.send, transfer, 1, 1)
+                        .with_chain()) ||
+                !pair.client().push_sq(SubmissionEntry::make_one_way(nobody, 1, 2, u64{0})) ||
+                pair.enter_client() != 0u) {
+                break;
+            }
+            chains += 1;
+        }
+        spy.stop.store(true, std::memory_order_release);
+        i32 answer = -1;
+        ASSERT_OK(thread->join(&answer, time::Deadline::infinite()));
+        log::info("eventring: {} refused chains, looked at {} times", chains, spy.looks);
+        EXPECT_TRUE(time::SteadyClock::now() >= until, "every chain was taken and refused");
+        EXPECT_EQ(0u, spy.found);
+        ustl::Arc<VmoDispatcher> kept;
+        EXPECT_OK(tables.client->get_dispatcher(moved, Rights::None, &kept));
+    }
+
+    KTEST(EventRing, TheNameOfAReplyAnswersNothingElse) {
+        CallPair pair;
+        ASSERT_OK(pair.open());
+        ASSERT_TRUE(pair.call(pair.send, 7));
+        ASSERT_EQ(1u, pair.enter_client());
+        auto server = pair.server();
+        auto const request = take_answers(server);
+        ASSERT_EQ(1u, request.count);
+        auto const reply = request.at[0].reply;
+
+        auto &table = *pair.tables.server;
+        ustl::Box<Handle> made;
+        EXPECT_EQ(Status::AccessDenied, table.mint(reply, Rights::Write, 5, &made));
+        EXPECT_EQ(Status::AccessDenied, table.duplicate(reply, Rights::SameRights, &made));
+        object::RevocationTarget target;
+        EXPECT_EQ(Status::AccessDenied, table.get_revocable(reply, &target));
+
+        // None of it used the call up.
+        ASSERT_TRUE(server.push_sq(SubmissionEntry::make_reply(reply, 1, 7, EchoResp{.sum = 3}))
+                        .has_value());
+        EXPECT_EQ(1u, pair.enter_server());
+        auto client = pair.client();
+        EXPECT_EQ(1u, take_answers(client).count);
+    }
+
+    KTEST(EventRing, ASenderThatWaitsForRoomIsLetGoWhenTheRingCloses) {
+        CallPair pair;
+        ASSERT_OK(pair.open());
+        for (usize i = 0; i < EVENT_RING_CAPACITY; ++i) {
+            ASSERT_TRUE(pair.client()
+                            .push_sq(SubmissionEntry::make_one_way(pair.send, 1, 1, u64{i}))
+                            .has_value());
+        }
+        ASSERT_EQ(EVENT_RING_CAPACITY, usize{pair.enter_client()});
+        ASSERT_TRUE(pair.client()
+                        .push_sq(SubmissionEntry::make_one_way(pair.send, 1, 2, u64{0}))
+                        .has_value());
+
+        WaitSendArgs waiting{.table = pair.tables.client, .ring_cap = pair.client_cap};
+        ktest::ThreadGroup threads;
+        auto *const sender = threads.spawn("er-closed-send", &ring_wait_send_thread, &waiting,
+                                           task::DEFAULT_PRIORITY);
+        ASSERT_NONNULL(sender);
+        auto _ = sender->resume();
+        ASSERT_OK(waiting.started.wait());
+        auto _ = Thread::Current::sleep_for(Milliseconds(5), task::Interruptible::No);
+        EXPECT_EQ(Status::InternalError, waiting.status.load(std::memory_order_acquire),
+                  "it waits");
+
+        ASSERT_TRUE(static_cast<bool>(pair.tables.server->close(pair.server_cap)));
+        EXPECT_OK(threads.join(sender, nullptr, Seconds(3)));
+        EXPECT_OK(waiting.status.load(std::memory_order_acquire));
+        EXPECT_EQ(0u, waiting.submitted.load(std::memory_order_relaxed), "nobody got the message");
+    }
+
+    KTEST(EventRing, MoreThanSixtyFourRingsLiveAtOnce) {
+        constexpr usize RINGS = 100;
+        struct Rings {
+            DomainTables tables;
+            std::array<ours::Uandle, RINGS> caps{};
+            std::array<KernelHandle<VmoDispatcher>, RINGS> vmos{};
+            std::array<SharedPage *, RINGS> pages{};
+        };
+        auto rings = ustl::Box<Rings>::from_raw(new (mm::ALLOC_KERNEL) Rings{});
+        ASSERT_TRUE(static_cast<bool>(rings));
+        ASSERT_OK(rings->tables.open());
+        for (usize i = 0; i < RINGS; ++i) {
+            Rights rights = Rights::None;
+            ASSERT_OK(rings->tables.create_ring(SERVER_DOMAIN, EventRingCreateOptions::None,
+                                                &rings->caps[i], &rings->vmos[i], &rights,
+                                                &rings->pages[i]));
+        }
+        // Each is a ring of its own: a message to one is on that one.
+        for (usize i = 0; i < RINGS; ++i) {
+            auto const to_next =
+                rings->tables.give(*rings->tables.server, rings->caps[(i + 1) % RINGS],
+                                   Rights::Write, i + 1, *rings->tables.server);
+            ASSERT_NE(ours::Uandle::Invalid, to_next);
+            ours::EventRingView own{*rings->pages[i], rings->caps[i]};
+            ASSERT_TRUE(
+                own.push_sq(SubmissionEntry::make_one_way(to_next, 1, 1, u64{i})).has_value());
+            ASSERT_EQ(1u, CallPair::enter(rings->tables.server, rings->caps[i]));
+        }
+        for (usize i = 0; i < RINGS; ++i) {
+            ours::EventRingView own{*rings->pages[(i + 1) % RINGS], rings->caps[(i + 1) % RINGS]};
+            auto const got = take_answers(own);
+            ASSERT_EQ(1u, got.count);
+            EXPECT_EQ(u64{i + 1}, got.at[0].sender_badge);
+        }
+    }
+
+    /// Replaces the worker of a service, over and over: the next one is attached before the last is
+    /// detached and closed, so there is always one.
+    struct Succession {
+        DomainTables &tables;
+        ours::Uandle service = ours::Uandle::Invalid;
+        /// The ring the attaching and detaching is submitted on.
+        ours::Uandle control = ours::Uandle::Invalid;
+        SharedPage *control_page = nullptr;
+        ours::Uandle current = ours::Uandle::Invalid;
+        std::atomic<bool> stop{false};
+        u32 rounds = 0;
+
+        [[nodiscard]]
+        auto submit(SubmissionEntry const &entry) -> bool {
+            ours::EventRingView ring{*control_page, control};
+            return ring.push_sq(entry).has_value() && CallPair::enter(tables.server, control) == 1u;
+        }
+
+        /// Makes a ring and attaches it, then detaches the one before it and closes that.
+        [[nodiscard]]
+        auto step() -> bool {
+            auto next = ours::Uandle::Invalid;
+            KernelHandle<VmoDispatcher> vmo;
+            Rights rights = Rights::None;
+            SharedPage *page = nullptr;
+            if (tables.create_ring(SERVER_DOMAIN, EventRingCreateOptions::None, &next, &vmo,
+                                   &rights, &page) != Status::Ok ||
+                !submit(SubmissionEntry::make_endpoint_attach(service, next))) {
+                return false;
+            }
+            auto const last = std::exchange(current, next);
+            if (last == ours::Uandle::Invalid) {
+                return true;
+            }
+            if (!submit(SubmissionEntry::make_endpoint_detach(service, last))) {
+                return false;
+            }
+            return static_cast<bool>(tables.server->close(last));
+        }
+    };
+
+    auto succession_routine(void *const arg) -> i32 {
+        auto &workers = *static_cast<Succession *>(arg);
+        while (!workers.stop.load(std::memory_order_acquire)) {
+            if (!workers.step()) {
+                return -1;
+            }
+            workers.rounds += 1;
+        }
+        return 0;
+    }
+
+    KTEST(EventRing, AServiceThatReplacesItsWorkersRefusesNobody) {
+        if (Cpu::num_online_cpus() < 2) {
+            KTEST_SKIP("needs two CPUs");
+        }
+        CallPair pair;
+        ASSERT_OK(pair.open());
+        Succession workers{
+            .tables = pair.tables, .control = pair.server_cap, .control_page = pair.server_page};
+        ASSERT_OK(pair.tables.make_endpoint(SERVER_DOMAIN, &workers.service));
+        ASSERT_TRUE(workers.step(), "attach the first worker");
+        auto const send = pair.tables.give(*pair.tables.server, workers.service, Rights::Write, 0,
+                                           *pair.tables.client);
+        ASSERT_NE(ours::Uandle::Invalid, send);
+
+        auto *const thread = task::Thread::spawn("event-ring-workers", succession_routine, &workers,
+                                                 task::DEFAULT_PRIORITY);
+        ASSERT_NONNULL(thread);
+        auto _ = thread->resume();
+        u32 sent = 0;
+        u32 refused = 0;
+        auto const until = time::SteadyClock::now() + Milliseconds(500);
+        while (time::SteadyClock::now() < until) {
+            if (!pair.client().push_sq(SubmissionEntry::make_one_way(send, 1, 1, u64{0}))) {
+                break;
+            }
+            u32 submitted = 0;
+            u32 cq_ready = 0;
+            auto const entered = enter_ring(pair.tables.client, pair.client_cap, 1,
+                                            EventRingEnterOptions::WaitSend, &submitted, &cq_ready);
+            sent += 1;
+            if (entered != Status::Ok || submitted != 1u) {
+                refused += 1;
+            }
+        }
+        workers.stop.store(true, std::memory_order_release);
+        i32 answer = -1;
+        ASSERT_OK(thread->join(&answer, time::Deadline::infinite()));
+        log::info("eventring: {} messages to a service that had {} workers", sent, workers.rounds);
+        EXPECT_EQ(0, answer);
+        EXPECT_EQ(0u, refused, "a worker is attached at every moment");
     }
 } // namespace
 } // namespace ours
