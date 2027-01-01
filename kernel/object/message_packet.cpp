@@ -18,7 +18,7 @@ static_assert(CHANNEL_MAX_MSG_BYTES <= heap::KMALLOC_MAX_CACHE_SIZE);
 static_assert(CHANNEL_MAX_MSG_HANDLES * sizeof(ustl::Box<Handle>) <= heap::KMALLOC_MAX_CACHE_SIZE);
 
 MessagePacket::MessagePacket(ktl::Vec<u8> data, ktl::Vec<ustl::Box<Handle>> handles)
-    : m_data(ustl::move(data)), m_handles(ustl::move(handles)), m_queue_hook() {}
+    : m_data(std::move(data)), m_handles(std::move(handles)), m_queue_hook() {}
 
 /// A packet that was never read closes the handles it still carries. That can
 /// release the last reference to what they name -- another channel end, with
@@ -29,7 +29,7 @@ MessagePacket::~MessagePacket() = default;
 
 auto MessagePacket::take_handles(ustl::Box<Handle> *const out) -> void {
     for (u32 i = 0; i < num_handles(); ++i) {
-        out[i] = ustl::move(m_handles[i]);
+        out[i] = std::move(m_handles[i]);
     }
 }
 
@@ -52,7 +52,7 @@ auto MessagePacket::create(user_copy::UserInPtr<u8 const> const bytes, u32 const
             return status;
         }
     }
-    return assemble(ustl::move(data), handles, num_handles, out);
+    return assemble(std::move(data), handles, num_handles, out);
 }
 
 auto MessagePacket::create(std::span<u8 const> const bytes, ustl::Box<Handle> *const handles,
@@ -71,7 +71,7 @@ auto MessagePacket::create(std::span<u8 const> const bytes, ustl::Box<Handle> *c
     if (num_bytes != 0) {
         std::memcpy(data.data(), bytes.data(), num_bytes);
     }
-    return assemble(ustl::move(data), handles, num_handles, out);
+    return assemble(std::move(data), handles, num_handles, out);
 }
 
 auto MessagePacket::assemble(ktl::Vec<u8> data, ustl::Box<Handle> *const handles,
@@ -88,14 +88,14 @@ auto MessagePacket::assemble(ktl::Vec<u8> data, ustl::Box<Handle> *const handles
 
     // If the allocation fails the constructor never runs, so |data| and
     // |slots| are still this function's, and go with it.
-    auto *const packet = new (mm::ALLOC_KERNEL) Self(ustl::move(data), ustl::move(slots));
+    auto *const packet = new (mm::ALLOC_KERNEL) Self(std::move(data), std::move(slots));
     if (packet == nullptr) {
         return Status::NoMemory;
     }
     for (u32 i = 0; i < num_handles; ++i) {
         DEBUG_ASSERT(handles[i] && handles[i]->table_koid() == 0,
                      "a handle in a message belongs to no table");
-        auto _ = packet->m_handles.try_push_back(ustl::move(handles[i])); // reserved: cannot fail
+        auto _ = packet->m_handles.try_push_back(std::move(handles[i])); // reserved: cannot fail
     }
     *out = ustl::Box<Self>::from_raw(packet);
     return Status::Ok;

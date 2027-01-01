@@ -23,7 +23,7 @@ ThreadDispatcher::ThreadDispatcher(ustl::Arc<ProcessDispatcher> process, char co
     , m_suspend_count(0)
     , m_kernel_thread(nullptr)
     , m_callbacks()
-    , m_process(ustl::move(process))
+    , m_process(std::move(process))
     , m_starts_process(false) {
     // Counted here, where the object comes into being, so that it pairs with
     // the destroy count in the destructor on every path: counted after
@@ -50,12 +50,12 @@ auto ThreadDispatcher::create(ustl::Arc<ProcessDispatcher> process, char const *
         return Status::InvArgs;
     }
 
-    auto self = ustl::Arc<Self>::adopt(new (mm::ALLOC_USER) Self(ustl::move(process), name));
+    auto self = ustl::Arc<Self>::adopt(new (mm::ALLOC_USER) Self(std::move(process), name));
     if (!self) {
         return Status::OutOfMem;
     }
 
-    *out = adopt_new(ustl::move(self));
+    *out = adopt_new(std::move(self));
     return Status::Ok;
 }
 
@@ -102,7 +102,7 @@ auto ThreadDispatcher::KernelThreadCallbacks::on_exit() -> void {
 auto ThreadDispatcher::KernelThreadCallbacks::on_destroy() -> void {
     // May be the last reference, and this object goes with the dispatcher it names: moved out
     // first, so that nothing here is read after.
-    auto const last = ustl::move(m_thread);
+    auto const last = std::move(m_thread);
 }
 
 /// The calling user thread leaves: its kernel thread exits, and on the way
@@ -341,7 +341,7 @@ auto ThreadDispatcher::deliver_exception(ExceptionType const type) -> Delivery {
     // try_adopt() only refuses an object whose last owner is gone.
     auto self = ustl::Arc<Self>::try_adopt(this);
     DEBUG_ASSERT(self, "a thread raising an exception has no owner");
-    auto exception = ExceptionDispatcher::create(ustl::move(self), type);
+    auto exception = ExceptionDispatcher::create(std::move(self), type);
     if (!exception.dispatcher()) {
         // Out of memory: no handler can be told, and the process is killed.
         return Delivery::Undelivered;
@@ -405,7 +405,7 @@ auto ThreadDispatcher::offer_exception(Exceptionate &slot, KernelHandle<Exceptio
         return Offer::Killed;
     }
     // The handler has let go, so this thread holds the exception again.
-    held = adopt_new(ustl::move(exception));
+    held = adopt_new(std::move(exception));
     if (response == ExceptionDispatcher::Response::Handled) {
         return Offer::Handled;
     }
@@ -429,7 +429,7 @@ auto ThreadDispatcher::report_process_start() -> void {
             auto self = ustl::Arc<Self>::try_adopt(report.thread);
             DEBUG_ASSERT(self, "a starting thread has no owner");
             report.exception =
-                ExceptionDispatcher::create(ustl::move(self), ExceptionType::ProcessStarting);
+                ExceptionDispatcher::create(std::move(self), ExceptionType::ProcessStarting);
             if (!report.exception.dispatcher()) {
                 return false;
             }

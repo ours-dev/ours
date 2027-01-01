@@ -34,7 +34,7 @@ auto Exceptionate::set_channel(KernelHandle<ChannelDispatcher> channel, Rights c
     // None, or one whose reader has gone for good. Dropping that one runs its
     // on_zero_handles(), which takes its PeerHolder: after this lock, in the
     // order.
-    m_channel = ustl::move(channel);
+    m_channel = std::move(channel);
     m_thread_rights = thread_rights;
     m_process_rights = process_rights;
     return Status::Ok;
@@ -104,7 +104,7 @@ auto Exceptionate::send(KernelHandle<ExceptionDispatcher> &held) -> Status {
         }
         // A packet write() refuses is freed before it returns, and the handle
         // with it. That is no answer: |held| still holds the exception.
-        return channel->write(ustl::move(packet));
+        return channel->write(std::move(packet));
     }();
 
     if (Status::PeerClosed == status) {

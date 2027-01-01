@@ -11,8 +11,8 @@ EventRingDispatcher::EventRingDispatcher(u64 const ring_id,
                                          ustl::Arc<mm::VmObjectPaged> vmo,
                                          TeardownFn const teardown, void *const context)
     : m_ring_id(ring_id)
-    , m_endpoint(ustl::move(endpoint))
-    , m_vmo(ustl::move(vmo))
+    , m_endpoint(std::move(endpoint))
+    , m_vmo(std::move(vmo))
     , m_teardown(teardown)
     , m_context(context) {}
 
@@ -24,12 +24,12 @@ auto EventRingDispatcher::create(u64 const ring_id, KernelHandle<EndpointDispatc
         return Status::InvArgs;
     }
     auto self = ustl::Arc<Self>::adopt(new (mm::ALLOC_KERNEL) Self(
-        ring_id, ustl::move(endpoint), ustl::move(vmo), teardown, context));
+        ring_id, std::move(endpoint), std::move(vmo), teardown, context));
     if (!self) {
         return Status::NoMemory;
     }
     *rights = default_right();
-    *out = adopt_new(ustl::move(self));
+    *out = adopt_new(std::move(self));
     return Status::Ok;
 }
 

@@ -247,13 +247,13 @@ auto HandleTable::mint(ours::Uandle const value, Rights const mask, u64 const ba
         target = source->dispatcher();
     }
     if (badge == 0u) {
-        *out = Handle::mint(*source, ustl::move(target), rights, source->badge());
+        *out = Handle::mint(*source, std::move(target), rights, source->badge());
     } else {
         auto made = ustl::Arc<Badge>::adopt(new (mm::ALLOC_KERNEL) Badge(badge));
         if (!made) {
             return Status::NoMemory;
         }
-        *out = Handle::mint(*source, ustl::move(target), rights & ~Rights::Mint, ustl::move(made));
+        *out = Handle::mint(*source, std::move(target), rights & ~Rights::Mint, std::move(made));
     }
     if (!*out) {
         return Status::NoResource;
@@ -331,7 +331,7 @@ auto HandleTable::attach_port_observer(ours::Uandle const value, ours::Uandle co
     auto &object = handle->dispatcher();
     auto &port_ref = *port.as_ptr_mut();
     auto *const observer =
-        new (mm::ALLOC_KERNEL) PortObserver(ustl::move(port), object.as_ptr_mut(), key, signals);
+        new (mm::ALLOC_KERNEL) PortObserver(std::move(port), object.as_ptr_mut(), key, signals);
     if (observer == nullptr) {
         return Status::NoMemory;
     }

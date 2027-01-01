@@ -21,7 +21,7 @@ auto TimerDispatcher::create(KernelHandle<TimerDispatcher> *const out, Rights *c
         return Status::NoMemory;
     }
     *rights = default_right();
-    *out = adopt_new(ustl::move(self));
+    *out = adopt_new(std::move(self));
     return Status::Ok;
 }
 
@@ -138,7 +138,7 @@ auto TimerDispatcher::on_signal_dpc(Dpc *const dpc) -> void {
     ustl::Arc<Self> ref;
     {
         Guard const guard{self.m_state_lock, IrqSaveAndPreemptDisable};
-        ref = ustl::move(self.m_signal_dpc_ref);
+        ref = std::move(self.m_signal_dpc_ref);
     }
     Guard op_guard{self.m_op_lock};
     self.raise_owed_signal();

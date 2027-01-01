@@ -27,7 +27,7 @@ auto PagerDispatcher::create(u32 const options, KernelHandle<Self> &handle_out, 
         return Status::OutOfMem;
     }
     rights_out = default_right();
-    handle_out = adopt_new(ustl::move(self));
+    handle_out = adopt_new(std::move(self));
     return Status::Ok;
 }
 
@@ -72,7 +72,7 @@ auto PagerDispatcher::create_vmo(VmoOptions const options, ustl::Arc<PortDispatc
             return ustl::err(Status::BadState);
         }
         if (auto const status =
-                PagerProxy::create(ustl::move(port), key, koid(), PagerProxy::DEFAULT_OVERTIME,
+                PagerProxy::create(std::move(port), key, koid(), PagerProxy::DEFAULT_OVERTIME,
                                    ustl::Arc<Self>::adopt(this).downgrade(), &made.proxy, &source);
             Status::Ok != status) {
             return ustl::err(status);
@@ -89,11 +89,11 @@ auto PagerDispatcher::create_vmo(VmoOptions const options, ustl::Arc<PortDispatc
         Status::Ok != status) {
         return ustl::err(status);
     }
-    if (auto const status = VmoDispatcher::create(ustl::move(vmo), made.vmo, made.rights);
+    if (auto const status = VmoDispatcher::create(std::move(vmo), made.vmo, made.rights);
         Status::Ok != status) {
         return ustl::err(status);
     }
-    return ustl::ok(ustl::move(made));
+    return ustl::ok(std::move(made));
 }
 
 auto PagerDispatcher::owns(VmoDispatcher &vmo) const -> bool {
@@ -158,7 +158,7 @@ auto PagerDispatcher::on_zero_handles() -> void {
                 break;
             }
             m_proxies.erase(*front);
-            proxy = ustl::move(front->m_pager_ref);
+            proxy = std::move(front->m_pager_ref);
         }
         proxy->on_pager_close();
     }
@@ -170,6 +170,6 @@ auto PagerDispatcher::release_proxy(PagerProxy *const proxy) -> ustl::Arc<PagerP
         return {};
     }
     m_proxies.erase(*proxy);
-    return ustl::move(proxy->m_pager_ref);
+    return std::move(proxy->m_pager_ref);
 }
 } // namespace ours::object
