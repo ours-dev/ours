@@ -30,7 +30,7 @@ from ours import ROOT
 from ours.common import host_gate, jobs
 from ours.emu import instances as emu_instances, qemu as qemu_boot
 from ours.emu.logdir import log_directory
-from ours.test import ledger, plan, profiles, scopes, selection as named_tests
+from ours.test import host as host_tests_mod, ledger, plan, profiles, scopes, selection as named_tests
 from ours.test.boot import Boot
 from ours.test.debugger import SOURCES as DEBUGGER_SOURCES, run_debugger_check
 from ours.test.host import HostTests
@@ -61,17 +61,39 @@ def boot_changed_paths(root: Path) -> list[str]:
 
 
 def resolve_ktest_plan(root: Path, args: argparse.Namespace) -> scopes.KtestPlan:
+    integration = getattr(args, "integration", False)
     if args.all:
-        return scopes.KtestPlan("all", (), ("all",))
-    if args.no_ktest:
-        return scopes.KtestPlan("none", (), ("--no-ktest",))
-    if args.ktest:
-        return scopes.KtestPlan("suites", tuple(dict.fromkeys(args.ktest)), ("--ktest",))
-    if (root / scopes.FILE).is_file():
+        resolved = scopes.KtestPlan("all", (), ("all",))
+    elif args.no_ktest:
+        resolved = scopes.KtestPlan("none", (), ("--no-ktest",))
+    elif args.ktest:
+        resolved = scopes.KtestPlan("suites", tuple(dict.fromkeys(args.ktest)), ("--ktest",))
+    elif (root / scopes.FILE).is_file():
         declared = scopes.load(root)
         changed = boot_changed_paths(root)
-        return scopes.resolve(root, changed, declared) if changed else scopes.smoke_plan(declared)
-    return scopes.KtestPlan("all", (), ("all",))
+        resolved = (
+            scopes.resolve(root, changed, declared, integration=integration)
+            if changed else scopes.smoke_plan(declared)
+        )
+    else:
+        resolved = scopes.KtestPlan("all", (), ("all",))
+
+    boots = resolved.boots
+    if getattr(args, "no_boot", False):
+        boots = ()
+    elif args.only:
+        boots = (args.only,)
+
+    host_prefixes = resolved.host_prefixes
+    if getattr(args, "host_prefix", None):
+        host_prefixes = tuple(dict.fromkeys(args.host_prefix))
+    elif args.all or integration:
+        host_prefixes = None
+
+    if boots != resolved.boots or host_prefixes != resolved.host_prefixes:
+        return scopes.KtestPlan(resolved.mode, resolved.suites, resolved.reasons,
+                                boots=boots, host_prefixes=host_prefixes)
+    return resolved
 
 
 def builds_numa(root: Path, out: Path) -> bool:
@@ -104,9 +126,15 @@ def build(root: Path, out: Path, product: str, gn_args: tuple[str, ...] = (),
 
 
 def stages(profile: profiles.Profile, build: bool = True, only: str | None = None,
-           tests: bool = True, host: bool = True, ktest: bool = True) -> list[str]:
+           tests: bool = True, host: bool = True, ktest: bool = True,
+           boots_override: tuple[str, ...] | None = None) -> list[str]:
     """The stages (common/jobs.py) of a check of |profile| with those flags."""
-    boots = [tag for tag in IMAGES if tag in profile.boots and only in (None, tag)]
+    if only is not None:
+        boots = [tag for tag in IMAGES if tag in profile.boots and tag == only]
+    elif boots_override is not None:
+        boots = [tag for tag in IMAGES if tag in profile.boots and tag in boots_override]
+    else:
+        boots = [tag for tag in IMAGES if tag in profile.boots]
     typed = "dbg" in boots and "ktest" in profile.run and tests
     return [name for name, wanted in (
         ("build", build), ("host-tests", "host" in profile.run and tests and host),
@@ -194,8 +222,18 @@ def run_named(root: Path, out: Path, args: argparse.Namespace) -> int:
 def run_check(root: Path, out: Path, args: argparse.Namespace) -> int:
     """The check: host tests, boots, and the selected kernel tests."""
     ktest_plan = getattr(args, "ktest_plan", None) or resolve_ktest_plan(root, args)
+    wanted_boots = () if getattr(args, "no_boot", False) else (
+        (args.only,) if args.only else ktest_plan.boots
+    )
+    host_prefixes = ktest_plan.host_prefixes
+    run_host = (
+        not args.no_tests
+        and not args.no_host_tests
+        and host_prefixes != ()
+    )
     names = stages(args.chosen, build=not args.no_build, only=args.only, tests=not args.no_tests,
-                   host=not args.no_host_tests, ktest=ktest_plan.mode != "none")
+                   host=run_host, ktest=ktest_plan.mode != "none",
+                   boots_override=wanted_boots)
     jobs.plan(*names)
     # The build slot covers the build and the host tests, both of them work
     # for every core. The boots come after and take QEMU slots, so this script
@@ -212,16 +250,32 @@ def run_check(root: Path, out: Path, args: argparse.Namespace) -> int:
     def once() -> bool:
         profile = args.chosen
         boots = [Boot(tag, root, out, logdir, args.timeout)
-                 for tag in IMAGES if tag in profile.boots and args.only in (None, tag)]
+                 for tag in IMAGES if tag in profile.boots and tag in wanted_boots]
         for b in boots:
             if not b.image.is_file():
                 print(f"{b.tag:<10} FAIL  missing image {b.image}")
                 return False
 
         tests = None
-        if "host" in profile.run and not (args.no_tests or args.no_host_tests):
-            tests = HostTests(root, out, logdir)
-            host_stage(tests)
+        if "host" in profile.run and run_host:
+            if host_prefixes is None:
+                tests = HostTests(root, out, logdir)
+                host_stage(tests)
+            else:
+                try:
+                    all_host = host_tests_mod.find(root, out)
+                except host_tests_mod.HostTestsError as error:
+                    print(f"host-tests FAIL  {error}")
+                    return False
+                matched = scopes.filter_host_tests(all_host, host_prefixes)
+                if matched:
+                    print(f"host-tests scope {', '.join(host_prefixes)} ({len(matched)} binary(s))")
+                    tests = HostTests(root, out, logdir,
+                                      [(label, binary, []) for label, binary in matched])
+                    host_stage(tests)
+                else:
+                    print(f"host-tests SKIP  no host tests under {', '.join(host_prefixes)}")
+                    jobs.skip("host-tests", "out-of-scope")
 
         passed: dict[str, bool] = {}
         to_boot: list[tuple[Boot, str | None]] = []
@@ -328,6 +382,12 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--product", default="bringup.x86", help="product.arch for `./ours configure` if --out is unconfigured")
     parser.add_argument("--no-build", action="store_true", help="boot what is already built")
     parser.add_argument("--only", choices=sorted(IMAGES), help="boot one image instead of both")
+    parser.add_argument("--no-boot", action="store_true",
+                        help="skip QEMU boots (for pure host-test verification)")
+    parser.add_argument("--host-prefix", action="append", default=[], metavar="PREFIX",
+                        help="run only host tests whose GN label starts with PREFIX; repeatable")
+    parser.add_argument("--integration", action="store_true",
+                        help="force batch/integration-level scopes (both boots, subsystem scopes, all host tests)")
     parser.add_argument("--timeout", type=float, default=60, help="seconds per boot (default: 60)")
     parser.add_argument("--no-tests", action="store_true", help="skip the host tests and the kernel tests")
     parser.add_argument("--no-host-tests", action="store_true",
@@ -360,10 +420,13 @@ def main(argv: list[str]) -> int:
                         help="run only these tests: Suite.Case, or a host program's //label; "
                              "`*` may stand in either")
     args = parser.parse_intermixed_args(with_numa_counts(argv))
-    if args.names and (args.only or args.no_tests or args.no_host_tests or args.ktest_skip
+    if args.names and (args.only or args.no_boot or args.no_tests or args.no_host_tests
+                       or args.host_prefix or args.integration or args.ktest_skip
                        or args.all or args.no_ktest or args.ktest):
-        parser.error("test names do not mix with --only, --no-tests, --no-host-tests, "
-                     "--all, --no-ktest, --ktest or --ktest-skip")
+        parser.error("test names do not mix with --only, --no-boot, --no-tests, --no-host-tests, "
+                     "--host-prefix, --integration, --all, --no-ktest, --ktest or --ktest-skip")
+    if args.no_boot and args.only:
+        parser.error("--no-boot does not mix with --only")
     if args.all and (args.no_ktest or args.ktest or args.no_tests):
         parser.error("--all does not mix with --no-ktest, --ktest or --no-tests")
     if args.no_ktest and (args.ktest or args.ktest_skip):
@@ -416,8 +479,13 @@ def main(argv: list[str]) -> int:
     # A pass of the whole check is remembered for `./ours commit`, unless the
     # tree changed under it: other sessions edit while it runs.
     args.ktest_plan = None if args.names else resolve_ktest_plan(root, args)
-    recordable = not (args.names or args.only or args.no_tests or args.no_host_tests
-                      or args.no_build or args.ktest_skip) and profile.name == "default"
+    full_boots = args.ktest_plan is not None and all(
+        tag in args.ktest_plan.boots for tag in profile.boots
+    )
+    full_host = args.ktest_plan is not None and args.ktest_plan.host_prefixes is None
+    recordable = not (args.names or args.only or args.no_boot or args.no_tests
+                      or args.no_host_tests or args.host_prefix or args.no_build
+                      or args.ktest_skip) and profile.name == "default" and full_boots and full_host
     before = ledger.digest(root) if recordable else None
     status = (run_named if args.names else run_check)(root, out, args)
     if status == 0 and before and ledger.digest(root) == before:

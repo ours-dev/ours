@@ -24,26 +24,25 @@ Load only what the current task needs:
 | Live `lldb` MCP debugging, `./ours debug`, `$current`/`$sched`/`$cpu` | [references/debugging.md](references/debugging.md) |
 | Multi-session slot queue (`./ours emu`), `ccache`, CI/nightly/release, host setup | [references/ci-and-env.md](references/ci-and-env.md) |
 
-## What to run
+## What to run (two-tier verification)
 
-| When | Command |
-|------|---------|
-| Tight edit-test loop | `./ours test 'Steal.*'` or `./ours test //kernel/mm/tests:address-smoke` |
-| Flaky or race hunting | `./ours test 'Steal.*' --repeat 50` |
-| Verify all local changes | `./ours test` (scoped via `build/test_scopes.json`; `smoke` when clean) |
-| Commit with full gate | `./ours commit -m MSG PATH...` (runs `./ours check` + scoped tests + stages + commits) |
-| Before merging to baseline | `./ours commit --base baseline/20260824` (full `ktest` runs in CI or with `--full`) |
-| Run specific `ktest` on dbg | `./ours ktest --out out/<dir> 'ktest sel=Sched.*:-Sched.Slow'` |
+| Tier / When | Command | What actually runs |
+|-------------|---------|--------------------|
+| Tight edit-test loop | `./ours test 'Steal.*'` or `./ours test //kernel/mm/tests:address-smoke` | Only that named suite or host target |
+| Flaky / race hunting | `./ours test 'Steal.*' --repeat 50` | Builds once, repeats until first failure |
+| **Task-level local check** (default) | `./ours test` or `./ours commit -m MSG PATH...` | Auto-scoped by changed files: host-only paths run only matching host tests (0 QEMU boots); internal kernel `.cpp` files matching `modules` in `build/test_scopes.json` boot `dbg` only + run only those 1–6 module `ktest` suites + matching host tests; public headers (`.hpp`/`.h`) or `BUILD.gn` automatically widen to subsystem scopes + both boots |
+| **Batch integration gate** (before merging `batch/<name>` -> `develop` / `baseline/*`) | `./ours commit --base develop` (or `--base baseline/20260824`) | Full affected subsystem `scopes`, **both** `dbg` + `rel` boots, and **all** host tests |
+| **Stable promotion** (`develop` -> `main`) | `./ours commit --full` (or `./ours test --all`) | Every host test, both boots, and every `ktest` suite |
+| Specific `ktest` on `dbg` | `./ours ktest --out out/<dir> 'ktest sel=Sched.*:-Sched.Slow'` | Runs selected kernel suites on already-built `dbg` |
 
-`./ours commit` runs `./ours check` plus the exact test scope from
-`build/test_scopes.json` (docs/comments only for doc edits, unit tests for
-tools, host tests + boots for userspace-only changes, module suites for kernel
-changes, `smoke` for foundational changes), skipping unchanged images and
-already-passed suites by artifact hash across worktrees. Do not run
-`./ours test` or `./ours check` right before `./ours commit`, and do not
-follow it with `git add`/`git commit`. Use `--plan` to inspect what would run.
-Every new `kernel_test` suite must be registered in `build/test_scopes.json`
-(`test_scopes.py` enforces this).
+`./ours commit` runs `./ours check` plus the exact tier from
+`build/test_scopes.json` (and skips already-passed images/suites by artifact
+hash across worktrees). Do not run `./ours test` or `./ours check` right before
+`./ours commit`, and do not follow it with `git add`/`git commit`. Use
+`--plan` to inspect the exact resolved scope (`host-only`, `dbg boot only`,
+`mod:<name>`, or subsystem `scopes`) before running. Every new `kernel_test`
+suite must be registered in `build/test_scopes.json` (`test_scopes.py`
+enforces this).
 
 ## How `./ours test` works
 
@@ -55,8 +54,9 @@ the scoped `ktest` suites on `dbg` (alone, because timing tests depend on CPU
 windows). Paste the summary lines as evidence.
 
 - Useful flags: `--out out/<dir>`, `--no-build`, `--only dbg|rel`,
-  `--timeout N`, `--no-tests`, `--all` (`ktest sel=all`), `--ktest Suite`,
-  `--no-ktest`, `--force` (ignore artifact-hash skips), `--profile NAME`.
+  `--no-boot`, `--host-prefix //pkg/`, `--integration`, `--timeout N`,
+  `--no-tests`, `--all` (`ktest sel=all`), `--ktest Suite`, `--no-ktest`,
+  `--force` (ignore artifact-hash skips), `--profile NAME`.
 - Only `dbg` has the kernel shell (`ktest`) and `DEBUG_ASSERT`s; `rel` hands
   COM1 to the user shell.
 - After the first console line, 15 s of silence before the end marker sends

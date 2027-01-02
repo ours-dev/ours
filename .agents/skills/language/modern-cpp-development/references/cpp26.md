@@ -32,7 +32,7 @@ Verified on 2027-01-01 with the kernel's freestanding flags and
 update, re-run the probe script to catch drift before editing this table:
 
 ```bash
-python3 .agents/skills/language/modern-cpp-development/scripts/probe_cpp26.py
+python3 .agents/skills/language/modern-cpp-development/probes/probe_cpp26.py
 ```
 
 **Use freely**

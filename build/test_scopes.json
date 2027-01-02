@@ -10,6 +10,339 @@
     "VmoZero",
     "WaitQueue"
   ],
+  "host_only_paths": [
+    "tests/"
+  ],
+  "modules": [
+    {
+      "name": "heap",
+      "paths": [
+        "kernel/lib/heap/src/"
+      ],
+      "suites": [
+        "Heap"
+      ]
+    },
+    {
+      "name": "cpu_local",
+      "paths": [
+        "kernel/mm/cpu_local.cpp"
+      ],
+      "suites": [
+        "CpuLocal"
+      ]
+    },
+    {
+      "name": "page_queues",
+      "paths": [
+        "kernel/mm/page_queues.cpp"
+      ],
+      "suites": [
+        "PageQueues"
+      ]
+    },
+    {
+      "name": "reclaim",
+      "paths": [
+        "kernel/mm/memory_reclaimer.cpp",
+        "kernel/mm/memory_watchdog.cpp"
+      ],
+      "suites": [
+        "MemoryPressure",
+        "PageReclaim"
+      ]
+    },
+    {
+      "name": "pmm_zone",
+      "paths": [
+        "kernel/mm/frame_buddy.cpp",
+        "kernel/mm/frame_waiters.cpp",
+        "kernel/mm/pm_frame.cpp",
+        "kernel/mm/pm_node.cpp",
+        "kernel/mm/pm_zone.cpp",
+        "kernel/mm/pmm.cpp"
+      ],
+      "suites": [
+        "PmNode",
+        "PmZone"
+      ],
+      "host_prefixes": [
+        "//kernel/mm/"
+      ]
+    },
+    {
+      "name": "vm_mapping",
+      "paths": [
+        "kernel/mm/protection_ranges.cpp",
+        "kernel/mm/vm_area.cpp",
+        "kernel/mm/vm_area_or_mapping.cpp",
+        "kernel/mm/vm_mapping.cpp"
+      ],
+      "suites": [
+        "VmMapping",
+        "VmaSeal",
+        "VmaUndo",
+        "VmaWx"
+      ],
+      "host_prefixes": [
+        "//kernel/mm/"
+      ]
+    },
+    {
+      "name": "vm_cow",
+      "paths": [
+        "kernel/mm/vm_cow_pages.cpp",
+        "kernel/mm/vm_object_paged.cpp",
+        "kernel/mm/vm_page_splice_list.cpp"
+      ],
+      "suites": [
+        "VmoDecommit",
+        "VmoPin",
+        "VmoResize",
+        "VmoRuns",
+        "VmoSnapshot",
+        "VmoZero"
+      ],
+      "host_prefixes": [
+        "//kernel/mm/"
+      ]
+    },
+    {
+      "name": "deadline",
+      "paths": [
+        "kernel/kernel/task/deadline.cpp"
+      ],
+      "suites": [
+        "DeadlineBalance",
+        "DeadlinePi",
+        "DeadlineSched"
+      ],
+      "host_prefixes": [
+        "//kernel/kernel/task/"
+      ]
+    },
+    {
+      "name": "fair",
+      "paths": [
+        "kernel/kernel/task/fair.cpp"
+      ],
+      "suites": [
+        "FairDebt",
+        "FairLag",
+        "FairPick",
+        "FairProfile",
+        "FairRequest"
+      ]
+    },
+    {
+      "name": "steal",
+      "paths": [
+        "kernel/kernel/task/steal_policy.cpp",
+        "kernel/lib/sched_balance/"
+      ],
+      "suites": [
+        "Balancer",
+        "Steal",
+        "StealPolicy"
+      ],
+      "host_prefixes": [
+        "//kernel/lib/sched_balance/"
+      ]
+    },
+    {
+      "name": "idle",
+      "paths": [
+        "kernel/kernel/task/idle_power_thread.cpp"
+      ],
+      "suites": [
+        "Idle"
+      ]
+    },
+    {
+      "name": "thread",
+      "paths": [
+        "kernel/kernel/task/thread.cpp"
+      ],
+      "suites": [
+        "ThreadJoin",
+        "ThreadLife"
+      ]
+    },
+    {
+      "name": "semaphore",
+      "paths": [
+        "kernel/kernel/sync/semaphore.cpp"
+      ],
+      "suites": [
+        "Semaphore"
+      ]
+    },
+    {
+      "name": "mutex",
+      "paths": [
+        "kernel/kernel/sync/mutex.cpp"
+      ],
+      "suites": [
+        "MutexHandoff",
+        "MutexPi",
+        "MutexWake"
+      ]
+    },
+    {
+      "name": "rwlock",
+      "paths": [
+        "kernel/kernel/sync/rwlock.cpp"
+      ],
+      "suites": [
+        "RwLockPi"
+      ]
+    },
+    {
+      "name": "chain_lock",
+      "paths": [
+        "kernel/kernel/sync/chain_lock.cpp",
+        "kernel/lib/kconcurrent/src/"
+      ],
+      "suites": [
+        "ChainLock",
+        "ChainLockTransaction"
+      ]
+    },
+    {
+      "name": "irq_rcu",
+      "paths": [
+        "kernel/kernel/sync/irq_rcu.cpp"
+      ],
+      "suites": [
+        "IrqRcu"
+      ]
+    },
+    {
+      "name": "irq_domain",
+      "paths": [
+        "kernel/kernel/irq/domain.cpp",
+        "kernel/kernel/irq/domain_registry.cpp"
+      ],
+      "suites": [
+        "IrqDomain",
+        "IrqRegistry",
+        "IrqRevoke"
+      ]
+    },
+    {
+      "name": "irq_line",
+      "paths": [
+        "kernel/kernel/irq/line.cpp",
+        "kernel/kernel/irq/mod.cpp"
+      ],
+      "suites": [
+        "Interrupt",
+        "InterruptLine",
+        "Irq",
+        "PinLines"
+      ]
+    },
+    {
+      "name": "timer",
+      "paths": [
+        "kernel/kernel/time/timer.cpp",
+        "kernel/kernel/time/timer_queue.cpp"
+      ],
+      "suites": [
+        "Sleep",
+        "Timer",
+        "TimerShare"
+      ]
+    },
+    {
+      "name": "tick",
+      "paths": [
+        "kernel/kernel/time/tick_broadcast.cpp",
+        "kernel/kernel/time/tick_device.cpp",
+        "kernel/kernel/time/tick_sched.cpp"
+      ],
+      "suites": [
+        "TickBroadcast",
+        "TickFallback",
+        "TickReplace"
+      ]
+    },
+    {
+      "name": "port",
+      "paths": [
+        "kernel/object/port_dispatcher.cpp"
+      ],
+      "suites": [
+        "Port"
+      ]
+    },
+    {
+      "name": "resource",
+      "paths": [
+        "kernel/object/resource_dispatcher.cpp"
+      ],
+      "suites": [
+        "Resource"
+      ]
+    },
+    {
+      "name": "event_ring_mod",
+      "paths": [
+        "kernel/object/badge.cpp",
+        "kernel/object/event_ring_dispatcher.cpp",
+        "kernel/object/event_ring_entry.cpp",
+        "kernel/object/ring_waiters.cpp"
+      ],
+      "suites": [
+        "EventRing",
+        "HandleRevoke",
+        "RingWaiters"
+      ]
+    },
+    {
+      "name": "user_copy",
+      "paths": [
+        "kernel/lib/user_copy/src/"
+      ],
+      "suites": [
+        "UserCopy"
+      ],
+      "host_prefixes": [
+        "//kernel/lib/user_copy/"
+      ]
+    },
+    {
+      "name": "sampler",
+      "paths": [
+        "kernel/lib/sampler/src/"
+      ],
+      "suites": [
+        "SamplerClaim",
+        "SamplerIdle"
+      ],
+      "host_prefixes": [
+        "//kernel/lib/sampler/"
+      ]
+    },
+    {
+      "name": "cpu_hotplug",
+      "paths": [
+        "kernel/kernel/cpu_hotplug.cpp"
+      ],
+      "suites": [
+        "Hotplug"
+      ]
+    },
+    {
+      "name": "dpc",
+      "paths": [
+        "kernel/kernel/dpc.cpp"
+      ],
+      "suites": [
+        "Dpc"
+      ]
+    }
+  ],
   "userspace_only_paths": [
     "examples/",
     "system/app/",

@@ -69,7 +69,8 @@ When replacing a mechanism or type across many files:
 - **Naming first:** when a multi-step repair includes fixing misleading names,
   land the naming commit early rather than dropping it at the end.
 - **Always green between slices:** every committed slice must compile cleanly
-  and boot both dev images (unless explicitly a doc-only slice).
+  and pass its task-level scoped `./ours commit` (module/host tests; full both-
+  image integration runs once on `batch/<name>` before merging to `develop`).
 - **Separate refactors from behavior changes:** preparatory refactoring lands
   in its own commit before the behavioral change so diffs stay readable and
   bisectable.
@@ -87,5 +88,6 @@ When replacing a mechanism or type across many files:
 - [ ] Every slice left the tree compiling and passing its scoped tests
 - [ ] Refactors and behavioral changes landed in separate atomic commits
 - [ ] No partial migration or unused old helper was left behind
-- [ ] Final `./ours commit` (or `./ours commit --base baseline/20260824` before
-      merging) passed cleanly
+- [ ] Final batch integration (`./ours commit --base develop`, or
+      `--base baseline/20260824` before `develop` exists) passed before merging
+      via `merge`

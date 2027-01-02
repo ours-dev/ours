@@ -39,6 +39,13 @@ class ScopeResolution(unittest.TestCase):
                  "suites": ["MutexPi", "WaitQueue"]},
                 {"name": "sched", "paths": ["kernel/kernel/task/"], "suites": ["Steal", "Preempt"]},
             ],
+            "host_only_paths": ["tests/"],
+            "modules": [
+                {"name": "page_queues", "paths": ["kernel/mm/page_queues.cpp"],
+                 "suites": ["PageQueues"], "host_prefixes": ["//kernel/mm/"]},
+                {"name": "steal", "paths": ["kernel/kernel/task/steal_policy.cpp"],
+                 "suites": ["Steal"]},
+            ],
         }))
         self.write("kernel/tests/steal_test.cpp", '#include "sched_access.hpp"\nKTEST(Steal, One) {}\n')
         self.write("kernel/tests/preempt_test.cpp", '#include "sched_access.hpp"\nKTEST(Preempt, One) {}\n')
@@ -112,6 +119,55 @@ class ScopeResolution(unittest.TestCase):
         result = scopes.smoke_plan(self.declared)
         self.assertEqual(result, scopes.KtestPlan("suites", ("Ktest", "Port"), ("smoke",)))
 
+    def test_internal_cpp_module_uses_fine_grained_dbg_only_tier(self):
+        result = scopes.resolve(self.root, ["kernel/mm/page_queues.cpp"], self.declared)
+        self.assertEqual(result.mode, "suites")
+        self.assertEqual(result.suites, ("PageQueues",))
+        self.assertEqual(result.reasons, ("mod:page_queues",))
+        self.assertEqual(result.boots, ("dbg",))
+        self.assertEqual(result.host_prefixes, ("//kernel/mm/",))
+
+    def test_header_change_widens_from_module_to_full_subsystem_scope(self):
+        result = scopes.resolve(self.root, ["kernel/mm/page_queues.hpp"], self.declared)
+        self.assertEqual(result.mode, "suites")
+        self.assertEqual(result.suites, ("PageQueues", "VmoZero"))
+        self.assertEqual(result.reasons, ("mm",))
+        self.assertEqual(result.boots, ("dbg", "rel"))
+        self.assertIsNone(result.host_prefixes)
+
+    def test_integration_mode_widens_internal_cpp_to_full_subsystem_scope(self):
+        result = scopes.resolve(
+            self.root, ["kernel/mm/page_queues.cpp"], self.declared, integration=True
+        )
+        self.assertEqual(result.mode, "suites")
+        self.assertEqual(result.suites, ("PageQueues", "VmoZero"))
+        self.assertEqual(result.reasons, ("mm",))
+        self.assertEqual(result.boots, ("dbg", "rel"))
+        self.assertIsNone(result.host_prefixes)
+
+    def test_host_only_paths_skip_qemu_boots_and_scope_host_tests(self):
+        result = scopes.resolve(
+            self.root,
+            ["kernel/lib/obi/cli/pack.cpp", "kernel/mm/tests/frame_buddy_smoke.cpp"],
+            self.declared,
+        )
+        self.assertEqual(result.mode, "none")
+        self.assertEqual(result.suites, ())
+        self.assertEqual(result.reasons, ("host-only",))
+        self.assertEqual(result.boots, ())
+        self.assertEqual(result.host_prefixes, ("//kernel/lib/obi/", "//kernel/mm/"))
+
+    def test_filter_host_tests_matches_gn_prefixes(self):
+        all_tests = [
+            ("//kernel/mm/tests:buddy(//build/toolchain/ours:host)", "host/buddy"),
+            ("//kernel/lib/obi/test:smoke(//build/toolchain/ours:host)", "host/smoke"),
+            ("//system/lib/ustl/test:rc(//build/toolchain/ours:host)", "host/rc"),
+        ]
+        filtered = scopes.filter_host_tests(all_tests, ("//kernel/mm/",))
+        self.assertEqual(filtered, [all_tests[0]])
+        self.assertEqual(scopes.filter_host_tests(all_tests, ()), [])
+        self.assertEqual(scopes.filter_host_tests(all_tests, None), all_tests)
+
     def test_validation_rejects_broken_declarations(self):
         bad_cases = [
             {"smoke": [], "userspace_only_paths": [], "scopes": []},
@@ -150,9 +206,11 @@ class RepoScopesInvariants(unittest.TestCase):
                          "unmapped kernel test suites; add them to build/test_scopes.json")
 
     def test_every_declared_suite_exists_in_kernel_tests(self):
-        referenced = set(self.declared.smoke) | {
-            suite for scope in self.declared.scopes for suite in scope.suites
-        }
+        referenced = (
+            set(self.declared.smoke)
+            | {suite for scope in self.declared.scopes for suite in scope.suites}
+            | {suite for mod in self.declared.modules for suite in mod.suites}
+        )
         self.assertEqual(referenced - self.defined, set(),
                          "stale suite names in build/test_scopes.json")
 
@@ -162,9 +220,12 @@ class RepoScopesInvariants(unittest.TestCase):
             capture_output=True, text=True, env=git_env(),
         ).stdout.split("\0")
         tracked_set = {p for p in tracked if p}
-        all_paths = list(self.declared.userspace_only_paths) + [
-            p for scope in self.declared.scopes for p in scope.paths
-        ]
+        all_paths = (
+            list(self.declared.userspace_only_paths)
+            + list(self.declared.host_only_paths)
+            + [p for scope in self.declared.scopes for p in scope.paths]
+            + [p for mod in self.declared.modules for p in mod.paths]
+        )
         missing = []
         for entry in all_paths:
             if entry.endswith("/"):

@@ -6,7 +6,7 @@ Run from the repository root after a toolchain update to check whether the
 match what the compiler accepts with the kernel's flags.
 
 Usage:
-    python3 .agents/skills/language/modern-cpp-development/scripts/probe_cpp26.py
+    python3 .agents/skills/language/modern-cpp-development/probes/probe_cpp26.py
 """
 
 from __future__ import annotations

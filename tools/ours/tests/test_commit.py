@@ -311,7 +311,48 @@ class Commit(Commands):
         self.write("kernel/tests/slow_test.cpp", "KTEST(Slow, One) { work(); }\n")
         self.commit()
         self.assertEqual(self.ktests(), ["Slow"])
+        self.assertIn("--only", self.invoked_test())
+        self.assertIn("--no-host-tests", self.invoked_test())
         self.assertTrue(any("test_scopes.py" in words for words in self.ran))
+
+    def test_module_fast_tier_vs_base_integration_tier(self):
+        self.write("build/test_scopes.json", json.dumps({
+            "smoke": ["Ktest", "Port"],
+            "userspace_only_paths": ["system/driver/"],
+            "host_only_paths": ["tests/"],
+            "modules": [
+                {"name": "pmm", "paths": ["kernel/mm/pmm.cpp"],
+                 "suites": ["PageQueues"], "host_prefixes": ["//kernel/mm/"]},
+            ],
+            "scopes": [
+                {"name": "mm", "paths": ["kernel/mm/"], "suites": ["PageQueues", "VmoZero"]},
+            ],
+        }))
+        self.git("add", "build/test_scopes.json")
+        self.git("commit", "-qm", "add modules")
+        self.write("kernel/mm/pmm.cpp", "int p = 2;\n")
+        self.assertEqual(self.commit()[0], 0)
+        inv = self.invoked_test()
+        self.assertEqual(self.ktests(), ["PageQueues"])
+        self.assertEqual(inv[inv.index("--only") + 1], "dbg")
+        self.assertIn("//kernel/mm/", inv)
+
+        # Batch/integration mode (--base != HEAD) widens to full subsystem + both boots + all host.
+        self.git("add", "kernel/mm/pmm.cpp")
+        self.git("commit", "-qm", "change pmm")
+        self.assertEqual(self.commit("--base", "HEAD~1")[0], 0)
+        inv2 = self.invoked_test()
+        self.assertEqual(self.ktests(), ["PageQueues", "VmoZero"])
+        self.assertNotIn("--only", inv2)
+        self.assertNotIn("--host-prefix", inv2)
+
+    def test_host_only_edit_runs_no_qemu_boots(self):
+        self.write("kernel/mm/tests/buddy_test.cpp", "int main() { return 0; }\n")
+        self.assertEqual(self.commit()[0], 0)
+        inv = self.invoked_test()
+        self.assertIn("--no-boot", inv)
+        self.assertIn("--no-ktest", inv)
+        self.assertIn("//kernel/mm/", inv)
 
     def test_full_runs_everything_with_nothing_changed(self):
         self.assertEqual(self.commit("--full")[0], 0)
