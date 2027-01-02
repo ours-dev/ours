@@ -14,6 +14,7 @@
 #include <ustl/collections/intrusive/options.hpp>
 #include <ustl/option.hpp>
 #include <ustl/result.hpp>
+#include <ustl/traits/const_like.hpp>
 
 #include <array>
 #include <functional>
@@ -151,27 +152,19 @@ class List final {
     }
 
     [[nodiscard]]
-    constexpr auto front() noexcept -> ustl::Option<T &> {
-        const auto node = NodeTraits::get_next(header());
-        return node == header() ? ustl::NONE : ustl::some_ref(*ValueTraits::to_value_ptr(node));
+    constexpr auto front(this auto &self) noexcept
+        -> ustl::Option<ustl::traits::ConstLike<decltype(self), T> &> {
+        const auto node = NodeTraits::get_next(self.header());
+        return node == self.header() ? ustl::NONE
+                                     : ustl::some_ref(*ValueTraits::to_value_ptr(node));
     }
 
     [[nodiscard]]
-    constexpr auto front() const noexcept -> ustl::Option<T const &> {
-        const auto node = NodeTraits::get_next(header());
-        return node == header() ? ustl::NONE : ustl::some_ref(*ValueTraits::to_value_ptr(node));
-    }
-
-    [[nodiscard]]
-    constexpr auto back() noexcept -> ustl::Option<T &> {
-        const auto node = NodeTraits::get_previous(header());
-        return node == header() ? ustl::NONE : ustl::some_ref(*ValueTraits::to_value_ptr(node));
-    }
-
-    [[nodiscard]]
-    constexpr auto back() const noexcept -> ustl::Option<T const &> {
-        const auto node = NodeTraits::get_previous(header());
-        return node == header() ? ustl::NONE : ustl::some_ref(*ValueTraits::to_value_ptr(node));
+    constexpr auto back(this auto &self) noexcept
+        -> ustl::Option<ustl::traits::ConstLike<decltype(self), T> &> {
+        const auto node = NodeTraits::get_previous(self.header());
+        return node == self.header() ? ustl::NONE
+                                     : ustl::some_ref(*ValueTraits::to_value_ptr(node));
     }
 
     constexpr auto push_front(T &value) noexcept -> void {
@@ -492,11 +485,6 @@ class List final {
     }
 
   private:
-    [[nodiscard]]
-    constexpr auto header() noexcept -> NodePtr {
-        return PointerTraits<NodePtr>::pointer_to(m_header);
-    }
-
     [[nodiscard]]
     constexpr auto header() const noexcept -> NodePtr {
         return PointerTraits<NodePtr>::pointer_to(const_cast<Node &>(m_header));

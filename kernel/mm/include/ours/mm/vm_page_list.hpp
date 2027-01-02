@@ -18,6 +18,7 @@
 #include <ustl/collections/allocator.hpp>
 #include <ustl/collections/btree.hpp>
 #include <ustl/option.hpp>
+#include <ustl/traits/const_like.hpp>
 
 namespace ours::mm {
 /// Move-only RAII owner of a single VMO page-list entry: empty, an owned
@@ -1078,15 +1079,10 @@ class VmPageList final {
         auto operator=(Node const &) -> Node & = delete ("its list owns it, and it owns its pages");
 
         [[nodiscard]]
-        auto at(usize const index) noexcept -> VmPageOrMarker & {
+        auto at(this auto &self, usize const index) noexcept
+            -> ustl::traits::ConstLike<decltype(self), VmPageOrMarker> & {
             DEBUG_ASSERT(index < PAGE_FAN_OUT);
-            return m_entries[index];
-        }
-
-        [[nodiscard]]
-        auto at(usize const index) const noexcept -> VmPageOrMarker const & {
-            DEBUG_ASSERT(index < PAGE_FAN_OUT);
-            return m_entries[index];
+            return self.m_entries[index];
         }
 
         [[nodiscard]]

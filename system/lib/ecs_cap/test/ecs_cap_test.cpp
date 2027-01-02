@@ -4,6 +4,7 @@
 #include <concepts>
 #include <thread>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #include <cstdint>
@@ -38,6 +39,14 @@ struct ColdMeta {
     u32 owner_domain = 0;
     u32 flags = 0;
 };
+
+/// What a pool hands out for a column: a component that can be written, unless the pool is const.
+template <typename Pool>
+using ColumnOf = decltype(std::declval<Pool &>().template column<HotState>(
+    std::declval<EntityId<EndpointTag>>()));
+using EndpointPool = SoaObjectPool<EndpointTag, 64, HotState, ColdMeta>;
+static_assert(std::same_as<ColumnOf<EndpointPool>, ustl::Result<HotState *, Err>>);
+static_assert(std::same_as<ColumnOf<EndpointPool const>, ustl::Result<HotState const *, Err>>);
 
 // Different tags produce distinct, non-convertible ID types at compile time.
 static_assert(!std::same_as<EntityId<EndpointTag>, EntityId<FrameTag>>);
