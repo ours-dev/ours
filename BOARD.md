@@ -133,3 +133,4 @@ Written by `./ours ticket`; do not edit.
 | T-0127 | High | open | 2027-01-04 | - | kernel/arch/x86/mm | [V2-06/12] Fix missing paging-structure cache invalidation on empty-PT reclamation and deepen PageTable FlushPlan seam |
 | T-0128 | High | open | 2027-01-04 | - | kernel/mm | [V2-07/12] Fix PageSource unidirectional COW clone isolation break and concurrent cow_page memcpy race |
 | T-0129 | High | open | 2027-01-04 | - | kernel/mm | [V2-08/12] Fix MemCache preempt-off CanBlock and missing offline hook, may_block_here preemption check, PmZone IRQ-off relieve, and O(1) SlabHandle::return_freelist |
+| T-0130 | High | open | 2027-01-04 | - | kernel/object | [V2-09/12] Close badged capability revocation escape on derived handles and fix ProcessDispatcher::start arg1 early publication |
