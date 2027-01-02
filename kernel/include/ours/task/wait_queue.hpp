@@ -213,6 +213,36 @@ class WaitQueueBase {
     [[nodiscard]]
     static auto unpark_give_ways() -> u64;
 
+    /// Runs a parking transaction |attempt| and switches off CPU once it has queued |curr|.
+    ///
+    /// Behavior: |attempt| returns a Transaction::Result<ustl::Option<Status>> and runs as in
+    /// Transaction::until_done(). It answers a status to end the wait without parking, or nothing
+    /// once it has queued the thread and let go of every lock; interrupts and preemption stay
+    /// disabled from that unlock through the switch.
+    ///
+    /// Returns:
+    ///   - what |attempt| answered, without parking.
+    ///   - otherwise the status the thread was woken with.
+    ///
+    /// Pre:
+    ///   - |curr| is the caller, in no transaction.
+    ///   - an attempt that answers nothing has left |curr| Parked and queued.
+    ///
+    /// Post:
+    ///   - the caller holds no chain lock: what one guards is to be read again under it.
+    template <typename Attempt>
+    static auto park_transaction(Thread *curr, time::Deadline deadline, Attempt &&attempt)
+        -> Status {
+        using Transaction = kconcurrent::ChainLockTransaction;
+        // Kept until the thread runs again: a wake raised on this CPU between the attempt's unlock
+        // and the switch would wait for a switch that cannot happen until its handler returns.
+        Transaction::StateSaver<lockdep::IrqSaveAndPreemptDisable> saver;
+        if (auto const answer = Transaction::until_done_under(saver, attempt); answer.is_some()) {
+            return *answer;
+        }
+        return park_queued(curr, deadline);
+    }
+
     FORCE_INLINE
     auto size() const -> usize {
         return m_waiters.size();
@@ -238,38 +268,9 @@ class WaitQueueBase {
 
     ~WaitQueueBase() = default;
 
-    /// Waits for what |attempt| queues the current thread for, holding nothing while it waits.
-    ///
-    /// Behavior: |attempt| returns a Transaction::Result<ustl::Option<Status>> and runs as in
-    /// Transaction::until_done(). It answers a status to end the wait without parking, or nothing
-    /// once it has queued the thread, and lets go of its locks as it returns.
-    ///
-    /// Returns:
-    ///   - what |attempt| answered, without parking.
-    ///   - otherwise the status the thread was woken with.
-    ///
-    /// Pre:
-    ///   - |curr| is the caller, in no transaction.
-    ///   - an attempt that answers nothing has left |curr| Parked and queued
-    ///     (park_thread_preamble_locked()).
-    ///
-    /// Post:
-    ///   - the caller holds no chain lock: what one guards is to be read again under it.
-    template <typename Attempt>
-    static auto park(Thread *curr, time::Deadline deadline, Attempt &&attempt) -> Status {
-        using Transaction = kconcurrent::ChainLockTransaction;
-        // Kept until the thread runs again: a wake raised on this CPU between the attempt's unlock
-        // and the switch would wait for a switch that cannot happen until its handler returns.
-        Transaction::StateSaver<lockdep::IrqSaveAndPreemptDisable> saver;
-        if (auto const answer = Transaction::until_done_under(saver, attempt); answer.is_some()) {
-            return *answer;
-        }
-        return park_queued(curr, deadline);
-    }
-
-    /// Queues the thread: what a park() attempt does under its locks. The caller's transaction
-    /// holds the thread's PI lock and this queue's. A notify after those go finds the waiter
-    /// queued, and its wake waits for the waiter to be off its CPU.
+    /// Queues the thread: what a park_transaction() attempt does under its locks. The caller's
+    /// transaction holds the thread's PI lock and this queue's. A notify after those go finds the
+    /// waiter queued, and its wake waits for the waiter to be off its CPU.
     ///
     /// |place| puts the waiter where an earlier park in this queue had it, not at the back.
     TA_REQUIRES(get_lock())

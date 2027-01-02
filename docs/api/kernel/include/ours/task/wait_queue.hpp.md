@@ -222,6 +222,38 @@ static auto unpark_give_ways() -> u64;
 
 Counts how many times try_unpark_thread() backed off for an older walk.
 
+## ours::task::WaitQueueBase::park_transaction
+
+```cpp
+template <typename Attempt>
+static auto park_transaction(Thread *curr, time::Deadline deadline, Attempt &&attempt)
+    -> Status;
+```
+
+Runs a parking transaction |attempt| and switches off CPU once it has queued
+|curr|.
+
+**Behavior**
+
+|attempt| returns a Transaction::Result&lt;ustl::Option&lt;Status>> and runs as
+in Transaction::until_done(). It answers a status to end the wait without
+parking, or nothing once it has queued the thread and let go of every lock;
+interrupts and preemption stay disabled from that unlock through the switch.
+
+**Returns**
+
+- what |attempt| answered, without parking.
+- otherwise the status the thread was woken with.
+
+**Preconditions**
+
+- |curr| is the caller, in no transaction.
+- an attempt that answers nothing has left |curr| Parked and queued.
+
+**Postconditions**
+
+- the caller holds no chain lock: what one guards is to be read again under it.
+
 ## ours::task::WaitQueueBase::get_lock
 
 ```cpp

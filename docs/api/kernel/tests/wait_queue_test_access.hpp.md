@@ -27,19 +27,6 @@ What a park() attempt does under its locks: queues |thread| on |queue|.
 
 - the caller holds |thread|'s PI lock and |queue|'s.
 
-## ours::task::WaitQueueTestAccess::park
-
-```cpp
-template <typename Attempt>
-static auto park(Thread *current, time::Deadline deadline, Attempt &&attempt) -> Status;
-```
-
-The park that holds nothing while it waits.
-
-**Returns**
-
-- as WaitQueueBase::park().
-
 ## ours::task::WaitQueueTestAccess::park_queued
 
 ```cpp

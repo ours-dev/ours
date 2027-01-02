@@ -627,7 +627,7 @@ auto OwnedWaitQueue::park_and_assign_owner(Thread *const curr, Thread *const new
 
         return park_and_assign_owner_locked(curr, deadline, *locked, interruptible);
     };
-    return park(curr, deadline, attempt);
+    return park_transaction(curr, deadline, attempt);
 }
 
 auto OwnedWaitQueue::park_give_ways() -> u64 {
