@@ -14,6 +14,10 @@ repo:
    restate its rules here; this skill is the *enforcement* half, not a second
    copy of them.
 
+   For a new type, function signature or template, that means
+   `references/techniques.md` before the first line: find the rules a caller
+   can break, and the technique that takes each one away.
+
 2. **Run this repo's real `clang-format`/`clang-tidy` before calling the
    change done — not a description of running them, the actual commands.**
    The generic skill says to do this; this skill exists because that step
@@ -129,6 +133,11 @@ document yet, so running the generator is still your step for those.
 
 Before considering a C++ change complete, confirm:
 
+- [ ] Each "must", "only", "after" or "never" in a comment you wrote, and each
+      `ASSERT` on a caller, was looked up in `references/techniques.md`, and
+      what is left is there because the compiler cannot hold it
+- [ ] No loop, callback, table or guard was written by hand where
+      `references/vocabulary.md` or the View table of `techniques.md` has one
 - [ ] The lines you changed in every `.hpp`/`.h`/`.cpp`/`.cc`/`.cxx` file are
       formatted (the hook did it, or `./ours fmt cpp --check` is quiet),
       and the diff shows no formatting-only hunks on lines you did not change

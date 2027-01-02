@@ -19,6 +19,17 @@ Before writing, read what applies:
 - [references/conventions.md](references/conventions.md) -- naming,
   declarations, enums, classes, namespaces, headers, macros, and the C-like
   shapes to replace.
+- [references/cpp26.md](references/cpp26.md) -- the C++20 to C++26 form that
+  replaces each older technique (CRTP, `void_t`, recursive packs), what this
+  compiler lacks, and when the old form stays. Read before writing a template
+  and before any modernising refactor.
+- [references/techniques.md](references/techniques.md) -- an index from the
+  question a design raises ("only Y may call this", "b() only after a()", "one
+  walk, many visitors") to the technique that answers it, when it fits and when
+  it does not. Read while shaping any interface or type, before the first line.
+- [references/combinations.md](references/combinations.md) -- whole examples of
+  techniques used together: a checked system call edge, a lookup under RCU, a
+  one-way transfer, a transaction, a driver family, a complete table.
 - [references/vocabulary.md](references/vocabulary.md) -- which library type
   already does it: errors, ownership, allocation, locks, assertions, module
   boundaries, and mechanisms already settled.
@@ -44,6 +55,11 @@ can take that away. A rule in a comment is checked by whoever remembers it.
 
 A primitive with rules (a CPU number that may be invalid, a page-aligned
 offset) is the same case: give it a type that enforces them.
+
+Do this as a step, not as a hope. Write the rules of the interface down first,
+every "must", "only", "after" and "never", and look each one up in
+[techniques.md](references/techniques.md). A rule that ends as an `ASSERT` or a
+comment carries the reason the compiler cannot hold it.
 
 ## 2. One owner per invariant
 
@@ -95,13 +111,14 @@ Both are returned through memory today, which is a defect to measure and fix in
 |-------------------------------|----------------------|----------------------|
 | by the build                  | a plain member       | `VmAspace::m_arch`   |
 | by the instantiation          | template + `concept` | `TableDeposits`      |
-| at run time, from a fixed set | `switch` on an enum  | `find_schedule()`    |
-| at run time, from an open set | `virtual`            | `object::Dispatcher` |
+| at run time, from a fixed set | `switch`, a type list | `DispatcherRegistry` |
+| at run time, from an open set | `virtual`            | `mm::PageProvider`   |
 
 - Where the types in a fixed set share an interface, `ustl::Dyn` erases them
-  without a base class (`task::Schedule`).
+  without a base class (`loop::Source`).
 - CRTP injects behaviour into unrelated types with no vtable
-  (`ustl::RefCounted`).
+  (`ustl::RefCounted`), where `this auto &self` cannot
+  ([cpp26.md](references/cpp26.md)).
 - `virtual` is rare here. Ask the developer before introducing any base class,
   with the composition alternative spelled out (the user's standing rule).
 - Two places are already decided the other way: device-driver families use a
