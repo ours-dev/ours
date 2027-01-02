@@ -112,7 +112,7 @@ Written by `./ours ticket`; do not edit.
 | T-0106 | Low | done | 2027-03-02 | agents/claude/cpp26-refactor | kernel | Write operator== alone, without the operator!= that negates it |
 | T-0107 | Low | done | 2027-03-02 | agents/claude/cpp26-refactor | system/lib/ustl | Write type traits with requires, concepts and static_assert(false) |
 | T-0108 | Low | done | 2027-03-02 | agents/claude/cpp26-refactor | system/lib/ustl | Search and index packs instead of recursing over them |
-| T-0109 | Low | claimed | 2027-03-02 | agents/claude/kernel-refactor | kernel/tests | PiPropagate.TheOwnerRunningOnAnotherCpuIsPlacedAgain panics when its thread shares the runner's CPU |
+| T-0109 | Low | done | 2027-03-02 | agents/claude/kernel-refactor | kernel/tests | PiPropagate.TheOwnerRunningOnAnotherCpuIsPlacedAgain panics when its thread shares the runner's CPU |
 | T-0110 | Low | done | 2027-03-02 | agents/claude/cpp26-refactor | kernel/object | Dispatch on a dispatcher's kind with template for |
 | T-0111 | Low | open | 2027-03-02 | - | kernel/object | A dispatcher's on_zero_handles() with a wrong parameter list is skipped without a diagnostic |
 | T-0112 | Low | done | 2027-03-02 | agents/claude/cpp26-refactor | system/lib/eftl | Replace CRTP that only reaches *this with an explicit object parameter |
