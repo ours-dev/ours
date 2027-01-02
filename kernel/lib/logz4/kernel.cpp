@@ -28,6 +28,7 @@ class ConsoleLogger final: public logz4::Logger {
     }
 };
 
+[[clang::no_destroy]]
 ConsoleLogger CONSOLE_LOGGER;
 
 auto read_time() -> logz4::Time {

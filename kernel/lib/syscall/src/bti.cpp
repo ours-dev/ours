@@ -198,13 +198,11 @@ auto vmo_create_contiguous(ours::Uandle const bti, u64 const size, u32 const ali
 /// quarantined, by another thread in between. The unpin comes before the handle
 /// is closed, so that closing finds nothing to quarantine.
 auto pmt_unpin(ours::Uandle const pmt) -> Status {
-    ustl::Box<object::Handle> closed;
-    if (auto const status =
-            ProcessDispatcher::current()->handle_table().remove_as<PmtDispatcher>(pmt, &closed);
-        status != Status::Ok) {
-        return status;
+    auto closed = ProcessDispatcher::current()->handle_table().remove_as<PmtDispatcher>(pmt);
+    if (!closed) {
+        return closed.unwrap_err();
     }
-    closed->dispatcher()->as_mut<PmtDispatcher>()->unpin();
+    (*closed)->dispatcher()->as_mut<PmtDispatcher>()->unpin();
     return Status::Ok;
 }
 

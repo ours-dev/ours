@@ -17,8 +17,8 @@ requires all users of the directory to have quiesced.
 
 ```cpp
 [[nodiscard]]
-static auto published_domain(DomainEndpoint const &endpoint, sync::IrqRcuReadGuard const &guard)
-    -> Domain *;
+static auto published_domain(DomainEndpoint const &endpoint, sync::IrqRcuReadGuard const &guard
+                             [[clang::lifetimebound]]) -> Domain *;
 ```
 
 Internal test seam for publication/reclamation checks. Production controller

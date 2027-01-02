@@ -335,8 +335,8 @@ class PmZone {
     }
 
     FORCE_INLINE
-    constexpr auto present_frames() const -> usize {
-        return m_present_frames;
+    auto present_frames() const -> usize {
+        return m_present_frames.load(std::memory_order_relaxed);
     }
 
     /// Snapshot of this zone's buddy free-frame counter, read without the zone lock. Buddy
@@ -345,8 +345,8 @@ class PmZone {
     /// it and guarantees nothing about a later allocation. count_free_frames() counts the buddy
     /// lists under the zone lock instead.
     FORCE_INLINE
-    constexpr auto num_free_frames() const -> usize {
-        return m_free_frames;
+    auto num_free_frames() const -> usize {
+        return m_free_frames.load(std::memory_order_relaxed);
     }
 
     /// The most frames one CPU's cache holds of this zone: pressure checks
@@ -377,8 +377,9 @@ class PmZone {
     /// never on a hot path, and a stored copy would be a third counter to keep in step with the two
     /// it derives from. The denominator the zone's watermarks are scaled by.
     FORCE_INLINE
-    constexpr auto managed_frames() const -> usize {
-        return m_present_frames - m_reserved_frames;
+    auto managed_frames() const -> usize {
+        return m_present_frames.load(std::memory_order_relaxed) -
+               m_reserved_frames.load(std::memory_order_relaxed);
     }
 
     /// managed_frames() as setup_all_watermarks() saw it: what the watermarks
@@ -390,13 +391,13 @@ class PmZone {
     }
 
     FORCE_INLINE
-    constexpr auto spanned_frames() const -> usize {
-        return m_spanned_frames;
+    auto spanned_frames() const -> usize {
+        return m_spanned_frames.load(std::memory_order_relaxed);
     }
 
     FORCE_INLINE
-    constexpr auto reserved_frames() const -> usize {
-        return m_reserved_frames;
+    auto reserved_frames() const -> usize {
+        return m_reserved_frames.load(std::memory_order_relaxed);
     }
 
     /// Wires |frame|, a present frame of this zone taken before the buddy
@@ -407,7 +408,7 @@ class PmZone {
     /// single-threaded.
     auto wire(PmFrame &frame) -> void {
         frame.mark_reserved(WireKey{});
-        m_reserved_frames += 1;
+        m_reserved_frames.fetch_add(1, std::memory_order_relaxed);
     }
 
     /// Takes |frame| off the reserved books, the flag and the count together:
@@ -416,9 +417,10 @@ class PmZone {
     /// atomic; the check before it is not, which is enough for frames that
     /// each have one owner unwiring them.
     auto unwire(PmFrame &frame) -> void {
-        DEBUG_ASSERT(m_reserved_frames != 0, "more reserved frames unwired than were wired");
+        DEBUG_ASSERT(m_reserved_frames.load(std::memory_order_relaxed) != 0,
+                     "more reserved frames unwired than were wired");
         frame.clear_reserved(WireKey{});
-        m_reserved_frames -= 1;
+        m_reserved_frames.fetch_sub(1, std::memory_order_relaxed);
     }
 
     FORCE_INLINE
@@ -427,8 +429,8 @@ class PmZone {
     }
 
     FORCE_INLINE
-    constexpr auto end_pfn() const -> usize {
-        return m_start_pfn + m_spanned_frames;
+    auto end_pfn() const -> usize {
+        return m_start_pfn + m_spanned_frames.load(std::memory_order_relaxed);
     }
 
     /// How many frames this zone's free count has to stay at or above for an allocation held to

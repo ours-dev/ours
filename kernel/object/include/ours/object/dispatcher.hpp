@@ -232,16 +232,19 @@ class Dispatcher: public ustl::RefCounted<Dispatcher, ustl::sync::ThreadSafePoli
     auto outlives_its_holders() const -> bool;
 
     /// Has |observer| watch for |signals| through |handle|, or tells it at once.
+    TA_REQUIRES(get_lock())
     auto watch_locked(SignalObserver &observer, Handle const &handle, Signals signals) -> void;
 
     /// Ends every observation |ends| answers true for.
     template <typename Predicate>
     auto cancel_if(Predicate &&ends) -> void;
 
+    TA_REQUIRES(get_lock())
     auto notify_observers_locked(Signals signals) -> void;
 
     /// update_state() for a caller that already holds get_lock(), as a
     /// channel does when it queues a message and raises READABLE in one step.
+    TA_REQUIRES(get_lock())
     auto update_state_locked(Signals clear, Signals set) -> void;
 
     template <typename Tag, lockdep::ValidationOptions Options = lockdep::ValidationOptions::None>
@@ -264,7 +267,7 @@ class Dispatcher: public ustl::RefCounted<Dispatcher, ustl::sync::ThreadSafePoli
     std::atomic<u32> m_handle_count;
     std::atomic<Signals> m_signals;
 
-    SignalObserver::List m_observers;
+    SignalObserver::List m_observers TA_GUARDED(get_lock());
 
   private:
     // The two kinds of holder, which alone move the count.
@@ -388,6 +391,8 @@ class PeeredDispatcher: public Dispatcher {
             peer = std::move(m_peer);
             static_cast<Derived *>(this)->on_zero_handles_locked();
             if (peer) {
+                DEBUG_ASSERT(static_cast<Self &>(*peer).m_holder.as_ptr() == m_holder.as_ptr());
+                static_cast<Self &>(*peer).peer_lock().assert_held();
                 static_cast<Self &>(*peer).m_peer = ustl::Arc<Derived>();
                 peer->on_peer_zero_handles_locked();
             }

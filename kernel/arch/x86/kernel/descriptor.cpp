@@ -43,6 +43,7 @@ struct alignas(PAGE_SIZE) PACKED Gdt {
     std::array<arch::GdtDesc64, MAX_CPU> tss;
 };
 static_assert(X86_GDT_MAX_SELECTORS * X86_SEGMENT_SELECTOR_SIZE == offsetof(Gdt, tss));
+static_assert(sizeof(Gdt) <= PAGE_SIZE, "x86_setup_gdt() maps a single PAGE_SIZE for GDT");
 
 extern "C" Gdt GDT;
 static Gdt *PGDT = &GDT;

@@ -222,7 +222,7 @@ auto HandleTable::duplicate(ours::Uandle const value, Rights rights, ustl::Box<H
     } else if (!source->has_rights(rights)) {
         return Status::InvArgs;
     }
-    *out = Handle::clone(*source, rights);
+    *out = Handle::clone({}, *source, rights);
     if (!*out) {
         return Status::NoResource;
     }
@@ -259,13 +259,14 @@ auto HandleTable::mint(ours::Uandle const value, Rights const mask, u64 const ba
         target = source->dispatcher();
     }
     if (badge == 0u) {
-        *out = Handle::mint(*source, std::move(target), rights, source->badge());
+        *out = Handle::mint({}, *source, std::move(target), rights, source->badge());
     } else {
         auto made = ustl::Arc<Badge>::adopt(new (mm::ALLOC_KERNEL) Badge(badge));
         if (!made) {
             return Status::NoMemory;
         }
-        *out = Handle::mint(*source, std::move(target), rights & ~Rights::Mint, std::move(made));
+        *out =
+            Handle::mint({}, *source, std::move(target), rights & ~Rights::Mint, std::move(made));
     }
     if (!*out) {
         return Status::NoResource;
@@ -399,7 +400,7 @@ auto HandleTable::Exchange::move(HandleTable &from, Handle &handle, HandleTable 
     from.m_lock.assert_held();
     to.m_lock.assert_held();
     auto taken = from.unlink_locked(&handle);
-    taken->narrow(rights);
+    taken->narrow({}, rights);
     to.link_locked(std::move(taken));
 }
 

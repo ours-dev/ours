@@ -288,7 +288,8 @@ CpuLocal::init() calls.
 ## ours::mm::CpuLocal::ScopedInstall
 
 ```cpp
-class CpuLocal::ScopedInstall final
+class [[nodiscard(
+    "name the guard so the CPU base is restored at scope exit")]] CpuLocal::ScopedInstall final
 ```
 
 Points the calling CPU's base register at `cpu`'s unit for the lifetime of the
@@ -370,7 +371,8 @@ Destroys every CPU's copy and releases the reservation.
 
 ```cpp
 template <typename T, auto Option>
-class CpuLocal::Pinned final
+class [[nodiscard("name the guard so the CPU stays pinned for the scope")]]
+CpuLocal::Pinned final
 ```
 
 The calling CPU's copy of a per-CPU object, for a scope in which the caller
