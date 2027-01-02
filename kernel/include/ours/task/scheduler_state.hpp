@@ -13,7 +13,6 @@
 
 #include <atomic>
 
-#include <gktl/mixin/comparable.hpp>
 #include <ustl/chrono/duration.hpp>
 #include <ustl/collections/intrusive/set_hook.hpp>
 #include <ustl/util/enum_bits.hpp>
@@ -259,7 +258,7 @@ class Timeslice {
     u32 m_extension;
 };
 
-class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
+class SchedulerState {
     using Self = SchedulerState;
 
   public:
@@ -280,6 +279,12 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
         , m_fair()
         , m_deadline()
         , m_timeslice() {}
+
+    /// A state belongs to one thread, so two are equal only when they are the same object.
+    FORCE_INLINE
+    friend auto operator==(Self const &x, Self const &y) -> bool {
+        return &x == &y;
+    }
 
     FORCE_INLINE
     auto discipline() const -> Discipline {
