@@ -63,8 +63,15 @@ constexpr auto to_time_point(SchedTime when) -> TimePoint<> {
     return TimePoint<>(Duration(when.raw()));
 }
 
-enum class EnqueueOptions;
-enum class DequeueOptions;
+namespace sched {
+    enum class EnqueueOptions;
+    enum class DequeueOptions;
+    class ISchedule;
+    class FairScheduler;
+    class DeadlineScheduler;
+} // namespace sched
+
+struct SchedulerTestAccess;
 
 // [[=bits::bitmask]]
 enum class UnparkOptions {
@@ -101,10 +108,7 @@ constexpr auto has_feature(Feature const features) -> bool {
     return (enabled & features) == features;
 }
 
-class ISchedule;
 class Scheduler;
-class FairScheduler;
-class DeadlineScheduler;
 
 struct DeadlineParams;
 struct DeadlineDynamicState;

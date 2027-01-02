@@ -21,10 +21,10 @@
 
 namespace ours {
 namespace {
-    using task::ISchedule;
     using task::Scheduler;
     using task::SchedulerTestAccess;
     using task::Thread;
+    using task::sched::ISchedule;
 
     constexpr auto LOST_AFTER = Seconds(5);
 

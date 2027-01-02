@@ -20,14 +20,14 @@
 #include <ustl/function/function.hpp>
 #include <ustl/option.hpp>
 
-namespace ours::task {
+namespace ours::task::sched {
 
 /// Per-CPU non-throttling CBS/EDF scheduler for `DisciplineKind::Deadline`, owning its
 /// finish-time-ordered waiting tree, running slot, atomic utilization hints, and placement policy
 /// under outer `Scheduler`.
 class DeadlineScheduler final: public ISchedule {
     using Self = DeadlineScheduler;
-    friend struct SchedulerTestAccess;
+    friend struct task::SchedulerTestAccess;
 
   public:
     /// Binds this per-CPU schedule instance to |cpu| and publishes it in the peer-hint table.
@@ -100,6 +100,6 @@ class DeadlineScheduler final: public ISchedule {
     static inline std::array<DeadlineScheduler *, MAX_CPU> INSTANCES{};
 };
 
-} // namespace ours::task
+} // namespace ours::task::sched
 
 #endif // #ifndef OURS_TASK_DEADLINE_HPP

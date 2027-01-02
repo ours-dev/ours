@@ -613,9 +613,9 @@ namespace task {
         friend Scheduler;
         friend sched::Discipline;
         // Discipline schedulers translate queued SchedulerState nodes back to their owning Thread.
-        friend ISchedule;
-        friend FairScheduler;
-        friend DeadlineScheduler;
+        friend sched::ISchedule;
+        friend sched::FairScheduler;
+        friend sched::DeadlineScheduler;
 
         friend WaitQueueBase;
         friend WaitQueue;

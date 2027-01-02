@@ -334,7 +334,7 @@ struct SchedulerTestAccess {
 
   private:
     TA_REQUIRES(scheduler.get_lock())
-    static auto running_locked(Scheduler &scheduler, FairRunQueue &queue) -> Running {
+    static auto running_locked(Scheduler &scheduler, sched::FairRunQueue &queue) -> Running {
         Running running;
         auto *const thread = scheduler.m_curr_thread;
         auto &ctx = thread->scheduler_state();
@@ -351,7 +351,7 @@ struct SchedulerTestAccess {
     }
 
     TA_REQUIRES(scheduler.get_lock())
-    static auto place_again_locked(Scheduler &scheduler, FairRunQueue &queue) -> Placements {
+    static auto place_again_locked(Scheduler &scheduler, sched::FairRunQueue &queue) -> Placements {
         Placements placements;
         SchedulerState *waiting[CAPACITY]{};
         usize num_waiting = 0;
@@ -377,9 +377,9 @@ struct SchedulerTestAccess {
     static auto round_trip(Scheduler &scheduler, SchedulerState &ctx) -> void {
         auto *const thread = Thread::of(&ctx);
         [[maybe_unused]]
-        auto const dequeued = scheduler.dequeue_thread(thread, DequeueOptions::None);
+        auto const dequeued = scheduler.dequeue_thread(thread, sched::DequeueOptions::None);
         DEBUG_ASSERT(dequeued);
-        scheduler.enqueue_thread(thread, EnqueueOptions::None);
+        scheduler.enqueue_thread(thread, sched::EnqueueOptions::None);
     }
 };
 } // namespace ours::task

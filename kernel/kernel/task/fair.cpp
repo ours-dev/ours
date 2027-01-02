@@ -19,7 +19,7 @@
 #include <sched_domain/sched_domain.hpp>
 #include <ustl/collections/intrusive/set.hpp>
 
-namespace ours::task {
+namespace ours::task::sched {
 namespace {
     struct BalanceTerms {
         Weight thief_load;
@@ -647,4 +647,4 @@ auto FairScheduler::for_each_waiting(ustl::function::Function<bool(Thread &)> co
     });
 }
 
-} // namespace ours::task
+} // namespace ours::task::sched

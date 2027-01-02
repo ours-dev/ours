@@ -305,7 +305,7 @@ class Scheduler {
     ///   - The number of waiting threads pulled onto this CPU.
     TA_EXCLUDES(get_lock())
     [[nodiscard]]
-    auto balance(BalanceMode mode, CpuMask const &victims = Cpu::online_mask()) -> usize;
+    auto balance(sched::BalanceMode mode, CpuMask const &victims = Cpu::online_mask()) -> usize;
 
     /// The number of runnable threads on this CPU across all disciplines, excluding the idler.
     ///
@@ -353,8 +353,8 @@ class Scheduler {
     }
 
   private:
-    friend class DeadlineScheduler;
-    friend class ISchedule::Puller;
+    friend class sched::DeadlineScheduler;
+    friend class sched::ISchedule::Puller;
     friend class Thread::Current;
     friend class IdlePowerThread;
     friend struct SchedulerTestAccess;
@@ -429,14 +429,14 @@ class Scheduler {
     static auto complete_context_switch() -> void;
 
     TA_REQUIRES(get_lock())
-    auto enqueue_thread(Thread *thread, EnqueueOptions options) -> void;
+    auto enqueue_thread(Thread *thread, sched::EnqueueOptions options) -> void;
 
     TA_REQUIRES(get_lock())
     [[nodiscard]]
-    auto dequeue_thread(Thread *thread, DequeueOptions options) -> bool;
+    auto dequeue_thread(Thread *thread, sched::DequeueOptions options) -> bool;
 
     TA_REQUIRES(get_lock())
-    auto attach_thread(Thread *thread, EnqueueOptions options) -> void;
+    auto attach_thread(Thread *thread, sched::EnqueueOptions options) -> void;
 
     TA_REQUIRES(get_lock())
     auto detach_thread(Thread *thread) -> void;
@@ -463,10 +463,10 @@ class Scheduler {
     auto arm_preemption_deadline(Thread const *next) -> void;
 
     TA_REQUIRES(get_lock())
-    auto account_enqueue(EnqueueOptions options) -> void;
+    auto account_enqueue(sched::EnqueueOptions options) -> void;
 
     TA_REQUIRES(get_lock())
-    auto account_dequeue(DequeueOptions options) -> void;
+    auto account_dequeue(sched::DequeueOptions options) -> void;
 
     auto drain_migrations() -> void;
 
@@ -498,11 +498,11 @@ class Scheduler {
     // the owning CPU asserts against m_curr_thread with interrupts off prior to taking m_rqlock.
     Thread *m_curr_thread = nullptr;
 
-    FairScheduler m_fair{};
-    DeadlineScheduler m_deadline{};
+    sched::FairScheduler m_fair{};
+    sched::DeadlineScheduler m_deadline{};
 
     /// Per-discipline schedule table indexed by `DisciplineKind`.
-    std::array<ISchedule *, NUM_DISCIPLINES> m_schedules{&m_fair, &m_deadline};
+    std::array<sched::ISchedule *, NUM_DISCIPLINES> m_schedules{&m_fair, &m_deadline};
 
     std::atomic<usize> m_num_runnable{};
     static_assert(decltype(m_num_runnable)::is_always_lock_free);

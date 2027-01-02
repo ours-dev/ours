@@ -16,7 +16,7 @@
 #include <sched_balance/steal_budget.hpp>
 #include <sched_domain/sched_domain.hpp>
 
-namespace ours::task {
+namespace ours::task::sched {
 namespace {
     struct DeadlineBalanceTerms {
         Utilization thief_util;
@@ -514,4 +514,4 @@ auto DeadlineScheduler::for_each_waiting(ustl::function::Function<bool(Thread &)
     }
 }
 
-} // namespace ours::task
+} // namespace ours::task::sched

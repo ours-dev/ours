@@ -204,7 +204,7 @@ auto IdlePowerThread::loop() -> void {
             AutoPreemptDisabler const no_preemption;
             // Before halting, pull a thread waiting behind another on a busier CPU. A CPU enters
             // here when going idle, returning online (come_back()), or woken from a halt.
-            if (!scheduler.num_runnable() && 0 == scheduler.balance(BalanceMode::Idle)) {
+            if (!scheduler.num_runnable() && 0 == scheduler.balance(sched::BalanceMode::Idle)) {
                 auto const now = start_halt();
                 m_arch.idle(m_last_halt, until_next_deadline(now));
                 m_last_halt = end_halt();

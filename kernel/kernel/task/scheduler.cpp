@@ -54,6 +54,10 @@
 using ours::sync::SpinLock;
 
 namespace ours::task {
+using sched::BalanceMode;
+using sched::DequeueOptions;
+using sched::EnqueueOptions;
+using sched::ISchedule;
 namespace {
     // Of the context switches: those to the idle thread, and those that took the CPU from a thread
     // that would have gone on. A switch is both when that thread may not stay, by its budget or its
@@ -209,7 +213,7 @@ struct Scheduler::Local {
     }
 };
 
-auto ISchedule::Puller::note_look() -> void {
+auto sched::ISchedule::Puller::note_look() -> void {
     if (!m_looked) {
         m_looked = true;
         m_look_start = time::SteadyClock::now();
@@ -217,7 +221,7 @@ auto ISchedule::Puller::note_look() -> void {
     }
 }
 
-auto ISchedule::Puller::pull_from(CpuNum const victim_cpu, SelectFn const &select)
+auto sched::ISchedule::Puller::pull_from(CpuNum const victim_cpu, SelectFn const &select)
     -> ustl::Option<usize> {
     auto &thief = Scheduler::of(m_thief);
     thief.m_canary.verify<Scheduler>();
