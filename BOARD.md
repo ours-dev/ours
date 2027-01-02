@@ -142,3 +142,4 @@ Written by `./ours ticket`; do not edit.
 | T-0136 | Medium | done | 2027-01-16 | agents/antigravity/2eed1b20 | kernel/task | Decouple WaitQueueCore/OwnedWaitQueue/PiGraph and deepen OwnedWaitQueue transaction API |
 | T-0137 | Low | done | 2027-03-03 | agents/antigravity/owq-api | kernel/task | Replace OwnedWaitQueue::park_with/wake_with callbacks with direct two-phase API |
 | T-0138 | Low | done | 2027-03-03 | agents/antigravity/waiter-state | kernel/task | Extract Thread PI edge state out of WaiterState into PiNodeState and drop dead WaiterState::m_canary |
+| T-0139 | Low | open | 2027-03-03 | - | kernel/task | Restore Thread::State::Sleeping, fold PiGraph back into OwnedWaitQueue/WaitQueueBase, and remove redundant PI/sleep state from WaiterState |
