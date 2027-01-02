@@ -23,7 +23,7 @@ auto TimerDispatcher::create(KernelHandle<TimerDispatcher> *const out, Rights *c
         return Status::NoMemory;
     }
     *rights = default_right();
-    *out = adopt_new(ustl::move(self));
+    *out = adopt_new(std::move(self));
     return Status::Ok;
 }
 
@@ -45,7 +45,7 @@ auto TimerDispatcher::arm_ring(time::Deadline const deadline, EventRingReservati
     update_state(Signals::Signaled, Signals::None);
     {
         Guard const guard{m_state_lock, IrqSaveAndPreemptDisable};
-        m_slot = ustl::move(slot);
+        m_slot = std::move(slot);
         m_key = key;
     }
     m_timer.activate(deadline, &Self::on_timer_expired, this);
@@ -73,7 +73,7 @@ auto TimerDispatcher::on_zero_handles() -> void {
 
 auto TimerDispatcher::take_slot() -> EventRingReservation {
     Guard const guard{m_state_lock, IrqSaveAndPreemptDisable};
-    return ustl::move(m_slot);
+    return std::move(m_slot);
 }
 
 auto TimerDispatcher::on_timer_expired(Self *const self, time::Timer *const /*timer*/)
@@ -127,7 +127,7 @@ auto TimerDispatcher::on_signal_dpc(Dpc *const dpc) -> void {
     ustl::Arc<Self> ref;
     {
         Guard const guard{self.m_state_lock, IrqSaveAndPreemptDisable};
-        ref = ustl::move(self.m_signal_dpc_ref);
+        ref = std::move(self.m_signal_dpc_ref);
     }
     Guard op_guard{self.m_op_lock};
     self.raise_owed_signal();
@@ -137,7 +137,7 @@ auto TimerDispatcher::on_signal_dpc(Dpc *const dpc) -> void {
         if (self.m_slot) {
             return {};
         }
-        return ustl::move(self.m_slot);
+        return std::move(self.m_slot);
     }();
 }
 

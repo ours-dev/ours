@@ -103,7 +103,7 @@ auto test_slot_move_semantics(SmokeChecks &checks) -> void {
     checks.check(s0.is_page() && s0.page() == &frames[0] && !s0.is_empty() && !s0.is_zero_marker(),
                  "Slot::page holds the frame pointer");
 
-    auto s1 = ustl::move(s0);
+    auto s1 = std::move(s0);
     // NOLINTNEXTLINE(bugprone-use-after-move): intentionally verifying moved-from Slot is emptied.
     checks.check(s0.is_empty() && s1.is_page() && s1.page() == &frames[0],
                  "move transfers ownership and empties source Slot");

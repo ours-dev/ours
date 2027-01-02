@@ -5,11 +5,10 @@
 
 #include <ours/init.hpp>
 
+#include <type_traits>
+
 #include <gktl/init_hook.hpp>
 
-// Used by the operator+/- below; this header relied on some other include
-// happening to drag it in.
-#include <ustl/traits/underlying.hpp>
 
 namespace ours {
 constexpr static auto DELTA_BETWEEN_PLATFORM_INIT_LEVELS = 0x100;
@@ -32,12 +31,12 @@ enum class PlatformInitLevel {
 
 FORCE_INLINE
 constexpr static auto operator+(PlatformInitLevel level, i32 offset) -> PlatformInitLevel {
-    return PlatformInitLevel(ustl::traits::UnderlyingTypeT<PlatformInitLevel>(level) + offset);
+    return PlatformInitLevel(std::underlying_type_t<PlatformInitLevel>(level) + offset);
 }
 
 FORCE_INLINE
 constexpr static auto operator-(PlatformInitLevel level, i32 offset) -> PlatformInitLevel {
-    return PlatformInitLevel(ustl::traits::UnderlyingTypeT<PlatformInitLevel>(level) - offset);
+    return PlatformInitLevel(std::underlying_type_t<PlatformInitLevel>(level) - offset);
 }
 
 INIT_CODE FORCE_INLINE

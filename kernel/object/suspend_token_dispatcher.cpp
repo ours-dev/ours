@@ -34,9 +34,9 @@ auto SuspendTokenDispatcher::create(ustl::Arc<ThreadDispatcher> thread, KernelHa
     }
     {
         Guard guard{token->get_lock()};
-        token->m_thread = ustl::move(thread);
+        token->m_thread = std::move(thread);
     }
-    *out = ustl::move(held);
+    *out = std::move(held);
     return Status::Ok;
 }
 
@@ -55,7 +55,7 @@ auto SuspendTokenDispatcher::on_zero_handles() -> void {
     ustl::Arc<ThreadDispatcher> thread;
     {
         Guard guard{get_lock()};
-        thread = ustl::move(m_thread);
+        thread = std::move(m_thread);
     }
     if (thread) {
         thread->resume();

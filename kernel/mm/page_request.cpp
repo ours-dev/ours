@@ -38,7 +38,7 @@ PageRequest::~PageRequest() {
 /// Clearing m_source here drops the reference outside m_lock and lets
 /// ~PageRequest() skip taking m_lock on the normal completed path.
 auto PageRequest::cancel() -> void {
-    auto source = ustl::move(m_source);
+    auto source = std::move(m_source);
     if (!source) {
         return;
     }
@@ -48,7 +48,7 @@ auto PageRequest::cancel() -> void {
 auto PageRequest::wait(bool const suspendable) -> Status {
     DEBUG_ASSERT(m_source, "waited on a request that was never raised");
 
-    auto source = ustl::move(m_source);
+    auto source = std::move(m_source);
     auto const status = source->wait_on_request(this, suspendable);
     // A request completed with a failure is no longer raised, and withdrawing
     // it does nothing. One whose wait was cut short -- the thread was
@@ -127,7 +127,7 @@ auto MultiPageRequest::wait(bool const suspendable) -> Status {
 auto PageSource::create(ustl::Arc<PageProvider> provider, ustl::Arc<PageSource> *const out)
     -> Status {
     DEBUG_ASSERT(provider);
-    auto *const source = new (ALLOC_KERNEL) PageSource(ustl::move(provider));
+    auto *const source = new (ALLOC_KERNEL) PageSource(std::move(provider));
     if (!source) {
         return Status::OutOfMem;
     }
@@ -135,7 +135,7 @@ auto PageSource::create(ustl::Arc<PageProvider> provider, ustl::Arc<PageSource> 
     return Status::Ok;
 }
 
-PageSource::PageSource(ustl::Arc<PageProvider> provider) : m_provider(ustl::move(provider)) {}
+PageSource::PageSource(ustl::Arc<PageProvider> provider) : m_provider(std::move(provider)) {}
 
 /// A source outlives its VMO only as long as some request raised against it
 /// does, and the VMO closes it when it goes, so by now nothing is outstanding.
@@ -156,7 +156,7 @@ auto PageSource::request_pages(u64 const offset, u64 const len, PageRequest *con
     // Release any lingering reference to a previous PageSource outside m_lock
     // so ~PageSource() can never acquire another source's m_lock nested inside
     // this one.
-    auto prev_source = ustl::move(request->m_source);
+    auto prev_source = std::move(request->m_source);
 
     Guard guard{m_lock};
     if (is_detached_locked()) {

@@ -360,7 +360,7 @@ VmCowPages::VmCowPages(Gaf alloc_flags, usize size, ustl::Arc<VmCowPages> parent
     // Initializer order follows the member declaration order in the header.
     : m_alloc_flags(alloc_flags)
     , m_size(size)
-    , m_parent(ustl::move(parent))
+    , m_parent(std::move(parent))
     , m_parent_offset(parent_offset)
     , m_parent_limit(parent_limit)
     , m_flags(flags)
@@ -420,14 +420,14 @@ VmCowPages::LockedNode::LockedNode(VmCowPages *const node, u64 const order) : m_
 VmCowPages::LockedNode::LockedNode(VmCowPages *const node) : LockedNode(node, node->m_lock_order) {}
 
 VmCowPages::LockedNode::LockedNode(LockedNode &&other) noexcept
-    : m_node(other.m_node), m_held(ustl::move(other.m_held)) {
+    : m_node(other.m_node), m_held(std::move(other.m_held)) {
     other.m_node = nullptr;
 }
 
 auto VmCowPages::LockedNode::operator=(LockedNode &&other) noexcept -> LockedNode & {
     if (this != &other) {
         reset();
-        m_held = ustl::move(other.m_held);
+        m_held = std::move(other.m_held);
         m_node = other.m_node;
         other.m_node = nullptr;
     }
@@ -442,7 +442,7 @@ TA_NO_THREAD_SAFETY_ANALYSIS
 auto VmCowPages::LockedNode::reset() -> void {
     if (m_node) {
         // Adopted by a guard that ends here, which releases it.
-        Guard guard{lockdep::ADOPT_LOCK, m_node->m_lock, ustl::move(m_held)};
+        Guard guard{lockdep::ADOPT_LOCK, m_node->m_lock, std::move(m_held)};
         m_node = nullptr;
     }
 }
@@ -463,7 +463,7 @@ TA_NO_THREAD_SAFETY_ANALYSIS
 VmCowPages::LockedChain::~LockedChain() {
     for (auto *node = m_first; node;) {
         auto *const next = node->m_chain_next;
-        Guard guard{lockdep::ADOPT_LOCK, node->m_lock, ustl::move(node->m_chain_held)};
+        Guard guard{lockdep::ADOPT_LOCK, node->m_lock, std::move(node->m_chain_held)};
         node = next;
     }
 }
@@ -472,7 +472,7 @@ TA_NO_THREAD_SAFETY_ANALYSIS
 VmCowPages::LockedPath::~LockedPath() {
     for (auto *node = m_first; node;) {
         auto *const next = node->m_chain_next;
-        Guard guard{lockdep::ADOPT_LOCK, node->m_lock, ustl::move(node->m_chain_held)};
+        Guard guard{lockdep::ADOPT_LOCK, node->m_lock, std::move(node->m_chain_held)};
         node = next;
     }
 }
@@ -616,7 +616,7 @@ auto VmCowPages::die() -> ustl::Arc<VmCowPages> {
                 m_parent->merge_into_only_child_locked();
             }
 
-            parent = ustl::move(m_parent);
+            parent = std::move(m_parent);
             m_parent_offset = 0;
             m_parent_limit = 0;
         }
@@ -726,7 +726,7 @@ auto VmCowPages::harvest_all_reclaimable_accessed(AccessedVisitor const visit, v
                 }
             }
         }
-        current = ustl::move(next);
+        current = std::move(next);
         if (!current) {
             return cleared;
         }
@@ -996,7 +996,7 @@ auto VmCowPages::merge_into_only_child_locked() -> void {
     // Moves this node's parent to the survivor and drops the survivor's
     // reference to this node. That is not the last one: the caller holds
     // another and drops it after releasing the tree lock.
-    survivor.m_parent = ustl::move(m_parent);
+    survivor.m_parent = std::move(m_parent);
     m_parent_offset = 0;
     m_parent_limit = 0;
 }
@@ -1004,7 +1004,7 @@ auto VmCowPages::merge_into_only_child_locked() -> void {
 auto VmCowPages::make_node(Gaf const alloc_flags, usize const size, ustl::Arc<VmCowPages> parent,
                            u64 const parent_offset, u64 const parent_limit, Flags const flags,
                            u64 const lock_order, ustl::Arc<VmCowPages> *const out) -> Status {
-    auto cow_pages = VM_COW_PAGES_CACHE.get(ALLOC_KERNEL, alloc_flags, size, ustl::move(parent),
+    auto cow_pages = VM_COW_PAGES_CACHE.get(ALLOC_KERNEL, alloc_flags, size, std::move(parent),
                                             parent_offset, parent_limit, flags, lock_order);
     if (!cow_pages) {
         return Status::OutOfMem;
@@ -1037,12 +1037,12 @@ auto VmCowPages::with_source(ustl::Arc<PageSource> src, Gaf const alloc_flags, u
     // Before anyone else can see the node, so no lock on the node: nothing can
     // look a page up in it yet. Link onto SOURCE_COW_LIST while |node| holds a
     // live reference so ~VmCowPages() is guaranteed to unlink it.
-    node->m_page_source = ustl::move(src);
+    node->m_page_source = std::move(src);
     {
         Guard guard{SOURCE_COW_LIST_LOCK, IrqSave};
         SOURCE_COW_LIST.push_back(*node);
     }
-    *out = ustl::move(node);
+    *out = std::move(node);
 
     return Status::Ok;
 }
@@ -1086,7 +1086,7 @@ auto VmCowPages::create_child(ustl::Arc<VmCowPages> parent, u64 const parent_off
     // the node has an owner, and the destructor that would take it off the list
     // is the one that runs.
     ustl::Arc<VmCowPages> node;
-    if (auto const status = make_node(alloc_flags, size, ustl::move(parent), parent_offset, limit,
+    if (auto const status = make_node(alloc_flags, size, std::move(parent), parent_offset, limit,
                                       flags, order, &node);
         Status::Ok != status) {
         return status;
@@ -1104,7 +1104,7 @@ auto VmCowPages::create_child(ustl::Arc<VmCowPages> parent, u64 const parent_off
                      "a child of a node that is dying or dead");
         node->m_parent->m_children.push_back(*node);
     }
-    *out = ustl::move(node);
+    *out = std::move(node);
 
     return Status::Ok;
 }
@@ -1217,9 +1217,9 @@ auto VmCowPages::create_clone_locked(u64 const offset, usize const size, u64 con
         auto *const old_parent = m_parent.as_ptr_mut();
         auto const hidden_order =
             old_parent ? old_parent->m_lock_order - LOCK_ORDER_DELTA : LOCK_ORDER_ROOT;
-        auto hidden_node = ustl::Arc<VmCowPages>::adopt(new (raw_hidden) VmCowPages(
-            m_alloc_flags, m_size, ustl::move(m_parent), m_parent_offset, m_parent_limit,
-            Flags::Hidden, hidden_order));
+        auto hidden_node = ustl::Arc<VmCowPages>::adopt(
+            new (raw_hidden) VmCowPages(m_alloc_flags, m_size, std::move(m_parent), m_parent_offset,
+                                        m_parent_limit, Flags::Hidden, hidden_order));
         clone = ustl::Arc<VmCowPages>::adopt(new (raw_clone) VmCowPages(
             m_alloc_flags, size, hidden_node, at, visible, Flags::None, order_below(hidden_order)));
 
@@ -1236,7 +1236,7 @@ auto VmCowPages::create_clone_locked(u64 const offset, usize const size, u64 con
         }
         hidden_node->m_children.push_back(*this);
         hidden_node->m_children.push_back(*clone);
-        m_parent = ustl::move(hidden_node);
+        m_parent = std::move(hidden_node);
         m_parent_offset = 0;
         m_parent_limit = m_size;
     }
@@ -1272,7 +1272,7 @@ auto VmCowPages::create_clone_locked(u64 const offset, usize const size, u64 con
         anc = anc->m_parent.as_ptr_mut();
     }
 
-    *out = ustl::move(clone);
+    *out = std::move(clone);
 
     return Status::Ok;
 }
@@ -1656,7 +1656,7 @@ auto VmCowPages::take_pages_locked(usize const offset, usize const len,
             // No request: this holds the node's lock throughout and cannot wait.
             // The upfront range_change_locked(offset, len, RangeOp::Unmap) above
             // already unmapped every mapping under this same held lock.
-            if (auto owned = cow_page(at, ustl::move(found), nullptr, CowUnmap::AlreadyUnmapped);
+            if (auto owned = cow_page(at, std::move(found), nullptr, CowUnmap::AlreadyUnmapped);
                 !owned) {
                 return owned.unwrap_err();
             }
@@ -1805,7 +1805,7 @@ auto VmCowPages::zero_in_page_locked(usize const offset, usize const len) -> Sta
     auto *page = found.page;
     if (found.owner != this) {
         // No request: the node's lock is held throughout, so this cannot wait.
-        auto owned = cow_page(page_offset, ustl::move(found), nullptr, CowUnmap::Required);
+        auto owned = cow_page(page_offset, std::move(found), nullptr, CowUnmap::Required);
         if (!owned) {
             return owned.unwrap_err();
         }
@@ -1975,7 +1975,7 @@ auto VmCowPages::find_above(u64 offset) -> FoundContent {
                     .zero_marker = slot->is_zero(),
                     .owner = node,
                     .offset = offset,
-                    .held = ustl::move(held)};
+                    .held = std::move(held)};
         }
     }
     return {.page = nullptr, .zero_marker = false, .owner = nullptr, .offset = 0, .held = {}};
@@ -2119,7 +2119,7 @@ auto VmCowPages::Cursor::require_owned_page(usize nr_pages, MultiPageRequest *re
             return ktl::ok(handed_out({.page = found.page, .writable = true}));
         }
 
-        auto owned = m_target->cow_page(m_offset, ustl::move(found), request->anonymous(),
+        auto owned = m_target->cow_page(m_offset, std::move(found), request->anonymous(),
                                         CowUnmap::Required);
         if (!owned) {
             return ktl::err(owned.unwrap_err());

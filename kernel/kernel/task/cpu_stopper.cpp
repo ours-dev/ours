@@ -22,7 +22,7 @@ lockdep::Lock<sync::Mutex> CpuStopper::STOP_CPUS_MUTEX{lockdep::lock_class<struc
 
 auto CpuStopper::stop_cpu(CpuNum cpu, Fn fn) -> Status {
     Done done{.retval = 0, .num_todo = 1, .completion{}};
-    Work work{.fn = ustl::move(fn), .caller = caller_pc(), .done = &done, .queue_hook = {}};
+    Work work{.fn = std::move(fn), .caller = caller_pc(), .done = &done, .queue_hook = {}};
 
     if (!queue_work_cpu(cpu, work)) {
         return Status::NotFound;
@@ -62,7 +62,7 @@ auto CpuStopper::stop_cpu_nowait(CpuNum cpu, Fn fn, Work *work) -> bool {
         work = new (mm::ALLOC_KERNEL) Work();
     }
     // Filled in whether or not the caller supplied |work|.
-    work->fn = ustl::move(fn);
+    work->fn = std::move(fn);
     work->caller = caller_pc();
     work->done = nullptr;
     return queue_work_cpu(cpu, *work);

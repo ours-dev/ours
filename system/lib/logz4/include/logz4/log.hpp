@@ -7,9 +7,10 @@
 #include <logz4/level.hpp>
 #include <logz4/logger.hpp>
 
+#include <utility>
+
 #include <ours/compiler.hpp>
 #include <ustl/fmt/make_format_args.hpp>
-#include <ustl/util/move.hpp>
 #include <ustl/views/string_view.hpp>
 
 namespace logz4 {
@@ -88,7 +89,7 @@ inline auto log(Level level, ustl::views::StringView fmt, Args &&...args) -> voi
     // store as an array type and this libc++ formats it as nothing at all.
     return [&](auto &&...prepared) {
         vlog_dispatch(get_global_logger(), level, fmt, ustl::fmt::make_format_args(prepared...));
-    }(ustl::fmt::decay_format_arg(ustl::forward<Args>(args))...);
+    }(ustl::fmt::decay_format_arg(std::forward<Args>(args))...);
 }
 
 // The Debug/Trace levels are compiled out unless the image was built with the debug level turned up
@@ -105,12 +106,12 @@ inline auto debug(ustl::views::StringView fmt, Args &&...args) -> void {
     if constexpr (!LOGZ4_VERBOSE_LOGGING) {
         return;
     }
-    return logz4::log(Level::Debug, fmt, ustl::forward<Args>(args)...);
+    return logz4::log(Level::Debug, fmt, std::forward<Args>(args)...);
 }
 
 template <typename... Args>
 inline auto info(ustl::views::StringView fmt, Args &&...args) -> void {
-    return logz4::log(Level::Info, fmt, ustl::forward<Args>(args)...);
+    return logz4::log(Level::Info, fmt, std::forward<Args>(args)...);
 }
 
 template <typename... Args>
@@ -118,17 +119,17 @@ inline auto trace(ustl::views::StringView fmt, Args &&...args) -> void {
     if constexpr (!LOGZ4_VERBOSE_LOGGING) {
         return;
     }
-    return logz4::log(Level::Trace, fmt, ustl::forward<Args>(args)...);
+    return logz4::log(Level::Trace, fmt, std::forward<Args>(args)...);
 }
 
 template <typename... Args>
 inline auto warn(ustl::views::StringView fmt, Args &&...args) -> void {
-    return logz4::log(Level::Warn, fmt, ustl::forward<Args>(args)...);
+    return logz4::log(Level::Warn, fmt, std::forward<Args>(args)...);
 }
 
 template <typename... Args>
 inline auto error(ustl::views::StringView fmt, Args &&...args) -> void {
-    return logz4::log(Level::Error, fmt, ustl::forward<Args>(args)...);
+    return logz4::log(Level::Error, fmt, std::forward<Args>(args)...);
 }
 
 } // namespace logz4

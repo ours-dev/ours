@@ -287,7 +287,7 @@ auto ref(CpuNum cpunum) const -> T const &;
 ```cpp
 template <typename F>
 FORCE_INLINE
-auto with_current(F &&f) -> ustl::traits::InvokeResultT<F, T &>;
+auto with_current(F &&f) -> std::invoke_result_t<F, T &>;
 ```
 
 Unlike the static `CpuLocal::with_current`, the callback takes only the object:

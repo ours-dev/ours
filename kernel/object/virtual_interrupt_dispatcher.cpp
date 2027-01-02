@@ -19,7 +19,7 @@ auto VirtualInterruptDispatcher::create(KernelHandle<InterruptDispatcher> *const
     }
     // Nothing is owed yet. No handle exists, so no one can be told.
     self->sync_signals();
-    *out = adopt_new(ustl::move(self));
+    *out = adopt_new(std::move(self));
     *rights = default_right();
     return Status::Ok;
 }

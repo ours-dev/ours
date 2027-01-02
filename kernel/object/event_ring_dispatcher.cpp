@@ -82,17 +82,17 @@ EventRingReservation::EventRingReservation() = default;
 
 EventRingReservation::EventRingReservation(ustl::Arc<EventRingDispatcher> ring, u32 const num_slots,
                                            bool const holds_call)
-    : m_ring(ustl::move(ring)), m_num_slots(num_slots), m_holds_call(holds_call) {}
+    : m_ring(std::move(ring)), m_num_slots(num_slots), m_holds_call(holds_call) {}
 
 EventRingReservation::EventRingReservation(Self &&other) noexcept
-    : m_ring(ustl::move(other.m_ring))
+    : m_ring(std::move(other.m_ring))
     , m_num_slots(std::exchange(other.m_num_slots, 0))
     , m_holds_call(std::exchange(other.m_holds_call, false)) {}
 
 auto EventRingReservation::operator=(Self &&other) noexcept -> Self & {
     if (this != &other) {
         give_back();
-        m_ring = ustl::move(other.m_ring);
+        m_ring = std::move(other.m_ring);
         m_num_slots = std::exchange(other.m_num_slots, 0);
         m_holds_call = std::exchange(other.m_holds_call, false);
     }
@@ -106,7 +106,7 @@ EventRingReservation::~EventRingReservation() {
 auto EventRingReservation::take_one() -> Self {
     DEBUG_ASSERT(m_num_slots != 0 && !m_holds_call, "no slot to split off");
     if (m_num_slots == 1) {
-        return ustl::move(*this);
+        return std::move(*this);
     }
     m_num_slots -= 1;
     return Self{m_ring, 1, false};
@@ -182,10 +182,10 @@ EventRingDispatcher::EventRingDispatcher(KernelHandle<EndpointDispatcher> endpoi
                                          ustl::Arc<mm::VmObjectPaged> memory,
                                          DynamicRingView const view,
                                          ustl::Arc<HandleTable> receiver)
-    : m_endpoint(ustl::move(endpoint))
-    , m_memory(ustl::move(memory))
+    : m_endpoint(std::move(endpoint))
+    , m_memory(std::move(memory))
     , m_view(view)
-    , m_receiver(ustl::move(receiver))
+    , m_receiver(std::move(receiver))
     , m_receiver_koid(0) {}
 
 EventRingDispatcher::~EventRingDispatcher() {
@@ -230,7 +230,7 @@ auto EventRingDispatcher::create(ustl::Arc<HandleTable> receiver,
 
     auto const koid = receiver->koid();
     auto self = ustl::Arc<Self>::adopt(new (mm::ALLOC_KERNEL) Self(
-        ustl::move(endpoint), ustl::move(memory), view, ustl::move(receiver)));
+        std::move(endpoint), std::move(memory), view, std::move(receiver)));
     if (!self) {
         return ustl::err(Status::NoMemory);
     }
@@ -244,8 +244,8 @@ auto EventRingDispatcher::create(ustl::Arc<HandleTable> receiver,
     DEBUG_ASSERT(attached, "a new endpoint has room for a worker");
 
     made.ring_rights = default_right();
-    made.ring = adopt_new(ustl::move(self));
-    return ustl::ok(ustl::move(made));
+    made.ring = adopt_new(std::move(self));
+    return ustl::ok(std::move(made));
 }
 
 auto EventRingDispatcher::on_zero_handles() -> void {
@@ -258,7 +258,7 @@ auto EventRingDispatcher::close() -> void {
     {
         Guard const guard{m_ring_lock, IrqSaveAndPreemptDisable};
         m_is_open.store(false, std::memory_order_release);
-        receiver = ustl::move(m_receiver);
+        receiver = std::move(m_receiver);
         m_receiver_koid.store(0, std::memory_order_release);
     }
     m_cq_waiters.wake_all();
@@ -504,7 +504,7 @@ auto EventRingDispatcher::end_calls_locked(std::span<CallSlot *const> const slot
 auto EventRingDispatcher::take_call_locked(CallSlot &slot) -> PendingCall {
     std::array const one{&slot};
     end_calls_locked(one);
-    return ustl::move(slot.call);
+    return std::move(slot.call);
 }
 
 auto EventRingDispatcher::take_call(u32 const serial) -> ustl::Option<PendingCall> {

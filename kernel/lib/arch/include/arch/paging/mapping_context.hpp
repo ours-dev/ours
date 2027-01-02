@@ -94,7 +94,7 @@ struct PhysAddrCursor {
 /// MmuFlags are converted once, on construction, via MmuFlagsConv<ArchFlags>.
 template <typename ArchFlags>
 struct BasicTravelContext {
-    typedef BasicTravelContext Self;
+    using Self = BasicTravelContext;
 
     BasicTravelContext() = default;
 
@@ -149,8 +149,8 @@ struct BasicTravelContext {
 
 template <typename ArchFlags>
 struct BasicMapContext: public BasicTravelContext<ArchFlags> {
-    typedef BasicMapContext Self;
-    typedef BasicTravelContext<ArchFlags> Base;
+    using Self = BasicMapContext;
+    using Base = BasicTravelContext<ArchFlags>;
 
     using Base::num_travelled_;
     using Base::virt_cursor_;

@@ -259,16 +259,16 @@ auto EventRingDispatcher::Entry::find_target(ours::Uandle const handle, Target &
         status != Status::Ok) {
         return status;
     }
-    auto endpoint = Dispatcher::downcast<EndpointDispatcher>(ustl::move(named));
+    auto endpoint = Dispatcher::downcast<EndpointDispatcher>(std::move(named));
     if (!endpoint) {
         return Status::BadType;
     }
     auto workers = endpoint->workers();
     out = Target{.handle = handle,
-                 .endpoint = ustl::move(endpoint),
-                 .badge = ustl::move(badge),
+                 .endpoint = std::move(endpoint),
+                 .badge = std::move(badge),
                  .rights = rights,
-                 .workers = ustl::move(workers)};
+                 .workers = std::move(workers)};
     return Status::Ok;
 }
 
@@ -337,7 +337,7 @@ auto EventRingDispatcher::Entry::answer_run(std::span<SubmissionEntry const> con
         }
         m_own->end_calls_locked(slots);
         for (auto *const slot: slots) {
-            auto _ = calls.push_back(ustl::move(slot->call));
+            auto _ = calls.push_back(std::move(slot->call));
         }
     }
     if (calls.empty()) {
@@ -389,7 +389,7 @@ auto EventRingDispatcher::Entry::send_run(std::span<SubmissionEntry const> const
                 return run_timer_op(*timer, held, entry);
             }
             if (is_first) {
-                target.endpoint = Dispatcher::downcast<EndpointDispatcher>(ustl::move(named));
+                target.endpoint = Dispatcher::downcast<EndpointDispatcher>(std::move(named));
                 if (!target.endpoint) {
                     break;
                 }
@@ -398,7 +398,7 @@ auto EventRingDispatcher::Entry::send_run(std::span<SubmissionEntry const> const
             target.handle = entry.target;
             target.rights = held;
             badge_value = badge ? badge->value() : 0;
-            auto _ = badges.push_back(ustl::move(badge));
+            auto _ = badges.push_back(std::move(badge));
         }
         if (entry.op == SubmissionOp::OneWay &&
             (entry.ordinal == static_cast<u64>(EndpointOp::AttachRing) ||
@@ -431,7 +431,7 @@ auto EventRingDispatcher::Entry::send_run(std::span<SubmissionEntry const> const
             if (!ring || (num_calls != 0 && ring != answered_on)) {
                 break;
             }
-            answered_on = ustl::move(ring);
+            answered_on = std::move(ring);
             answered_on_handle = entry.aux;
         }
         num_calls += is_call ? 1 : 0;
@@ -513,7 +513,7 @@ auto EventRingDispatcher::Entry::run_interrupt_op(InterruptDispatcher &interrupt
             if (!slot) {
                 return hold_back(ring, Outcome::NoCompletionSlot);
             }
-            return outcome_of(interrupt.bind_ring(ustl::move(slot), request->vector_badge));
+            return outcome_of(interrupt.bind_ring(std::move(slot), request->vector_badge));
         }
         case InterruptOp::Ack: {
             if (!(held & Rights::Write)) {
@@ -563,7 +563,7 @@ auto EventRingDispatcher::Entry::run_timer_op(TimerDispatcher &timer, Rights con
                 return hold_back(ring, Outcome::NoCompletionSlot);
             }
             return outcome_of(timer.arm_ring(time::Deadline::from_instant(request->deadline),
-                                             ustl::move(slot), request->timer_badge));
+                                             std::move(slot), request->timer_badge));
         }
     }
     return Outcome::Rejected;
@@ -690,7 +690,7 @@ auto EventRingDispatcher::Entry::prepare_answer(SubmissionEntry const &entry,
     }
     step.answers_serial = serial;
     step.message.cqe = answer_of(entry, call->correlation_id);
-    step.to = ustl::move(call->caller);
+    step.to = std::move(call->caller);
     return true;
 }
 
@@ -711,7 +711,7 @@ auto EventRingDispatcher::Entry::prepare(SubmissionEntry const &entry,
             return m_held_back.at ? Outcome::Backpressured : Outcome::Rejected;
         }
         step.to = ustl::Arc<Ring>::adopt(chosen);
-        step.badge = ustl::move(target.badge);
+        step.badge = std::move(target.badge);
         step.message = Message{.cqe = message_of(entry, step.badge ? step.badge->value() : 0),
                                .is_call = entry.op == SubmissionOp::Send,
                                .badge = step.badge ? &step.badge : nullptr};
@@ -788,7 +788,7 @@ auto EventRingDispatcher::Entry::hand_over(HandleTable::Exchange &exchange, Parc
         if (parcel.is_move) {
             exchange.move(*m_caller, *parcel.moving[i], *parcel.to, rights);
         } else {
-            exchange.give(*parcel.to, ustl::move(parcel.copies[i]));
+            exchange.give(*parcel.to, std::move(parcel.copies[i]));
         }
         // A ring goes with the process that may enter it.
         if (auto *const ring = object->as_mut<EventRingDispatcher>();
@@ -807,7 +807,7 @@ auto EventRingDispatcher::Entry::deliver(Step &step) -> Status {
         // Answered since it was looked at, by whoever closed the reply or revoked its badge.
         return Status::BadHandle;
     }
-    step.call = ustl::move(*call);
+    step.call = std::move(*call);
     return step.call.answer.post(step.message.cqe);
 }
 
@@ -851,7 +851,7 @@ auto EventRingDispatcher::Entry::commit(std::span<Step> const steps) -> Outcome 
         // The steps before it are delivered, so this one is dropped, its handles where they were.
         // Only a ring that closed or a badge revoked since prepare() gets here.
         if (step.answer) {
-            step.call = PendingCall{.answer = ustl::move(step.answer),
+            step.call = PendingCall{.answer = std::move(step.answer),
                                     .correlation_id = step.message.cqe.correlation_id,
                                     .badge = {}};
             step.call.fail(status);
@@ -926,7 +926,7 @@ auto EventRingDispatcher::Entry::tell_refused(std::span<SubmissionEntry const> c
             return false;
         }
         refusals[count++] = Refusal{
-            .call = {.answer = ustl::move(slot),
+            .call = {.answer = std::move(slot),
                      .correlation_id = entry.correlation_id,
                      .badge = {}},
             .why = refusal_of(entry, refused.size() > 1),

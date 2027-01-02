@@ -225,7 +225,7 @@ auto RwLock::serve_waiters(WaitMode const released) -> void {
         }
         m_state.store(state, std::memory_order_release);
         // The last use of this lock but for letting go of the queue's: see ~RwLock().
-        m_waiters.wake_threads_locked(ustl::move(*threads), hook, option);
+        m_waiters.wake_threads_locked(std::move(*threads), hook, option);
         return Transaction::Done{};
     };
     Transaction::until_done(lockdep::IrqSaveAndPreemptDisable, attempt);

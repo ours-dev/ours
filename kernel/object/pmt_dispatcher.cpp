@@ -11,7 +11,7 @@
 #include <ustl/mem/align.hpp>
 
 namespace ours::object {
-PmtDispatcher::PmtDispatcher(ustl::Arc<BtiDispatcher> bti) : Base(), m_bti(ustl::move(bti)) {}
+PmtDispatcher::PmtDispatcher(ustl::Arc<BtiDispatcher> bti) : Base(), m_bti(std::move(bti)) {}
 
 auto PmtDispatcher::attach(BtiDispatcher::Pin &pin) -> void {
     Guard guard{get_lock()};

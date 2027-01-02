@@ -385,7 +385,7 @@ namespace {
 
         Moved messages{"channel.messages"};
         Moved bytes{"channel.bytes"};
-        ASSERT_EQ(end0.dispatcher()->write(ustl::move(message)), Status::Ok);
+        ASSERT_EQ(end0.dispatcher()->write(std::move(message)), Status::Ok);
         EXPECT_GE(messages.by(), isize(1));
         EXPECT_GE(bytes.by(), isize(BYTES.size()));
     }

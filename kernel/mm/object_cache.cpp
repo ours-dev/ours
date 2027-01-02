@@ -649,7 +649,7 @@ auto MemCache::CpuCache::on_mem_cache_init(MemCache &cache) -> Status {
         return Status::NoMemory;
     }
 
-    cache.m_cpu_caches = ustl::move(cpu_cache);
+    cache.m_cpu_caches = std::move(cpu_cache);
     return Status::Ok;
 }
 

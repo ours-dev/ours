@@ -429,7 +429,7 @@ auto InterruptDispatcher::bind(ustl::Arc<PortDispatcher> port, u64 const key) ->
     // The packet is on no port's queue: an unbind took it back or found it
     // read, and a never-bound interrupt never sent it. So the key can be
     // written under L2 alone; the port reads it under L3 once queued.
-    m_port = ustl::move(port);
+    m_port = std::move(port);
     m_port_packet.key = key;
 
     // Nothing signals m_event while bound, and nothing may stand latched on it either: a signal
@@ -466,7 +466,7 @@ auto InterruptDispatcher::unbind(ustl::Arc<PortDispatcher> const &port) -> Statu
     // otherwise read a packet whose interrupt may already be gone.
     auto const removed = m_port->remove_interrupt_packet(&m_port_packet);
     m_port_packet.key = 0;
-    unbound = ustl::move(m_port);
+    unbound = std::move(m_port);
 
     // A packet nobody read was never delivered, so the interrupt it carried
     // is pending again, for a wait or the next bind. A packet already read
@@ -495,7 +495,7 @@ auto InterruptDispatcher::bind_ring(EventRingReservation slot, u64 const key) ->
         return Status::AlreadyBound;
     }
 
-    m_ring.slot = ustl::move(slot);
+    m_ring.slot = std::move(slot);
     m_ring.key = key;
     m_ring.last_position.reset();
     m_event.unsignal();

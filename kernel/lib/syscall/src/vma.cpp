@@ -79,7 +79,7 @@ auto vma_allocate(ours::Uandle const parent, VmOptions const options, usize cons
     // way, and BadState only says another thread took the sub-region down
     // first.
     auto made = sub.dispatcher();
-    auto handle = object::Handle::make(ustl::move(sub), rights);
+    auto handle = object::Handle::make(std::move(sub), rights);
     if (!handle) {
         auto _ = region->undo_allocate(*made);
         return Status::NoResource;
@@ -92,7 +92,7 @@ auto vma_allocate(ours::Uandle const parent, VmOptions const options, usize cons
         auto _ = region->undo_allocate(*made);
         return status;
     }
-    auto _ = table.add(ustl::move(handle));
+    auto _ = table.add(std::move(handle));
     return Status::Ok;
 }
 
@@ -180,7 +180,7 @@ auto vma_map(ours::Uandle const vma, VmOptions const options, usize const vma_of
     if (auto const status = mapped_addr.copy_to_user(mapped->base()); status != Status::Ok) {
         // The answer is ignored: the call has failed either way, and BadState
         // only says another thread took the mapping down first.
-        auto _ = region->undo_map(ustl::move(mapped).unwrap());
+        auto _ = region->undo_map(std::move(mapped).unwrap());
         return status;
     }
     return Status::Ok;

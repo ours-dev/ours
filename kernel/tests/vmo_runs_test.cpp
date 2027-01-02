@@ -161,7 +161,7 @@ namespace {
             return status;
         }
         auto rights = Rights::None;
-        return object::VmoDispatcher::create(ustl::move(vmo), out, rights);
+        return object::VmoDispatcher::create(std::move(vmo), out, rights);
     }
 
     KTEST(VmoRuns, ResolvesOffsetsAcrossRuns) {

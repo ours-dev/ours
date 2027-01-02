@@ -51,7 +51,7 @@ class PHYS_EXPORT Aspace {
             return;
         }
 
-        typedef UpperPaging::PagingTraits UpperPagingTraits;
+        using UpperPagingTraits = UpperPaging::PagingTraits;
         m_upper_pgd =
             alloc_page_table(UpperPagingTraits::SIZE_OF_TABLE<UpperPagingTraits::PAGING_LEVEL>,
                              UpperPagingTraits::TABLE_ALIGNMENT);

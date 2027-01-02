@@ -64,7 +64,7 @@ auto publish(ustl::Box<object::Handle> handle, user_copy::UserOutPtr<ours::Uandl
     if (auto const status = std::forward<Commit>(commit)(); status != Status::Ok) {
         return status;
     }
-    auto _ = table.add(ustl::move(handle));
+    auto _ = table.add(std::move(handle));
     return Status::Ok;
 }
 

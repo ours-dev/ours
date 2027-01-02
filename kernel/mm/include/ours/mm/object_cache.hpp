@@ -203,7 +203,7 @@ class ObjectCache final {
         if (!storage) {
             return nullptr;
         }
-        return new (storage) T(ustl::forward<Args>(args)...);
+        return new (storage) T(std::forward<Args>(args)...);
     }
 
     /// Like get(), but requests storage from NUMA node |nid|. Named separately
@@ -216,7 +216,7 @@ class ObjectCache final {
         if (!storage) {
             return nullptr;
         }
-        return new (storage) T(ustl::forward<Args>(args)...);
+        return new (storage) T(std::forward<Args>(args)...);
     }
 
     auto put(T *object) -> void {

@@ -66,11 +66,11 @@ namespace {
                 VmoDispatcher::create_resident(PAGE_SIZE, made, rights) != Status::Ok) {
                 return false;
             }
-            auto handle = Handle::make(ustl::move(made), rights, Handle::Charge::Nobody);
+            auto handle = Handle::make(std::move(made), rights, Handle::Charge::Nobody);
             if (!handle) {
                 return false;
             }
-            vmo = server->add(ustl::move(handle));
+            vmo = server->add(std::move(handle));
             return true;
         }
 
@@ -80,7 +80,7 @@ namespace {
             ustl::Box<Handle> handle;
             auto const status = server->mint(source, mask, badge, &handle);
             if (status == Status::Ok) {
-                *out = server->add(ustl::move(handle));
+                *out = server->add(std::move(handle));
             }
             return status;
         }
@@ -92,7 +92,7 @@ namespace {
             if (server->duplicate(source, rights, &handle) != Status::Ok) {
                 return ours::Uandle::Invalid;
             }
-            return client->add(ustl::move(handle));
+            return client->add(std::move(handle));
         }
     };
 
@@ -210,9 +210,9 @@ namespace {
                         Status::Ok,
                     "make a port");
         auto port_ref = port.dispatcher();
-        auto port_handle = Handle::make(ustl::move(port), port_rights, Handle::Charge::Nobody);
+        auto port_handle = Handle::make(std::move(port), port_rights, Handle::Charge::Nobody);
         ASSERT_TRUE(static_cast<bool>(port_handle), "make the port's handle");
-        auto const port_value = rig.client->add(ustl::move(port_handle));
+        auto const port_value = rig.client->add(std::move(port_handle));
 
         CountingObserver through_given;
         CountingObserver through_source;
@@ -362,15 +362,15 @@ namespace {
         auto const endpoint_koid = ring->related_koid();
 
         auto ring_handle =
-            Handle::make(ustl::move(made->ring), made->ring_rights, Handle::Charge::Nobody);
+            Handle::make(std::move(made->ring), made->ring_rights, Handle::Charge::Nobody);
         ASSERT_TRUE(static_cast<bool>(ring_handle), "make ring handle");
-        auto const ring_val = table->add(ustl::move(ring_handle));
+        auto const ring_val = table->add(std::move(ring_handle));
 
         // Duplicating a ring handle keeps the receiving end.
         ustl::Box<Handle> dup_box;
         ASSERT_TRUE(table->duplicate(ring_val, Rights::SameRights, &dup_box) == Status::Ok,
                     "duplicate ring");
-        auto const dup_val = table->add(ustl::move(dup_box));
+        auto const dup_val = table->add(std::move(dup_box));
         ustl::Arc<EventRingDispatcher> found_ring;
         EXPECT_TRUE(table->get_dispatcher<EventRingDispatcher>(dup_val, Rights::Read,
                                                                &found_ring) == Status::Ok,
@@ -381,7 +381,7 @@ namespace {
         ASSERT_TRUE(table->mint(ring_val, Rights::Write | Rights::Destroy, 42, &badged_box) ==
                         Status::Ok,
                     "mint badged endpoint from ring");
-        auto const badged_val = table->add(ustl::move(badged_box));
+        auto const badged_val = table->add(std::move(badged_box));
         ustl::Arc<EndpointDispatcher> found_ep;
         EXPECT_TRUE(table->get_dispatcher<EndpointDispatcher>(badged_val, Rights::Write,
                                                               &found_ep) == Status::Ok,
@@ -394,7 +394,7 @@ namespace {
         ustl::Box<Handle> plain_box;
         ASSERT_TRUE(table->mint(ring_val, Rights::Write, 0, &plain_box) == Status::Ok,
                     "mint unbadged endpoint from ring");
-        auto const plain_val = table->add(ustl::move(plain_box));
+        auto const plain_val = table->add(std::move(plain_box));
         EXPECT_TRUE(table->get_dispatcher<EndpointDispatcher>(plain_val, Rights::Write,
                                                               &found_ep) == Status::Ok,
                     "unbadged mint also yields endpoint");

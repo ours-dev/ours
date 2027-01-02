@@ -13,13 +13,13 @@
 namespace ours::object {
 auto ExceptionDispatcher::create(ustl::Arc<ThreadDispatcher> thread, ExceptionType const type)
     -> KernelHandle<Self> {
-    return adopt_new(ustl::Arc<Self>::adopt(new (mm::ALLOC_KERNEL) Self(ustl::move(thread), type)));
+    return adopt_new(ustl::Arc<Self>::adopt(new (mm::ALLOC_KERNEL) Self(std::move(thread), type)));
 }
 
 ExceptionDispatcher::ExceptionDispatcher(ustl::Arc<ThreadDispatcher> thread,
                                          ExceptionType const type)
     : Base()
-    , m_thread(ustl::move(thread))
+    , m_thread(std::move(thread))
     , m_type(type)
     , m_state(ExceptionState::TryNext)
     , m_thread_rights(Rights::None)

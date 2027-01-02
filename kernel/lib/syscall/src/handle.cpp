@@ -49,6 +49,6 @@ auto uandle_duplicate(ours::Uandle const handle, Rights const rights,
     if (auto const status = table.duplicate(handle, rights, &duplicate); status != Status::Ok) {
         return status;
     }
-    return publish(ustl::move(duplicate), out);
+    return publish(std::move(duplicate), out);
 }
 } // namespace ours::syscall

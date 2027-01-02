@@ -5,20 +5,20 @@
 namespace ours::syscall {
 auto publish(ustl::Box<object::Handle> handle, user_copy::UserOutPtr<ours::Uandle> const out)
     -> Status {
-    return publish(ustl::move(handle), out, [] { return Status::Ok; });
+    return publish(std::move(handle), out, [] { return Status::Ok; });
 }
 
 auto publish(object::KernelHandle<object::Dispatcher> object, Rights const rights,
              user_copy::UserOutPtr<ours::Uandle> const out) -> Status {
-    return publish(object::Handle::make(ustl::move(object), rights), out);
+    return publish(object::Handle::make(std::move(object), rights), out);
 }
 
 auto publish_pair(NewHandle first, NewHandle second) -> Status {
-    auto first_handle = object::Handle::make(ustl::move(first.object), first.rights);
+    auto first_handle = object::Handle::make(std::move(first.object), first.rights);
     if (!first_handle) {
         return Status::NoResource;
     }
-    auto second_handle = object::Handle::make(ustl::move(second.object), second.rights);
+    auto second_handle = object::Handle::make(std::move(second.object), second.rights);
     if (!second_handle) {
         return Status::NoResource;
     }
@@ -34,8 +34,8 @@ auto publish_pair(NewHandle first, NewHandle second) -> Status {
         return status;
     }
 
-    auto _ = table.add(ustl::move(first_handle));
-    auto _ = table.add(ustl::move(second_handle));
+    auto _ = table.add(std::move(first_handle));
+    auto _ = table.add(std::move(second_handle));
     return Status::Ok;
 }
 } // namespace ours::syscall

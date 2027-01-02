@@ -32,8 +32,8 @@ auto channel_create(ChannelCreateOptions const options,
         return status;
     }
 
-    return publish_pair({.object = ustl::move(end0), .rights = rights, .out = out0},
-                        {.object = ustl::move(end1), .rights = rights, .out = out1});
+    return publish_pair({.object = std::move(end0), .rights = rights, .out = out0},
+                        {.object = std::move(end1), .rights = rights, .out = out1});
 }
 
 auto channel_write(ours::Uandle const channel, ChannelWriteOptions const options,
@@ -91,7 +91,7 @@ auto channel_write(ours::Uandle const channel, ChannelWriteOptions const options
         status != Status::Ok) {
         return status;
     }
-    return dispatcher->write(ustl::move(message));
+    return dispatcher->write(std::move(message));
 }
 
 auto channel_read(ours::Uandle const channel, ChannelReadOptions const options,
@@ -164,7 +164,7 @@ auto channel_read(ours::Uandle const channel, ChannelReadOptions const options,
         return copied;
     }
     for (u32 i = 0; i < count; ++i) {
-        auto _ = table.add(ustl::move(taken[i]));
+        auto _ = table.add(std::move(taken[i]));
     }
     return Status::Ok;
 }

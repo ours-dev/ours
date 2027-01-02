@@ -190,7 +190,7 @@ struct MultibootMmapEntry {
     u32 type;
     u32 zero;
 };
-typedef struct MultibootMmapEntry MultibootMemoryMap;
+using MultibootMemoryMap = MultibootMmapEntry;
 
 struct MultibootTag {
     u32 type;

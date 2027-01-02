@@ -48,7 +48,7 @@ auto endpoint_create(EndpointCreateOptions const options,
         status != Status::Ok) {
         return status;
     }
-    return publish(ustl::move(endpoint), rights, out);
+    return publish(std::move(endpoint), rights, out);
 }
 
 /// Allocates a disarmed monotonic `TimerDispatcher` and writes its `Uandle` into |out|.
@@ -67,7 +67,7 @@ auto timer_create(TimerCreateOptions const options, user_copy::UserOutPtr<ours::
     if (auto const status = TimerDispatcher::create(&timer, &rights); status != Status::Ok) {
         return status;
     }
-    return publish(ustl::move(timer), rights, out);
+    return publish(std::move(timer), rights, out);
 }
 
 /// Allocates a pinned physically contiguous shared-memory EventRing (`16..256` entries) and
@@ -90,8 +90,8 @@ auto event_ring_create(EventRingCreateOptions const options,
         return made.unwrap_err();
     }
     return publish_pair(
-        {.object = ustl::move(made->ring), .rights = made->ring_rights, .out = ring_out},
-        {.object = ustl::move(made->memory), .rights = made->memory_rights, .out = vmo_out});
+        {.object = std::move(made->ring), .rights = made->ring_rights, .out = ring_out},
+        {.object = std::move(made->memory), .rights = made->memory_rights, .out = vmo_out});
 }
 
 /// Derives a narrower or one-way badged `Uandle` from |src_handle| (`BadHandle > AccessDenied >
@@ -108,7 +108,7 @@ auto uandle_mint(ours::Uandle const src_handle, Rights const rights_mask, u64 co
         status != Status::Ok) {
         return status;
     }
-    return publish(ustl::move(minted), out_handle);
+    return publish(std::move(minted), out_handle);
 }
 
 /// Revokes the badge on |target_handle| and optionally posts a `BadgeRevoked` completion onto

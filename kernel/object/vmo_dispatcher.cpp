@@ -22,7 +22,7 @@ namespace ours::object {
 /// The object learns this wrapper's koid, which is how a process's maps name
 /// the VMO behind a mapping (InfoMaps::vmo_koid). The first wrapper keeps it:
 /// an object wrapped twice is still the first VMO its maps were reported as.
-VmoDispatcher::VmoDispatcher(ustl::Arc<mm::VmObject> vmo) : Base(), m_vmo(ustl::move(vmo)) {
+VmoDispatcher::VmoDispatcher(ustl::Arc<mm::VmObject> vmo) : Base(), m_vmo(std::move(vmo)) {
     DISPATCHER_VMO_CREATE_COUNT.add(1);
     if (m_vmo->user_id() == 0) {
         m_vmo->set_user_id(koid());
@@ -41,13 +41,13 @@ auto VmoDispatcher::create(ustl::Arc<mm::VmObject> vmo, KernelHandle<Self> &hand
 
     // ALLOC_USER, as with every other dispatcher: the lifetime of this object is
     // driven by how many handles userspace holds.
-    auto self = ustl::Arc<Self>::adopt(new (mm::ALLOC_USER) Self(ustl::move(vmo)));
+    auto self = ustl::Arc<Self>::adopt(new (mm::ALLOC_USER) Self(std::move(vmo)));
     if (!self) {
         return Status::OutOfMem;
     }
 
     rights_out = default_right();
-    handle_out = adopt_new(ustl::move(self));
+    handle_out = adopt_new(std::move(self));
     return Status::Ok;
 }
 
@@ -70,7 +70,7 @@ auto VmoDispatcher::create_resident(usize const size, KernelHandle<Self> &handle
         return status;
     }
 
-    return create(ustl::move(vmo), handle_out, rights_out);
+    return create(std::move(vmo), handle_out, rights_out);
 }
 
 auto VmoDispatcher::create_contiguous(usize const size, usize const alignment_log2,
@@ -84,7 +84,7 @@ auto VmoDispatcher::create_contiguous(usize const size, usize const alignment_lo
         return status;
     }
 
-    return create(ustl::move(vmo), handle_out, rights_out);
+    return create(std::move(vmo), handle_out, rights_out);
 }
 
 auto VmoDispatcher::create_from_wired_pages(PhysAddr const base, usize const size,
@@ -100,7 +100,7 @@ auto VmoDispatcher::create_from_wired_pages(PhysAddr const base, usize const siz
         return status;
     }
 
-    return create(ustl::move(vmo), handle_out, rights_out);
+    return create(std::move(vmo), handle_out, rights_out);
 }
 
 auto VmoDispatcher::create_user(u64 const size, VmoOptions const options,
@@ -134,7 +134,7 @@ auto VmoDispatcher::create_user(u64 const size, VmoOptions const options,
         return status;
     }
 
-    return create(ustl::move(vmo), handle_out, rights_out);
+    return create(std::move(vmo), handle_out, rights_out);
 }
 
 /// A slice or a copy-on-write snapshot, and only of a paged VMO: the options first, then the size,
@@ -205,7 +205,7 @@ auto VmoDispatcher::create_child(VmoChildOptions const options, u64 const offset
     }
 
     Rights ignored = Rights::None;
-    return create(ustl::move(child), handle_out, ignored);
+    return create(std::move(child), handle_out, ignored);
 }
 
 auto VmoDispatcher::create_physical(PhysAddr const base, usize const size,
@@ -226,7 +226,7 @@ auto VmoDispatcher::create_physical(PhysAddr const base, usize const size,
         return status;
     }
 
-    return create(ustl::move(vmo), handle_out, rights_out);
+    return create(std::move(vmo), handle_out, rights_out);
 }
 
 /// The checks that belong to the call, then straight to the VMO. The bytes go from the VMO's page
