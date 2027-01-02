@@ -124,3 +124,4 @@ Written by `./ours ticket`; do not edit.
 | T-0118 | Low | done | 2027-03-02 | agents/claude/cpp26-refactor | kernel/lib/gktl | gktl/batch.hpp is used by nobody and does not compile |
 | T-0119 | High | open | 2027-01-04 | - | kernel/kernel/task | [Review Fix 1/3] Fix IRQ-off preemption in preempt_if_due/IpiService/PmZone, hotplug wait deadlock, Dpc queue race, and multi-zone PMM drain |
 | T-0120 | High | open | 2027-01-04 | - | kernel/object | [Review Fix 2/3] Fix EventRing commit TOCTOU rights escalation and stale receiver, malformed chain tail execution, InterruptDispatcher NeedAck, and ThreadDispatcher::current UB |
+| T-0121 | High | open | 2027-01-04 | - | kernel/lib/ktest | [Review Fix 3/3] Fix ActiveTest unpublish NULL deref, Vec overflow/launder/Hints, VMM Publishing exposure, and CpuLocal::Object::read UB |
