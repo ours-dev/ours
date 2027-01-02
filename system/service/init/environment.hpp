@@ -20,8 +20,11 @@ struct Environment {
     /// The vDSO's VMO, mapped into every process (launch::Request::vdso);
     /// each process also gets a duplicate as VmoVdso.
     ours::Uandle vdso;
-    /// The clock MMIO page (HandleType::VmoClockPage), mapped at
-    /// CLOCK_PAGE_BASE. Invalid when the kernel did not make one.
+    /// The shared `VdsoTimePage` RAM VMO (`HandleType::VmoTimePage`), mapped at
+    /// `VDSO_TIME_PAGE_BASE`.
+    ours::Uandle time_page;
+    /// The optional companion MMIO counter page (`HandleType::VmoClockPage`), mapped at
+    /// `VDSO_MMIO_COUNTER_BASE`. Invalid when the kernel did not export one.
     ours::Uandle clock_page;
     /// The vDSO's file in the BootFS mapping, which programs are bound
     /// against.

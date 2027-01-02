@@ -36,33 +36,31 @@ enum class CpuFeatureType : u8 {
 class X86CpuFeature {
   public:
     auto init() -> void {
+        init_from(&cpuid);
+    }
+
+    /// Populates feature bits from an arbitrary CPUID provider (used directly by `init()` and
+    /// injectable in host unit tests).
+    template <typename CpuidFn>
+    auto init_from(CpuidFn &&query) -> void {
         m_bits = 0;
 
         u32 max_leaf = 0;
         u32 unused_ebx = 0;
         u32 unused_ecx = 0;
         u32 unused_edx = 0;
-        cpuid(0, 0, max_leaf, unused_ebx, unused_ecx, unused_edx);
+        query(0, 0, max_leaf, unused_ebx, unused_ecx, unused_edx);
 
         if (max_leaf >= 1) {
             u32 eax = 0;
             u32 ebx = 0;
             u32 ecx = 0;
             u32 edx = 0;
-            cpuid(1, 0, eax, ebx, ecx, edx);
+            query(1, 0, eax, ebx, ecx, edx);
             set(CpuFeatureType::Pcid, bit_is_set(ecx, 17));
             set(CpuFeatureType::X2Apic, bit_is_set(ecx, 21));
             set(CpuFeatureType::TscDeadlineTimer, bit_is_set(ecx, 24));
             set(CpuFeatureType::Monitor, bit_is_set(ecx, 3));
-        }
-
-        if (max_leaf >= 0x80000007U) {
-            u32 eax = 0;
-            u32 ebx = 0;
-            u32 ecx = 0;
-            u32 edx = 0;
-            cpuid(0x80000007U, 0, eax, ebx, ecx, edx);
-            set(CpuFeatureType::InvariantTsc, bit_is_set(edx, 8));
         }
 
         if (max_leaf >= 7) {
@@ -70,7 +68,7 @@ class X86CpuFeature {
             u32 ebx = 0;
             u32 ecx = 0;
             u32 edx = 0;
-            cpuid(7, 0, eax, ebx, ecx, edx);
+            query(7, 0, eax, ebx, ecx, edx);
             set(CpuFeatureType::FsGsBase, bit_is_set(ebx, 0));
             set(CpuFeatureType::Smep, bit_is_set(ebx, 7));
             set(CpuFeatureType::Erms, bit_is_set(ebx, 9));
@@ -79,6 +77,19 @@ class X86CpuFeature {
             set(CpuFeatureType::Umip, bit_is_set(ecx, 2));
             set(CpuFeatureType::La57, bit_is_set(ecx, 16));
             set(CpuFeatureType::Fsrm, bit_is_set(edx, 4));
+        }
+
+        // Extended leaves live in the 0x80000000 range, whose upper bound is reported by leaf
+        // 0x80000000 (not leaf 0, which reports only the basic leaf range).
+        u32 max_ext_leaf = 0;
+        query(0x80000000U, 0, max_ext_leaf, unused_ebx, unused_ecx, unused_edx);
+        if (max_ext_leaf >= 0x80000007U) {
+            u32 eax = 0;
+            u32 ebx = 0;
+            u32 ecx = 0;
+            u32 edx = 0;
+            query(0x80000007U, 0, eax, ebx, ecx, edx);
+            set(CpuFeatureType::InvariantTsc, bit_is_set(edx, 8));
         }
     }
 

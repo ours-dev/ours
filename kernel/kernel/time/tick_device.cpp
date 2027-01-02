@@ -193,9 +193,8 @@ auto TickDevice::rebind_device(ClockEventDevice *new_clkdev) -> Status {
 
     if (has_device()) {
         // The outgoing device is detached -- stopped, and with no handler, so
-        // a straggling interrupt from it finds nothing to run. Taking the
-        // handler is what leaves it empty.
-        auto handler = m_clkdev->take_event_handler();
+        // a straggling interrupt from it finds nothing to run.
+        m_clkdev->clear_event_handler();
         auto _ = m_clkdev->switch_mode(ClockEventDevice::Mode::Detached);
     } else {
         // The first CPU to get a tick device becomes the one that advances
@@ -232,7 +231,10 @@ auto TickDevice::rebind_device(ClockEventDevice *new_clkdev) -> Status {
 /// in oneshot and is re-armed one tick ahead from inside
 /// handle_periodic_event(), so from above the two are indistinguishable.
 auto TickDevice::setup_periodic(ClockEventDevice *dev) -> Status {
-    dev->set_event_handler([](ClockEventDevice *device) { handle_periodic_event(device); });
+    dev->set_event_handler({
+        .fn = [](void *ctx) { handle_periodic_event(static_cast<ClockEventDevice *>(ctx)); },
+        .ctx = dev,
+    });
 
     if (dev->has_feature(ClockEventDevice::Feature::Periodic)) {
         return dev->switch_mode(ClockEventDevice::Mode::Periodic);
@@ -275,7 +277,10 @@ auto TickDevice::setup_oneshot_tick(ClockEventDevice *dev) -> Status {
     m_canary.verify<Self>();
     DEBUG_ASSERT(arch::irqs_disabled());
 
-    dev->set_event_handler([](ClockEventDevice *) { handle_oneshot_event(); });
+    dev->set_event_handler({
+        .fn = [](void *) { handle_oneshot_event(); },
+        .ctx = nullptr,
+    });
     auto const status = dev->switch_mode(ClockEventDevice::Mode::Oneshot);
     if (Status::Ok != status) {
         return status;
@@ -350,7 +355,7 @@ auto TickDevice::release() -> void {
 
     // Detached: stopped, and with no handler, so a straggling interrupt from
     // it finds nothing to run.
-    auto handler = m_clkdev->take_event_handler();
+    m_clkdev->clear_event_handler();
     auto _ = m_clkdev->switch_mode(ClockEventDevice::Mode::Detached);
 }
 
@@ -369,11 +374,14 @@ auto TickDevice::adopt(ClockEventDevice &dev, TickBroadcast *group) -> Status {
         return Status::Ok;
     }
 
-    dev.set_event_handler([](ClockEventDevice *) { handle_oneshot_event(); });
+    dev.set_event_handler({
+        .fn = [](void *) { handle_oneshot_event(); },
+        .ctx = nullptr,
+    });
     auto _ = dev.switch_mode(ClockEventDevice::Mode::Shutdown);
     auto const status = dev.switch_mode(ClockEventDevice::Mode::Oneshot);
     if (Status::Ok != status) {
-        auto handler = dev.take_event_handler();
+        dev.clear_event_handler();
         return status;
     }
     m_clkdev = &dev;

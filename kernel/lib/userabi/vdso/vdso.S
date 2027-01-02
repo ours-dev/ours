@@ -156,25 +156,4 @@
 
 #include <syscall_abi/vdso_stubs.inc>
 
-// The monotonic anchor, in the same read-only section as every VDSO_EXPORT.
-// The compiler never sees an initializer, so a read is a read.
-// ours_time_values is hidden: a program does not bind to it. The kernel
-// finds it from vdso.published, which lists this whole section.
-.section .vdso_data, "a", @progbits
-.balign 64
-.global ours_time_values
-.hidden ours_time_values
-.type ours_time_values, @object
-ours_time_values:
-    .quad 0x0C10C1A11E000001
-    .quad 0
-    .quad 0
-    .quad 0
-    .long 0
-    .long 1
-    .byte 0
-    .zero 7
-    .quad 0
-.size ours_time_values, . - ours_time_values
-
 .section .note.GNU-stack, "", @progbits

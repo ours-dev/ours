@@ -617,6 +617,7 @@ auto Thread::Current::sleep_etc(time::Deadline const &deadline, Interruptible in
     DEBUG_ASSERT(current_thread->is_state_running(), "Impossible thread state");
 
     Timer timer;
+    bool const has_deadline = deadline != Deadline::infinite();
     Status woken_status;
     {
         // Off from before the PI lock goes until the switch: the timeout's handler, on this CPU,
@@ -640,28 +641,34 @@ auto Thread::Current::sleep_etc(time::Deadline const &deadline, Interruptible in
             // WaitQueueBase::handle_timeout() does: unsleep() requires the lock, and
             // trylock_or_cancel() stops trying as soon as cancel() has marked the
             // timer, when there is nothing left to time out. Interrupts are off
-            // already: timer handlers run from the tick.
-            timer.activate(deadline, [current_thread](Timer *timer) {
-                using Transaction = kconcurrent::ChainLockTransaction;
-                using sync::ChainGuard;
+            // already: timer handlers run from the tick. Skip arming for an
+            // infinite deadline: nothing will ever expire.
+            if (has_deadline) {
+                timer.activate(deadline, [current_thread](Timer *timer) {
+                    using Transaction = kconcurrent::ChainLockTransaction;
+                    using sync::ChainGuard;
 
-                auto const attempt = [&]() TA_NO_THREAD_SAFETY_ANALYSIS -> Transaction::Result<> {
-                    ChainGuard pi_guard{current_thread->get_pi_lock().lock(), ChainGuard::DEFER};
-                    if (timer->trylock_or_cancel(pi_guard)) {
+                    auto const attempt = [&]()
+                                             TA_NO_THREAD_SAFETY_ANALYSIS -> Transaction::Result<> {
+                        ChainGuard pi_guard{current_thread->get_pi_lock().lock(),
+                                            ChainGuard::DEFER};
+                        if (timer->trylock_or_cancel(pi_guard)) {
+                            return Transaction::Done{};
+                        }
+                        Transaction::finalize();
+                        // Winning the lock does not mean the thread still sleeps: a suspend or a
+                        // kill may have woken it, and the timer stays armed until it runs and
+                        // cancels it. Unsleeping it again would put a Ready or Running thread on a
+                        // run queue.
+                        if (current_thread->m_waiter_state.is_asleep()) {
+                            current_thread->m_waiter_state.unsleep(current_thread, Status::Ok);
+                        }
                         return Transaction::Done{};
-                    }
-                    Transaction::finalize();
-                    // Winning the lock does not mean the thread still sleeps: a suspend or a kill
-                    // may have woken it, and the timer stays armed until it runs and cancels it.
-                    // Unsleeping it again would put a Ready or Running thread on a run queue.
-                    if (current_thread->m_waiter_state.is_asleep()) {
-                        current_thread->m_waiter_state.unsleep(current_thread, Status::Ok);
-                    }
-                    return Transaction::Done{};
-                };
-                Transaction::until_done(ours::sync::NoIrqSave, attempt);
-                return Timer::HandlerResult::Handled;
-            });
+                    };
+                    Transaction::until_done(ours::sync::NoIrqSave, attempt);
+                    return Timer::HandlerResult::Handled;
+                });
+            }
 
             current_thread->set_state_parked();
             current_thread->m_waiter_state.prepare_sleep(current_thread, interruptible,
@@ -672,7 +679,9 @@ auto Thread::Current::sleep_etc(time::Deadline const &deadline, Interruptible in
         woken_status = current_thread->m_waiter_state.status();
     }
     DEBUG_ASSERT(current_thread->state() == State::Running, "Woken ahead");
-    timer.cancel();
+    if (has_deadline) {
+        timer.cancel();
+    }
     return woken_status;
 }
 

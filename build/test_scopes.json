@@ -215,6 +215,7 @@
         "kernel/kernel/time/"
       ],
       "suites": [
+        "ClockVdso",
         "Sleep",
         "TickBroadcast",
         "TickFallback",
@@ -233,6 +234,7 @@
       ],
       "suites": [
         "ActivityCounter",
+        "ClockVdso",
         "Dispatcher",
         "EventRing",
         "HandleRevoke",

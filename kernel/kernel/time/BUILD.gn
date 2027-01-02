@@ -1,5 +1,6 @@
 source_set("time") {
   sources = [
+    "clock.cpp",
     "clock_event_device.cpp",
     "clock_source.cpp",
     "tick_broadcast.cpp",
@@ -7,8 +8,7 @@ source_set("time") {
     "tick_sched.cpp",
     "timer.cpp",
     "timer_queue.cpp",
-    "anchor_page.cpp",
-    "clock.cpp",
+    "vdso_time.cpp",
   ]
   deps = [
     # ours/task/thread.hpp holds a sampler::StackSampleRequest.

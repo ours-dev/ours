@@ -32,6 +32,7 @@
 #include <ours/task/auto_preempt_disabler.hpp>
 #include <ours/task/thread.hpp>
 #include <ours/time/clock.hpp>
+#include <ours/time/timer_queue.hpp>
 
 #include <atomic>
 
@@ -322,6 +323,62 @@ namespace {
         check_uninterruptible_sleep();
         check_signal_before_sleep(false);
         check_signal_before_sleep(true);
+    }
+
+    KTEST(Sleep, InfiniteDeadlineSkipsTimerActivation) {
+        struct InfiniteSleepCase {
+            std::atomic<bool> sleeping{false};
+            std::atomic<bool> woken{false};
+            Status woken_status = Status::Ok;
+            sync::Event release;
+            std::atomic<bool> done{false};
+            u64 programs_before = 0;
+            u64 programs_during = 0;
+        };
+
+        auto *const c = new (mm::ALLOC_KERNEL) InfiniteSleepCase{};
+        ASSERT_NONNULL(c, "allocate infinite sleep case");
+
+        auto const cpu = Cpu::id();
+        auto *const thread = spawn_on(
+            "sleep-inf-test",
+            [](void *arg) -> i32 {
+                auto &s = *static_cast<InfiniteSleepCase *>(arg);
+                s.sleeping.store(true, std::memory_order_release);
+                s.woken_status = task::Thread::Current::sleep_etc(
+                    time::Deadline::infinite(), task::Interruptible::Yes, time::SteadyClock::now());
+                s.woken.store(true, std::memory_order_release);
+                auto _ = s.release.wait();
+                s.done.store(true, std::memory_order_release);
+                return 0;
+            },
+            c, cpu);
+        if (thread == nullptr) {
+            delete c;
+            FAIL("spawn infinite sleeper");
+        }
+
+        auto const asleep = poll_until([c, thread] {
+            return c->sleeping.load(std::memory_order_acquire) && is_asleep(thread);
+        });
+        EXPECT_TRUE(asleep, "infinite sleeper parked");
+        if (!asleep) {
+            return;
+        }
+
+        auto _ = thread->suspend();
+        auto const woken = poll_until([c] { return c->woken.load(std::memory_order_acquire); });
+        EXPECT_TRUE(woken, "suspend woke infinite sleeper");
+        EXPECT_EQ(c->woken_status, Status::InternalIrqRetry,
+                  "interruptible infinite sleep wakes with InternalIrqRetry on suspend");
+
+        auto _ = thread->resume();
+        c->release.signal();
+        auto const finished = poll_until([c] { return c->done.load(std::memory_order_acquire); });
+        EXPECT_TRUE(finished, "infinite sleeper finished cleanly");
+        if (finished) {
+            delete c;
+        }
     }
 } // namespace
 } // namespace ours
