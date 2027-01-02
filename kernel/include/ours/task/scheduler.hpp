@@ -489,10 +489,10 @@ class Scheduler {
     TA_REQUIRES(get_lock())
     auto set_next_thread(Thread *thread) -> void;
 
-    static_assert(std::to_underlying(Discipline::Normal) == 0 &&
-                      std::to_underlying(Discipline::Deadline) == 1,
-                  "m_schedules order matches Discipline enumerators");
-    static constexpr auto NUM_DISCIPLINES = std::to_underlying(Discipline::Count);
+    static_assert(std::to_underlying(DisciplineKind::Normal) == 0 &&
+                      std::to_underlying(DisciplineKind::Deadline) == 1,
+                  "m_schedules order matches DisciplineKind enumerators");
+    static constexpr auto NUM_DISCIPLINES = std::to_underlying(DisciplineKind::Count);
 
     gktl::Canary m_canary{this};
 
@@ -510,7 +510,7 @@ class Scheduler {
     FairScheduler m_fair{};
     DeadlineScheduler m_deadline{};
 
-    /// Per-discipline schedule table indexed by `Discipline`.
+    /// Per-discipline schedule table indexed by `DisciplineKind`.
     std::array<ISchedule *, NUM_DISCIPLINES> m_schedules{&m_fair, &m_deadline};
 
     std::atomic<usize> m_num_runnable{};

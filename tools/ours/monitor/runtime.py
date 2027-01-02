@@ -72,7 +72,7 @@ ENUM_SPECS = (
     ("ThreadState", "State", "ours/task/thread.hpp"),
     ("ThreadFlags", "Flags", "ours/task/thread.hpp"),
     ("PlacementState", "State", "ours/task/scheduler_state.hpp"),
-    ("Discipline", "Discipline", "ours/task/scheduler_profiles.hpp"),
+    ("Discipline", "DisciplineKind", "ours/task/scheduler_profiles.hpp"),
     ("ZoneType", "ZoneType", "ours/mm/types.hpp"),
 )
 

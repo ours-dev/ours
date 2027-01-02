@@ -123,7 +123,7 @@ class ISchedule {
       private:
         friend class Scheduler;
 
-        Puller(CpuNum const thief, Discipline const discipline, CpuMask const &allowed_victims,
+        Puller(CpuNum const thief, DisciplineKind const discipline, CpuMask const &allowed_victims,
                bool &looked, TimePoint<> &look_start)
             : m_thief(thief)
             , m_discipline(discipline)
@@ -132,7 +132,7 @@ class ISchedule {
             , m_look_start(look_start) {}
 
         CpuNum m_thief;
-        Discipline m_discipline;
+        DisciplineKind m_discipline;
         CpuMask m_allowed_victims;
         bool &m_looked;
         TimePoint<> &m_look_start;

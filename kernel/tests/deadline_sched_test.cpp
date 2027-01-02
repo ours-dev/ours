@@ -1,7 +1,7 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
 //
-// DeadlineSched.*: verifies non-throttling CBS/EDF scheduling for Discipline::Deadline — strict
+// DeadlineSched.*: verifies non-throttling CBS/EDF scheduling for DisciplineKind::Deadline — strict
 // rank precedence over Normal, earliest-deadline queue ordering, wakeup preemption by absolute
 // finish_time, tickless slice-exhaustion period rollover, CBS wakeup anti-amplification, and
 // single-period bounded yield().

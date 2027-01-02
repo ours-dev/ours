@@ -113,13 +113,13 @@ namespace {
             return profile.inherited;
         }
         auto total_util = profile.inherited.uncapped_utilization;
-        if (profile.base.discipline == Discipline::Deadline) {
+        if (profile.base.discipline == DisciplineKind::Deadline) {
             total_util += profile.base.deadline.utilization;
         }
         auto min_dl = SchedDuration::max();
         if (total_util > Utilization{0}) {
             min_dl = profile.inherited.min_deadline;
-            if (profile.base.discipline == Discipline::Deadline) {
+            if (profile.base.discipline == DisciplineKind::Deadline) {
                 min_dl = std::min(min_dl, profile.base.deadline.deadline);
             }
         }

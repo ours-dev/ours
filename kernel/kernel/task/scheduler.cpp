@@ -112,7 +112,7 @@ struct Scheduler::Local {
     }
 
     FORCE_INLINE
-    static auto schedule_unlocked(Scheduler &self, Discipline const discipline) -> ISchedule & {
+    static auto schedule_unlocked(Scheduler &self, DisciplineKind const discipline) -> ISchedule & {
         auto *const schedule = self.m_schedules[std::to_underlying(discipline)];
         DEBUG_ASSERT(schedule != nullptr, "No scheduler for discipline[{}]",
                      std::to_underlying(discipline));

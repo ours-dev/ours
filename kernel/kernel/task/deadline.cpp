@@ -259,7 +259,7 @@ auto DeadlineScheduler::on_thread_unpark(Thread &curr, Thread &thread, bool cons
     m_canary.verify<Self>();
     auto const runnable = m_num_runnable.load(std::memory_order_relaxed);
     auto const &primary = (preempted && !curr.is_idle_thread() &&
-                           curr.scheduler_state().discipline() == Discipline::Deadline)
+                           curr.scheduler_state().discipline() == DisciplineKind::Deadline)
                               ? curr
                               : thread;
     if (auto const kicked =

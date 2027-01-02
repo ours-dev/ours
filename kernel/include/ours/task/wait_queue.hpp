@@ -127,7 +127,7 @@ class WaiterState {
 
         SchedTime finish{};
         u64 seq = 0;
-        Discipline discipline{Discipline::Normal};
+        DisciplineKind discipline{DisciplineKind::Normal};
         u32 padding0{};
     };
 

@@ -35,7 +35,7 @@ vmours: file format elf64-x86-64
               DW_AT_decl_file\t("./kernel/include/ours/task/scheduler_types.hpp")
 
 0x00000030: DW_TAG_enumeration_type
-              DW_AT_name\t("Discipline")
+              DW_AT_name\t("DisciplineKind")
               DW_AT_byte_size\t(0x04)
               DW_AT_decl_file\t("./kernel/include/ours/task/scheduler_profiles.hpp")
 0x00000031:   DW_TAG_enumerator

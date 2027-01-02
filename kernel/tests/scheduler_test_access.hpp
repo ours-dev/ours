@@ -262,7 +262,7 @@ struct SchedulerTestAccess {
 
         auto &current = scheduler.m_curr_thread->scheduler_state();
         if (current.runqueue_state().is_active()) {
-            if (current.discipline() == Discipline::Deadline) {
+            if (current.discipline() == DisciplineKind::Deadline) {
                 ++deadline_count;
                 deadline_total += current.m_profile.effective.deadline.utilization;
             } else {
@@ -338,7 +338,7 @@ struct SchedulerTestAccess {
         Running running;
         auto *const thread = scheduler.m_curr_thread;
         auto &ctx = thread->scheduler_state();
-        if (ctx.discipline() == Discipline::Normal && ctx.runqueue_state().is_active()) {
+        if (ctx.discipline() == DisciplineKind::Normal && ctx.runqueue_state().is_active()) {
             running = {.thread = thread,
                        .lag = queue.lag_of(ctx),
                        .request_left = ctx.virtual_deadline() - ctx.vruntime(),

@@ -243,8 +243,8 @@ auto FairScheduler::evaluate_next_thread(Thread &curr) -> Thread * {
     m_queue.verify();
 
     auto &curr_entity = curr.scheduler_state();
-    auto const wants_to_run_on =
-        curr_entity.discipline() == Discipline::Normal && curr_entity.runqueue_state().is_active();
+    auto const wants_to_run_on = curr_entity.discipline() == DisciplineKind::Normal &&
+                                 curr_entity.runqueue_state().is_active();
     if (m_queue.empty()) {
         return wants_to_run_on ? &curr : nullptr;
     }
@@ -447,7 +447,7 @@ auto FairScheduler::on_thread_unpark(Thread &curr, Thread &thread, bool const pr
     m_queue.verify();
     thread.scheduler_state().m_fair.is_awaiting_first_run = true;
     auto const &waiter = (preempted && !curr.is_idle_thread() &&
-                          curr.scheduler_state().discipline() == Discipline::Normal)
+                          curr.scheduler_state().discipline() == DisciplineKind::Normal)
                              ? curr
                              : thread;
     return find_idle_peer(waiter, pending);
