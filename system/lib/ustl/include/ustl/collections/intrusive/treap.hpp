@@ -12,6 +12,7 @@
 #include <ustl/collections/intrusive/priority_compare.hpp>
 #include <ustl/collections/intrusive/treap_algorithms.hpp>
 #include <ustl/option.hpp>
+#include <ustl/traits/const_like.hpp>
 
 #include <functional>
 #include <type_traits>
@@ -206,17 +207,11 @@ class Treap final {
     }
 
     [[nodiscard]]
-    constexpr auto find(T const &value) noexcept -> ustl::Option<T &> {
-        const auto node = Algorithms::find(&m_header, value, NodeCompare{&m_compare});
-        return node == Algorithms::end_node(&m_header) ? ustl::NONE
-                                                       : ustl::some_ref(*to_value(node));
-    }
-
-    [[nodiscard]]
-    constexpr auto find(T const &value) const noexcept -> ustl::Option<T const &> {
-        const auto node = Algorithms::find(&m_header, value, NodeCompare{&m_compare});
-        return node == Algorithms::end_node(&m_header) ? ustl::NONE
-                                                       : ustl::some_ref(*to_value(node));
+    constexpr auto find(this auto &self, T const &value) noexcept
+        -> ustl::Option<ustl::traits::ConstLike<decltype(self), T> &> {
+        const auto node = Algorithms::find(&self.m_header, value, NodeCompare{&self.m_compare});
+        return node == Algorithms::end_node(&self.m_header) ? ustl::NONE
+                                                            : ustl::some_ref(*to_value(node));
     }
 
     [[nodiscard]]

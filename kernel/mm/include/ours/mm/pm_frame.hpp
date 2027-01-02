@@ -10,6 +10,7 @@
 #include <ours/status.hpp>
 
 #include <atomic>
+#include <concepts>
 #include <limits>
 #include <type_traits>
 #include <utility>
@@ -20,6 +21,7 @@
 #include <ustl/collections/intrusive/slist.hpp>
 #include <ustl/mem/lifetime.hpp>
 #include <ustl/option.hpp>
+#include <ustl/traits/const_like.hpp>
 
 namespace ours::mm {
 class VmCowPages;
@@ -653,36 +655,22 @@ class PageFrame final {
     /// provenance -- kfree reaching a frame from an arbitrary object address.
     template <typename Body>
     FORCE_INLINE
-    auto try_as() -> Body * {
-        if (role() != Body::ROLE) {
+    auto try_as(this auto &self) -> ustl::traits::ConstLike<decltype(self), Body> * {
+        if (self.role() != Body::ROLE) {
             return nullptr;
         }
-        return std::launder(reinterpret_cast<Body *>(&m_body));
-    }
-
-    template <typename Body>
-    FORCE_INLINE
-    auto try_as() const -> Body const * {
-        if (role() != Body::ROLE) {
-            return nullptr;
-        }
-        return std::launder(reinterpret_cast<Body const *>(&m_body));
+        return std::launder(
+            reinterpret_cast<ustl::traits::ConstLike<decltype(self), Body> *>(&self.m_body));
     }
 
     /// Interprets this frame as |Body| where the role is already known from
     /// context. Checked in debug builds.
     template <typename Body>
     FORCE_INLINE
-    auto as() -> Body & {
-        DEBUG_ASSERT(role() == Body::ROLE, "frame plays another role");
-        return *std::launder(reinterpret_cast<Body *>(&m_body));
-    }
-
-    template <typename Body>
-    FORCE_INLINE
-    auto as() const -> Body const & {
-        DEBUG_ASSERT(role() == Body::ROLE, "frame plays another role");
-        return *std::launder(reinterpret_cast<Body const *>(&m_body));
+    auto as(this auto &self) -> ustl::traits::ConstLike<decltype(self), Body> & {
+        DEBUG_ASSERT(self.role() == Body::ROLE, "frame plays another role");
+        return *std::launder(
+            reinterpret_cast<ustl::traits::ConstLike<decltype(self), Body> *>(&self.m_body));
     }
 
   private:
@@ -793,6 +781,14 @@ static_assert(std::atomic_ref<u64>::is_always_lock_free,
 static_assert(sizeof(PageFrame) == PageFrame::SIZE_LIMIT,
               "the memmap stride is what the role overlay depends on");
 static_assert(alignof(PageFrame) <= PageFrame::ALIGNMENT);
+
+/// A const frame lends its role's body to read, never to write.
+template <typename Frame, typename Body>
+inline constexpr bool LENDS_BODY_AS =
+    std::same_as<decltype(std::declval<Frame &>().template as<page::SlabBody>()), Body &> &&
+    std::same_as<decltype(std::declval<Frame &>().template try_as<page::SlabBody>()), Body *>;
+static_assert(LENDS_BODY_AS<PageFrame, page::SlabBody>);
+static_assert(LENDS_BODY_AS<PageFrame const, page::SlabBody const>);
 
 /// Role payloads have to fit the shared budget. become() checks this too, but
 /// only for the roles some translation unit happens to instantiate -- here it

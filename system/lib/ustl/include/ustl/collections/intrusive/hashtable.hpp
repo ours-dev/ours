@@ -10,6 +10,7 @@
 #include <ustl/collections/intrusive/pointer_traits.hpp>
 #include <ustl/collections/intrusive/unordered_set_hook.hpp>
 #include <ustl/option.hpp>
+#include <ustl/traits/const_like.hpp>
 
 #include <functional>
 #include <span>
@@ -178,16 +179,10 @@ class Hashtable final {
     }
 
     [[nodiscard]]
-    constexpr auto find(T const &value) noexcept -> ustl::Option<T &> {
-        const auto hash = m_hasher(value);
-        const auto node = find_node(value, hash, bucket_for_hash(hash));
-        return node == NodePtr{} ? ustl::NONE : ustl::some_ref(*to_value(node));
-    }
-
-    [[nodiscard]]
-    constexpr auto find(T const &value) const noexcept -> ustl::Option<T const &> {
-        const auto hash = m_hasher(value);
-        const auto node = find_node(value, hash, bucket_for_hash(hash));
+    constexpr auto find(this auto &self, T const &value) noexcept
+        -> ustl::Option<ustl::traits::ConstLike<decltype(self), T> &> {
+        const auto hash = self.m_hasher(value);
+        const auto node = self.find_node(value, hash, self.bucket_for_hash(hash));
         return node == NodePtr{} ? ustl::NONE : ustl::some_ref(*to_value(node));
     }
 

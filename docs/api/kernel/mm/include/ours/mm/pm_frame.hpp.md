@@ -402,7 +402,7 @@ never change it.
 ```cpp
 template <typename Body>
 FORCE_INLINE
-auto try_as() -> Body *;
+auto try_as(this auto &self) -> ustl::traits::ConstLike<decltype(self), Body> *;
 ```
 
 Interprets this frame as |Body|, or null if it currently plays a different role.
@@ -414,7 +414,7 @@ frame from an arbitrary object address.
 ```cpp
 template <typename Body>
 FORCE_INLINE
-auto as() -> Body &;
+auto as(this auto &self) -> ustl::traits::ConstLike<decltype(self), Body> &;
 ```
 
 Interprets this frame as |Body| where the role is already known from context.
