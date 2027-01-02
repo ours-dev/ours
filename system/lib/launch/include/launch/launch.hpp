@@ -45,9 +45,14 @@ struct Request {
     /// BootFS's `vdso`): the program's imports are bound to its exports.
     std::span<u8 const> vdso_file;
 
-    /// The clock MMIO page (HandleType::VmoClockPage), mapped read-only and
-    /// sealed at CLOCK_PAGE_BASE so the vDSO can load the counter. Invalid
-    /// when the kernel did not make one; start() then skips the mapping.
+    /// The shared `VdsoTimePage` RAM VMO (`HandleType::VmoTimePage`), mapped read-only and sealed
+    /// at `VDSO_TIME_PAGE_BASE` so the vDSO can read the active time anchor and dispatch on
+    /// `ClockReadMode`.
+    ours::Uandle time_page = ours::Uandle::Invalid;
+
+    /// The optional companion MMIO counter page (`HandleType::VmoClockPage`), mapped read-only and
+    /// sealed at `VDSO_MMIO_COUNTER_BASE` when `ClockReadMode::Mmio64` is used. Invalid when the
+    /// kernel did not export one; start() then skips the mapping.
     ours::Uandle clock_page = ours::Uandle::Invalid;
 
     /// The one handle the program starts with, its value in %rdi; usually the

@@ -27,11 +27,19 @@ class TscClockSource {
     using Self = TscClockSource;
 
   public:
-    TscClockSource() : m_canary(this), m_clksrc("TSC-CLKSRC", &VTABLE) {}
+    TscClockSource()
+        : m_canary(this)
+        , m_clksrc("TSC-CLKSRC", &VTABLE, ClockSource::Flags::HpClock,
+                   ClockSource::UserCounter{.mode = ClockReadMode::X86Tsc}) {}
 
     auto read() -> u64 {
         m_canary.verify<Self>();
-        return ::arch::Tick::get().tsc;
+        // Serialize RDTSC against earlier loads so cross-CPU clock reads ordered by a release/
+        // acquire flag cannot observe time going backwards due to out-of-order RDTSC execution.
+        u32 low = 0;
+        u32 high = 0;
+        asm volatile("lfence\n\trdtsc" : "=a"(low), "=d"(high)::"memory");
+        return (static_cast<u64>(high) << 32) | low;
     }
 
     auto high_level_source() -> ClockSource & {

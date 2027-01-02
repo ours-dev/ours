@@ -225,11 +225,6 @@ class VmoDispatcher final: public VmoDispatcherBase {
         return on_paged([&](auto &paged) { return paged.write(in, offset, size); });
     }
 
-    /// One aligned 8-byte store at |offset|. See mm::VmObjectPaged::store_u64().
-    auto store_u64(u64 offset, u64 value) -> Status {
-        return on_paged([&](auto &paged) { return paged.store_u64(offset, value); });
-    }
-
     /// Copies |length| bytes from the user buffer |in| into the VMO at byte
     /// |offset|: the body of the vmo_write system call, read_user()'s mirror.
     ///

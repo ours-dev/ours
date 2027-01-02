@@ -296,14 +296,6 @@ class VmObjectPaged final: public VmObject {
     /// commit every page they touch.
     auto read(void *out, usize offset, usize size) -> Status;
 
-    /// Stores |value| at |offset| as one aligned 8-byte store.
-    ///
-    /// write() copies a byte at a time, and a sequence word published for
-    /// another CPU to load has to change in one store: a torn word can look
-    /// even while the other words do not agree. |offset| not a multiple of 8
-    /// is InvArgs.
-    auto store_u64(usize offset, u64 value) -> Status;
-
     /// How many pages of [offset, offset + len) this object's own node holds now:
     /// not the pages it would read from a parent it was cloned from, nor those no
     /// one has written. A range past the end counts as far as the end. Takes the

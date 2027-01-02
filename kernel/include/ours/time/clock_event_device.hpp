@@ -5,8 +5,10 @@
 
 #include <ours/chrono.hpp>
 #include <ours/cpu_mask.hpp>
+#include <ours/lockdep.hpp>
 #include <ours/status.hpp>
 #include <ours/sync/mutex.hpp>
+#include <ours/sync/spin_lock.hpp>
 #include <ours/time/types.hpp>
 #include <ours/types.hpp>
 
@@ -18,8 +20,6 @@
 #include <gktl/vtable_packer.hpp>
 #include <lockdep/lock_class.hpp>
 #include <mtl/ratio.hpp>
-#include <ustl/collections/intrusive/list.hpp>
-#include <ustl/function/function.hpp>
 #include <ustl/mem/container_of.hpp>
 #include <ustl/traits/invoke_args.hpp>
 #include <ustl/util/enum_bits.hpp>
@@ -30,10 +30,20 @@ class ClockEventDevice {
     using Self = ClockEventDevice;
 
   public:
-    /// Runs in the device's interrupt handler, so it must not allocate; see Timer::Handler.
-    /// Move-only: a handler changes hands through set_event_handler() and take_event_handler() and
-    /// is never duplicated.
-    using Handler = ustl::function::Function<auto(Self *)->void>;
+    /// Runs in the device's interrupt handler, so it must not allocate. Stored as a trivially
+    /// copyable `{fn, ctx}` pair guarded by a leaf spinlock so it can be replaced or detached
+    /// safely from any CPU without tearing.
+    struct EventHandler {
+        using Fn = auto (*)(void *) -> void;
+
+        Fn fn = nullptr;
+        void *ctx = nullptr;
+
+        [[nodiscard]]
+        constexpr explicit operator bool() const noexcept {
+            return fn != nullptr;
+        }
+    };
 
     enum class Mode : u8 {
         Detached,
@@ -120,23 +130,23 @@ class ClockEventDevice {
     /// Switch the clock event device to a new state and modify its work mode.
     auto switch_mode(Mode target) -> Status;
 
-    FORCE_INLINE
-    auto set_event_handler(Handler handler) -> void {
-        m_event_handler = std::move(handler);
+    /// Installs |handler| under the device's leaf handler lock, safe across CPUs.
+    auto set_event_handler(EventHandler handler) -> void {
+        Guard guard{m_handler_lock, IrqSave};
+        m_event_handler = handler;
     }
 
-    /// Moves the handler out and leaves the device with none, so a straggling interrupt from a
-    /// detached device finds nothing to run. A copying getter would need a copyable Handler, which
-    /// cannot hold a move-only target.
-    FORCE_INLINE
-    auto take_event_handler() -> Handler {
-        return std::move(m_event_handler);
+    /// Clears the installed handler under the device's leaf handler lock so a straggling interrupt
+    /// from a detached device finds nothing to run.
+    auto clear_event_handler() -> void {
+        Guard guard{m_handler_lock, IrqSave};
+        m_event_handler = {};
     }
 
     /// Whether a handler is installed.
     [[nodiscard]]
-    FORCE_INLINE
     auto has_event_handler() const -> bool {
+        Guard guard{m_handler_lock, IrqSave};
         return static_cast<bool>(m_event_handler);
     }
 
@@ -200,10 +210,14 @@ class ClockEventDevice {
         return m_mode == Mode::Periodic;
     }
 
-    FORCE_INLINE
     auto handle_event() -> void {
-        if (m_event_handler) {
-            m_event_handler(this);
+        EventHandler handler;
+        {
+            Guard guard{m_handler_lock, IrqSave};
+            handler = m_event_handler;
+        }
+        if (handler.fn != nullptr) {
+            handler.fn(handler.ctx);
         }
     }
 
@@ -298,19 +312,24 @@ class ClockEventDevice {
     // a bounded case that MAX_CPUS is too large.
     CpuMask const *m_cpumask;
 
-    Handler m_event_handler;
+    /// Leaf spinlock protecting the `{fn, ctx}` handler pair so cross-CPU install/detach never
+    /// races with `handle_event()`. Released before invoking `handler.fn`.
+    mutable lockdep::Lock<sync::SpinLock> m_handler_lock{
+        lockdep::lock_class<struct ClockEventHandlerLock, lockdep::ValidationOptions::Leaf>};
+    EventHandler m_event_handler TA_GUARDED(m_handler_lock);
 
     /// See mark_failed(). The one fact about the device that more than one CPU writes or reads, so
     /// it is an atomic of its own.
     std::atomic<bool> m_failed;
 
   private:
-    ustl::collections::intrusive::ListMemberHook<> m_enrolled_hook;
-    USTL_DECLARE_HOOK_OPTION(Self, m_enrolled_hook, EnrolledListOption);
-
-    USTL_DECLARE_LIST(Self, EnrolledList, EnrolledListOption);
-    static inline EnrolledList GCED;
-    static inline lockdep::Lock<sync::Mutex> GCED_MUTEX{
+    /// Append-only intrusive singly-linked list of every enrolled device. Writers append at
+    /// `ENROLLED_TAIL` under `ENROLLED_MUTEX`; readers walk locklessly from `ENROLLED_HEAD` via
+    /// acquire loads (`for_each_enrolled()`), safe from interrupt context with no fixed cap.
+    std::atomic<Self *> m_next_enrolled;
+    static inline std::atomic<Self *> ENROLLED_HEAD{nullptr};
+    static inline std::atomic<Self *> ENROLLED_TAIL{nullptr};
+    static inline lockdep::Lock<sync::Mutex> ENROLLED_MUTEX{
         lockdep::lock_class<struct ClockEventDeviceLock>};
 };
 

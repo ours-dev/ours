@@ -38,8 +38,12 @@ struct BootfsLauncher {
     /// started. Not owned: the handle the caller passed in.
     ours::Uandle vdso = ours::Uandle::Invalid;
 
-    /// The clock MMIO page (HandleType::VmoClockPage), mapped into every
-    /// process started. Not owned. Invalid when the kernel did not make one.
+    /// The shared `VdsoTimePage` RAM VMO (`HandleType::VmoTimePage`), mapped into every process
+    /// started. Not owned.
+    ours::Uandle time_page = ours::Uandle::Invalid;
+
+    /// The optional companion MMIO counter page (`HandleType::VmoClockPage`), mapped into every
+    /// process started. Not owned. Invalid when the kernel did not export one.
     ours::Uandle clock_page = ours::Uandle::Invalid;
 
     /// This process's root region (HandleType::VmaRoot), where start() maps

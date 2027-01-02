@@ -61,7 +61,6 @@ elf_binary("vdso") {
   ]
 
   deps = [
-    "//kernel/lib/mtl:headers",
     "//system/public:kernel_version($default_toolchain)",
     "//system/public:syscalls.private",
   ]

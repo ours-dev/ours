@@ -79,6 +79,7 @@ struct HandedHandles {
     ours::Uandle bootfs;
     ours::Uandle vmex;
     ours::Uandle vdso;
+    ours::Uandle time_page;
     ours::Uandle clock_page;
     ours::Uandle debug;
     ours::Uandle sampling;
@@ -306,13 +307,14 @@ auto start_next(launch::BootfsLauncher const &launcher, HandedHandles const &han
     // The child's root VMA and its handle to itself first, filled in once the launcher has made the
     // child and handed both back; their uandle_info is known already, so the message can be encoded
     // before. Room for them and every handle |handed| holds.
-    ours::Uandle handles[16] = {ours::Uandle::Invalid, ours::Uandle::Invalid, handed.job};
-    u32 infos[16] = {ours::uandle_info(ours::HandleType::VmaRoot, 0),
-                     ours::uandle_info(ours::HandleType::ProcSelf, 0),
-                     ours::uandle_info(ours::HandleType::JobDefault, 0)};
+    constexpr u32 MAX_HANDLES = 20;
+    ours::Uandle handles[MAX_HANDLES] = {ours::Uandle::Invalid, ours::Uandle::Invalid, handed.job};
+    u32 infos[MAX_HANDLES] = {ours::uandle_info(ours::HandleType::VmaRoot, 0),
+                              ours::uandle_info(ours::HandleType::ProcSelf, 0),
+                              ours::uandle_info(ours::HandleType::JobDefault, 0)};
     u32 count = 3;
     auto const add = [&](ours::Uandle const handle, u32 const info) {
-        if (handle != ours::Uandle::Invalid) {
+        if (handle != ours::Uandle::Invalid && count < MAX_HANDLES) {
             handles[count] = handle;
             infos[count++] = info;
         }
@@ -321,8 +323,8 @@ auto start_next(launch::BootfsLauncher const &launcher, HandedHandles const &han
     // The vDSO's VMO: the next program starts processes too, and maps the
     // vDSO into them (K23).
     add(handed.vdso, ours::uandle_info(ours::HandleType::VmoVdso, 0));
-    // The clock page: the next program maps it for a trap-free monotonic
-    // read, as this one was given it.
+    // The shared vDSO time page and optional companion MMIO counter page.
+    add(handed.time_page, ours::uandle_info(ours::HandleType::VmoTimePage, 0));
     add(handed.clock_page, ours::uandle_info(ours::HandleType::VmoClockPage, 0));
     // Handed on after this program's own use of it, the BootFS's executable
     // copy: the next program makes its own (design D3).
@@ -460,6 +462,7 @@ auto main(int, char **) -> int {
     auto const counters = ort::take_startup_handle(ours::HandleType::VmoCounters, 0);
     auto const counter_names = ort::take_startup_handle(ours::HandleType::VmoCounterNames, 0);
     auto const vdso = ort::take_startup_handle(ours::HandleType::VmoVdso, 0);
+    auto const time_page = ort::take_startup_handle(ours::HandleType::VmoTimePage, 0);
     auto const clock_page = ort::take_startup_handle(ours::HandleType::VmoClockPage, 0);
     auto const vma = ort::take_startup_handle(ours::HandleType::VmaRoot, 0);
     report_crashlog();
@@ -505,6 +508,7 @@ auto main(int, char **) -> int {
         return 1;
     }
     auto launcher = made.unwrap();
+    launcher.time_page = time_page;
     launcher.clock_page = clock_page;
 
     auto _ = ort::debug_line({"userboot: starting ", to_str(next)});
@@ -518,6 +522,7 @@ auto main(int, char **) -> int {
         .bootfs = bootfs,
         .vmex = vmex,
         .vdso = vdso,
+        .time_page = time_page,
         .clock_page = clock_page,
         .debug = debug,
         .sampling = sampling,

@@ -13,9 +13,9 @@
 #include <elfload/binder.hpp>
 #include <elfload/image.hpp>
 #include <elfload/program.hpp>
-#include <ours/clock_page.hpp>
 #include <ours/syscall.hpp>
 #include <ours/vdso.hpp>
+#include <ours/vdso_time_page.hpp>
 #include <ustl/mem/align.hpp>
 
 namespace launch {
@@ -398,18 +398,27 @@ auto start(Request const &request) -> ustl::Result<Started, Status> {
         }
     }
 
-    // The clock page, at the address the vDSO loads. Same place in every
-    // process because TimeValues.counter is one published word. Missing
-    // when the kernel did not make the VMO; the vDSO then traps.
+    // The shared VdsoTimePage RAM VMO and optional companion MMIO counter page, mapped read-only
+    // and sealed at their fixed offsets so the vDSO can sample the active clock source without a
+    // trap.
+    if (request.time_page != Uandle::Invalid) {
+        constexpr auto OPTIONS =
+            VmOptions::PermRead | VmOptions::Specific | VmOptions::Sealed | VmOptions::MapRange;
+        VirtAddr at{};
+        if (auto const status = ours::vma_map(root.get(), OPTIONS, ours::vdso_time_page_offset(),
+                                              request.time_page, 0, usize(PAGE_SIZE), &at);
+            status != Status::Ok) {
+            return ustl::err(failed(request, "vma_map of the vDSO time page", status));
+        }
+    }
     if (request.clock_page != Uandle::Invalid) {
         constexpr auto OPTIONS =
             VmOptions::PermRead | VmOptions::Specific | VmOptions::Sealed | VmOptions::MapRange;
-        auto const offset = ours::clock_page_offset();
         VirtAddr at{};
-        if (auto const status = ours::vma_map(root.get(), OPTIONS, offset, request.clock_page, 0,
-                                              usize(PAGE_SIZE), &at);
+        if (auto const status = ours::vma_map(root.get(), OPTIONS, ours::vdso_mmio_counter_offset(),
+                                              request.clock_page, 0, usize(PAGE_SIZE), &at);
             status != Status::Ok) {
-            return ustl::err(failed(request, "vma_map of the clock page", status));
+            return ustl::err(failed(request, "vma_map of the clock MMIO page", status));
         }
     }
     elfload::Image const vdso_image{

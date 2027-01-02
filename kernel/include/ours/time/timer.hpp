@@ -120,7 +120,14 @@ class Deadline {
     [[nodiscard]]
     FORCE_INLINE
     constexpr auto latest() const -> TimePoint<> {
-        return m_time_point + m_time_slack.duration();
+        auto const slack = m_time_slack.duration();
+        if (slack <= Duration::zero()) {
+            return m_time_point;
+        }
+        if (m_time_point >= INFINITE_TIME - slack) {
+            return INFINITE_TIME;
+        }
+        return m_time_point + slack;
     }
 
     [[nodiscard]]

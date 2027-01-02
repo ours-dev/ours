@@ -633,6 +633,19 @@ auto Realm::run(Instance &instance) -> Status {
         status != Status::Ok) {
         return status;
     }
+    if (m_environment.time_page != Uandle::Invalid) {
+        auto time_page = Uandle::Invalid;
+        if (auto const status = ours::uandle_duplicate(m_environment.time_page,
+                                                       ours::Rights::SameRights, &time_page);
+            status != Status::Ok) {
+            return status;
+        }
+        if (auto const status =
+                handed.add(time_page, ours::uandle_info(HandleType::VmoTimePage, 0));
+            status != Status::Ok) {
+            return status;
+        }
+    }
     if (m_environment.clock_page != Uandle::Invalid) {
         auto clock_page = Uandle::Invalid;
         if (auto const status = ours::uandle_duplicate(m_environment.clock_page,
@@ -681,6 +694,7 @@ auto Realm::run(Instance &instance) -> Status {
         .vma = m_environment.vma,
         .vdso = m_environment.vdso,
         .vdso_file = m_environment.vdso_file,
+        .time_page = m_environment.time_page,
         .clock_page = m_environment.clock_page,
         .bootstrap = there,
         .diagnostics = {.report = print_launch_error, .context = nullptr},

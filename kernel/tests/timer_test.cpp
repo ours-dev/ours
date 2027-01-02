@@ -64,6 +64,8 @@
 // Why an in-kernel test: Timer's arming goes through the per-CPU TimerQueue,
 // which a host test cannot stand up.
 #include <ours/cpu.hpp>
+#include <ours/mm/alloc_flags.hpp>
+#include <ours/task/thread.hpp>
 #include <ours/time/clock.hpp>
 #include <ours/time/tick_device.hpp>
 #include <ours/time/timer.hpp>
@@ -76,6 +78,7 @@
 #include "timer_queue_test_access.hpp"
 #include <arch/auto_interrupt_disabler.hpp>
 #include <arch/spin_hint.hpp>
+#include <heap/new.hpp>
 #include <ktest/ktest.hpp>
 #include <logz4/log.hpp>
 #include <ustl/option.hpp>
@@ -504,6 +507,141 @@ namespace {
 
         auto _ = a.cancel();
         auto _ = c.cancel();
+    }
+
+    KTEST(Timer, DeadlineInfiniteSaturatesWithSlack) {
+        auto const inf_plain = Deadline::infinite();
+        EXPECT_EQ(inf_plain.when(), INFINITE_TIME, "infinite() when is INFINITE_TIME");
+        EXPECT_EQ(inf_plain.latest(), INFINITE_TIME, "infinite() latest is INFINITE_TIME");
+
+        auto const inf_slack = Deadline::at(INFINITE_TIME, time::TimeSlack(Milliseconds(50)));
+        EXPECT_EQ(inf_slack.latest(), INFINITE_TIME,
+                  "INFINITE_TIME + positive slack saturates at INFINITE_TIME without overflow");
+
+        auto const near_inf =
+            Deadline::at(INFINITE_TIME - Nanoseconds(5), time::TimeSlack(Nanoseconds(10)));
+        EXPECT_EQ(near_inf.latest(), INFINITE_TIME,
+                  "near-infinite deadline + overflowing slack saturates at INFINITE_TIME");
+
+        auto const normal =
+            Deadline::at(TimePoint<>(Nanoseconds(1000)), time::TimeSlack(Nanoseconds(250)));
+        EXPECT_EQ(normal.latest(), TimePoint<>(Nanoseconds(1250)),
+                  "ordinary deadline + slack adds exactly");
+
+        auto const neg_slack =
+            Deadline::at(TimePoint<>(Nanoseconds(1000)), time::TimeSlack(Nanoseconds(-100)));
+        EXPECT_EQ(neg_slack.latest(), TimePoint<>(Nanoseconds(1000)),
+                  "negative slack does not move latest() earlier than when()");
+    }
+
+    /// Proves Timer::cancel() returns false whenever a callback invocation is in flight on another
+    /// CPU, even if the in-flight callback self-rearmed the timer before cancel() acquired the
+    /// queue lock.
+    KTEST(Timer, ConcurrentSelfRearmCancelReturnsFalse) {
+        auto const num_cpus = Cpu::num_online_cpus();
+        if (num_cpus < 2) {
+            KTEST_SKIP("needs at least 2 CPUs to run handler and cancel concurrently");
+        }
+
+        struct SelfRearmState {
+            Timer timer;
+            std::atomic<bool> armed{false};
+            std::atomic<bool> rearmed_in_handler{false};
+            std::atomic<bool> handler_exited{false};
+            std::atomic<u32> invocations{0};
+            std::atomic<bool> worker_done{false};
+            std::atomic<bool> canceller_done{false};
+            bool reached_rearm = false;
+            bool cancel_result = true;
+            bool exited_before_return = false;
+        };
+
+        auto *const state = new (mm::ALLOC_KERNEL) SelfRearmState{};
+        ASSERT_NONNULL(state, "allocate self-rearm cancel test state");
+
+        auto const worker_cpu = static_cast<CpuNum>(num_cpus - 1);
+        auto const caller_cpu = CpuNum(0);
+
+        auto *const worker = task::Thread::spawn(
+            "timer-rearm-worker",
+            [](void *arg) -> i32 {
+                auto &s = *static_cast<SelfRearmState *>(arg);
+                s.timer.activate(
+                    Deadline::at(SteadyClock::now() + Milliseconds(1)),
+                    [ps = &s](Timer *self) -> Timer::HandlerResult {
+                        auto const n = ps->invocations.fetch_add(1, std::memory_order_acq_rel);
+                        if (n == 0) {
+                            // Self-rearm far in the future while still in flight, then
+                            // signal the cancelling CPU and hold until it cancels.
+                            self->activate(Deadline::at(SteadyClock::now() + Seconds(60)),
+                                           [ps](Timer *) -> Timer::HandlerResult {
+                                               ps->invocations.fetch_add(1,
+                                                                         std::memory_order_relaxed);
+                                               return Timer::HandlerResult::Handled;
+                                           });
+                            ps->rearmed_in_handler.store(true, std::memory_order_release);
+                            auto const limit = SteadyClock::now() + Seconds(2);
+                            while (!self->is_cancelled() && SteadyClock::now() < limit) {
+                                arch::spin_hint();
+                            }
+                            ps->handler_exited.store(true, std::memory_order_release);
+                        }
+                        return Timer::HandlerResult::Handled;
+                    });
+                s.armed.store(true, std::memory_order_release);
+                auto const limit = SteadyClock::now() + LOST_AFTER;
+                while (!s.handler_exited.load(std::memory_order_acquire) &&
+                       SteadyClock::now() < limit) {
+                    auto _ =
+                        task::Thread::Current::sleep_for(Milliseconds(1), task::Interruptible::No);
+                }
+                s.worker_done.store(true, std::memory_order_release);
+                return 0;
+            },
+            state, task::DEFAULT_PRIORITY);
+        if (worker == nullptr) {
+            delete state;
+            FAIL("spawn self-rearm worker");
+        }
+        worker->set_cpu_affinity_hard(CpuMask::of(worker_cpu));
+        auto _ = worker->detach();
+        auto _ = worker->resume();
+
+        // Run cancel() from a thread pinned to caller_cpu so it executes concurrently with the
+        // in-flight callback on worker_cpu without changing the test runner thread's affinity.
+        auto *const canceller = task::Thread::spawn(
+            "timer-rearm-cancel",
+            [](void *arg) -> i32 {
+                auto &s = *static_cast<SelfRearmState *>(arg);
+                s.reached_rearm = wait_for(s.rearmed_in_handler, SteadyClock::now() + LOST_AFTER);
+                s.cancel_result = s.timer.cancel();
+                s.exited_before_return = s.handler_exited.load(std::memory_order_acquire);
+                s.canceller_done.store(true, std::memory_order_release);
+                return 0;
+            },
+            state, task::DEFAULT_PRIORITY);
+        if (canceller == nullptr) {
+            FAIL("spawn self-rearm canceller; leaking state");
+        }
+        canceller->set_cpu_affinity_hard(CpuMask::of(caller_cpu));
+        auto _ = canceller->detach();
+        auto _ = canceller->resume();
+
+        auto const cancel_finished =
+            wait_for(state->canceller_done, SteadyClock::now() + LOST_AFTER);
+        auto const worker_finished = wait_for(state->worker_done, SteadyClock::now() + LOST_AFTER);
+        ASSERT_TRUE(cancel_finished && worker_finished, "worker and canceller threads finished");
+
+        EXPECT_TRUE(state->reached_rearm, "callback fired and self-rearmed on worker CPU");
+        EXPECT_FALSE(state->cancel_result,
+                     "cancel() must return false when a self-rearming callback was in flight");
+        EXPECT_TRUE(state->exited_before_return,
+                    "cancel() waited for the in-flight callback to exit");
+        EXPECT_FALSE(state->timer.is_linked(), "the re-armed timer was unlinked by cancel()");
+        EXPECT_EQ(state->invocations.load(std::memory_order_acquire), u32{1},
+                  "the re-armed second invocation never ran");
+
+        delete state;
     }
 } // namespace
 } // namespace ours

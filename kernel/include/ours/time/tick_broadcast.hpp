@@ -34,10 +34,10 @@ namespace ours::time {
 /// CPU whose own device stops in a deep idle state. It does not make a CPU's timers faster: every
 /// deadline of a member costs the group's lock, an IPI and the device's latency.
 ///
-/// The device's handler is on the device from the first join and is never taken off, because the
-/// device interrupts another CPU than the one that joins or leaves, and that CPU reads the handler
-/// without the group's lock; moving it out would write a callable another CPU may be calling. A
-/// device with another use is another device with a handler of its own, or a member of this group.
+/// The device's handler is installed when the first member joins and detached when the last member
+/// leaves: `ClockEventDevice` guards its `{fn, ctx}` handler with a leaf spinlock that is released
+/// before invocation, so cross-CPU install/detach never tears or deadlocks even when `leave()` runs
+/// from inside `on_device_event()`.
 ///
 /// Locking: one spin lock, taken with interrupts off, covers the member set, the members' deadlines
 /// and what the device is armed for. The order is a member's queue lock, then this one
@@ -59,8 +59,8 @@ class TickBroadcast {
     /// (TimerQueue::rearm_device()).
     auto join(CpuNum cpu) -> Status;
 
-    /// Takes |cpu| out. The last member to leave stops the device and leaves
-    /// the handler on it.
+    /// Removes |cpu| from the broadcast group, stopping the device and detaching its handler when
+    /// the last member leaves.
     auto leave(CpuNum cpu) -> void;
 
     /// |cpu|'s timer queue now needs an interrupt at |deadline|, or at none for INFINITE_TIME. Arms
@@ -97,6 +97,7 @@ class TickBroadcast {
     static constexpr auto UNKNOWN_DEADLINE = TimePoint<>::min();
 
     /// The device fired.
+    static auto on_device_event_thunk(void *ctx) -> void;
     auto on_device_event() -> void;
 
     /// Arms the device for the earliest member deadline unless it is known to
@@ -106,8 +107,6 @@ class TickBroadcast {
 
     ClockEventDevice *m_device;
     Lock<sync::SpinLock> m_lock{lock_class<struct TickBroadcastLock>};
-    /// Whether the group's handler is on the device. Once true, always.
-    bool m_handler_installed TA_GUARDED(m_lock);
     CpuMask m_members TA_GUARDED(m_lock);
     TimePoint<> m_deadlines[MAX_CPU] TA_GUARDED(m_lock);
     TimePoint<> m_armed TA_GUARDED(m_lock);
