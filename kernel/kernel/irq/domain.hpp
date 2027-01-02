@@ -5,7 +5,7 @@
 
 #include <ours/irq/types.hpp>
 #include <ours/status.hpp>
-#include <ours/sync/irq_rcu.hpp>
+#include <ours/sync/rcu.hpp>
 
 #include <atomic>
 
@@ -81,7 +81,7 @@ class Domain final {
 
     /// Internal borrow valid only inside the supplied reader scope.
     [[nodiscard]]
-    auto find_line(VIrqNum line, sync::IrqRcuReadGuard const &guard) -> ktl::Result<Line *>;
+    auto find_line(VIrqNum line, sync::RcuReadGuard const &guard) -> ktl::Result<Line *>;
 
   private:
     struct Storage {

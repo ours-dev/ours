@@ -6,7 +6,7 @@
 //
 //   table    HandleTable::get_dispatcher: the table's mutex, the checks, a reference taken
 //   pinned   the same answer from a slot with a state word and no table lock (pinned_slot.hpp)
-//   rcu      the table's checks on the live Handle inside an IrqRcuReadGuard: no lock, no
+//   rcu      the table's checks on the live Handle inside an RcuReadGuard: no lock, no
 //            reference, nothing written that another CPU reads. A prototype of the reader only
 //   bare     the same checks with no guard: what each lookup costs where one guard already
 //            covers many, as a run of sends would
@@ -19,7 +19,7 @@
 // lookups, and the round's time, from the first to start to the last to finish, over `LOOKUPS` is
 // the time one thread's lookup took.
 //
-// `grace` is the other side of `rcu`: what one irq_rcu_synchronize() costs, which is what
+// `grace` is the other side of `rcu`: what one rcu_synchronize() costs, which is what
 // releasing a closed handle would wait for.
 //
 //   handlelookup.bench [all] [csv] [samples=N]
@@ -31,7 +31,7 @@
 #include <ours/mm/alloc_flags.hpp>
 #include <ours/object/handle_table.hpp>
 #include <ours/object/vmo_dispatcher.hpp>
-#include <ours/sync/irq_rcu.hpp>
+#include <ours/sync/rcu.hpp>
 #include <ours/task/auto_preempt_disabler.hpp>
 #include <ours/task/thread.hpp>
 #include <ours/time/clock.hpp>
@@ -142,7 +142,7 @@ namespace {
             slot.unpin();
             return static_cast<bool>(found);
         } else if constexpr (S == Scheme::Rcu) {
-            sync::IrqRcuReadGuard const guard;
+            sync::RcuReadGuard const guard;
             return read_unlocked(fixture, which);
         } else if constexpr (S == Scheme::Bare) {
             return read_unlocked(fixture, which);
@@ -318,7 +318,7 @@ namespace {
         for (usize r = 0; r < WARM_UP + samples; ++r) {
             auto const begin = SteadyClock::now();
             for (usize i = 0; i < GRACES; ++i) {
-                sync::irq_rcu_synchronize();
+                sync::rcu_synchronize();
             }
             auto const spent = static_cast<u64>((SteadyClock::now() - begin).count()) / u64{GRACES};
             if (csv && r >= WARM_UP) {

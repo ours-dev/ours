@@ -9,15 +9,15 @@
 class DomainRegistry final
 ```
 
-Private directory and owner of published domains. Readers borrow through an IRQ
-RCU scope; writers transfer unique ownership outside the lock. Destruction
-requires all users of the directory to have quiesced.
+Private directory and owner of published domains. Readers borrow through an RCU
+scope; writers transfer unique ownership outside the lock. Destruction requires
+all users of the directory to have quiesced.
 
 ## ours::irq::DomainRegistry::published_domain
 
 ```cpp
 [[nodiscard]]
-static auto published_domain(DomainEndpoint const &endpoint, sync::IrqRcuReadGuard const &guard)
+static auto published_domain(DomainEndpoint const &endpoint, sync::RcuReadGuard const &guard)
     -> Domain *;
 ```
 
