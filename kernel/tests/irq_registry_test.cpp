@@ -30,7 +30,7 @@
 #include <ours/irq/registration.hpp>
 #include <ours/mm/alloc_flags.hpp>
 #include <ours/status.hpp>
-#include <ours/sync/irq_rcu.hpp>
+#include <ours/sync/rcu.hpp>
 #include <ours/task/scheduler_common.hpp>
 #include <ours/task/thread.hpp>
 #include <ours/time/clock.hpp>
@@ -52,7 +52,7 @@ namespace {
     using irq::DomainEndpoint;
     using irq::DomainId;
     using irq::DomainRegistry;
-    using sync::IrqRcuReadGuard;
+    using sync::RcuReadGuard;
     using task::Thread;
 
     constexpr auto LOST_AFTER = Seconds(5);
@@ -114,24 +114,24 @@ namespace {
     /// The virq of (id, hirqnum) and the owner of a virq, each in a read of
     /// its own.
     auto virq_in(DomainRegistry const &registry, DomainId const id, u32 const hirqnum) -> VIrqNum {
-        IrqRcuReadGuard const guard;
+        RcuReadGuard const guard;
         return registry.irq_for_source(id, HIrqNum{hirqnum}, guard);
     }
 
     auto owner_addr(DomainRegistry const &registry, auto const virq) -> usize {
-        IrqRcuReadGuard const guard;
+        RcuReadGuard const guard;
         auto const *const domain = registry.domain_for(static_cast<VIrqNum>(virq), guard);
         return std::bit_cast<usize>(domain);
     }
 
     auto find_addr(DomainRegistry const &registry, DomainId const id) -> usize {
-        IrqRcuReadGuard const guard;
+        RcuReadGuard const guard;
         auto const *const domain = registry.find(id, guard);
         return std::bit_cast<usize>(domain);
     }
 
     auto with_domain(DomainRegistry const &registry, DomainId const id, auto &&op) -> Status {
-        IrqRcuReadGuard const guard;
+        RcuReadGuard const guard;
         auto *const domain = registry.find(id, guard);
         if (domain == nullptr) {
             return Status::NotFound;
@@ -146,7 +146,7 @@ namespace {
     }
 
     auto slot_holds(DomainEndpoint const &slot, usize const table_addr) -> bool {
-        IrqRcuReadGuard const guard;
+        RcuReadGuard const guard;
         return reinterpret_cast<usize>(DomainRegistry::published_domain(slot, guard)) == table_addr;
     }
 
@@ -571,7 +571,7 @@ namespace {
     Hold HOLD;
 
     auto hold_reader(void *) -> i32 {
-        IrqRcuReadGuard const guard;
+        RcuReadGuard const guard;
         HOLD.in_section.store(true, std::memory_order_release);
         auto const give_up = time::SteadyClock::now() + Seconds(2);
         while (!HOLD.release.load(std::memory_order_acquire) &&
@@ -745,7 +745,7 @@ namespace {
     Stress *STRESS = nullptr;
 
     auto look_once(CpuNum const cpu) -> bool {
-        IrqRcuReadGuard const guard;
+        RcuReadGuard const guard;
         auto const virq = STRESS->probe.load(std::memory_order_acquire);
         auto *const table = STRESS->registry.domain_for(virq, guard);
         if (table == nullptr) {

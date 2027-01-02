@@ -3,7 +3,7 @@
 #ifndef KERNEL_IRQ_LINE_ACCESS_HPP
 #define KERNEL_IRQ_LINE_ACCESS_HPP 1
 
-#include <ours/sync/irq_rcu.hpp>
+#include <ours/sync/rcu.hpp>
 
 #include <functional>
 #include <type_traits>
@@ -25,7 +25,7 @@ template <typename Source, typename Operation>
 auto with_line(Source &source, VIrqNum const id, Operation &&operation)
     -> std::invoke_result_t<Operation, Line &> {
     using Return = std::invoke_result_t<Operation, Line &>;
-    sync::IrqRcuReadGuard const guard;
+    sync::RcuReadGuard const guard;
     auto const line = source.find_line(id, guard);
     if (line.is_err()) {
         if constexpr (std::is_void_v<Return>) {
@@ -49,7 +49,7 @@ template <typename Source, typename Fallback, typename Operation>
 [[nodiscard]]
 auto with_line(Source &source, VIrqNum const id, Fallback &&missing, Operation &&operation)
     -> std::invoke_result_t<Operation, Line &> {
-    sync::IrqRcuReadGuard const guard;
+    sync::RcuReadGuard const guard;
     auto const line = source.find_line(id, guard);
     if (line.is_err()) {
         return std::forward<Fallback>(missing);

@@ -172,7 +172,7 @@ class PageTable final: public ::page_tables::X86PageTableImpl<PageTable> {
 
     /// Per-level-1-PT lock hooks for user address spaces (SplitsLargeLeaves).
     /// Always called with interrupts disabled (either under m_lock's IrqSave or
-    /// under IrqRcuReadGuard on the lockless single-PT fast paths).
+    /// under PageTable's IRQ-off walk guard on the lockless single-PT fast paths).
     auto lock_last_level(PhysAddr pt) const -> void;
     [[nodiscard]]
     auto try_lock_last_level(PhysAddr pt) const -> bool;

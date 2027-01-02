@@ -6,15 +6,40 @@
 #include <ours/mm/pm_frame.hpp>
 #include <ours/mm/pmm.hpp>
 #include <ours/mm/priv/alloc_failure.hpp>
-#include <ours/sync/irq_rcu.hpp>
+#include <ours/task/auto_preempt_disabler.hpp>
+#include <ours/task/thread.hpp>
 
 #include <atomic>
 
+#include <arch/auto_interrupt_disabler.hpp>
 #include <arch/spin_hint.hpp>
 #include <arch/x86/tlb.hpp>
 
 namespace ours::mm {
 namespace {
+    /// Holds preemption and hardware interrupts off across a lockless single-PT
+    /// walk so ArchVmAspace::invalidate_and_reclaim()'s synchronous TLB shootdown
+    /// IPI acts as a drain barrier before unlinked empty PT frames are freed.
+    /// Preemption is disabled before interrupts so teardown re-enables interrupts
+    /// first and delivers any pending local reschedule cleanly.
+    class [[nodiscard]] PtWalkGuard final {
+      public:
+        PtWalkGuard() : m_preempt(task::AutoPreemptDisabler::Defer), m_irqs() {
+            if (task::Thread::Current::get() != nullptr) {
+                m_preempt.disable();
+            }
+        }
+        PtWalkGuard(PtWalkGuard const &) = delete;
+        auto operator=(PtWalkGuard const &) -> PtWalkGuard & = delete;
+        ~PtWalkGuard() = default;
+
+      private:
+        /// Declared before m_irqs so destruction re-enables interrupts before
+        /// preemption, allowing any pending local reschedule to run on exit.
+        task::AutoPreemptDisabler m_preempt;
+        arch::AutoInterruptDisabler m_irqs;
+    };
+
     /// Bit 0 of page::MmuBody::ptl: per-PT spinlock is held.
     constexpr u32 PTL_LOCKED = 1u << 0;
 
@@ -206,7 +231,7 @@ auto PageTable::on_table_reclaimed(PhysAddr const pt) -> void {
 auto PageTable::map_pages(VirtAddr va, PhysAddr pa, usize n, MmuFlags flags, ArchMapOptions options,
                           usize *mapped, PmFrame::List *const reclaimed) -> Status {
     if (splits_large_leaves()) {
-        sync::IrqRcuReadGuard rcu_guard;
+        PtWalkGuard const walk_guard;
         if (auto const fast = try_map_single_pt(va, pa, n, flags, options, mapped)) {
             return *fast;
         }
@@ -219,7 +244,7 @@ auto PageTable::map_pages(VirtAddr va, PhysAddr pa, usize n, MmuFlags flags, Arc
 auto PageTable::remap_page(VirtAddr const va, PhysAddr const pa, MmuFlags const flags,
                            RemapFlush *const out_flush, PmFrame::List *const reclaimed) -> Status {
     if (splits_large_leaves()) {
-        sync::IrqRcuReadGuard rcu_guard;
+        PtWalkGuard const walk_guard;
         if (auto const fast = try_remap_single_pt(va, pa, flags, out_flush)) {
             if (*fast == Status::Ok && *out_flush == RemapFlush::LocalOnly) {
                 arch::x86_invlpg(va);
@@ -245,7 +270,7 @@ auto PageTable::map_pages_bulk(VirtAddr va, PhysAddr *pa, usize n, MmuFlags flag
                                ArchMapOptions options, usize *mapped,
                                PmFrame::List *const reclaimed) -> Status {
     if (splits_large_leaves()) {
-        sync::IrqRcuReadGuard rcu_guard;
+        PtWalkGuard const walk_guard;
         if (auto const fast = try_map_frames_single_pt(va, pa, n, flags, options, mapped)) {
             return *fast;
         }
@@ -264,7 +289,7 @@ auto PageTable::unmap_pages(VirtAddr va, usize n, UnmapOptions options, usize *u
             bool needs_prune = false;
             ustl::Option<Status> fast;
             {
-                sync::IrqRcuReadGuard rcu_guard;
+                PtWalkGuard const walk_guard;
                 fast = try_unmap_single_pt(va, n, &needs_prune);
             }
             if (fast) {
@@ -298,7 +323,7 @@ auto PageTable::protect_pages(VirtAddr va, usize n, MmuFlags flags) -> Status {
     // No TLB is flushed here: ArchVmAspace::invalidate() does it, for every CPU
     // running this address space, once this has dropped the lock.
     if (splits_large_leaves()) {
-        sync::IrqRcuReadGuard rcu_guard;
+        PtWalkGuard const walk_guard;
         if (auto const fast = try_protect_single_pt(va, n, flags)) {
             return *fast;
         }
@@ -316,7 +341,7 @@ auto PageTable::harvest_accessed_pages(VirtAddr const va, usize const n, bool co
         return visit(context, pa, size) && clear;
     };
     if (splits_large_leaves()) {
-        sync::IrqRcuReadGuard rcu_guard;
+        PtWalkGuard const walk_guard;
         if (auto const fast = try_harvest_single_pt(va, n, ask, cleared, runs)) {
             return *fast;
         }
@@ -327,7 +352,7 @@ auto PageTable::harvest_accessed_pages(VirtAddr const va, usize const n, bool co
 
 auto PageTable::second_level_empty(VirtAddr const va) -> bool {
     if (splits_large_leaves()) {
-        sync::IrqRcuReadGuard rcu_guard;
+        PtWalkGuard const walk_guard;
         if (find_leaf_table_lockless(va, nullptr) == LeafTableLookup::FoundPt) {
             return false;
         }
@@ -362,7 +387,7 @@ auto PageTable::table(PhysAddr pa) -> ::page_tables::Pte * {
 auto PageTable::query_mapping(VirtAddr va, PhysAddr *pa, MmuFlags *flags, usize *size) -> Status {
     auto result = [&]() -> ustl::Option<::page_tables::Mapping> {
         if (splits_large_leaves()) {
-            sync::IrqRcuReadGuard rcu_guard;
+            PtWalkGuard const walk_guard;
             if (auto const fast = try_query_single_pt(va)) {
                 return *fast;
             }
