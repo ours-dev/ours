@@ -6,7 +6,8 @@
 ## ours::sync::IrqRcuReadGuard
 
 ```cpp
-class IrqRcuReadGuard final
+class [[nodiscard("name the guard so the RCU read section lasts for the scope")]]
+IrqRcuReadGuard final
 ```
 
 A read of what irq_rcu_synchronize() protects: interrupts are off on this CPU
@@ -63,7 +64,7 @@ pointer see them.
 
 ```cpp
 [[nodiscard]]
-auto read(IrqRcuReadGuard const &) const -> T *;
+auto read(IrqRcuReadGuard const &guard [[clang::lifetimebound]]) const -> T *;
 ```
 
 What readers find now, for a reader in |guard|.

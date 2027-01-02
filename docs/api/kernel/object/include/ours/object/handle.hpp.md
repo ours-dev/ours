@@ -106,24 +106,24 @@ last holder only.
 ## ours::object::Handle::clone
 
 ```cpp
-static auto clone(Self const &source, Rights rights) -> ustl::Box<Self>;
+static auto clone(ustl::util::Key<HandleTable>, Self const &source, Rights rights)
+    -> ustl::Box<Self>;
 ```
 
-A second handle to the object |source| names, with |rights|, which the caller
-has already checked are no more than |source| grants, charged to the current
-process. Empty when that process is at its quota or the arena is exhausted.
-|source| must still be in its table, under that table's lock, for the whole
-call: the clone takes its reference to the object from |source|, and a close in
-between would give its slot back to the arena, where a new handle (possibly to
-another object) may already live, and would have run on_zero_handles() had
-|source| been the last handle. HandleTable::duplicate() is the caller that
-honours this.
+Creates a second handle to |source|'s object with |rights|, gated by
+HandleTable's passkey.
+
+**Behavior**
+
+charged to the current process, returning an empty box when quota or arena space
+is exhausted. |source| must remain live under its table's lock for the entire
+call.
 
 ## ours::object::Handle::mint
 
 ```cpp
-static auto mint(Self const &source, ustl::Arc<Dispatcher> target, Rights rights,
-                 ustl::Arc<Badge> badge) -> ustl::Box<Self>;
+static auto mint(ustl::util::Key<HandleTable>, Self const &source, ustl::Arc<Dispatcher> target,
+                 Rights rights, ustl::Arc<Badge> badge) -> ustl::Box<Self>;
 ```
 
 Makes a derived handle from |source| pointing to |target| with |rights| and
@@ -192,7 +192,7 @@ Whether this handle grants every right in |desired|.
 ## ours::object::Handle::narrow
 
 ```cpp
-auto narrow(Rights rights) -> void;
+auto narrow(ustl::util::Key<HandleTable>, Rights rights) -> void;
 ```
 
 Takes away every right |rights| does not name.

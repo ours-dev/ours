@@ -540,11 +540,10 @@ auto Scheduler::kick_thread(Thread &thread) -> void {
 }
 
 auto Scheduler::drain_migrations() -> void {
+    DEBUG_ASSERT(arch::irqs_disabled() && m_which_cpu == mm::CpuLocal::current_cpu(),
+                 "drain_migrations() must run on owning CPU with interrupts off");
     Thread::MigratingList migrating_threads;
-    {
-        Guard guard{m_migrating_threads_lock, sync::NoIrqSave};
-        m_migrating_threads.swap(migrating_threads);
-    }
+    m_migrating_threads.swap(migrating_threads);
 
     CpuMask pending;
     while (!migrating_threads.empty()) {
@@ -816,7 +815,7 @@ auto Scheduler::reschedule_common(Thread *curr, Mode mode) -> void {
     // complete_context_switch() re-places it once off its stack.
     if (!is_blocking && curr != m_idle_thread && is_misplaced(*curr, m_which_cpu)) [[unlikely]] {
         detach_thread(curr);
-        Guard const list_guard{m_migrating_threads_lock, sync::NoIrqSave};
+        DEBUG_ASSERT(arch::irqs_disabled() && m_which_cpu == mm::CpuLocal::current_cpu());
         m_migrating_threads.push_back(*curr);
     }
 

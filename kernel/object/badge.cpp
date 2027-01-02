@@ -9,7 +9,8 @@ auto Badge::revoke() -> bool {
     return !m_revoked.exchange(true, std::memory_order_acq_rel);
 }
 
-auto Badge::add_calls(std::span<CallSlot *const> const slots) -> bool {
+auto Badge::add_calls(ustl::util::Key<EventRingDispatcher>, std::span<CallSlot *const> const slots)
+    -> bool {
     if (slots.empty()) {
         return !is_revoked();
     }
@@ -23,7 +24,8 @@ auto Badge::add_calls(std::span<CallSlot *const> const slots) -> bool {
     return true;
 }
 
-auto Badge::remove_calls(std::span<CallSlot *const> const slots) -> void {
+auto Badge::remove_calls(ustl::util::Key<EventRingDispatcher>,
+                         std::span<CallSlot *const> const slots) -> void {
     Guard const guard{m_lock, IrqSave};
     for (auto *const slot: slots) {
         m_calls.erase(*slot);

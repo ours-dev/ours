@@ -413,7 +413,8 @@ namespace {
             if (elapsed_ns == 0) {
                 return 0;
             }
-            return count * NS_PER_SEC / elapsed_ns;
+            return static_cast<u64>((static_cast<unsigned __int128>(count) * NS_PER_SEC) /
+                                    elapsed_ns);
         }
 
         u32 apic_first = 0;

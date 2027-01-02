@@ -314,7 +314,7 @@ auto VmAspace::root_vma() -> ustl::Arc<VmArea> {
 
 /// The root is read under the shared lock, after the Destroyed check, as the
 /// fault path reads it.
-auto VmAspace::for_each_node(void *const context, NodeVisitor const visit) -> Status {
+auto VmAspace::for_each_node(NodeVisitor const visit) -> Status {
     m_canary.verify<Self>();
 
     SharedGuard guard{m_lock};
@@ -325,7 +325,7 @@ auto VmAspace::for_each_node(void *const context, NodeVisitor const visit) -> St
         if (!node->is_active()) {
             continue;
         }
-        visit(context, *node, depth);
+        visit(*node, depth);
     }
     return Status::Ok;
 }
@@ -456,7 +456,9 @@ auto VmAspace::page_fault_internal(VirtAddr va, VmFault::Cause cause, usize extr
         // taken again from the top, because anything may have changed while
         // this thread slept.
         if (Status::ShouldWait == status) {
-            auto const waited_status = vmf.page_request.wait(!!(cause & VmFault::Cause::User));
+            auto const interruptible = !!(cause & VmFault::Cause::User) ? task::Interruptible::Yes
+                                                                        : task::Interruptible::No;
+            auto const waited_status = vmf.page_request.wait(interruptible);
             if (Status::Ok != waited_status) {
                 // A provider that never answered: show what this address
                 // space maps. Under the lock, which the wait had to be without:

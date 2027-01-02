@@ -13,7 +13,6 @@ cpp_interface("headers") {
     "include/gktl/command.hpp",
     "include/gktl/counter.hpp",
     "include/gktl/defer.hpp",
-    "include/gktl/dyn.hpp",
     "include/gktl/experiment.hpp",
     "include/gktl/init_hook.hpp",
     "include/gktl/options.hpp",

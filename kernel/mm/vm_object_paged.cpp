@@ -488,7 +488,7 @@ auto VmObjectPaged::commit_range_internal(usize const offset, usize const size,
             }
         }
 
-        status = request.wait(true);
+        status = request.wait(task::Interruptible::Yes);
         if (Status::Ok != status) {
             break;
         }
@@ -794,7 +794,7 @@ auto VmObjectPaged::copy_page_by_page(usize const offset, usize const size, bool
         // without the pages (the source failed them, or detached, or the
         // thread was killed) fails the copy with its status.
         if (must_wait) {
-            if (auto const status = request.wait(true); Status::Ok != status) {
+            if (auto const status = request.wait(task::Interruptible::Yes); Status::Ok != status) {
                 return status;
             }
             continue;

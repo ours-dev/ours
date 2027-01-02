@@ -87,6 +87,7 @@ cpp_interface("headers") {
     "include/ustl/fmt/make_format_args.hpp",
     "include/ustl/function/bind.hpp",
     "include/ustl/function/function.hpp",
+    "include/ustl/function/function_ref.hpp",
     "include/ustl/function/invoke.hpp",
     "include/ustl/io/binary_reader.hpp",
     "include/ustl/io/circular_buffer.hpp",
@@ -114,6 +115,7 @@ cpp_interface("headers") {
     "include/ustl/util/nonconstructible.hpp",
     "include/ustl/util/noncopyable.hpp",
     "include/ustl/util/pair.hpp",
+    "include/ustl/util/passkey.hpp",
     "include/ustl/util/tuple.hpp",
     "include/ustl/util/type_list.hpp",
     "include/ustl/util/type_map.hpp",
@@ -204,6 +206,11 @@ if (is_host_toolchain) {
   # std::is_constructible_v, so building it is half the test.
   host_test("function-test") {
     sources = [ "test/function_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  host_test("function-ref-test") {
+    sources = [ "test/function_ref_test.cpp" ]
     deps = [ ":headers" ]
   }
 
@@ -511,6 +518,11 @@ if (is_host_toolchain) {
     deps = [ ":headers" ]
   }
 
+  host_test("passkey-test") {
+    sources = [ "test/passkey_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
   host_test("pmr-btree-test") {
     sources = [ "test/pmr_btree_test.cpp" ]
     deps = [ ":headers" ]
@@ -654,6 +666,7 @@ if (is_host_toolchain) {
       ":enum-bits-test",
       ":foundation-headers-test",
       ":foundation-test",
+      ":function-ref-test",
       ":function-test",
       ":iiterator-headers-test",
       ":iiterator-test",
@@ -691,6 +704,7 @@ if (is_host_toolchain) {
       ":memory-resource-test",
       ":option-test",
       ":parent-from-member-test",
+      ":passkey-test",
       ":pmr-btree-test",
       ":rbtree-algorithms-headers-test",
       ":rbtree-algorithms-test",

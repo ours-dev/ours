@@ -212,6 +212,7 @@ namespace {
     };
 
     // NOLINTNEXTLINE(readability-identifier-naming): UPPER_CASE namespace-scope object.
+    [[clang::no_destroy]]
     VdsoTimeState VDSO_TIME_STATE;
 
     auto init_vdso_time_hook() -> void {

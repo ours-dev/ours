@@ -45,11 +45,11 @@ auto PageRequest::cancel() -> void {
     source->cancel_request(this);
 }
 
-auto PageRequest::wait(bool const suspendable) -> Status {
+auto PageRequest::wait(task::Interruptible const interruptible) -> Status {
     DEBUG_ASSERT(m_source, "waited on a request that was never raised");
 
     auto source = std::move(m_source);
-    auto const status = source->wait_on_request(this, suspendable);
+    auto const status = source->wait_on_request(this, interruptible);
     // A request completed with a failure is no longer raised, and withdrawing
     // it does nothing. One whose wait was cut short -- the thread was
     // interrupted -- is still raised, and nobody will wait on it now.
@@ -110,18 +110,11 @@ auto AnonymousPageRequest::allocate(task::Interruptible const interruptible) -> 
 
 /// Only one of the two is raised: the call that answered ShouldWait raised
 /// the one it needed and returned.
-auto MultiPageRequest::wait(bool const suspendable) -> Status {
+auto MultiPageRequest::wait(task::Interruptible const interruptible) -> Status {
     if (m_anonymous.is_active()) {
-        // A suspendable wait is one a suspend or a kill may end: what the
-        // scheduler calls interruptible. The page-source side keeps the bool
-        // its provider interface takes.
-        auto interruptible = task::Interruptible::No;
-        if (suspendable) {
-            interruptible = task::Interruptible::Yes;
-        }
         return m_anonymous.allocate(interruptible);
     }
-    return m_read.wait(suspendable);
+    return m_read.wait(interruptible);
 }
 
 auto PageSource::create(ustl::Arc<PageProvider> provider, ustl::Arc<PageSource> *const out)
@@ -358,8 +351,9 @@ auto PageSource::nr_raised() const -> usize {
     return count;
 }
 
-auto PageSource::wait_on_request(PageRequest *const request, bool const suspendable) -> Status {
-    return m_provider->wait_on_event(&request->m_event, suspendable);
+auto PageSource::wait_on_request(PageRequest *const request,
+                                 task::Interruptible const interruptible) -> Status {
+    return m_provider->wait_on_event(&request->m_event, interruptible);
 }
 
 auto PageSource::cancel_request(PageRequest *const request) -> void {

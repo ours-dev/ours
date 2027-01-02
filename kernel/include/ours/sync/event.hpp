@@ -44,7 +44,7 @@ class Event {
 
     /// An event of the kind |options| names, not signalled.
     explicit Event(Options const options)
-        : m_canary(this), m_result(), m_options(options), m_wq() {}
+        : m_wq(), m_canary(this), m_options(options), m_result() {}
 
     auto signal(Status = Status::Ok) -> void;
 
@@ -72,10 +72,10 @@ class Event {
         -> Status;
 
   private:
-    gktl::Canary m_canary;
-    ustl::Option<Status> m_result;
-    Options const m_options;
     task::WaitQueue m_wq;
+    gktl::Canary m_canary;
+    Options const m_options;
+    ustl::Option<Status> m_result TA_GUARDED(m_wq.get_lock());
 };
 #pragma clang diagnostic pop
 

@@ -39,7 +39,8 @@ namespace ours::sync {
 /// A read of what irq_rcu_synchronize() protects: interrupts are off on this
 /// CPU for the guard's life. Nests, and is legal with interrupts already off
 /// (a handler, or inside a spin lock), in which case it changes nothing.
-class IrqRcuReadGuard final {
+class [[nodiscard("name the guard so the RCU read section lasts for the scope")]]
+IrqRcuReadGuard final {
   public:
     IrqRcuReadGuard() : m_preempt(task::AutoPreemptDisabler::Defer) {
         // After interrupts are off, so the current thread cannot change under the check; before the
@@ -93,9 +94,11 @@ class IrqRcuPointer final {
 
     /// What readers find now, for a reader in |guard|.
     [[nodiscard]]
-    auto read(IrqRcuReadGuard const &) const -> T * {
+    auto read(IrqRcuReadGuard const &guard [[clang::lifetimebound]]) const -> T * {
         return read_with_irqs_off();
     }
+
+    auto read(IrqRcuReadGuard const &&) const -> T * = delete ("name the guard");
 
     /// What readers find now, for an interrupt handler or any other code
     /// that has interrupts off by being where it is, with no guard to show.

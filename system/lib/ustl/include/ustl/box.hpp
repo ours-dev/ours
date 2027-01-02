@@ -49,8 +49,10 @@ class Box final {
 
     /// Allocate and construct the payload in place, forwarding the arguments
     /// to `T`'s constructor in place, without moving a complete object first.
+    /// Types with a nested `Disposer` manage their own backing storage and must
+    /// be adopted via `from_raw()` / `adopt()` instead.
     template <typename... Args>
-        requires(std::is_constructible_v<T, Args && ...>)
+        requires(!detail::HasDisposer<T> && std::is_constructible_v<T, Args && ...>)
     [[nodiscard]]
     static auto make(Args &&...args) -> Box {
         return Box(new T(std::forward<Args>(args)...));
@@ -156,11 +158,10 @@ class Box final {
         return *std::exchange(m_pointer, nullptr);
     }
 
-    /// Deep copy when `T` is copy-constructible. Only available
-    /// when `T` is copy-constructible; an empty box clones to an empty box.
+    /// Deep copy when `T` is copy-constructible and does not use a custom `Disposer`.
     [[nodiscard]]
     auto clone() const -> Box
-        requires(std::is_copy_constructible_v<T>)
+        requires(!detail::HasDisposer<T> && std::is_copy_constructible_v<T>)
     {
         if (m_pointer == nullptr) {
             return {};

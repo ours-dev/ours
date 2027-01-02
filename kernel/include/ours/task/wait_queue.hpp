@@ -17,7 +17,7 @@
 #include <lockdep/lock_class.hpp>
 #include <ustl/collections/intrusive/set.hpp>
 #include <ustl/collections/intrusive/set_hook.hpp>
-#include <ustl/function/function.hpp>
+#include <ustl/function/function_ref.hpp>
 #include <ustl/option.hpp>
 
 namespace ours::task {
@@ -344,10 +344,10 @@ class WaitQueueBase {
 
 /// What a park looks at before it parks, under the queue's lock: the status the wait ends with
 /// when there is nothing to wait for, or nothing.
-using ParkCheck = ustl::function::Function<auto()->ustl::Option<Status>>;
+using ParkCheck = ustl::function::FunctionRef<auto()->ustl::Option<Status>>;
 
 /// What a notify does under the queue's lock before it takes the waiters off, or nothing.
-using NotifyStep = ustl::function::Function<auto()->void>;
+using NotifyStep = ustl::function::FunctionRef<auto()->void>;
 
 class WaitQueue final: public WaitQueueBase {
   public:
@@ -371,7 +371,7 @@ class WaitQueue final: public WaitQueueBase {
     ///     with interrupts and preemption off.
     auto park_thread(Thread *, time::Deadline = time::Deadline::infinite(),
                      ThreadSignals = ThreadSignals::None, Interruptible = Interruptible::Yes,
-                     ParkCheck const &check = {}) -> Status;
+                     ParkCheck check = {}) -> Status;
 
     /// Asserts that a thread may be woken here: a caller that holds a spin lock holds preemption
     /// off too.
@@ -383,7 +383,7 @@ class WaitQueue final: public WaitQueueBase {
     /// Wakes the waiter the scheduler would run first, if there is one, with |status|.
     ///
     /// Behavior: as notify_all_with(), for one waiter.
-    auto notify_one_with(Status status, NotifyStep const &step) -> void;
+    auto notify_one_with(Status status, NotifyStep step) -> void;
 
     /// Wakes every waiter, each with |status|.
     ///
@@ -398,7 +398,7 @@ class WaitQueue final: public WaitQueueBase {
     ///   - |step| does not block or wake a thread.
     ///   - A caller that holds a spin lock holds preemption off too, or it would be switched away
     ///     from with the lock.
-    auto notify_all_with(Status status, NotifyStep const &step) -> void;
+    auto notify_all_with(Status status, NotifyStep step) -> void;
 
     auto notify_one(Status const status) -> void {
         notify_one_with(status, {});
@@ -409,7 +409,7 @@ class WaitQueue final: public WaitQueueBase {
     }
 
   private:
-    auto notify_up_to(usize max_wake, Status status, NotifyStep const &step) -> void;
+    auto notify_up_to(usize max_wake, Status status, NotifyStep step) -> void;
 
     /// Takes the head waiter off the queue and returns its thread.
     TA_REQUIRES(get_lock())

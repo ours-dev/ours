@@ -103,7 +103,7 @@ class PagerProxy final: public mm::PageProvider, public PortPacketOwner {
     auto send_async_request(mm::PageRequest *request) -> void override;
     auto clear_async_request(mm::PageRequest *request) -> void override;
     auto swap_async_request(mm::PageRequest *old, mm::PageRequest *heir) -> void override;
-    auto wait_on_event(sync::Event *event, bool suspendable) -> Status override;
+    auto wait_on_event(sync::Event *event, task::Interruptible interruptible) -> Status override;
     auto on_detach() -> void override;
     auto on_close() -> void override;
 

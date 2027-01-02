@@ -1647,8 +1647,10 @@ namespace {
 
         ZoneTrial trial{*low};
         auto const drained = trial.drain_to(floor + reserve);
-        auto const refused = !low->admits(0, mm::AdmissionPass::Low, true, ZoneType::Normal);
-        auto const admitted = low->admits(0, mm::AdmissionPass::Low, true, low->zone_type());
+        auto const refused =
+            !low->admits(0, mm::AdmissionPass::Low, mm::Blocking::Yes, ZoneType::Normal);
+        auto const admitted =
+            low->admits(0, mm::AdmissionPass::Low, mm::Blocking::Yes, low->zone_type());
 
         // The same through the node's walk, as the pipeline drives it: a
         // request that allows nothing above the low zone is served from it at

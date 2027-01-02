@@ -21,7 +21,7 @@ vmalloc() does.
 
 ```cpp
 [[nodiscard]]
-auto bytes() const -> std::span<std::byte>;
+auto bytes() const [[clang::lifetimebound]] -> std::span<std::byte>;
 ```
 
 The bytes asked for, the first of them at the start of a page.

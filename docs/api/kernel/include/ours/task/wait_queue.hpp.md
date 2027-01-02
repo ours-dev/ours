@@ -237,7 +237,7 @@ The thread that inherits the weight of this queue's waiters.
 ```cpp
 auto park_thread(Thread *, time::Deadline = time::Deadline::infinite(),
                  ThreadSignals = ThreadSignals::None, Interruptible = Interruptible::Yes,
-                 ParkCheck const &check = {}) -> Status;
+                 ParkCheck check = {}) -> Status;
 ```
 
 Parks the current thread until a wake or the deadline, unless |check| finds
@@ -280,7 +280,7 @@ caller, and not the rare one alone that finds somebody waiting.
 ## ours::task::WaitQueue::notify_one_with
 
 ```cpp
-auto notify_one_with(Status status, NotifyStep const &step) -> void;
+auto notify_one_with(Status status, NotifyStep step) -> void;
 ```
 
 Wakes the waiter the scheduler would run first, if there is one, with |status|.
@@ -292,7 +292,7 @@ as notify_all_with(), for one waiter.
 ## ours::task::WaitQueue::notify_all_with
 
 ```cpp
-auto notify_all_with(Status status, NotifyStep const &step) -> void;
+auto notify_all_with(Status status, NotifyStep step) -> void;
 ```
 
 Wakes every waiter, each with |status|.

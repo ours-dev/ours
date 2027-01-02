@@ -130,9 +130,10 @@ auto PagerProxy::swap_async_request(mm::PageRequest *const old, mm::PageRequest 
 /// fails the faulting thread's access instead of holding it for ever. A
 /// suspend does not end a wait that may not be interrupted by one; a kill
 /// always does.
-auto PagerProxy::wait_on_event(sync::Event *const event, bool const suspendable) -> Status {
+auto PagerProxy::wait_on_event(sync::Event *const event, task::Interruptible const interruptible)
+    -> Status {
     auto ignored = task::ThreadSignals::Suspend;
-    if (suspendable) {
+    if (interruptible == task::Interruptible::Yes) {
         ignored = task::ThreadSignals::None;
     }
     auto waited = Duration(0);

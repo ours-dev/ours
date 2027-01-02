@@ -340,8 +340,8 @@ namespace {
             auto const read = next_packet(port, &packet) && is_read(packet, 0, P);
             primary.cancel();
             auto const asked_again = port.dequeue(time::Deadline::passed(), &packet) == Status::Ok;
-            auto const woken =
-                supply(*pager.vmo, 0, P) == Status::Ok && waiter.wait(false) == Status::Ok;
+            auto const woken = supply(*pager.vmo, 0, P) == Status::Ok &&
+                               waiter.wait(task::Interruptible::No) == Status::Ok;
             EXPECT_TRUE(raised && read && !asked_again && woken,
                         "a request withdrawn after its packet was read is not asked for again, and "
                         "its waiter wakes on the one supply");
@@ -361,8 +361,8 @@ namespace {
             auto const first = next_packet(port, &packet) && is_read(packet, P, P);
             auto const second = next_packet(port, &packet) && packet.type == PacketType::User &&
                                 packet.key == KEY + 1;
-            auto const woken =
-                supply(*pager.vmo, P, P) == Status::Ok && waiter.wait(false) == Status::Ok;
+            auto const woken = supply(*pager.vmo, P, P) == Status::Ok &&
+                               waiter.wait(task::Interruptible::No) == Status::Ok;
             EXPECT_TRUE(raised && queued && first && second && woken,
                         "a request withdrawn while its packet is queued leaves the packet where it "
                         "is, ahead of a packet queued after it, for its waiter");
@@ -384,8 +384,9 @@ namespace {
                                   next_packet(port, &packet) && is_read(packet, 3 * P, P) &&
                                   next_packet(port, &packet) && is_read(packet, 4 * P, P);
             auto const woken = supply(*pager.vmo, 2 * P, 3 * P) == Status::Ok &&
-                               carried.wait(false) == Status::Ok &&
-                               waiter.wait(false) == Status::Ok && later.wait(false) == Status::Ok;
+                               carried.wait(task::Interruptible::No) == Status::Ok &&
+                               waiter.wait(task::Interruptible::No) == Status::Ok &&
+                               later.wait(task::Interruptible::No) == Status::Ok;
             EXPECT_TRUE(raised && in_order && woken,
                         "a request withdrawn while it waits in the proxy leaves its waiter in its "
                         "place, ahead of a request made after it");
