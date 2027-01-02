@@ -3,6 +3,8 @@
 **Date**: 2026-12-31
 **Status**: Implemented
 
+The section **Exit** is superseded (T-0117, 2027-01-01): `exit()` tells the joiner itself, and `destroy()` waits for `on_cpu()` to clear. See `docs/changes/270101/kernel-task.md`.
+
 ## Problem
 
 Ticket T-0070, with T-0053, T-0054 and T-0065. An exiting thread told its joiner, or had itself freed, through a Dpc on its own kernel stack. Everything else follows from that Dpc:

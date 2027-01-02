@@ -376,9 +376,9 @@ auto Thread::join(i32 *retcode, time::Deadline deadline) -> Status {
     }
 
     // Not interruptible: a join ends at its deadline or at the exit, not at
-    // a signal to the joiner. Ok means the thread is off its stack; with the
-    // event latched, a join after the exit returns Ok at once, however late
-    // its deadline.
+    // a signal to the joiner. With the event latched, a join after the exit
+    // returns Ok at once, however late its deadline. Ok means the thread is
+    // Dead, not that it is off its stack: destroy() waits for that.
     auto const status = m_task_state.exited().wait(deadline, Interruptible::No);
     if (Status::Ok != status) {
         // TimeOut: give the claim back and leave the thread as it was. It
@@ -427,8 +427,8 @@ auto Thread::detach() -> Status {
     // Dead and not detached, so nobody else will free it: reap it here. Not
     // under the PI lock, as the old body did -- join() takes that lock itself,
     // and waits.
-    // join() may still wait, briefly: a thread is Dead before it is off its
-    // stack, and exited() is signalled only after.
+    // join() may still wait, briefly: a thread is Dead before it signals
+    // exited(), and that before it is off its stack.
     return join(nullptr, time::Deadline::infinite());
 }
 
@@ -481,20 +481,6 @@ auto Thread::destroy() -> void {
     }
     if (callbacks != nullptr) {
         callbacks->on_destroy();
-    }
-}
-
-auto Thread::let_go_after_exit() -> void {
-    DEBUG_ASSERT(is_state_dead() && !m_scheduler_state.on_cpu());
-
-    auto flags = Flags::None;
-    {
-        Guard guard{get_pi_lock(), IrqSave};
-        flags = m_flags;
-    }
-    if (!(flags & Flags::Detached)) {
-        // The last touch: its joiner may free it as soon as it reads this.
-        m_task_state.exited().signal(Status::Ok);
     }
 }
 
@@ -902,6 +888,7 @@ auto Thread::Current::exit(i32 retcode) -> void {
     }
     OwnedWaitQueue::disown_all_queues(current_thread);
 
+    auto is_detached = false;
     auto frees_itself = false;
     {
         // Ends with this block: no lock goes into the scheduler. The disablers above keep
@@ -911,33 +898,31 @@ auto Thread::Current::exit(i32 retcode) -> void {
         current_thread->set_state_dead();
         current_thread->m_task_state.set_retcode(retcode);
         // A joinable thread stays on the list until it is joined.
-        if (!!(current_thread->m_flags & Flags::Detached)) {
+        is_detached = !!(current_thread->m_flags & Flags::Detached);
+        if (is_detached) {
             current_thread->erase_from_global_list();
             frees_itself = !(current_thread->m_flags & Flags::NoFree);
         }
     }
 
     // On the stack it frees, which lasts until destroy(): release() ends the queue's use of it
-    // first. It runs only after the switch away from here, as its worker is pinned to this CPU and
-    // preemption stays off until then.
+    // first.
     Dpc reap_dpc{[](Dpc *const dpc) {
                      auto *const thread = dpc->arg<Thread>();
                      DpcRunner::release(*dpc);
                      thread->destroy();
                  },
                  current_thread};
+    // Whoever is told here frees this thread, and destroy() waits for the switch below. It spins,
+    // so nothing between here and there may block.
     if (frees_itself) {
         [[maybe_unused]]
         auto const status = DpcRunner::enqueue(reap_dpc, DpcRunner::Level::Normal);
         DEBUG_ASSERT(Status::Ok == status);
+    } else if (!is_detached) {
+        current_thread->m_task_state.exited().signal(Status::Ok);
     }
 
-    // Who waits to join this thread is told by the switch away from it (let_go_after_exit()):
-    // until then it runs on its stack, Dead or not.
-    //
-    // Nothing wakes a Dead thread, so nobody waits for this one to be off its CPU with a lock
-    // held: what follows may take any lock it needs.
-    //
     // Not through Thread::Current::reschedule(), which would only note a request here and return:
     // preemption is off.
     Scheduler::park_thread(current_thread);

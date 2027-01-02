@@ -151,8 +151,15 @@ class Scheduler {
     ///   - |thread| is pinned to |cpunum| and recorded as running there.
     static auto init_first_thread(Thread *thread, CpuNum cpunum) -> void;
 
-    /// Notifies |thread|'s discipline that |thread| is permanently off every CPU and queue prior
-    /// to destruction.
+    /// Tells |thread|'s discipline that |thread| is about to be destroyed.
+    ///
+    /// Behavior: spins until the last switch away from |thread| is over.
+    ///
+    /// Pre:
+    ///   - |thread| is Dead, and is not the caller.
+    ///
+    /// Post:
+    ///   - No CPU is on |thread|'s stack, and none touches |thread| again.
     static auto on_thread_dead(Thread *thread) -> void;
 
     /// Takes a caller that has stopped being runnable off its CPU: every block comes through here.

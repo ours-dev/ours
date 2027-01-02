@@ -316,8 +316,9 @@ auto Scheduler::init_first_thread(Thread *thread, CpuNum cpunum) -> void {
 
 auto Scheduler::on_thread_dead(Thread *thread) -> void {
     DEBUG_ASSERT(thread);
+    // An exit tells who frees the thread while it is still on its stack, ahead of its last switch.
+    wait_until_off_cpu(*thread);
     auto &context = thread->scheduler_state();
-    DEBUG_ASSERT(!context.on_cpu());
     DEBUG_ASSERT(context.placement().state == Placement::State::OffQueue);
 
     auto &self = of(context.curr_cpu());
@@ -741,17 +742,10 @@ auto Scheduler::complete_context_switch() -> void {
     Self &self = current();
 
     auto *const prev_thread = std::exchange(self.m_prev_thread, nullptr);
-    // Read while on_cpu() keeps |prev_thread| here: once that is cleared, a live thread may run on
-    // another CPU, exit and be freed. A Dead one stays until it is let go of below.
-    auto const has_exited = prev_thread->is_state_dead();
-
     // Clear on_cpu before taking any lock so remote CPUs spinning in wait_until_off_cpu() make
-    // forward progress without deadlock.
+    // forward progress without deadlock. The last touch of |prev_thread|: it may run elsewhere or
+    // be freed from here on.
     prev_thread->scheduler_state().m_on_cpu.store(false, std::memory_order_release);
-
-    if (has_exited) [[unlikely]] {
-        prev_thread->let_go_after_exit();
-    }
 
     if (!self.m_migrating_threads.empty()) [[unlikely]] {
         self.drain_migrations();

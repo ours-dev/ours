@@ -81,12 +81,11 @@ namespace task {
             m_retcode = retcode;
         }
 
-        /// Signalled once, with Ok, by the switch away from a joinable thread for the last time.
+        /// Signalled once, with Ok, by the exit of a joinable thread.
         ///
-        /// Behavior: until then the thread is running on its stack even if it is already Dead, so
-        /// this, not the state, tells a joiner it may free the thread. Manual-reset: a join that
-        /// comes after the signal returns at once. Not signalled by exit() itself, which holds the
-        /// thread's PI lock, and nothing orders a joiner's inside it.
+        /// Behavior: the thread is Dead by then and its return code is set, but it may still be on
+        /// its stack, which destroy() waits for. Manual-reset: a join that comes after the signal
+        /// returns at once.
         FORCE_INLINE
         auto exited() -> sync::Event & {
             return m_exited;
@@ -170,17 +169,18 @@ namespace task {
 
         /// Core method family.
 
-        /// Waits until this thread has exited and left its stack, then reaps it: stores its return
-        /// code in |retcode| when that is not null, takes it off SPAWNED_THREADS and destroys it.
-        /// The caller must not be this thread.
+        /// Waits until this thread has exited, then destroys it.
         ///
-        /// At most one thread may reap a given thread. The first join() claims it (Flags::Joined);
-        /// a second join(), or a join() of a detached thread, answers BadState and touches nothing.
-        /// The wait is not interruptible and ends at |deadline|: on TimeOut the claim is given back
-        /// and the thread is left as it was. It waits on TaskState::exited(), signalled only once
-        /// the thread has switched out for the last time, since a Dead thread is still running on
-        /// its stack until its final reschedule (.agents/tasks/thread-join/DESIGN.md;
-        /// `threadjoin.test` checks this contract).
+        /// Behavior: the wait is not interruptible. Once the thread has exited, the call also
+        /// waits, past |deadline| if need be, until it is off its stack.
+        ///
+        /// Returns:
+        ///   - Ok: the thread is gone, and |retcode|, unless null, holds what it returned.
+        ///   - TimeOut: |deadline| came first; the thread is as it was and may be joined again.
+        ///   - BadState: it is detached, or another join() of it is in progress.
+        ///
+        /// Pre:
+        ///   - The caller is not this thread.
         auto join(i32 *retcode, time::Deadline deadline) -> Status;
 
         /// Gives up the right to join this thread: it frees itself when it exits. A thread that has
@@ -605,16 +605,14 @@ namespace task {
         /// what the thread does by then.
         auto try_suspend_or_kill(SuspendOrKillOp) -> bool;
 
-        auto destroy() -> void;
-
-        /// Tells the joiner of a joinable thread that it is off its stack. A detached one is freed
-        /// by the Dpc that exit() queued.
+        /// Frees the thread, once it is off its stack.
         ///
-        /// Behavior: nothing may touch the thread after it.
+        /// Behavior: spins until the last switch away from the thread is over.
         ///
         /// Pre:
-        ///   - Called once, by the switch away from the exited thread, with on_cpu() cleared.
-        auto let_go_after_exit() -> void;
+        ///   - The thread is Dead, and nobody else frees it: the caller is its one joiner, or the
+        ///     Dpc its exit() queued.
+        auto destroy() -> void;
 
         auto erase_from_global_list() -> void;
 
