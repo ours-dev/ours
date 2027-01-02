@@ -144,4 +144,4 @@ Written by `./ours ticket`; do not edit.
 | T-0138 | Low | done | 2027-03-03 | agents/antigravity/waiter-state | kernel/task | Extract Thread PI edge state out of WaiterState into PiNodeState and drop dead WaiterState::m_canary |
 | T-0139 | Low | done | 2027-03-03 | agents/antigravity/simplify-wq | kernel/task | Restore Thread::State::Sleeping, fold PiGraph back into OwnedWaitQueue/WaitQueueBase, and remove redundant PI/sleep state from WaiterState |
 | T-0140 | Low | done | 2027-03-03 | agents/antigravity/drop-owq-effective | kernel/task | Remove redundant EffectiveProfile m_effective from OwnedWaitQueue |
-| T-0141 | Low | open | 2027-03-03 | - | kernel/task | Promote WaitQueueBase::park to public WaitQueueBase::park_transaction and drop using WaitQueueBase::park from OwnedWaitQueue |
+| T-0141 | Low | claimed | 2027-03-03 | agents/antigravity/park-tx | kernel/task | Promote WaitQueueBase::park to public WaitQueueBase::park_transaction and drop using WaitQueueBase::park from OwnedWaitQueue |
