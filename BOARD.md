@@ -116,5 +116,5 @@ Written by `./ours ticket`; do not edit.
 | T-0110 | Low | claimed | 2027-03-02 | agents/claude/cpp26-refactor | kernel/object | Dispatch on a dispatcher's kind with template for |
 | T-0111 | Low | open | 2027-03-02 | - | kernel/object | A dispatcher's on_zero_handles() with a wrong parameter list is skipped without a diagnostic |
 | T-0112 | Low | claimed | 2027-03-02 | agents/claude/cpp26-refactor | system/lib/eftl | Replace CRTP that only reaches *this with an explicit object parameter |
-| T-0113 | Medium | open | 2027-01-15 | - | benches/kernel/ipc | ipc.bench stops at a checksum mismatch on 16-batch-rtt |
+| T-0113 | Medium | claimed | 2027-01-15 | agents/claude/guard-option-values | benches/kernel/ipc | ipc.bench stops at a checksum mismatch on 16-batch-rtt |
 | T-0114 | Low | claimed | 2027-03-02 | agents/claude/cpp26-refactor | system/lib/ustl | Delete copies in the class, with the reason, instead of through a macro |
