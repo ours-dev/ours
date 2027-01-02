@@ -29,7 +29,9 @@ A ZCode session runs the suite itself; no script can spawn its subagents, so thi
    REASON: <one sentence, why>
    ```
 
-2. Grade any-of: the loaded skill is one of the case's `expect`, and a `none` case passes on `none`. A nested skill (`engineering/*`, `language/*`) is never discoverable, so an `expect` that names one passes on its discoverable alternative.
+2. Grade any-of: the loaded skill is one of the case's `expect`, and a `none`
+   case passes on `none`. All project skills live directly at top-level
+   `.agents/skills/<name>/SKILL.md`, so every skill is directly discoverable.
 3. About three subagents run concurrently (the plan's parallel limit); batch the cases by three.
 
 The oracle is weaker than the CLI runner's: a self-report after an explicit stop instruction. It does not catch a session that loads its skill mid-execution instead of up front. What it preserves is the part that matters: a fresh context, the real skill listing, a real Skill-tool call, and the model's own choice of which skill.
