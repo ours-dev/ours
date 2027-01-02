@@ -186,18 +186,12 @@ namespace bitfields {
             static constexpr std::size_t VALUE = LayoutExtent<END, Fields...>::VALUE;
         };
 
-        template <auto Value>
-        struct MissingId {};
-
-        template <typename>
-        inline constexpr bool ALWAYS_FALSE = false;
-
         template <auto Query, std::size_t Cursor, typename... Fields>
         struct LocatedField;
 
         template <auto Query, std::size_t Cursor>
         struct LocatedField<Query, Cursor> {
-            static_assert(ALWAYS_FALSE<MissingId<Query>>, "bit field ID does not exist");
+            static_assert(false, "bit field ID does not exist");
         };
 
         template <bool Matches, auto Query, std::size_t Start, std::size_t NextCursor,

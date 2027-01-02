@@ -99,12 +99,12 @@ namespace detail {
     };
 
     /// A hand-written dispatch can supply an accessor or use only the tagged call.
-    template <typename Access, typename Dispatch, typename Signature, typename = void>
+    template <typename Access, typename Dispatch, typename Signature>
     struct MemberAccessor {};
 
     template <typename Access, typename Dispatch, typename Signature>
-    struct MemberAccessor<Access, Dispatch, Signature,
-                          std::void_t<typename Dispatch::template Accessor<Access, Signature>>>
+        requires requires { typename Dispatch::template Accessor<Access, Signature>; }
+    struct MemberAccessor<Access, Dispatch, Signature>
         : Dispatch::template Accessor<Access, Signature> {};
 
     template <typename Dispatch, typename Access, typename... Args>
