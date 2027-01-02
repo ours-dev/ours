@@ -22,7 +22,8 @@ struct PiUpdate {
     SchedTime at{};
     EffectiveProfile old_ep{};
     bool was_active = false;
-    Thread *upstream = nullptr;
+    Thread const *upstream = nullptr;
+    Thread *split_upstream = nullptr;
     SchedTime hint_finish{SchedTime::max()};
 };
 

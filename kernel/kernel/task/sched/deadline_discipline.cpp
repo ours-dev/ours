@@ -53,8 +53,8 @@ namespace {
                 case PiUpdate::Kind::Split: {
                     DeadlineDynamicState *up_dl = nullptr;
                     EffectiveProfile const *up_ep = nullptr;
-                    if (update.upstream != nullptr) {
-                        auto &up_ctx = state_of(*update.upstream);
+                    if (update.split_upstream != nullptr) {
+                        auto &up_ctx = state_of(*update.split_upstream);
                         up_dl = &deadline_of(up_ctx);
                         up_ep = &effective_of(up_ctx);
                     }

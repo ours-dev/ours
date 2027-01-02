@@ -21,14 +21,21 @@ context rules live in [contexts-and-locking.md](contexts-and-locking.md).
   (cross-NUMA only for >= 2 fewer), rather than crowding the waker's CPU.
 - **Deadline discipline:** Zircon-style non-throttling CBS/EDF using
   `ffl::Fixed` numerics (`SchedWeight` / `Utilization`), conserving dynamic CBS
-  lag and urgent `finish_time` at PI graph sinks across `Normal <-> Deadline`
-  transitions.
+  lag and urgent `finish_time` at `Thread` PI sinks across
+  `Normal <-> Deadline` transitions. Global stateless PI policy lives in
+  `ours::task::sched::Discipline` (`sched::DeadlineDiscipline` backed by
+  host-testable `sched/deadline_cbs.hpp`); `OwnedWaitQueue` carries only static
+  `InheritedProfile` (no `m_dynamic_deadline`), and root `Scheduler` exposes
+  four non-template thread-only PI methods (`thread_base_profile_changed`,
+  `upstream_thread_base_profile_changed`, `pi_edge_joined`, `pi_edge_split`)
+  with zero discipline arithmetic.
 - **Fair/EEVDF protection:** `fair.cpp`/`fair.hpp` is user-owned (Hands Off).
   Slice period is `8 ms` (`scheduling_period()`). A contended lock owner's lag
   debt is set aside while inheriting weight (`Fair::take_owed()` /
   `collect_debt()`).
 - **Designs:** `docs/design/261225/ischedule.md`,
-  `docs/design/261225/deadline-pi.md`.
+  `docs/design/261225/deadline-pi.md`,
+  `.agents/tasks/sched-discipline/DESIGN.md`.
 
 ## ADR-T2: Per-object locking, `ChainLockTransaction`, and `on_cpu` switch (2026-12-15..25)
 

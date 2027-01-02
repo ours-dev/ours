@@ -316,7 +316,12 @@ class OwnedWaitQueue final: public WaitQueueBase {
 
     auto reset_owner() -> void;
 
-    friend class Scheduler;
+    /// Earliest absolute deadline of a waiting Deadline thread in this queue, or `SchedTime::max()`
+    /// when none waits.
+    TA_REQUIRES(get_lock())
+    [[nodiscard]]
+    auto earliest_deadline_finish() -> SchedTime;
+
     friend class WaitQueueBase;
 
     /// The tests build chains by hand and inspect private state.
@@ -329,7 +334,6 @@ class OwnedWaitQueue final: public WaitQueueBase {
 
     Thread *m_owner;
     InheritedProfile m_ipv{};
-    DeadlineDynamicState m_dynamic_deadline{};
 
     ustl::collections::intrusive::ListMemberHook<> m_managed_hook;
 

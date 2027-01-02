@@ -274,11 +274,15 @@ caller changing its own affinity moves before return.
 ## ours::task::Scheduler::thread_base_profile_changed
 
 ```cpp
-static auto thread_base_profile_changed(Thread &thread) -> void;
+static auto thread_base_profile_changed(Thread &target) -> void;
 ```
 
-Recomputes |thread|'s effective profile and queue placement after its base
+Recomputes |target|'s effective profile and queue placement after its base
 profile changed.
+
+**Preconditions**
+
+- `TA_REQUIRES(target.get_pi_lock())`
 
 ## ours::task::Scheduler::upstream_thread_base_profile_changed
 
@@ -290,56 +294,46 @@ static auto upstream_thread_base_profile_changed(Thread const &upstream, Thread 
 Recomputes |target|'s effective profile after |upstream|'s base profile changed
 along a PI chain.
 
-## ours::task::Scheduler::upstream_thread_base_profile_changed
+**Preconditions**
+
+- `TA_REQUIRES(target.get_pi_lock())`
+
+## ours::task::Scheduler::pi_edge_joined
 
 ```cpp
-static auto upstream_thread_base_profile_changed(Thread const &upstream, OwnedWaitQueue &target,
-                                                 InheritedProfile const &old_ipv) -> void;
+static auto pi_edge_joined(Thread &target, Thread const *upstream = nullptr,
+                           SchedTime hint_finish = SchedTime::max()) -> void;
 ```
 
-Propagates |upstream|'s base profile change through an OwnedWaitQueue node whose
-previous inherited profile was |old_ipv|.
+Recomputes |target|'s effective profile after inherited load joined its PI
+chain.
 
-## ours::task::Scheduler::join_node_to_pi_graph
+**Behavior**
+
+when |upstream| is non-null, its live discipline state merges into |target|;
+otherwise |hint_finish| supplies the earliest upstream deadline when claiming a
+non-empty queue.
+
+**Preconditions**
+
+- `TA_REQUIRES(target.get_pi_lock())`
+
+## ours::task::Scheduler::pi_edge_split
 
 ```cpp
-template <typename Upstream>
-static auto join_node_to_pi_graph(Upstream const &upstream, Thread &target) -> void;
+static auto pi_edge_split(Thread &target, Thread *upstream = nullptr) -> void;
 ```
 
-Propagates |upstream|'s inherited profile across a newly added PI edge into
-|target|.
+Recomputes |target|'s effective profile after inherited load left its PI chain.
 
-## ours::task::Scheduler::join_node_to_pi_graph
+**Behavior**
 
-```cpp
-template <typename Upstream>
-static auto join_node_to_pi_graph(Upstream const &upstream, OwnedWaitQueue &target,
-                                  InheritedProfile const &old_ipv) -> void;
-```
+when |upstream| is non-null, |target|'s sink returns |upstream|'s proportional
+share of conserved discipline lag to it.
 
-Propagates |upstream|'s inherited profile across a newly added PI edge into an
-OwnedWaitQueue node whose previous inherited profile was |old_ipv|.
+**Preconditions**
 
-## ours::task::Scheduler::split_node_from_pi_graph
-
-```cpp
-template <typename Upstream>
-static auto split_node_from_pi_graph(Upstream &upstream, Thread &target) -> void;
-```
-
-Withdraws |upstream|'s inherited profile across a removed PI edge from |target|.
-
-## ours::task::Scheduler::split_node_from_pi_graph
-
-```cpp
-template <typename Upstream>
-static auto split_node_from_pi_graph(Upstream &upstream, OwnedWaitQueue &target,
-                                     InheritedProfile const &old_ipv) -> void;
-```
-
-Withdraws |upstream|'s inherited profile across a removed PI edge from an
-OwnedWaitQueue node whose previous inherited profile was |old_ipv|.
+- `TA_REQUIRES(target.get_pi_lock())`
 
 ## ours::task::Scheduler::peek_idle_mask
 

@@ -63,8 +63,6 @@ class Scheduler {
         Count,
     };
 
-    class Pi;
-
     /// A watch on one CPU's thread count. While it lives, every change of num_runnable() goes into
     /// the CountLog it was made with, except a thread being taken off and put back to apply a new
     /// profile.
@@ -218,38 +216,31 @@ class Scheduler {
     static auto set_cpu_affinity(Thread *thread, CpuMask const &affinity, CpuAffinity::Kind kind)
         -> void;
 
-    /// Recomputes |thread|'s effective profile and queue placement after its base profile changed.
-    static auto thread_base_profile_changed(Thread &thread) -> void;
+    /// Recomputes |target|'s effective profile and queue placement after its base profile changed.
+    TA_REQUIRES(target.get_pi_lock())
+    static auto thread_base_profile_changed(Thread &target) -> void;
 
     /// Recomputes |target|'s effective profile after |upstream|'s base profile changed along a PI
     /// chain.
+    TA_REQUIRES(target.get_pi_lock())
     static auto upstream_thread_base_profile_changed(Thread const &upstream, Thread &target)
         -> void;
 
-    /// Propagates |upstream|'s base profile change through an OwnedWaitQueue node whose previous
-    /// inherited profile was |old_ipv|.
-    static auto upstream_thread_base_profile_changed(Thread const &upstream, OwnedWaitQueue &target,
-                                                     InheritedProfile const &old_ipv) -> void;
+    /// Recomputes |target|'s effective profile after inherited load joined its PI chain.
+    ///
+    /// Behavior: when |upstream| is non-null, its live discipline state merges into |target|;
+    /// otherwise |hint_finish| supplies the earliest upstream deadline when claiming a non-empty
+    /// queue.
+    TA_REQUIRES(target.get_pi_lock())
+    static auto pi_edge_joined(Thread &target, Thread const *upstream = nullptr,
+                               SchedTime hint_finish = SchedTime::max()) -> void;
 
-    /// Propagates |upstream|'s inherited profile across a newly added PI edge into |target|.
-    template <typename Upstream>
-    static auto join_node_to_pi_graph(Upstream const &upstream, Thread &target) -> void;
-
-    /// Propagates |upstream|'s inherited profile across a newly added PI edge into an
-    /// OwnedWaitQueue node whose previous inherited profile was |old_ipv|.
-    template <typename Upstream>
-    static auto join_node_to_pi_graph(Upstream const &upstream, OwnedWaitQueue &target,
-                                      InheritedProfile const &old_ipv) -> void;
-
-    /// Withdraws |upstream|'s inherited profile across a removed PI edge from |target|.
-    template <typename Upstream>
-    static auto split_node_from_pi_graph(Upstream &upstream, Thread &target) -> void;
-
-    /// Withdraws |upstream|'s inherited profile across a removed PI edge from an OwnedWaitQueue
-    /// node whose previous inherited profile was |old_ipv|.
-    template <typename Upstream>
-    static auto split_node_from_pi_graph(Upstream &upstream, OwnedWaitQueue &target,
-                                         InheritedProfile const &old_ipv) -> void;
+    /// Recomputes |target|'s effective profile after inherited load left its PI chain.
+    ///
+    /// Behavior: when |upstream| is non-null, |target|'s sink returns |upstream|'s proportional
+    /// share of conserved discipline lag to it.
+    TA_REQUIRES(target.get_pi_lock())
+    static auto pi_edge_split(Thread &target, Thread *upstream = nullptr) -> void;
 
     FORCE_INLINE
     static auto peek_active_mask() -> CpuMask {

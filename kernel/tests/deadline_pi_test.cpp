@@ -2,9 +2,9 @@
 /// Copyright (c) 2026 ours Developers
 //
 // DeadlinePi.*: verifies end-to-end dynamic CBS/EDF priority-inheritance propagation across the
-// four Scheduler PI entry points (thread_base_profile_changed, upstream_thread_base_profile_changed,
-// join_node_to_pi_graph, split_node_from_pi_graph), multi-hop OwnedWaitQueue chains, unowned queue
-// sinks, and discipline-ranked WaitQueue ordering.
+// four thread-only Scheduler PI entry points (thread_base_profile_changed,
+// upstream_thread_base_profile_changed, pi_edge_joined, pi_edge_split), multi-hop OwnedWaitQueue
+// chains, late-owner unowned queues, and discipline-ranked WaitQueue ordering.
 #include <ours/cpu.hpp>
 #include <ours/cpu_mask.hpp>
 #include <ours/mm/alloc_flags.hpp>
@@ -585,7 +585,7 @@ namespace {
         threads.finish();
     }
 
-    KTEST(DeadlinePi, UnownedQueueConservesWaiterLagUntilOwnerAssigned) {
+    KTEST(DeadlinePi, UnownedQueueHandsUrgentDeadlineToLateOwner) {
         if (Cpu::num_online_cpus() < 2) {
             KTEST_SKIP("needs two online CPUs to run beside an owner spinning as Deadline");
         }
@@ -615,7 +615,7 @@ namespace {
         auto const waiter_finish = SchedulerTestAccess::deadline_state(*waiter).finish_time;
 
         // Wait 8 ms with no owner, then assign a Normal owner and verify it inherits the urgent
-        // deadline and positive budget conserved by the unowned queue sink.
+        // deadline and a fresh proportional CBS slice (lag = 0) from the front waiter's key.
         _ = Thread::Current::sleep_for(Milliseconds(8), task::Interruptible::No);
 
         auto *const owner = threads.spawn("dlpi/late-owner", spin_worker, &owner_spin,
@@ -632,7 +632,7 @@ namespace {
         EXPECT_LE(owner_dl.finish_time.raw(), waiter_finish.raw(),
                   "late owner inherited waiter's urgent finish_time");
         EXPECT_GT(owner_dl.time_slice_ns.raw(), to_sched_duration(Milliseconds(4)).raw(),
-                  "unowned queue conserved waiter's unspent budget across 8 ms wait");
+                  "late owner received proportional fresh CBS budget for remaining deadline");
 
         EXPECT_EQ(c->queue.assign_owner(nullptr), Status::Ok, "cleared owner");
         EXPECT_EQ(OwnedWaitQueueTestAccess::profile_of(*owner).effective.discipline,

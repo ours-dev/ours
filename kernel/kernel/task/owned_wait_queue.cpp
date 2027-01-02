@@ -237,12 +237,8 @@ TA_NO_THREAD_SAFETY_ANALYSIS auto OwnedWaitQueue::wake_threads_locked(UnparkThre
                  "the reschedules held back below are sent with the queue's lock held");
     AutoEagerReschedDisabler const no_eager_resched;
 
-    if (auto *const old_owner = m_owner; old_owner != nullptr) {
-        begin_propagate(*this, *old_owner, REMOVE_SINGLE_EDGE_OP);
-        unlock_chain_from(*old_owner, nullptr);
-    }
-
     auto woken_onto = INVALID_CPU_NUM;
+    Thread *new_owner = nullptr;
     while (!threads.empty()) {
         auto *const thread = &*threads.front();
         threads.pop_front();
@@ -253,15 +249,30 @@ TA_NO_THREAD_SAFETY_ANALYSIS auto OwnedWaitQueue::wake_threads_locked(UnparkThre
         auto const dequeued = dequeue_waiter_locked(thread->waiter_state(), Status::Ok);
         DEBUG_ASSERT(dequeued,
                      "a waiter stays in its queue while its lock and the queue's are held");
+        // Keep the old owner attached while each woken waiter splits its edge so the sink charges
+        // its CPU and returns burned CBS budget directly to the departing waiter.
         begin_propagate(*thread, *this, REMOVE_SINGLE_EDGE_OP);
 
         if (option == WakeOption::AssignOwner && !is_empty()) {
-            DEBUG_ASSERT(m_owner == nullptr, "a wake makes one thread the owner");
-            begin_propagate(*this, *thread, ADD_SINGLE_EDGE_OP);
+            DEBUG_ASSERT(new_owner == nullptr, "a wake makes one thread the owner");
+            new_owner = thread;
+            continue;
         }
 
         woken_onto = thread->waiter_state().wake_from_queue(thread, Status::Ok);
         node_lock(*thread).release();
+    }
+
+    if (auto *const old_owner = m_owner; old_owner != nullptr) {
+        begin_propagate(*this, *old_owner, REMOVE_SINGLE_EDGE_OP);
+        unlock_chain_from(*old_owner, nullptr);
+    }
+
+    if (new_owner != nullptr) {
+        DEBUG_ASSERT(m_owner == nullptr, "the old owner was dropped before assigning the new one");
+        begin_propagate(*this, *new_owner, ADD_SINGLE_EDGE_OP);
+        woken_onto = new_owner->waiter_state().wake_from_queue(new_owner, Status::Ok);
+        node_lock(*new_owner).release();
     }
     return woken_onto;
 }
@@ -323,6 +334,14 @@ auto OwnedWaitQueue::reset_owner() -> void {
 
     auto _ = m_owner->m_owned_wait_queues.erase(m_owner->m_owned_wait_queues.iterator_to(*this));
     m_owner = nullptr;
+}
+
+auto OwnedWaitQueue::earliest_deadline_finish() -> SchedTime {
+    if (m_waiters.empty()) {
+        return SchedTime::max();
+    }
+    auto const &key = m_waiters.begin()->queue_key();
+    return key.discipline == DisciplineKind::Deadline ? key.finish : SchedTime::max();
 }
 
 TA_NO_THREAD_SAFETY_ANALYSIS
@@ -572,6 +591,11 @@ auto OwnedWaitQueue::park_and_assign_owner_locked(Thread *const curr,
 
     bool const owner_changes = m_owner != locked.new_owner;
     drop_old_owner_locked(locked, curr);
+    // Attach the new owner before parking |curr| so |curr|'s PI edge walks straight into
+    // |new_owner| without passing through an unowned queue state.
+    if (owner_changes && locked.new_owner != nullptr) {
+        begin_propagate(*this, *locked.new_owner, ADD_SINGLE_EDGE_OP);
+    }
 
     auto const status =
         park_thread_preamble_locked(curr, deadline, ThreadSignals::None, interruptible, place, tag);
@@ -579,7 +603,9 @@ auto OwnedWaitQueue::park_and_assign_owner_locked(Thread *const curr,
         begin_propagate(*curr, *this, ADD_SINGLE_EDGE_OP);
     }
 
-    take_new_owner_locked(locked, owner_changes);
+    if (m_owner != nullptr) {
+        unlock_chain_from(*m_owner, nullptr);
+    }
 
     if (status != Status::Ok) {
         return ustl::some(status);
@@ -705,6 +731,10 @@ auto OwnedWaitQueue::override_thread_base_profile(Thread *thread, BaseProfile co
         InheritedProfile const lost = inheritable_of(context.m_profile);
         context.m_profile.base = profile;
         Scheduler::thread_base_profile_changed(*thread);
+        if (raw_queue != nullptr) {
+            raw_queue->get_lock().assert_held();
+            raw_queue->requeue_waiter_locked(thread);
+        }
 
         if (owq != nullptr) {
             InheritedProfile const added = inheritable_of(context.m_profile);
@@ -778,13 +808,23 @@ auto OwnedWaitQueue::complete_propagate(Upstream &upstream, Downstream &downstre
         return;
     }
 
-    auto const notify_change = [&](auto &target, auto const &...extra) {
+    auto const notify_thread = [&](Thread &target) {
+        target.get_pi_lock().assert_held();
         if constexpr (Op == PropagateOp::AddSingleEdge) {
-            Scheduler::join_node_to_pi_graph(upstream, target, extra...);
+            if constexpr (THREAD_TO_OWQ<Upstream, Downstream>) {
+                Scheduler::pi_edge_joined(target, &upstream);
+            } else {
+                upstream.get_lock().assert_held();
+                Scheduler::pi_edge_joined(target, nullptr, upstream.earliest_deadline_finish());
+            }
         } else if constexpr (Op == PropagateOp::RemoveSingleEdge) {
-            Scheduler::split_node_from_pi_graph(upstream, target, extra...);
+            if constexpr (THREAD_TO_OWQ<Upstream, Downstream>) {
+                Scheduler::pi_edge_split(target, &upstream);
+            } else {
+                Scheduler::pi_edge_split(target, nullptr);
+            }
         } else {
-            Scheduler::upstream_thread_base_profile_changed(upstream, target, extra...);
+            Scheduler::upstream_thread_base_profile_changed(upstream, target);
         }
     };
 
@@ -802,13 +842,11 @@ auto OwnedWaitQueue::complete_propagate(Upstream &upstream, Downstream &downstre
             queue = nullptr;
             owq.get_lock().assert_held();
 
-            auto const old_ipv = owq.m_ipv;
             auto const waiter_profile = [](WaiterState const &waiter) -> InheritedProfile {
                 return inheritable_of(Thread::of(&waiter)->scheduler_state().m_profile);
             };
             apply_inherited_delta(owq.m_ipv, delta_weight, delta_util, added_min_deadline,
                                   lost_min_deadline, owq.m_waiters, waiter_profile);
-            notify_change(owq, old_ipv);
             DEBUG_ASSERT(is_sum_of(owq.m_ipv, owq.m_waiters, waiter_profile),
                          "a queue's profile is its waiters' profiles");
 
@@ -827,7 +865,11 @@ auto OwnedWaitQueue::complete_propagate(Upstream &upstream, Downstream &downstre
         };
         apply_inherited_delta(profile.inherited, delta_weight, delta_util, added_min_deadline,
                               lost_min_deadline, target.m_owned_wait_queues, owned_profile);
-        notify_change(target);
+        notify_thread(target);
+        if (auto *const raw_queue = target.waiter_state().wait_queue(); raw_queue != nullptr) {
+            raw_queue->get_lock().assert_held();
+            raw_queue->requeue_waiter_locked(&target);
+        }
         if (delta_util > Utilization{} ||
             (delta_util == Utilization{} && delta_weight > Weight{})) {
             PI_PROMOTIONS.add(1);
