@@ -26,7 +26,8 @@ When an agent receives a batch of multiple tasks (whether executed serially or
 by parallel subagents):
 
 1. **Create one batch branch off `<trunk>`:**
-   `./ours worktree add batch/<name>` (from `<trunk>`).
+   `./ours worktree batch/<name>` (from `<trunk>`; automatically runs
+   `./ours setup hooks` in the new worktree).
 1. **Run each task off `batch/<name>`:** every subagent or task branch
    (`<type>/<task>`) branches from `batch/<name>` in its own worktree, verifies
    its own scoped slice (`./ours commit`, fast Option A tier), and merges into
@@ -94,8 +95,11 @@ entries would ride into your merge commit and dirty collisions block git.
 1. **Hard verification gate (`.githooks/pre-merge-commit`):**
    Merges into `develop`, `main`, or `baseline/*` are also enforced by the
    `pre-merge-commit` git hook (which calls `./ours merge-check
-   --pre-merge-hook`). Code and tool merges cannot commit until `./ours commit
-   --base <trunk>` (or `./ours commit --full` for `main`) has passed on a clean
+   --pre-merge-hook`). `./ours setup hooks` (run automatically by `./ours
+   worktree`, or across existing worktrees with `--all-worktrees`) also sets
+   `--no-ff` on protected trunks so plain `git merge` cannot bypass the hook via
+   fast-forward. Code and tool merges cannot commit until `./ours commit --base
+   <trunk>` (or `./ours commit --full` for `main`) has passed on a clean
    worktree and recorded the branch's git tree OID in the shared ledger.
    Docs-only branches and task merges into `batch/<name>` pass without a boot
    gate.

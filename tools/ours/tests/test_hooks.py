@@ -147,6 +147,48 @@ class InstallHooks(unittest.TestCase):
         self.assertIn("does not run here", detail)
         self.assertIsNone(self.effective(wt))
 
+    def test_protected_trunks_force_no_ff_and_trigger_pre_merge_commit(self):
+        """Enabling hooks sets --no-ff on protected trunks so plain `git merge`
+        cannot fast-forward past `.githooks/pre-merge-commit`."""
+        self.git(self.main, "worktree", "add", "-q", str(self.base / "wt-base"), "-b", "baseline/20261201")
+        wt = self.base / "wt-base"
+        # Copy pre-merge-commit stub that always blocks so we prove git runs it.
+        hook = wt / ".githooks/pre-merge-commit"
+        hook.write_text("#!/bin/sh\necho blocked-by-pre-merge-commit >&2\nexit 1\n")
+        hook.chmod(0o755)
+        self.assertEqual(hooks.enable(wt)[0], "enabled")
+        for branch in ("main", "develop", "baseline/20261201"):
+            val = self.git(wt, "config", "--get", f"branch.{branch}.mergeoptions").stdout.strip()
+            self.assertEqual(val, "--no-ff")
+        # Create a fast-forwardable feature branch off baseline/20261201.
+        feat = self.base / "feat-ff"
+        self.git(wt, "worktree", "add", "-q", str(feat), "-b", "feat/ff")
+        (feat / "x.txt").write_text("hi\n")
+        self.git(feat, "add", "x.txt")
+        self.git(feat, "commit", "-q", "-m", "feat")
+        # Plain `git merge feat/ff` (without --no-ff) must still fire pre-merge-commit!
+        merged = self.git(wt, "merge", "-m", "land", "feat/ff")
+        self.assertNotEqual(merged.returncode, 0)
+        self.assertIn("blocked-by-pre-merge-commit", merged.stderr)
+        # Non-protected branches are not forced to --no-ff.
+        self.assertEqual(
+            self.git(wt, "config", "--get", "branch.feat/ff.mergeoptions").stdout.strip(),
+            "",
+        )
+
+    def test_all_worktrees_enables_ready_and_skips_old(self):
+        ready = self.worktree("ready")
+        old = self.worktree("old", adopted=False)
+        code, out = self.run_cli(self.main, "--all-worktrees")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.effective(self.main), ".githooks")
+        self.assertEqual(self.effective(ready), ".githooks")
+        self.assertIsNone(self.effective(old))
+        self.assertIn("unavailable", out)
+        # Re-running --check passes because every ready worktree is enabled.
+        check_code, _ = self.run_cli(self.main, "--all-worktrees", "--check")
+        self.assertEqual(check_code, 0)
+
 
 @contextlib.contextmanager
 def _chdir(path):
