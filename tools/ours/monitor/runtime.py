@@ -41,8 +41,8 @@ STRUCT_SPECS = (
      ("m_num_queued", "m_utilization", "m_num_runnable")),
     ("Thread", "Thread", "ours/task/thread.hpp",
      ("m_canary", "m_arch_thread", "m_name", "m_aspace", "m_user_callbacks", "m_stack", "m_tid",
-      "m_resource_lock", "m_flags", "m_state", "m_pi_lock", "m_scheduler_state",
-      "m_waiter_state")),
+      "m_resource_lock", "m_flags", "m_state", "m_is_idle", "m_pi_lock",
+      "m_scheduler_state", "m_waiter_state")),
     ("Stack", "Stack", "ours/mm/stack.hpp", ("m_base", "m_size")),
     ("ChainLock", "ChainLock", "ours/sync/chain_lock.hpp", ("m_holder",)),
     ("SchedulerState", "SchedulerState", "ours/task/scheduler_state.hpp",
@@ -499,7 +499,7 @@ class RuntimeReader:
         state = self._enum("ThreadState", raw_state)
         raw_flags = _u32(tbuf, tm["m_flags"])
         flags = _decode_flags(raw_flags, self._layout.dwarf.enums["ThreadFlags"])
-        idle = "Idle" in flags
+        idle = bool(_u8(tbuf, tm["m_is_idle"]))
 
         resource_lock = _lock_holder(_u64(tbuf, tm["m_resource_lock"]))
         pi_off = tm["m_pi_lock"] + self._s("ChainLock").members["m_holder"]

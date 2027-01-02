@@ -788,7 +788,7 @@ def _thread_report(target: lldb.SBTarget, address: int, found_on: int | None) ->
     util = _fixed(_child(dl_params, "utilization"))
     dl_cap = _word(_child(dl_params, "capacity"))
     dl_period = _word(_child(dl_params, "deadline"))
-    idle = "Idle" in _enum(_child(thread, "m_flags"))
+    idle = _word(_child(thread, "m_is_idle")) == 1
     queue = _child(waiter, "m_waitqueue")
     queue_at = _word(queue)
 
@@ -807,7 +807,7 @@ def _thread_report(target: lldb.SBTarget, address: int, found_on: int | None) ->
     out = [
         f"{label!r} tid={_shown(_word(_child(thread, 'm_tid')))} @ {address:#x}",
         f"  state    {state}   signals {_enum(_child(thread, 'm_signals'))}"
-        f"   flags {_enum(_child(thread, 'm_flags'))}",
+        f"   flags {_enum(_child(thread, 'm_flags'))}{'  (idle thread)' if idle else ''}",
         f"  cpu      on={on_cpu} ({placed})"
         f" last={_shown(_word(_child(context, 'm_last_cpu')))}"
         f" wake={_shown(_word(_child(context, 'm_wake_cpu')))}",

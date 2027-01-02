@@ -708,11 +708,11 @@ vmours: file format elf64-x86-64
               DW_AT_byte_size\t(0x04)
               DW_AT_decl_file\t("./kernel/include/ours/task/thread.hpp")
 0x00000051:   DW_TAG_enumerator
-                DW_AT_name\t("Interruptible")
+                DW_AT_name\t("Detached")
                 DW_AT_const_value\t(1)
 0x00000052:   DW_TAG_enumerator
-                DW_AT_name\t("Idle")
-                DW_AT_const_value\t(8)
+                DW_AT_name\t("Joined")
+                DW_AT_const_value\t(2)
 
 0x00000060: DW_TAG_enumeration_type
               DW_AT_name\t("State")
@@ -841,6 +841,9 @@ vmours: file format elf64-x86-64
 0x00000149:   DW_TAG_member
                 DW_AT_name\t("m_state")
                 DW_AT_data_member_location\t(0x9c)
+0x00000149a:   DW_TAG_member
+                DW_AT_name\t("m_is_idle")
+                DW_AT_data_member_location\t(0xa4)
 0x0000014a:   DW_TAG_member
                 DW_AT_name\t("m_pi_lock")
                 DW_AT_data_member_location\t(0xc0)
@@ -1093,7 +1096,7 @@ class RuntimeMemory(Memory):
         _put_u64(t0, 0x70 + 0x10, 0x4000)
         _put_u64(t0, 0x08 + 0x10, 0xffff800000103800)  # 0x800 used
         _put_u64(t0, 0x88, 1)  # tid
-        _put_u32(t0, 0x98, 8)  # Idle
+        _put_u8(t0, 0xa4, 1)  # is_idle
         _put_u8(t0, 0x9c, 1)  # Running
         _put_u32(t0, 0xd0 + 0xd0, 0)  # last_cpu
         _put_u32(t0, 0xd0 + 0xd8 + 0x00, 0)  # placement.cpu
@@ -1112,7 +1115,7 @@ class RuntimeMemory(Memory):
         _put_u64(t1, 0x08 + 0x10, 0xffff800000203000)
         _put_u64(t1, 0x88, 42)
         _put_u64(t1, 0x90, 1)  # resource_lock held by cpu0
-        _put_u32(t1, 0x98, 1)  # Interruptible
+        _put_u32(t1, 0x98, 1)  # Detached
         _put_u8(t1, 0x9c, 1)  # Running
         _put_u64(t1, 0xc0 + 0x08, 0)  # pi_lock free
         eff = 0xd0 + 0x58 + 0x28

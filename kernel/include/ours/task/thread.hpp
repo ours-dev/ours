@@ -48,6 +48,11 @@ namespace task {
     struct ExceptionContext;
     enum class ExceptionOutcome : u8;
 
+    // Every byte a thread is made of has a name: a gap is a padding member, sized to be renamed into
+    // the next field that needs the room.
+#pragma clang diagnostic push
+#pragma clang diagnostic error "-Wpadded"
+
     class TaskState {
         using Self = TaskState;
 
@@ -90,6 +95,8 @@ namespace task {
 
       private:
         i32 m_retcode;
+        [[maybe_unused]]
+        u32 m_padding0{};
         ThreadStartRoutine m_entry_point;
         void *m_arg;
         sync::Event m_exited;
@@ -385,12 +392,11 @@ namespace task {
 
         /// Whether this thread is a per-CPU idle thread.
         ///
-        /// Behavior: reads m_flags without its lock because Idle is set once during
-        /// IdlePowerThread::init() before publication and never changes.
-        TA_NO_THREAD_SAFETY_ANALYSIS
+        /// Behavior: the answer never changes once the thread can run, so any CPU may ask with no
+        /// lock held.
         FORCE_INLINE
         auto is_idle_thread() const -> bool {
-            return !!(m_flags & Flags::Idle);
+            return m_is_idle;
         }
 
         FORCE_INLINE
@@ -466,21 +472,14 @@ namespace task {
       private:
         enum class Flags : u32 {
             None = 0,
-            Interruptible = 0_bit,
-            SignalPending = 1_bit,
-            Detached = 2_bit,
-
-            /// I'm a idle thread
-            Idle = 3_bit,
-
-            Restricted = 4_bit,
+            Detached = 0_bit,
 
             /// A join() has claimed the right to reap this thread. Never set
             /// together with Detached: exactly one party frees a thread, the
             /// thread itself (Detached) or its one joiner (Joined).
-            Joined = 5_bit,
+            Joined = 1_bit,
 
-            NoFree = 30_bit,
+            NoFree = 2_bit,
         };
         USTL_ENABLE_INNER_ENUM_BITMASK(Flags);
 
@@ -560,8 +559,13 @@ namespace task {
             ktl::write_once(m_signals, m_signals & ~signal);
         }
 
-        TA_REQUIRES(get_pi_lock()) FORCE_INLINE auto set_flag_idle() -> void {
-            m_flags |= Flags::Idle;
+        /// Makes this thread a per-CPU idle thread, for good.
+        ///
+        /// Pre:
+        ///   - No CPU has run the thread, and none can yet.
+        FORCE_INLINE
+        auto mark_idle() -> void {
+            m_is_idle = true;
         }
 
         TA_REQUIRES(get_pi_lock()) FORCE_INLINE auto set_flag_nofree() -> void {
@@ -617,6 +621,11 @@ namespace task {
 
         gktl::Canary m_canary{this};
 
+        /// Under the PI lock: every path that changes the thread's fate already holds it (detach(),
+        /// Current::exit(), suspend_or_kill(), resume()). Detached and Joined change after the
+        /// thread is published; NoFree is set before it is.
+        Flags m_flags TA_GUARDED(get_pi_lock());
+
         /// Written once by spawn_etc()/init_first() before the thread is published, then touched
         /// only by the context switch, which one CPU at a time does to a thread
         /// (SchedulerState::on_cpu()). No lock is taken by any reader, and none is needed.
@@ -649,13 +658,15 @@ namespace task {
         lockdep::Lock<sync::SpinLock> m_resource_lock{
             lockdep::lock_class<struct ThreadResourceLock>};
 
-        /// Under the PI lock: every path that changes the thread's fate already holds it (detach(),
-        /// Current::exit(), suspend_or_kill(), resume()), and Detached is the only bit that changes
-        /// after the thread is published (Idle and NoFree are set before it is).
-        Flags m_flags TA_GUARDED(get_pi_lock());
-
         /// See state() for the one exception to the lock, and for who reads it without.
         State m_state TA_GUARDED(get_pi_lock());
+
+        /// Written only by mark_idle(), before the thread can run, and read with no lock. Not one
+        /// of m_flags: join() and detach() write that word while a CPU asks is_idle_thread().
+        bool m_is_idle;
+        [[maybe_unused]]
+        u16 m_padding0{};
+
         ThreadSignals m_signals TA_GUARDED(get_pi_lock());
 
         /// The sampler's request to walk this thread's user stack on its way
@@ -738,6 +749,8 @@ namespace task {
         USTL_DECLARE_LIST(Thread, MigratingList, Thread::MigratingListOption);
         USTL_DECLARE_LIST(Thread, UnparkList, Thread::UnparkListOption);
     };
+
+#pragma clang diagnostic pop
 
     class Thread::Current: public mm::CpuLocal::Current<Thread *> {
       public:

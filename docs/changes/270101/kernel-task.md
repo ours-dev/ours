@@ -60,3 +60,48 @@ None.
 1. Why must an exiting thread be Dying before it gives its queues back, not after?
 2. Why does a kill of a thread never started let go of it only once its PI lock is dropped?
 3. Why may the switch off the boot thread go past the scheduler?
+
+## Title: Idle is a field of its own, and Thread is smaller, aligned, and has no unnamed padding (T-0104) (2027-01-01)
+
+**Files**
+- `kernel/include/ours/task/thread.hpp`, `kernel/kernel/task/thread.cpp`, `kernel/kernel/task/idle_power_thread.cpp` — `m_is_idle`, the order of the members, the bits of `Flags`, the thread cache
+- `kernel/include/ours/task/scheduler_state.hpp`, `wait_queue_base.hpp` — the order of the members, padding
+- `scheduler_profiles.hpp`, `preemption_state.hpp`, `dpc.hpp`, `alloc_state.hpp`, lockdep's `thread_lock_state.hpp` — padding
+- `tools/ours/emu/lldb_ours.py`, `tools/ours/monitor/runtime.py` — read `m_is_idle`
+- `.agents/skills/language/modern-cpp-development/references/conventions.md` — the rule on padding
+
+**Symptom**
+Latent, no wrong answer seen. `is_idle_thread()` read `m_flags` without a lock while `join()` or `detach()` on another CPU wrote it.
+
+**Cause**
+The comment argued from the bit: Idle never changes once the thread can run. But the unit of a read is the word, not the bit, and `Detached` and `Joined` in the same word do change, by plain `|=` and `&=` under the PI lock. A plain read beside a plain write is a data race whatever the bits say. `TA_NO_THREAD_SAFETY_ANALYSIS` on the reader kept the compiler from saying so. Facts may share a word only if they share their protection.
+
+**Change**
+- `return !!(m_flags & Flags::Idle);` is `return m_is_idle;`, a `bool` written by `mark_idle()` before the thread can run. It needs no atomic, as `on_cpu()` does, because nothing is ordered by it and it never changes again. The annotation is gone.
+- `Flags` keeps `Detached`, `Joined` and `NoFree`. `Interruptible`, `SignalPending` and `Restricted` had no use.
+- Members used together stand together, and small ones fill each other's gaps: 976 bytes became 944, and 896 with T-0105. `m_placement`, `m_on_cpu` and `m_runqueue_state` are adjacent; a waiter's key is beside its tree hook.
+- `ThreadCache` has `CacheAlign`. Before, an object started on any multiple of 8, so which members shared a line differed from thread to thread.
+- Each gap in the kernel's own types is a padding member, and `-Wpadded` is an error around them.
+
+**Reference**
+Linux keeps `on_cpu` a field of `task_struct` apart from `flags`. The rule on padding is the user's.
+
+**Verification**
+- `./ours commit --base baseline/20260824` on the merged branch: the checks, 896 tool tests, dbg 53 passed, rel 59, host tests 255, kernel tests 328, no failures. With `lockdep_enable=true`: both boots, host tests 255, `ThreadLife` 10.
+- `ThreadLife.EverySpawnedThreadStartsOnACacheLine` failed before `CacheAlign`. `-Wpadded` named the 12 gaps that the debug information showed, and one more with lockdep on.
+- The cache hit rate: not measured. No test shows the data race.
+
+**Deliberately not done**
+- The containers of ustl keep 23 bytes of unnamed padding in a `Thread`.
+- Idle threads are not in `ThreadCache`, so they are not aligned by it.
+
+**How it was found**
+By reading, from the user's question why `on_cpu` is not one of `Flags`.
+
+**The user's prediction**
+None.
+
+**Three questions you should be able to answer**
+1. Why can `m_on_cpu` not be cleared under the PI lock?
+2. Why is a read of a bit that never changes still a data race?
+3. Why does the order of the members say little about cache lines until the object is aligned?

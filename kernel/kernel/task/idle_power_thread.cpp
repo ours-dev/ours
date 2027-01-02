@@ -167,11 +167,11 @@ auto IdlePowerThread::init() -> void {
     // Its CPU is not ready to switch away from it before run(), which ends this.
     m_thread->preemption_state().disable_preemption();
 
-    // Nobody else can see the thread yet, so the lock orders nothing; it is taken because the flag
-    // setters require it.
+    m_thread->mark_idle();
+    // No CPU runs the thread yet, so the lock orders nothing; it is taken because the flag setter
+    // requires it.
     {
         Guard guard{m_thread->get_pi_lock(), IrqSave};
-        m_thread->set_flag_idle();
         m_thread->set_flag_nofree();
     }
 }
