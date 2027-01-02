@@ -283,32 +283,63 @@ profile changed.
 ## ours::task::Scheduler::upstream_thread_base_profile_changed
 
 ```cpp
-template <typename Target>
-static auto upstream_thread_base_profile_changed(Thread const &upstream, Target &target)
+static auto upstream_thread_base_profile_changed(Thread const &upstream, Thread &target)
     -> void;
 ```
 
 Recomputes |target|'s effective profile after |upstream|'s base profile changed
 along a PI chain.
 
+## ours::task::Scheduler::upstream_thread_base_profile_changed
+
+```cpp
+static auto upstream_thread_base_profile_changed(Thread const &upstream, OwnedWaitQueue &target,
+                                                 InheritedProfile const &old_ipv) -> void;
+```
+
+Propagates |upstream|'s base profile change through an OwnedWaitQueue node whose
+previous inherited profile was |old_ipv|.
+
 ## ours::task::Scheduler::join_node_to_pi_graph
 
 ```cpp
-template <typename Upstream, typename Target>
-static auto join_node_to_pi_graph(Upstream const &upstream, Target &target) -> void;
+template <typename Upstream>
+static auto join_node_to_pi_graph(Upstream const &upstream, Thread &target) -> void;
 ```
 
 Propagates |upstream|'s inherited profile across a newly added PI edge into
 |target|.
 
+## ours::task::Scheduler::join_node_to_pi_graph
+
+```cpp
+template <typename Upstream>
+static auto join_node_to_pi_graph(Upstream const &upstream, OwnedWaitQueue &target,
+                                  InheritedProfile const &old_ipv) -> void;
+```
+
+Propagates |upstream|'s inherited profile across a newly added PI edge into an
+OwnedWaitQueue node whose previous inherited profile was |old_ipv|.
+
 ## ours::task::Scheduler::split_node_from_pi_graph
 
 ```cpp
-template <typename Upstream, typename Target>
-static auto split_node_from_pi_graph(Upstream &upstream, Target &target) -> void;
+template <typename Upstream>
+static auto split_node_from_pi_graph(Upstream &upstream, Thread &target) -> void;
 ```
 
 Withdraws |upstream|'s inherited profile across a removed PI edge from |target|.
+
+## ours::task::Scheduler::split_node_from_pi_graph
+
+```cpp
+template <typename Upstream>
+static auto split_node_from_pi_graph(Upstream &upstream, OwnedWaitQueue &target,
+                                     InheritedProfile const &old_ipv) -> void;
+```
+
+Withdraws |upstream|'s inherited profile across a removed PI edge from an
+OwnedWaitQueue node whose previous inherited profile was |old_ipv|.
 
 ## ours::task::Scheduler::peek_idle_mask
 

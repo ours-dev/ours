@@ -331,7 +331,6 @@ class OwnedWaitQueue final: public WaitQueueBase {
 
     Thread *m_owner;
     InheritedProfile m_ipv{};
-    EffectiveProfile m_effective{};
     DeadlineDynamicState m_dynamic_deadline{};
 
     ustl::collections::intrusive::ListMemberHook<> m_managed_hook;
