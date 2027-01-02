@@ -4,6 +4,11 @@
 #define SAMPLER_STACK_SAMPLE_REQUEST_HPP 1
 
 namespace sampler {
+// Every byte a thread is made of has a name: a gap is a padding member, sized to be renamed into
+// the next field that needs the room.
+#pragma clang diagnostic push
+#pragma clang diagnostic error "-Wpadded"
+
 /// A request to sample a thread's user stack: where the sampling timer found
 /// the thread in user space, and which run of which session asked. The timer
 /// makes one and hands it to the thread; the thread keeps it, opaque, and
@@ -41,6 +46,7 @@ class StackSampleRequest final {
     u64 m_fp = 0;
     u64 m_generation = 0;
 };
+#pragma clang diagnostic pop
 } // namespace sampler
 
 #endif // SAMPLER_STACK_SAMPLE_REQUEST_HPP

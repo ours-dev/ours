@@ -3,65 +3,24 @@
 #ifndef USTL_COLLECTIONS_INTRUSIVE_PACK_OPTIONS_HPP
 #define USTL_COLLECTIONS_INTRUSIVE_PACK_OPTIONS_HPP 1
 
-#include <utility>
-
-#include <cstddef>
-
 namespace ustl::collections::intrusive {
-template <typename... Types>
-struct Typelist final {};
+namespace detail {
+    /// |Packed| with each of |Options| packed around it in turn.
+    template <typename Packed, typename... Options>
+    struct DoPack final {
+        using Type = Packed;
+    };
 
-template <std::size_t Index, typename List>
-struct TypelistElement;
+    template <typename Packed, typename First, typename... Remaining>
+    struct DoPack<Packed, First, Remaining...> final {
+        using Type = typename DoPack<typename First::template Pack<Packed>, Remaining...>::Type;
+    };
+} // namespace detail
 
-template <std::size_t Index, typename Head, typename... Tail>
-struct TypelistElement<Index, Typelist<Head, Tail...>>
-    : TypelistElement<Index - 1, Typelist<Tail...>> {};
-
-template <typename Head, typename... Tail>
-struct TypelistElement<0, Typelist<Head, Tail...>> {
-    using Type = Head;
-};
-
-template <typename List>
-struct InvertTypelist;
-
-template <>
-struct InvertTypelist<Typelist<>> final {
-    using Type = Typelist<>;
-};
-
-template <typename... Types>
-struct InvertTypelist<Typelist<Types...>> final {
-  private:
-    template <std::size_t... Indices>
-    static auto reverse(std::index_sequence<Indices...>) -> Typelist<
-        typename TypelistElement<sizeof...(Types) - Indices - 1, Typelist<Types...>>::Type...>;
-
-  public:
-    using Type = decltype(reverse(std::index_sequence_for<Types...>{}));
-};
-
-template <typename List>
-struct DoPack;
-
-template <typename Option>
-struct DoPack<Typelist<Option>> final {
-    using Type = Option;
-};
-
-template <typename First, typename... Remaining>
-struct DoPack<Typelist<First, Remaining...>> final {
-    using Type = typename First::template Pack<typename DoPack<Typelist<Remaining...>>::Type>;
-};
-
+/// The defaults with each option packed around them, so that a later option hides an earlier one.
 template <typename DefaultOptions, typename... Options>
 struct PackOptions final {
-  private:
-    using ReversedOptions = typename InvertTypelist<Typelist<DefaultOptions, Options...>>::Type;
-
-  public:
-    using Type = typename DoPack<ReversedOptions>::Type;
+    using Type = typename detail::DoPack<DefaultOptions, Options...>::Type;
 };
 } // namespace ustl::collections::intrusive
 
