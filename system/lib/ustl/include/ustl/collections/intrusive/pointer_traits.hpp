@@ -18,43 +18,47 @@ namespace detail {
     template <typename T>
     using PointerReference = std::conditional_t<std::is_void_v<T>, VoidReference, T> &;
 
-    template <typename PtrMut, typename = void>
+    template <typename PtrMut>
     struct PointerElementType final {
         using Type = typename std::pointer_traits<PtrMut>::element_type;
     };
 
     template <typename PtrMut>
-    struct PointerElementType<PtrMut, std::void_t<typename PtrMut::ElementType>> final {
+        requires requires { typename PtrMut::ElementType; }
+    struct PointerElementType<PtrMut> final {
         using Type = typename PtrMut::ElementType;
     };
 
-    template <typename PtrMut, typename = void>
+    template <typename PtrMut>
     struct PointerDifferenceType final {
         using Type = typename std::pointer_traits<PtrMut>::difference_type;
     };
 
     template <typename PtrMut>
-    struct PointerDifferenceType<PtrMut, std::void_t<typename PtrMut::DifferenceType>> final {
+        requires requires { typename PtrMut::DifferenceType; }
+    struct PointerDifferenceType<PtrMut> final {
         using Type = typename PtrMut::DifferenceType;
     };
 
-    template <typename PtrMut, typename Difference, typename = void>
+    template <typename PtrMut, typename Difference>
     struct PointerSizeType final {
         using Type = std::make_unsigned_t<Difference>;
     };
 
     template <typename PtrMut, typename Difference>
-    struct PointerSizeType<PtrMut, Difference, std::void_t<typename PtrMut::Size>> final {
+        requires requires { typename PtrMut::Size; }
+    struct PointerSizeType<PtrMut, Difference> final {
         using Type = typename PtrMut::Size;
     };
 
-    template <typename PtrMut, typename Element, typename = void>
+    template <typename PtrMut, typename Element>
     struct PointerReferenceType final {
         using Type = PointerReference<Element>;
     };
 
     template <typename PtrMut, typename Element>
-    struct PointerReferenceType<PtrMut, Element, std::void_t<typename PtrMut::RefMut>> final {
+        requires requires { typename PtrMut::RefMut; }
+    struct PointerReferenceType<PtrMut, Element> final {
         using Type = typename PtrMut::RefMut;
     };
 } // namespace detail
