@@ -242,25 +242,18 @@ auto Thread::suspend_or_kill(SuspendOrKillOp op) -> Status {
     // wait for the queue: it lets the lock go and says so, and the transaction
     // tries again, under the same token, from what the thread is doing by then.
     using Transaction = kconcurrent::ChainLockTransaction;
-    auto const result = Transaction::until_done(lockdep::IrqSaveAndPreemptDisable,
-                                                [&]() -> Transaction::Result<SuspendOrKillResult> {
-                                                    auto const attempt = try_suspend_or_kill(op);
-                                                    if (attempt == SuspendOrKillResult::Retry) {
-                                                        return Transaction::Action::Backoff;
-                                                    }
-                                                    return attempt;
-                                                });
-    if (result == SuspendOrKillResult::NeverStarted) {
-        // Outside the transaction: telling the joiner takes its PI lock, and nothing orders it
-        // inside this thread's.
-        let_go_after_exit();
-    }
+    Transaction::until_done(lockdep::IrqSaveAndPreemptDisable, [&]() -> Transaction::Result<> {
+        if (!try_suspend_or_kill(op)) {
+            return Transaction::Action::Backoff;
+        }
+        return Transaction::Done{};
+    });
     return Status::Ok;
 }
 
-/// One go at suspend_or_kill(), run in its transaction. Retry has done nothing
-/// to the thread beyond setting the signal, which is the same on every go.
-auto Thread::try_suspend_or_kill(SuspendOrKillOp op) -> SuspendOrKillResult {
+/// Run in suspend_or_kill()'s transaction. False has done nothing to the thread
+/// beyond setting the signal, which is the same on every go.
+auto Thread::try_suspend_or_kill(SuspendOrKillOp op) -> bool {
     auto const is_to_kill = SuspendOrKillOp::Kill == op;
 
     // The caller's transaction has interrupts and preemption off for as long as the PI lock is
@@ -269,7 +262,7 @@ auto Thread::try_suspend_or_kill(SuspendOrKillOp op) -> SuspendOrKillResult {
     sync::ChainGuard const thread_guard{get_pi_lock().lock()};
     get_pi_lock().assert_held();
     if (is_state_leaving()) {
-        return SuspendOrKillResult::Done;
+        return true;
     }
 
     // Before any branch below wakes the thread: it must see the signal on its next run
@@ -332,29 +325,25 @@ auto Thread::try_suspend_or_kill(SuspendOrKillOp op) -> SuspendOrKillResult {
             // the same reason.
             auto const wq = m_waiter_state.wait_queue();
             if (wq != nullptr && !wq->try_unpark_thread(this, wakeup_status)) {
-                return SuspendOrKillResult::Retry;
+                return false;
             }
             break;
         }
         case State::Initial: {
-            // Only resume() starts a thread: whoever made it may not be done with it.
-            if (!is_to_kill) {
-                break;
+            // A suspend does not start it: whoever made it may not be done with it. A kill does,
+            // so that it ends as every thread does, in its own exit(). The trampoline meets the
+            // signal ahead of the entry, so what its maker had yet to set up for that is not read.
+            if (is_to_kill) {
+                Scheduler::unpark_thread(this, UnparkOptions::Initial);
             }
-            // Its callbacks would have to be told, and they may block.
-            DEBUG_ASSERT(!is_user_thread(), "user thread |{}| is killed before its start", name());
-            set_state_dead();
-            if (!!(m_flags & Flags::Detached)) {
-                erase_from_global_list();
-            }
-            return SuspendOrKillResult::NeverStarted;
+            break;
         }
         case State::Dying:
         case State::Dead:
             break;
     }
 
-    return SuspendOrKillResult::Done;
+    return true;
 }
 
 /// The joiner side of option B in .agents/tasks/thread-join/DESIGN.md; the
@@ -506,20 +495,7 @@ auto Thread::let_go_after_exit() -> void {
     if (!(flags & Flags::Detached)) {
         // The last touch: its joiner may free it as soon as it reads this.
         m_task_state.exited().signal(Status::Ok);
-        return;
     }
-    if (!(flags & Flags::NoFree)) {
-        [[maybe_unused]]
-        auto const status = DpcRunner::enqueue(m_reap_dpc, DpcRunner::Level::Normal);
-        DEBUG_ASSERT(Status::Ok == status);
-    }
-}
-
-auto Thread::reap(Dpc *const dpc) -> void {
-    auto *const thread = dpc->arg<Self>();
-    // The Dpc goes with the thread.
-    DpcRunner::release(*dpc);
-    thread->destroy();
 }
 
 auto Thread::trampoline() -> void {
@@ -926,6 +902,7 @@ auto Thread::Current::exit(i32 retcode) -> void {
     }
     OwnedWaitQueue::disown_all_queues(current_thread);
 
+    auto frees_itself = false;
     {
         // Ends with this block: no lock goes into the scheduler. The disablers above keep
         // interrupts and preemption off from here to the switch.
@@ -936,11 +913,27 @@ auto Thread::Current::exit(i32 retcode) -> void {
         // A joinable thread stays on the list until it is joined.
         if (!!(current_thread->m_flags & Flags::Detached)) {
             current_thread->erase_from_global_list();
+            frees_itself = !(current_thread->m_flags & Flags::NoFree);
         }
     }
 
-    // Who waits for this thread, or frees it, is told by the switch away from it
-    // (let_go_after_exit()): until then it runs on its stack, Dead or not.
+    // On the stack it frees, which lasts until destroy(): release() ends the queue's use of it
+    // first. It runs only after the switch away from here, as its worker is pinned to this CPU and
+    // preemption stays off until then.
+    Dpc reap_dpc{[](Dpc *const dpc) {
+                     auto *const thread = dpc->arg<Thread>();
+                     DpcRunner::release(*dpc);
+                     thread->destroy();
+                 },
+                 current_thread};
+    if (frees_itself) {
+        [[maybe_unused]]
+        auto const status = DpcRunner::enqueue(reap_dpc, DpcRunner::Level::Normal);
+        DEBUG_ASSERT(Status::Ok == status);
+    }
+
+    // Who waits to join this thread is told by the switch away from it (let_go_after_exit()):
+    // until then it runs on its stack, Dead or not.
     //
     // Nothing wakes a Dead thread, so nobody waits for this one to be off its CPU with a lock
     // held: what follows may take any lock it needs.

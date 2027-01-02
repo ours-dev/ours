@@ -69,7 +69,7 @@ ours_syscalls_event_ring = [
       "Rights::Mint so recipients can never forge or alter sender identity.",
       "A zero |badge| needs Rights::Duplicate and keeps the source's badge.",
       "Minting from an EventRing handle yields a handle to its built-in",
-      "Endpoint.",
+      "Endpoint. The name of a reply is no handle and answers AccessDenied.",
     ]
     args = [
       {

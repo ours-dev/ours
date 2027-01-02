@@ -9,9 +9,9 @@
 
 #include <atomic>
 #include <limits>
+#include <utility>
 
 #include <ustl/rc.hpp>
-#include <ustl/util/move.hpp>
 
 namespace ours::mm {
 /// Replaces the calling thread's placement policy with |policy|, none when null, and returns the
@@ -69,8 +69,8 @@ class AllocState final {
     /// reference outside the lock.
     [[nodiscard]]
     auto replace_policy(ustl::Arc<AllocPolicy> policy) -> ustl::Arc<AllocPolicy> {
-        auto replaced = ustl::move(m_policy);
-        m_policy = ustl::move(policy);
+        auto replaced = std::move(m_policy);
+        m_policy = std::move(policy);
         m_has_policy.store(!!m_policy, std::memory_order_release);
         m_policy_turns = 0;
         return replaced;

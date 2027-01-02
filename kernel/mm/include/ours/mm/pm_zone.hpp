@@ -13,6 +13,7 @@
 
 #include <array>
 #include <atomic>
+#include <concepts>
 #include <type_traits>
 #include <utility>
 
@@ -21,7 +22,6 @@
 #include <ustl/collections/intrusive/slist.hpp>
 #include <ustl/collections/static_vec.hpp>
 #include <ustl/option.hpp>
-#include <ustl/traits/is_invocable.hpp>
 #include <ustl/views/span.hpp>
 
 namespace ours::mm {
@@ -194,7 +194,7 @@ class PmZone {
     /// added or destroyed after. A node's fallback order does not serve: it lists the other nodes'
     /// zones too, so each zone would be counted once per node.
     template <typename F>
-        requires ustl::traits::Invocable<F, PmZone &>
+        requires std::invocable<F, PmZone &>
     static auto for_each(F &&f) -> void {
         for (auto const &row: TABLE) {
             for (auto *const zone: row) {

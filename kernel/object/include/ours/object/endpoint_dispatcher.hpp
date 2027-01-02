@@ -6,11 +6,15 @@
 #include <ours/lockdep.hpp>
 #include <ours/object/dispatcher.hpp>
 #include <ours/object/handle.hpp>
-#include <ours/sync/mutex.hpp>
+#include <ours/sync/spin_lock.hpp>
 #include <ours/types.hpp>
 
 #include <array>
 #include <atomic>
+#include <span>
+
+#include <ustl/collections/static_vec.hpp>
+#include <ustl/rc.hpp>
 
 namespace ours::object {
 /// Rights a freshly created endpoint handle carries. Write is what a send asks for; Read and
@@ -24,61 +28,38 @@ using EndpointDispatcherBase = SoloDispatcher<EndpointDispatcher, RIGHTS_DEFAULT
 
 /// Where callers send: a name for a service that stays while the rings serving it come and go.
 ///
-/// The object holds which workers are attached and whose turn it is, and nothing of what a worker
-/// is: a worker is a number its attacher chose, never zero. Attaching and detaching take the
-/// object's lock; a sender reads the list with no lock, so it may read one that is changing and
-/// must check that the worker it picked is still there.
+/// The object holds which rings are attached and whose turn it is. It keeps none of them alive: a
+/// ring that has closed is passed over, and dropped at the next attach. The list is changed and
+/// copied under one lock, so a sender always sees it whole.
 class EndpointDispatcher final: public EndpointDispatcherBase {
     using Base = EndpointDispatcherBase;
     using Self = EndpointDispatcher;
+    using WeakRing = ustl::Weak<EventRingDispatcher, ustl::sync::ThreadSafePolicy>;
 
   public:
     static constexpr u32 MAX_WORKERS = 8;
 
+    /// The open rings attached at one moment, in the order they were attached. It keeps them alive,
+    /// so it is dropped in thread context with no spin lock held.
+    using Workers = ustl::collections::StaticVec<ustl::Arc<EventRingDispatcher>, MAX_WORKERS>;
+
     [[nodiscard]]
     static auto create(KernelHandle<EndpointDispatcher> *out, Rights *rights) -> Status;
 
-    /// Adds |worker|, after dropping those |is_live| says are gone: a worker that died is not
-    /// detached by anyone. True also when it is attached already; false when the list is full.
-    template <typename IsLive>
+    /// Adds |ring|, after dropping the rings that have closed: nobody detaches those.
+    ///
+    /// Returns:
+    ///   - true: it is attached, or was already.
+    ///   - false: MAX_WORKERS open rings are.
     [[nodiscard]]
-    auto attach(u64 const worker, IsLive is_live) -> bool {
-        Guard guard{get_lock()};
-        u32 kept = 0;
-        for (u32 i = 0; i < m_count.load(std::memory_order_relaxed); ++i) {
-            auto const present = m_workers[i].load(std::memory_order_relaxed);
-            if (is_live(present)) {
-                m_workers[kept++].store(present, std::memory_order_release);
-            }
-        }
-        publish_locked(kept);
-        for (u32 i = 0; i < kept; ++i) {
-            if (m_workers[i].load(std::memory_order_relaxed) == worker) {
-                return true;
-            }
-        }
-        if (kept == MAX_WORKERS) {
-            return false;
-        }
-        m_workers[kept].store(worker, std::memory_order_release);
-        publish_locked(kept + 1u);
-        return true;
-    }
+    auto attach(ustl::Arc<EventRingDispatcher> const &ring) -> bool;
 
-    /// False when |worker| is not attached.
+    /// False when |ring| is not attached.
     [[nodiscard]]
-    auto detach(u64 worker) -> bool;
+    auto detach(EventRingDispatcher const &ring) -> bool;
 
     [[nodiscard]]
-    auto worker_count() const -> u32 {
-        return m_count.load(std::memory_order_acquire);
-    }
-
-    /// Zero for a place whose worker has just left.
-    [[nodiscard]]
-    auto worker(u32 const index) const -> u64 {
-        return m_workers[index].load(std::memory_order_acquire);
-    }
+    auto workers() -> Workers;
 
     /// The next turn among the workers, for a sender with no badge to choose by.
     [[nodiscard]]
@@ -87,18 +68,14 @@ class EndpointDispatcher final: public EndpointDispatcherBase {
     }
 
   private:
+    friend class Dispatcher;
+
     EndpointDispatcher() = default;
+    ~EndpointDispatcher();
 
-    /// Makes |count| the length of the list, clearing the places past it.
-    auto publish_locked(u32 const count) -> void {
-        for (u32 i = count; i < MAX_WORKERS; ++i) {
-            m_workers[i].store(0u, std::memory_order_release);
-        }
-        m_count.store(count, std::memory_order_release);
-    }
-
-    std::array<std::atomic<u64>, MAX_WORKERS> m_workers{};
-    std::atomic<u32> m_count{0};
+    lockdep::Lock<sync::SpinLock> m_workers_lock{lockdep::lock_class<struct EndpointWorkersLock>};
+    std::array<WeakRing, MAX_WORKERS> m_workers TA_GUARDED(m_workers_lock);
+    u32 m_num_workers TA_GUARDED(m_workers_lock) = 0;
     std::atomic<u32> m_turn{0};
 };
 } // namespace ours::object

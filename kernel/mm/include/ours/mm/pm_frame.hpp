@@ -20,8 +20,6 @@
 #include <ustl/collections/intrusive/slist.hpp>
 #include <ustl/mem/lifetime.hpp>
 #include <ustl/option.hpp>
-#include <ustl/traits/is_base_of.hpp>
-#include <ustl/traits/is_same.hpp>
 #include <ustl/util/noncopyable.hpp>
 
 namespace ours::mm {

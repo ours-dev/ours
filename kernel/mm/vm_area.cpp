@@ -278,7 +278,7 @@ auto VmArea::map_phys(PhysAddr phys_base, VirtAddr where, usize size, MmuFlags m
         return ustl::err(status);
     }
 
-    return map_vmo(where, size, 0, mmuf, VmaFlags::PermMask, ustl::move(vmo), options, name);
+    return map_vmo(where, size, 0, mmuf, VmaFlags::PermMask, std::move(vmo), options, name);
 }
 
 auto VmArea::map_anon(VirtAddr where, usize size, MmuFlags mmuf, MapOptions options,
@@ -300,7 +300,7 @@ auto VmArea::map_anon(VirtAddr where, usize size, MmuFlags mmuf, MapOptions opti
         return ustl::err(status);
     }
 
-    return map_vmo(where, size, 0, mmuf, VmaFlags::PermMask, ustl::move(vmo), options, name);
+    return map_vmo(where, size, 0, mmuf, VmaFlags::PermMask, std::move(vmo), options, name);
 }
 
 auto VmArea::map_vmo(VirtAddr where, usize size, usize vmo_ofs, MmuFlags mmuf, VmaFlags ceiling,
@@ -319,7 +319,7 @@ auto VmArea::map_vmo(VirtAddr where, usize size, usize vmo_ofs, MmuFlags mmuf, V
         return ustl::err(status);
     }
     if (mode == MapOptions::Lazy) {
-        return ustl::ok(ustl::move(mapping));
+        return ustl::ok(std::move(mapping));
     }
 
     // Without the lock: every fault in the address space would wait for the pages of
@@ -345,7 +345,7 @@ auto VmArea::map_vmo(VirtAddr where, usize size, usize vmo_ofs, MmuFlags mmuf, V
 
     // No out-parameter for the address: mapping->base() is the one answer, rather
     // than a copy a caller could go on using after the mapping is gone.
-    return ustl::ok(ustl::move(mapping));
+    return ustl::ok(std::move(mapping));
 }
 
 auto VmArea::unmap(VirtAddr base, usize size, UnmapScope const scope) -> Status {

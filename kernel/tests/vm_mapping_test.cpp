@@ -71,7 +71,7 @@ namespace {
         auto map(VirtAddr const where, usize const pages, usize const first_page,
                  ustl::Arc<mm::VmObjectPaged> vmo) -> Status {
             auto const mapped = m_aspace->root_vma()->map_vmo(
-                where, pages * P, first_page * P, READ, mm::VmaFlags::PermMask, ustl::move(vmo),
+                where, pages * P, first_page * P, READ, mm::VmaFlags::PermMask, std::move(vmo),
                 mm::MapOptions::Resident, "vmmapping.test");
             return mapped.is_ok() ? Status::Ok : mapped.unwrap_err();
         }

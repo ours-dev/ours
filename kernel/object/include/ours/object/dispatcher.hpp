@@ -385,7 +385,7 @@ class PeeredDispatcher: public Dispatcher {
         ustl::Arc<Derived> peer;
         {
             Guard guard{m_holder->lock()};
-            peer = ustl::move(m_peer);
+            peer = std::move(m_peer);
             static_cast<Derived *>(this)->on_zero_handles_locked();
             if (peer) {
                 static_cast<Self &>(*peer).m_peer = ustl::Arc<Derived>();
@@ -400,7 +400,7 @@ class PeeredDispatcher: public Dispatcher {
     explicit PeeredDispatcher(ustl::Arc<PeerHolder> holder)
         : Base(gktl::magic<Derived>(), DispatcherRegistry::kind_of<Derived>(),
                lockdep::lock_class<Derived>)
-        , m_holder(ustl::move(holder)) {
+        , m_holder(std::move(holder)) {
         static_assert(!std::is_polymorphic_v<Derived>, "Dispatcher must not have a vtable");
     }
 
@@ -410,7 +410,7 @@ class PeeredDispatcher: public Dispatcher {
     auto init_peer(ustl::Arc<Derived> peer) -> void {
         DEBUG_ASSERT(!m_peer);
         m_peer_koid = peer->koid();
-        m_peer = ustl::move(peer);
+        m_peer = std::move(peer);
     }
 
     /// The lock this end shares with its peer: the holder's, by

@@ -125,7 +125,7 @@ namespace {
         // A debugger that found the process through its job while its creator still had it.
         auto found = JobDispatcher::root_job()->lookup_process(process->koid());
         ASSERT_TRUE(static_cast<bool>(found), "a job lists a process from its creation");
-        auto other = Handle::make_from_existing(ustl::move(found), program.rights);
+        auto other = Handle::make_from_existing(std::move(found), program.rights);
         ASSERT_TRUE(static_cast<bool>(other), "a second holder");
 
         program.process.reset();

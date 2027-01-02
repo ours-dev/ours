@@ -10,7 +10,6 @@
 #include <ours/chrono.hpp>
 #include <ours/compiler.hpp>
 #include <ours/cpu_mask.hpp>
-#include <ours/dpc.hpp>
 #include <ours/mm/alloc_state.hpp>
 #include <ours/mm/cpu_local.hpp>
 #include <ours/mm/object_cache.hpp>
@@ -111,14 +110,13 @@ namespace task {
         /// and Suspended repeat.
         ///
         ///     Initial ---> Ready <--> Running ---> Dying ---> Dead
-        ///        |           ^           |                     ^
-        ///        |           +--- Parked / Suspended           |
-        ///        +---------------------------------------------+  killed before it was started
+        ///                    ^           |
+        ///                    +--- Parked / Suspended
         ///
         /// From Dying on it does not come back: no wait queue is given to it, and no signal reaches
         /// it.
         enum class State : u8 {
-            /// Made, and never started: only resume() starts it.
+            /// Made, and never started: resume() starts it, and so does kill(), to end it.
             Initial,
             /// On a run queue.
             Ready,
@@ -129,7 +127,7 @@ namespace task {
             Suspended,
             /// Runs the last of its exit, which gives up what it owns.
             Dying,
-            /// Ends at its next switch, or was never started.
+            /// Ends at its next switch.
             Dead,
         };
 
@@ -215,8 +213,7 @@ namespace task {
         /// Ends the thread at the next place where it looks at its signals.
         ///
         /// Behavior: the places are suspend()'s, and a suspended thread ends where it stopped. A
-        /// thread not yet started is Dead at once and never runs: its joiner is told, and a detached
-        /// one is freed.
+        /// thread not yet started is started, and ends ahead of its entry, which never runs.
         ///
         /// Returns:
         ///   - Ok: always.
@@ -237,7 +234,7 @@ namespace task {
         /// Behavior: detaches it, as its end is the callbacks' to learn and nobody's to join.
         ///
         /// Pre:
-        ///   - The thread is Initial, and the caller starts it before anyone can kill it.
+        ///   - The thread is Initial, and nobody else can start or kill it yet.
         ///   - |callbacks| and |aspace| live until UserThreadCallbacks::on_destroy().
         auto attach_user_thread(UserThreadCallbacks &callbacks, mm::VmAspace &aspace) -> void;
 
@@ -603,28 +600,20 @@ namespace task {
         };
         auto suspend_or_kill(SuspendOrKillOp) -> Status;
 
-        /// What one go at suspend_or_kill() came to.
-        enum class SuspendOrKillResult {
-            /// A queue's lock on the way was held: go again from what the thread does by then.
-            Retry,
-            Done,
-            /// The thread was never started and is Dead: no switch off it will let go of it.
-            NeverStarted,
-        };
-        auto try_suspend_or_kill(SuspendOrKillOp) -> SuspendOrKillResult;
+        /// One go at suspend_or_kill(). False if a queue's lock on the way was held: go again from
+        /// what the thread does by then.
+        auto try_suspend_or_kill(SuspendOrKillOp) -> bool;
 
         auto destroy() -> void;
 
-        /// Tells the joiner of a joinable thread, or queues a detached one to be destroyed.
+        /// Tells the joiner of a joinable thread that it is off its stack. A detached one is freed
+        /// by the Dpc that exit() queued.
         ///
         /// Behavior: nothing may touch the thread after it.
         ///
         /// Pre:
-        ///   - Called once, by the switch away from the exited thread, with on_cpu() cleared, or by
-        ///     the kill of one that was never started.
+        ///   - Called once, by the switch away from the exited thread, with on_cpu() cleared.
         auto let_go_after_exit() -> void;
-
-        static auto reap(Dpc *dpc) -> void;
 
         auto erase_from_global_list() -> void;
 
@@ -711,10 +700,6 @@ namespace task {
         TaskState m_task_state;
         WaiterState m_waiter_state;
         mm::AllocState m_alloc_state;
-
-        /// Destroys the thread, if it is detached when it exits. Its own, not on the stack it
-        /// frees, so that the queue it waits in reads no memory the thread has given back.
-        Dpc m_reap_dpc{&Self::reap, this};
 
         /// The logz4::LogDomain scope this thread is in, or null: what every line it logs through
         /// the free functions is attributed to. Per thread, not per CPU, because a thread can sleep

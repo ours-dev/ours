@@ -12,6 +12,7 @@
 
 #include <atomic>
 #include <tuple>
+#include <type_traits>
 
 #include <arch/interrupt.hpp>
 #include <lockdep/lock_traits.hpp>
@@ -136,7 +137,7 @@ namespace spinlock {
 
     template <Option Options>
     constexpr auto lock_dep_extract_traits_helper(SpinLock<Options> *)
-        -> ustl::traits::IntConstant<spin_lock_traits_options<Options>()>;
+        -> std::integral_constant<lockdep::ValidationOptions, spin_lock_traits_options<Options>()>;
 
     template <Option Options>
     auto lockdep_policy(SpinLock<Options> *, lockdep::OptionTag<NoIrqSave> *)

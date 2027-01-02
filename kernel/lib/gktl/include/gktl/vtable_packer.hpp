@@ -3,9 +3,10 @@
 #ifndef GKTL_VTABLE_PACKER_HPP
 #define GKTL_VTABLE_PACKER_HPP 1
 
+#include <utility>
+
 #include <ustl/mem/container_of.hpp>
 #include <ustl/traits/invoke_args.hpp>
-#include <ustl/util/move.hpp>
 #include <ustl/util/type_list.hpp>
 
 namespace gktl {
@@ -18,7 +19,7 @@ struct VtablePacker {
         return []<typename... Args>(ustl::TypeList<Args...>) {
             return [] FORCE_INLINE_ATTR(T *self, Args... args) {
                 auto impl = ustl::mem::container_of(self, Member);
-                return (impl->*Method)(ustl::forward<Args>(args)...);
+                return (impl->*Method)(std::forward<Args>(args)...);
             };
         }(typename ustl::traits::InvokeArgs<decltype(Method)>::Args());
     }

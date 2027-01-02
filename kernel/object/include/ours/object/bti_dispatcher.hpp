@@ -60,7 +60,7 @@ class BtiDispatcher final: public BtiDispatcherBase {
         using Self = Pin;
 
         Pin(ustl::Arc<mm::VmObjectPaged> pinned_vmo, u64 start, u64 length)
-            : vmo(ustl::move(pinned_vmo)), offset(start), size(length) {}
+            : vmo(std::move(pinned_vmo)), offset(start), size(length) {}
 
         ustl::Arc<mm::VmObjectPaged> vmo;
         u64 offset;

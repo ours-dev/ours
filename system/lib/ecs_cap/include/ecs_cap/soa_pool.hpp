@@ -8,13 +8,13 @@
 #include <array>
 #include <atomic>
 #include <bit>
-#include <expected>
 #include <tuple>
 #include <type_traits>
 #include <utility>
 
 #include <ecs_cap/entity_id.hpp>
 #include <ecs_cap/quota_pool.hpp>
+#include <ustl/result.hpp>
 
 namespace ecs_cap {
 /// Structure-of-Arrays (SoA) kernel object pool backed by explicit quota accounting and O(1)
@@ -39,9 +39,9 @@ class SoaObjectPool final {
         requires(sizeof...(InitArgs) == sizeof...(Components))
     [[nodiscard]]
     auto allocate(QuotaLedger<LedgerCap> &ledger, QuotaId const quota, InitArgs &&...args) noexcept
-        -> std::expected<EntityId<Tag>, Err> {
+        -> ustl::Result<EntityId<Tag>, Err> {
         if (auto const charged = ledger.try_charge(quota); !charged.has_value()) {
-            return std::unexpected(charged.error());
+            return ustl::err(charged.error());
         }
 
         for (usize w = 0; w < WORDS; ++w) {
@@ -61,38 +61,38 @@ class SoaObjectPool final {
                     write_columns(i, std::forward<InitArgs>(args)...);
                     m_live_mask[w].fetch_or(u64{1} << bit, std::memory_order_release);
                     m_live_count.fetch_add(1u, std::memory_order_relaxed);
-                    return EntityId<Tag>{.index = i, .generation = gen + 1u};
+                    return ustl::ok(EntityId<Tag>{.index = i, .generation = gen + 1u});
                 }
                 free_bits = (~m_live_mask[w].load(std::memory_order_relaxed)) & valid;
             }
         }
 
         ledger.refund(quota);
-        return std::unexpected(Err::PoolFull);
+        return ustl::err(Err::PoolFull);
     }
 
     /// Resolves a mutable pointer to |Component| for |id| after verifying generation liveness.
     template <typename Component>
     [[nodiscard]]
-    auto column(EntityId<Tag> const id) noexcept -> std::expected<Component *, Err> {
+    auto column(EntityId<Tag> const id) noexcept -> ustl::Result<Component *, Err> {
         if (!id.alive() || id.index >= Capacity) {
-            return std::unexpected(Err::InvalidId);
+            return ustl::err(Err::InvalidId);
         }
         if (m_generations[id.index].load(std::memory_order_acquire) != id.generation) {
-            return std::unexpected(Err::InvalidId);
+            return ustl::err(Err::InvalidId);
         }
-        return &std::get<std::array<Component, Capacity>>(m_columns)[id.index];
+        return ustl::ok(&std::get<std::array<Component, Capacity>>(m_columns)[id.index]);
     }
 
     /// Resolves a const pointer to |Component| for |id| after verifying generation liveness.
     template <typename Component>
     [[nodiscard]]
-    auto column(EntityId<Tag> const id) const noexcept -> std::expected<Component const *, Err> {
+    auto column(EntityId<Tag> const id) const noexcept -> ustl::Result<Component const *, Err> {
         if (!id.alive() || id.index >= Capacity) {
-            return std::unexpected(Err::InvalidId);
+            return ustl::err(Err::InvalidId);
         }
         if (m_generations[id.index].load(std::memory_order_acquire) != id.generation) {
-            return std::unexpected(Err::InvalidId);
+            return ustl::err(Err::InvalidId);
         }
         return &std::get<std::array<Component, Capacity>>(m_columns)[id.index];
     }
@@ -102,14 +102,14 @@ class SoaObjectPool final {
     template <usize LedgerCap>
     [[nodiscard]]
     auto destroy(QuotaLedger<LedgerCap> &ledger, EntityId<Tag> const id) noexcept
-        -> std::expected<void, Err> {
+        -> ustl::Result<void, Err> {
         if (!id.alive() || id.index >= Capacity) {
-            return std::unexpected(Err::InvalidId);
+            return ustl::err(Err::InvalidId);
         }
         auto expected = id.generation;
         if (!m_generations[id.index].compare_exchange_strong(
                 expected, expected + 1u, std::memory_order_acq_rel, std::memory_order_relaxed)) {
-            return std::unexpected(Err::InvalidId);
+            return ustl::err(Err::InvalidId);
         }
         auto const owner = m_owners[id.index];
         m_owners[id.index] = QuotaId{};
@@ -118,7 +118,7 @@ class SoaObjectPool final {
                                               std::memory_order_release);
         m_live_count.fetch_sub(1u, std::memory_order_relaxed);
         ledger.refund(owner);
-        return {};
+        return ustl::ok();
     }
 
     /// Reclaims every live slot backed by a revoked quota node by scanning only set bits in

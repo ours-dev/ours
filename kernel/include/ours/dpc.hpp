@@ -30,8 +30,8 @@ enum class DpcPriority {
     Count,
 };
 
-// Every byte a thread is made of has a name: a gap is a padding member, sized to be renamed into
-// the next field that needs the room.
+// No gap is left to the compiler: each is a padding member, sized to be renamed into the next field
+// that needs the room.
 #pragma clang diagnostic push
 #pragma clang diagnostic error "-Wpadded"
 

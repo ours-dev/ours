@@ -318,7 +318,7 @@ namespace {
                 return status;
             }
         }
-        *out = ustl::move(vmo);
+        *out = std::move(vmo);
         return Status::Ok;
     }
 
@@ -757,7 +757,7 @@ namespace {
                 return status;
             }
         }
-        *out_base = ustl::move(base);
+        *out_base = std::move(base);
         return Status::Ok;
     }
 

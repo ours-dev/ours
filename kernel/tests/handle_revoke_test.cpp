@@ -66,11 +66,11 @@ namespace {
                 VmoDispatcher::create_resident(PAGE_SIZE, made, rights) != Status::Ok) {
                 return false;
             }
-            auto handle = Handle::make(ustl::move(made), rights, Handle::Charge::Nobody);
+            auto handle = Handle::make(std::move(made), rights, Handle::Charge::Nobody);
             if (!handle) {
                 return false;
             }
-            vmo = server->add(ustl::move(handle));
+            vmo = server->add(std::move(handle));
             return true;
         }
 
@@ -80,7 +80,7 @@ namespace {
             ustl::Box<Handle> handle;
             auto const status = server->mint(source, mask, badge, &handle);
             if (status == Status::Ok) {
-                *out = server->add(ustl::move(handle));
+                *out = server->add(std::move(handle));
             }
             return status;
         }
@@ -92,7 +92,7 @@ namespace {
             if (server->duplicate(source, rights, &handle) != Status::Ok) {
                 return ours::Uandle::Invalid;
             }
-            return client->add(ustl::move(handle));
+            return client->add(std::move(handle));
         }
     };
 
@@ -210,9 +210,9 @@ namespace {
                         Status::Ok,
                     "make a port");
         auto port_ref = port.dispatcher();
-        auto port_handle = Handle::make(ustl::move(port), port_rights, Handle::Charge::Nobody);
+        auto port_handle = Handle::make(std::move(port), port_rights, Handle::Charge::Nobody);
         ASSERT_TRUE(static_cast<bool>(port_handle), "make the port's handle");
-        auto const port_value = rig.client->add(ustl::move(port_handle));
+        auto const port_value = rig.client->add(std::move(port_handle));
 
         CountingObserver through_given;
         CountingObserver through_source;
@@ -352,52 +352,25 @@ namespace {
         }
     }
 
-    KTEST(HandleRevoke, MintingARingYieldsItsEndpointAndClosingRunsTeardown) {
+    KTEST(HandleRevoke, MintingARingYieldsItsEndpointAndItsLastHandleClosesIt) {
         auto table = ustl::Arc<HandleTable>::adopt(new (mm::ALLOC_KERNEL) HandleTable());
         ASSERT_TRUE(static_cast<bool>(table), "make a handle table");
 
-        KernelHandle<VmoDispatcher> vmo;
-        Rights vmo_rights = Rights::None;
-        ASSERT_TRUE(VmoDispatcher::create_resident(PAGE_SIZE, vmo, vmo_rights) == Status::Ok,
-                    "make backing VMO");
+        auto made = EventRingDispatcher::create(table, EventRingCreateOptions::None);
+        ASSERT_TRUE(made.is_ok(), "make a ring");
+        auto const ring = made->ring.dispatcher();
+        auto const endpoint_koid = ring->related_koid();
 
-        KernelHandle<EndpointDispatcher> endpoint;
-        Rights endpoint_rights = Rights::None;
-        ASSERT_TRUE(EndpointDispatcher::create(&endpoint, &endpoint_rights) == Status::Ok,
-                    "make ring endpoint");
-        auto const endpoint_koid = endpoint.dispatcher()->koid();
-
-        u64 torn_down_id = 0;
-        u32 teardown_count = 0;
-        struct TeardownState {
-            u64 *id;
-            u32 *count;
-        } state{&torn_down_id, &teardown_count};
-        auto const on_teardown = [](void *const ctx, u64 const id) -> void {
-            auto *const s = static_cast<TeardownState *>(ctx);
-            *s->id = id;
-            *s->count += 1;
-        };
-
-        constexpr u64 RING_ID = 0x1'0000'0003ull;
-        KernelHandle<EventRingDispatcher> ring;
-        Rights ring_rights = Rights::None;
-        ASSERT_TRUE(EventRingDispatcher::create(RING_ID, ustl::move(endpoint),
-                                                vmo.dispatcher()->paged(), on_teardown, &state,
-                                                &ring, &ring_rights) == Status::Ok,
-                    "make ring dispatcher");
-        EXPECT_TRUE(ring.dispatcher()->related_koid() == endpoint_koid,
-                    "ring relates to its endpoint");
-
-        auto ring_handle = Handle::make(ustl::move(ring), ring_rights, Handle::Charge::Nobody);
+        auto ring_handle =
+            Handle::make(std::move(made->ring), made->ring_rights, Handle::Charge::Nobody);
         ASSERT_TRUE(static_cast<bool>(ring_handle), "make ring handle");
-        auto const ring_val = table->add(ustl::move(ring_handle));
+        auto const ring_val = table->add(std::move(ring_handle));
 
         // Duplicating a ring handle keeps the receiving end.
         ustl::Box<Handle> dup_box;
         ASSERT_TRUE(table->duplicate(ring_val, Rights::SameRights, &dup_box) == Status::Ok,
                     "duplicate ring");
-        auto const dup_val = table->add(ustl::move(dup_box));
+        auto const dup_val = table->add(std::move(dup_box));
         ustl::Arc<EventRingDispatcher> found_ring;
         EXPECT_TRUE(table->get_dispatcher<EventRingDispatcher>(dup_val, Rights::Read,
                                                                &found_ring) == Status::Ok,
@@ -408,7 +381,7 @@ namespace {
         ASSERT_TRUE(table->mint(ring_val, Rights::Write | Rights::Destroy, 42, &badged_box) ==
                         Status::Ok,
                     "mint badged endpoint from ring");
-        auto const badged_val = table->add(ustl::move(badged_box));
+        auto const badged_val = table->add(std::move(badged_box));
         ustl::Arc<EndpointDispatcher> found_ep;
         EXPECT_TRUE(table->get_dispatcher<EndpointDispatcher>(badged_val, Rights::Write,
                                                               &found_ep) == Status::Ok,
@@ -421,7 +394,7 @@ namespace {
         ustl::Box<Handle> plain_box;
         ASSERT_TRUE(table->mint(ring_val, Rights::Write, 0, &plain_box) == Status::Ok,
                     "mint unbadged endpoint from ring");
-        auto const plain_val = table->add(ustl::move(plain_box));
+        auto const plain_val = table->add(std::move(plain_box));
         EXPECT_TRUE(table->get_dispatcher<EndpointDispatcher>(plain_val, Rights::Write,
                                                               &found_ep) == Status::Ok,
                     "unbadged mint also yields endpoint");
@@ -432,10 +405,10 @@ namespace {
         // Closing the receiving ring handles tears down the ring even while minted endpoint handles
         // remain open (D2).
         EXPECT_TRUE(static_cast<bool>(table->close(dup_val)), "close duplicate ring handle");
-        EXPECT_TRUE(teardown_count == 0, "teardown waits for the last ring handle");
+        EXPECT_TRUE(ring->is_open(), "a ring is open while it has a handle");
         EXPECT_TRUE(static_cast<bool>(table->close(ring_val)), "close last ring handle");
-        EXPECT_TRUE(teardown_count == 1 && torn_down_id == RING_ID,
-                    "last ring handle runs teardown while endpoints stay alive");
+        EXPECT_FALSE(ring->is_open(),
+                     "the last ring handle closes it, whatever endpoints there are");
         EXPECT_TRUE(table->get_dispatcher<EndpointDispatcher>(badged_val, Rights::Write,
                                                               &found_ep) == Status::Ok,
                     "endpoint handle stays valid after ring closes");

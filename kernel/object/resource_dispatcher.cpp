@@ -58,7 +58,7 @@ auto ResourceDispatcher::create(KernelHandle<Self> *out, Rights &rights, Kind ki
     }
 
     rights = default_right();
-    *out = adopt_new(ustl::move(self));
+    *out = adopt_new(std::move(self));
     return Status::Ok;
 }
 

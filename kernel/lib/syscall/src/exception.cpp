@@ -106,12 +106,12 @@ auto task_create_exception_channel(ours::Uandle const handle, ExceptionChannelOp
 
     // Charged to the caller, as any handle it is given: it is the caller's
     // to keep or close.
-    auto reading = object::Handle::make(ustl::move(reading_end), RIGHTS_OF_THE_READING_END);
-    return publish(ustl::move(reading), out, [&] {
+    auto reading = object::Handle::make(std::move(reading_end), RIGHTS_OF_THE_READING_END);
+    return publish(std::move(reading), out, [&] {
         if (slot != nullptr) {
-            return slot->set_channel(ustl::move(kernel_end), task_rights, process_rights);
+            return slot->set_channel(std::move(kernel_end), task_rights, process_rights);
         }
-        return job->bind_debugger(ustl::move(kernel_end), task_rights, process_rights);
+        return job->bind_debugger(std::move(kernel_end), task_rights, process_rights);
     });
 }
 
@@ -131,7 +131,7 @@ namespace {
         if (auto const status = make(*exception, &task); status != Status::Ok) {
             return status;
         }
-        return publish(ustl::move(task), out);
+        return publish(std::move(task), out);
     }
 } // namespace
 

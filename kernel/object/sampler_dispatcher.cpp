@@ -12,7 +12,7 @@ namespace {
 } // namespace
 
 SamplerDispatcher::SamplerDispatcher(ustl::Box<sampler::Session> session)
-    : m_session(ustl::move(session)) {}
+    : m_session(std::move(session)) {}
 
 auto SamplerDispatcher::create(SamplerConfig const &config, KernelHandle<SamplerDispatcher> *out,
                                Rights *rights) -> Status {
@@ -44,12 +44,12 @@ auto SamplerDispatcher::create(SamplerConfig const &config, KernelHandle<Sampler
 
     // If the object cannot be made, the session's destructor releases it, so
     // a failed create leaves no session claimed.
-    auto self = ustl::Arc<Self>::adopt(new (mm::ALLOC_KERNEL) Self(ustl::move(session)));
+    auto self = ustl::Arc<Self>::adopt(new (mm::ALLOC_KERNEL) Self(std::move(session)));
     if (!self) {
         return Status::NoMemory;
     }
     *rights = default_right();
-    *out = adopt_new(ustl::move(self));
+    *out = adopt_new(std::move(self));
     return Status::Ok;
 }
 

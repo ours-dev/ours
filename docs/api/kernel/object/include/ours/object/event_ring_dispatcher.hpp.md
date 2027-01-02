@@ -9,23 +9,68 @@
 class EventRingDispatcher final: public EventRingDispatcherBase
 ```
 
-The receiving end of a shared-memory event ring.
+A shared-memory event ring: a submission queue a program fills and the kernel
+drains, and a completion queue the kernel fills and the program drains.
 
-The ring is a holder of its built-in EndpointDispatcher, so a mint can hand out
-a handle to it whether or not a program has one, and keeps a reference to its
-pinned backing VmObject, and invokes its opaque teardown hook when its last user
-handle closes so that senders holding minted endpoint handles never keep a dead
-receiver alive. Minting from a ring handle yields a handle to its endpoint,
-while duplicating a ring handle keeps the receiving end.
+The objects:
 
-## ours::object::EventRingDispatcher::ring_id
+- m_memory, the pinned pages both queues are in, and m_view, where the kernel
+  sees them. A program can write any word of them, so what the kernel relies on
+  is kept here as well (m_cq_tail) and the shared word is checked against it.
+- m_endpoint, the ring's own name as a server. A mint from a ring handle yields
+  a handle to it, so that senders never keep a dead receiver alive.
+- m_calls, the calls sent to this ring and not yet answered. Each holds the slot
+  its caller set aside for the answer, so an answer is never lost for want of
+  room.
+- m_num_set_aside, the completion slots promised to completions that come later
+  (EventRingReservation). A message gets what is neither used nor promised.
+- m_receiver, the handle table a handle sent to this ring goes into: that of the
+  process that entered it last, or was given it.
+- m_cq_waiters, the threads waiting here for a completion, and m_space_waiters,
+  those waiting at another ring for room on this one.
+
+A ring closes as it loses its last holder. Its calls are answered with
+PeerClosed, its waiters woken, and nothing is queued on it from then on; the
+object, and its memory, stay for whoever still has a reference.
+
+Locks: m_submit_lock (the submission queue, one thread's at a time) -> the
+handle tables' -> an interrupt's or a timer's -> m_ring_lock -> a badge's.
+m_ring_lock is a spin lock held with interrupts off, since an interrupt queues
+its completion under it, and no two of them are ever held together.
+
+## ours::object::EventRingDispatcher::NewRing
+
+```cpp
+struct NewRing
+```
+
+A ring and the memory its program maps.
+
+## ours::object::EventRingDispatcher::create
 
 ```cpp
 [[nodiscard]]
-auto ring_id() const -> u64;
+static auto create(ustl::Arc<HandleTable> receiver, EventRingCreateOptions options)
+    -> ktl::Result<NewRing>;
 ```
 
-The opaque broker identifier for this ring's runtime slot.
+Makes an open ring, whose handles go to |receiver|, with its endpoint attached
+to it.
+
+**Returns**
+
+- the ring and its memory.
+- InvArgs: |options| names no capacity.
+- NoMemory, NoResource: there is no memory for it, or no number (ReplyName).
+
+## ours::object::EventRingDispatcher::view
+
+```cpp
+[[nodiscard]]
+auto view() const -> DynamicRingView const &;
+```
+
+The queues, as the kernel maps them.
 
 ## ours::object::EventRingDispatcher::endpoint
 
@@ -34,13 +79,146 @@ The opaque broker identifier for this ring's runtime slot.
 auto endpoint() const -> ustl::Arc<EndpointDispatcher> const &;
 ```
 
-The built-in endpoint attached to this ring, yielded by mint_target().
+The endpoint this ring serves from its creation.
 
-## ours::object::EventRingDispatcher::vmo
+## ours::object::EventRingDispatcher::is_open
 
 ```cpp
 [[nodiscard]]
-auto vmo() const -> ustl::Arc<mm::VmObjectPaged> const &;
+auto is_open() const -> bool;
 ```
 
-The pinned shared memory backing this ring's SQ/CQ pages.
+Whether the ring has a holder still; once false it stays so.
+
+## ours::object::EventRingDispatcher::Progress
+
+```cpp
+struct Progress
+```
+
+What a call of enter() got done.
+
+## ours::object::EventRingDispatcher::enter
+
+```cpp
+[[nodiscard]]
+auto enter(ustl::Arc<HandleTable> caller, ours::Uandle own_handle, u32 max_submit,
+           EventRingEnterOptions options, time::Deadline const &deadline, Progress *out)
+    -> Status;
+```
+
+Delivers what is on the submission queue, and waits for completions if asked to.
+
+**Behavior**
+
+takes up to |max_submit| entries, whose handles are |caller|'s; |own_handle| is
+this ring's name there. WaitSend waits for room on a full destination, and Wait
+for a completion on this ring, both until |deadline|. From here on a handle sent
+to this ring goes to |caller|. |out| is written whatever the answer.
+
+**Returns**
+
+- Ok: what could be delivered has been, and with Wait a completion is ready.
+- BadHandle: the ring had closed. Cancelled: it closed while this waited.
+- BadState: the program has spoilt the ring's shared words.
+- TimeOut: |deadline| passed first.
+- what the sleep answers when a kill or a suspend ends it.
+
+**Preconditions**
+
+- |options| has known bits only.
+
+## ours::object::EventRingDispatcher::post
+
+```cpp
+auto post(CompletionEntry const &cqe) -> Status;
+```
+
+Queues |cqe| in a slot nobody set aside.
+
+**Returns**
+
+- Ok: it is on the queue.
+- ShouldWait: every slot is used or promised.
+- PeerClosed, BadState: as EventRingReservation::post().
+
+## ours::object::EventRingDispatcher::For
+
+```cpp
+enum class For : u8
+```
+
+What a slot is set aside for.
+
+## ours::object::EventRingDispatcher::reserve
+
+```cpp
+[[nodiscard]]
+static auto reserve(ustl::Arc<EventRingDispatcher> &ring, u32 want, For what)
+    -> EventRingReservation;
+```
+
+Sets aside up to |want| slots of |ring|.
+
+**Returns**
+
+- as many as there are, which may be none: a slot whose completion is unread is
+  as taken as one set aside. None once the ring has closed.
+
+## ours::object::EventRingDispatcher::cancel_reply
+
+```cpp
+[[nodiscard]]
+static auto cancel_reply(HandleTable const &caller, ours::Uandle reply) -> Status;
+```
+
+Ends the call |reply| names with Cancelled: its server closed the reply unused.
+
+**Returns**
+
+- Ok: the caller has been told.
+- BadHandle: |reply| names no pending call of a ring that belongs to |caller|.
+
+## ours::object::EventRingDispatcher::take_call
+
+```cpp
+[[nodiscard]]
+auto take_call(u32 serial) -> ustl::Option<PendingCall>;
+```
+
+Takes the call numbered |serial| off this ring, for the caller to answer.
+
+**Returns**
+
+- the call; none when it has been answered, or never was.
+
+## ours::object::EventRingDispatcher::set_receiver
+
+```cpp
+[[nodiscard]]
+auto set_receiver(ustl::Arc<HandleTable> table) -> ustl::Arc<HandleTable>;
+```
+
+Names |table| as where a handle sent to this ring goes, and hands back the one
+before it for the caller to drop once it holds no lock.
+
+**Behavior**
+
+a closed ring keeps none, and hands |table| back.
+
+## ours::object::EventRingDispatcher::related_koid
+
+```cpp
+[[nodiscard]]
+auto related_koid() const -> KoId;
+```
+
+The koid of the ring's endpoint.
+
+## ours::object::EventRingDispatcher::on_zero_handles
+
+```cpp
+auto on_zero_handles() -> void;
+```
+
+Closes the ring.

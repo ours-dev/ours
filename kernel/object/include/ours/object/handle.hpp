@@ -180,6 +180,14 @@ class Handle final {
         return (m_rights & desired) == desired;
     }
 
+    /// Takes away every right |rights| does not name.
+    ///
+    /// Behavior: the handle stays what it was otherwise: the same object, badge, account and slot.
+    ///
+    /// Pre:
+    ///   - the handle is in no table, and grants |rights|.
+    auto narrow(Rights rights) -> void;
+
     /// Empty for a handle no badged mint made.
     [[nodiscard]]
     auto badge() const -> ustl::Arc<Badge> const & {
@@ -229,7 +237,8 @@ class Handle final {
     /// to; empty for a handle the kernel made on its own behalf.
     ustl::Arc<HandleAccount> m_account;
     ustl::Arc<Badge> m_badge;
-    Rights const m_rights;
+    /// Changed by narrow() alone, when no table lends the handle out.
+    Rights m_rights;
     u32 const m_base_value;
 
     /// Links this handle into the one HandleTable it is in. Guarded by that
@@ -318,13 +327,13 @@ class KernelHandle final {
     /// Of an object whose count has this holder in it already.
     FORCE_INLINE
     explicit KernelHandle(ustl::Arc<T> counted)
-        : m_dispatcher(ustl::move(counted)) {}
+        : m_dispatcher(std::move(counted)) {}
 
     /// Gives up the object with its place in the count, which the caller takes over.
     [[nodiscard]]
     FORCE_INLINE
     auto take() -> ustl::Arc<T> {
-        return ustl::move(m_dispatcher);
+        return std::move(m_dispatcher);
     }
 
     ustl::Arc<T> m_dispatcher;
@@ -336,7 +345,7 @@ auto Dispatcher::adopt_new(ustl::Arc<T> fresh) -> KernelHandle<T> {
     if (fresh) {
         static_cast<Dispatcher &>(*fresh).take_first_holder();
     }
-    return KernelHandle<T>(ustl::move(fresh));
+    return KernelHandle<T>(std::move(fresh));
 }
 
 } // namespace ours::object

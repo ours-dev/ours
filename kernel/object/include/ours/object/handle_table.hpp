@@ -11,6 +11,10 @@
 #include <ours/sync/mutex.hpp>
 #include <ours/types.hpp>
 
+#include <array>
+#include <optional>
+#include <span>
+
 #include <ustl/box.hpp>
 #include <ustl/rc.hpp>
 #include <ustl/util/noncopyable.hpp>
@@ -212,6 +216,38 @@ class HandleTable: public ustl::RefCounted<HandleTable, ustl::sync::ThreadSafePo
     auto attach_port_observer(ours::Uandle value, ours::Uandle port, u64 key, Signals signals,
                               WaitAsyncOptions options) -> Status;
 
+    /// Several tables held at once, for handles that go from one to others in a single step: whoever
+    /// looks a value up in one of them comes wholly before the step or wholly after it.
+    ///
+    /// The tables are locked in address order, each once however often it is given. Nothing is
+    /// closed under them: what the caller has left over it drops when this has gone.
+    class Exchange final {
+      public:
+        /// A chain's caller, and a table for each of its entries.
+        static constexpr usize MAX_TABLES = 9;
+
+        explicit Exchange(std::span<HandleTable *const> tables);
+        ~Exchange();
+
+        Exchange(Exchange const &) = delete;
+        auto operator=(Exchange const &) -> Exchange & = delete;
+
+        /// The handle |value| names in |table|, if it can be used; null otherwise.
+        [[nodiscard]]
+        auto find(HandleTable &table, ours::Uandle value) const -> Handle *;
+
+        /// Takes |handle| out of |from|, which ends the waits made through it, and puts it into |to|
+        /// with |rights| of those it has.
+        auto move(HandleTable &from, Handle &handle, HandleTable &to, Rights rights) -> void;
+
+        /// Puts |handle|, which is in no table, into |to|.
+        auto give(HandleTable &to, ustl::Box<Handle> handle) -> void;
+
+      private:
+        std::array<std::optional<Guard<sync::Mutex>>, MAX_TABLES> m_guards;
+        usize m_num_guards = 0;
+    };
+
   private:
     /// The five checks. Null when any of them fails.
     /// The handle |value| names in this table, if it can be used: a revoked one is not found.
@@ -221,6 +257,9 @@ class HandleTable: public ustl::RefCounted<HandleTable, ustl::sync::ThreadSafePo
     /// The same, revoked or not, for the paths that only take the handle away.
     [[nodiscard]]
     TA_REQUIRES(m_lock) auto lookup_any_locked(ours::Uandle value) const -> Handle *;
+
+    /// Puts |handle|, which is in no table, into this one.
+    TA_REQUIRES(m_lock) auto link_locked(ustl::Box<Handle> handle) -> void;
 
     /// Takes |handle|, which is in this table, out of it; see the definition.
     TA_REQUIRES(m_lock) auto unlink_locked(Handle *handle) -> ustl::Box<Handle>;

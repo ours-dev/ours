@@ -281,7 +281,7 @@ namespace {
                       to_string(status));
             return {};
         }
-        return object::Handle::make(ustl::move(vmo), rights & COUNTERS_RIGHTS);
+        return object::Handle::make(std::move(vmo), rights & COUNTERS_RIGHTS);
     }
 
     /// The two VMOs a program that reports the kernel's counters needs: the counts of every CPU
@@ -297,8 +297,8 @@ namespace {
         }
         log::info("userabi: {} counters on {} CPUs, handed to userboot", gktl::Counter::count(),
                   MAX_CPU);
-        counts = ustl::move(counts_handle);
-        names = ustl::move(names_handle);
+        counts = std::move(counts_handle);
+        names = std::move(names_handle);
     }
 
     /// The boot image, the whole OBI container phys handed over, as a VMO for userboot
@@ -342,7 +342,7 @@ namespace {
         }
         log::info("userabi: {} frames of the boot image handed to userboot, not copied",
                   size / PAGE_SIZE);
-        auto handle = object::Handle::make(ustl::move(vmo), rights & BOOT_IMAGE_RIGHTS);
+        auto handle = object::Handle::make(std::move(vmo), rights & BOOT_IMAGE_RIGHTS);
         if (!handle) {
             log::error("userabi: could not make a handle to the boot image");
         }
@@ -401,7 +401,7 @@ namespace {
         log::info("userabi: {} ACPI tables, {} bytes, handed to userboot; DSDT {}, {} left out",
                   layout.count, used.unwrap(), layout.has_dsdt ? "found" : "not found",
                   layout.skipped);
-        auto handle = object::Handle::make(ustl::move(vmo), rights & ACPI_TABLES_RIGHTS);
+        auto handle = object::Handle::make(std::move(vmo), rights & ACPI_TABLES_RIGHTS);
         if (!handle) {
             log::error("userabi: could not make a handle to the ACPI tables");
         }
@@ -422,7 +422,7 @@ namespace {
             log::error("userabi: could not make the bootstrap channel: {}", to_string(status));
             return {};
         }
-        return object::Handle::make(ustl::move(user_end), channel_rights);
+        return object::Handle::make(std::move(user_end), channel_rights);
     }
 
     /// The first process's processargs message (design 3.3), written on
@@ -485,11 +485,11 @@ namespace {
         ustl::Box<object::Handle> handles[17];
         u32 infos[17] = {};
         u32 count = 0;
-        handles[count] = ustl::move(root_vma);
+        handles[count] = std::move(root_vma);
         infos[count++] = uandle_info(HandleType::VmaRoot, 0);
         // Its handle to itself, which every starter hands over and the
         // runtime keeps (ort::process_self()).
-        handles[count] = ustl::move(process);
+        handles[count] = std::move(process);
         infos[count++] = uandle_info(HandleType::ProcSelf, 0);
         handles[count] = object::Handle::make_from_existing(object::JobDispatcher::root_job(),
                                                             object::JobDispatcher::default_right());
@@ -593,7 +593,7 @@ namespace {
         // there is nothing in it to unmap or to keep from a process, and
         // without Write.
         if (auto acpi_tables = make_acpi_tables_handle()) {
-            handles[count] = ustl::move(acpi_tables);
+            handles[count] = std::move(acpi_tables);
             infos[count++] = uandle_info(HandleType::VmoAcpi, 0);
         }
 
@@ -603,9 +603,9 @@ namespace {
             ustl::Box<object::Handle> names;
             make_counter_handles(counts, names);
             if (counts && names) {
-                handles[count] = ustl::move(counts);
+                handles[count] = std::move(counts);
                 infos[count++] = uandle_info(HandleType::VmoCounters, 0);
-                handles[count] = ustl::move(names);
+                handles[count] = std::move(names);
                 infos[count++] = uandle_info(HandleType::VmoCounterNames, 0);
             }
         }
@@ -613,7 +613,7 @@ namespace {
         // The previous boot's crash record, when there was one; taken out of
         // crashlog_vmo, so it is handed over once.
         if (CRASHLOG_VMO.dispatcher()) {
-            handles[count] = object::Handle::make(ustl::move(CRASHLOG_VMO),
+            handles[count] = object::Handle::make(std::move(CRASHLOG_VMO),
                                                   CRASHLOG_VMO_RIGHTS & CRASHLOG_RIGHTS);
             if (!handles[count]) {
                 log::error("userabi: could not make a handle to the crash record");
@@ -662,7 +662,7 @@ namespace {
             log::error("userabi: could not make the processargs packet: {}", to_string(status));
             return status;
         }
-        if (auto const status = kernel_end.write(ustl::move(packet)); Status::Ok != status) {
+        if (auto const status = kernel_end.write(std::move(packet)); Status::Ok != status) {
             log::error("userabi: could not queue the processargs: {}", to_string(status));
             return status;
         }
@@ -966,7 +966,7 @@ namespace {
         time::bind_boot_offset(boot_at);
         time::bind_anchor_page(store_anchor, &vmo, offset);
 
-        SHARED_VDSO.image = ustl::move(image);
+        SHARED_VDSO.image = std::move(image);
         SHARED_VDSO.file = file.unwrap();
         log::info("userabi: vdso laid out once, {} page(s), code at +{:#x} ({} page(s)), shared by "
                   "every process",
@@ -1129,7 +1129,7 @@ namespace {
         // cannot be made fails the launch rather than leaving a process running
         // that nobody can give its region to.
         if (root_vma_out) {
-            *root_vma_out = object::Handle::make(ustl::move(root_vma), root_vma_rights);
+            *root_vma_out = object::Handle::make(std::move(root_vma), root_vma_rights);
             if (!*root_vma_out) {
                 return Status::NoResource;
             }
@@ -1160,7 +1160,7 @@ namespace {
         // runtime that walks its own stack or binds itself later (P2) wants it.
         status = process.dispatcher()->start(*thread.dispatcher(), loaded.image.entry,
                                              initial_stack_pointer(loaded.stack_top),
-                                             ustl::move(bootstrap), std::to_underlying(vdso.base));
+                                             std::move(bootstrap), std::to_underlying(vdso.base));
         if (Status::Ok != status) {
             log::error("userabi: could not start '{}': {}", program.view(), to_string(status));
             return status;
@@ -1192,7 +1192,7 @@ auto stash_crashlog(std::string_view const text) -> void {
         log::warn("userabi: could not copy the crash record: {}", to_string(status));
         return;
     }
-    CRASHLOG_VMO = ustl::move(vmo);
+    CRASHLOG_VMO = std::move(vmo);
     CRASHLOG_VMO_RIGHTS = rights;
 }
 
@@ -1255,7 +1255,7 @@ auto userboot_init() -> void {
     ustl::Box<object::Handle> root_vma;
     ustl::Box<object::Handle> process;
     auto const status = launch(package.unwrap(), object::JobDispatcher::root_job(), program,
-                               ustl::move(bootstrap), &root_vma, &process);
+                               std::move(bootstrap), &root_vma, &process);
     if (Status::Ok != status) {
         log::error("userboot: {}={} could not be started: {}", boot::BootOptions::USERBOOT_OPTION,
                    program, to_string(status));
@@ -1268,7 +1268,7 @@ auto userboot_init() -> void {
     // A failure is said inside. The process is already running, and with the
     // kernel's end dropped below it sees PEER_CLOSED and no message, and ends
     // itself (ort::EXIT_START_FAILED).
-    auto _ = write_bootstrap(*kernel_end.dispatcher(), program, ustl::move(root_vma),
-                             ustl::move(process));
+    auto _ =
+        write_bootstrap(*kernel_end.dispatcher(), program, std::move(root_vma), std::move(process));
 }
 } // namespace userabi

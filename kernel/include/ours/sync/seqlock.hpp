@@ -28,12 +28,12 @@
 #include <ours/types.hpp>
 
 #include <atomic>
+#include <concepts>
+#include <type_traits>
 
 #include <arch/interrupt.hpp>
 #include <arch/spin_hint.hpp>
 #include <ustl/function/invoke.hpp>
-#include <ustl/traits/is_invocable.hpp>
-#include <ustl/traits/is_same.hpp>
 #include <ustl/util/noncopyable.hpp>
 
 namespace ours::sync {
@@ -53,14 +53,14 @@ class SeqCount {
     /// what that run produced. |fn| may run several times, and every run
     /// but the last is discarded -- see rule 1 above.
     template <typename F>
-        requires ustl::traits::Invocable<F>
-    auto read(F &&fn) const -> ustl::traits::InvokeResultT<F> {
-        using Result = ustl::traits::InvokeResultT<F>;
+        requires std::invocable<F>
+    auto read(F &&fn) const -> std::invoke_result_t<F> {
+        using Result = std::invoke_result_t<F>;
 
         for (;;) {
             auto const start = read_begin();
 
-            if constexpr (ustl::traits::IsSameV<Result, void>) {
+            if constexpr (std::is_same_v<Result, void>) {
                 ustl::function::invoke(fn);
                 if (!read_retry(start)) {
                     return;
@@ -77,7 +77,7 @@ class SeqCount {
     /// Runs |fn| with the counter held odd. Callers must ensure no other
     /// writer is running -- see rule 2 above.
     template <typename F>
-        requires ustl::traits::Invocable<F>
+        requires std::invocable<F>
     auto write(F &&fn) -> void {
         write_begin();
         ustl::function::invoke(fn);
@@ -146,13 +146,13 @@ class SeqLock {
     /// Readers do not take the lock. That is the whole point of the type:
     /// a reader costs two counter loads and never delays a writer.
     template <typename F>
-        requires ustl::traits::Invocable<F>
-    auto read(F &&fn) const -> ustl::traits::InvokeResultT<F> {
+        requires std::invocable<F>
+    auto read(F &&fn) const -> std::invoke_result_t<F> {
         return m_seq.read(static_cast<F &&>(fn));
     }
 
     template <typename F>
-        requires ustl::traits::Invocable<F>
+        requires std::invocable<F>
     auto write(F &&fn) -> void {
         // Interrupts stay off for the whole write, not merely for the lock (rule 3).
         Guard guard{m_lock, IrqSave};

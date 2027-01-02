@@ -189,17 +189,17 @@ struct Relocations final: Observable<Traits, Relocations<Traits>> {
 };
 
 using RelTagToIndexMap = ustl::TypeMap<
-    ustl::TypeMapEntry<DynTagMatcher<DynTag::Rel>, ustl::traits::IntConstant<0>>,
-    ustl::TypeMapEntry<DynTagMatcher<DynTag::RelSz>, ustl::traits::IntConstant<1>>,
-    ustl::TypeMapEntry<DynTagMatcher<DynTag::RelCount>, ustl::traits::IntConstant<2>>,
-    ustl::TypeMapEntry<DynTagMatcher<DynTag::Rela>, ustl::traits::IntConstant<3>>,
-    ustl::TypeMapEntry<DynTagMatcher<DynTag::RelaSz>, ustl::traits::IntConstant<4>>,
-    ustl::TypeMapEntry<DynTagMatcher<DynTag::RelaCount>, ustl::traits::IntConstant<5>>,
-    ustl::TypeMapEntry<DynTagMatcher<DynTag::Relr>, ustl::traits::IntConstant<6>>,
-    ustl::TypeMapEntry<DynTagMatcher<DynTag::RelrSz>, ustl::traits::IntConstant<7>>,
-    ustl::TypeMapEntry<DynTagMatcher<DynTag::PltRel>, ustl::traits::IntConstant<8>>,
-    ustl::TypeMapEntry<DynTagMatcher<DynTag::PltRelSz>, ustl::traits::IntConstant<9>>,
-    ustl::TypeMapEntry<DynTagMatcher<DynTag::JmpRel>, ustl::traits::IntConstant<10>>>;
+    ustl::TypeMapEntry<DynTagMatcher<DynTag::Rel>, std::integral_constant<int, 0>>,
+    ustl::TypeMapEntry<DynTagMatcher<DynTag::RelSz>, std::integral_constant<int, 1>>,
+    ustl::TypeMapEntry<DynTagMatcher<DynTag::RelCount>, std::integral_constant<int, 2>>,
+    ustl::TypeMapEntry<DynTagMatcher<DynTag::Rela>, std::integral_constant<int, 3>>,
+    ustl::TypeMapEntry<DynTagMatcher<DynTag::RelaSz>, std::integral_constant<int, 4>>,
+    ustl::TypeMapEntry<DynTagMatcher<DynTag::RelaCount>, std::integral_constant<int, 5>>,
+    ustl::TypeMapEntry<DynTagMatcher<DynTag::Relr>, std::integral_constant<int, 6>>,
+    ustl::TypeMapEntry<DynTagMatcher<DynTag::RelrSz>, std::integral_constant<int, 7>>,
+    ustl::TypeMapEntry<DynTagMatcher<DynTag::PltRel>, std::integral_constant<int, 8>>,
+    ustl::TypeMapEntry<DynTagMatcher<DynTag::PltRelSz>, std::integral_constant<int, 9>>,
+    ustl::TypeMapEntry<DynTagMatcher<DynTag::JmpRel>, std::integral_constant<int, 10>>>;
 
 template <typename Traits>
 struct RelocationObserver;
@@ -310,10 +310,10 @@ template <typename Traits, DynTag Array, DynTag ArraySz, DynTag Legacy>
 struct DynInitFiniObserver;
 
 using InitFiniTagToIndexMap = ustl::TypeMap<
-    ustl::TypeMapEntry<DynTagMatcher<DynTag::InitArray>, ustl::traits::IntConstant<0>>,
-    ustl::TypeMapEntry<DynTagMatcher<DynTag::InitArraySz>, ustl::traits::IntConstant<1>>,
-    ustl::TypeMapEntry<DynTagMatcher<DynTag::FiniArray>, ustl::traits::IntConstant<0>>,
-    ustl::TypeMapEntry<DynTagMatcher<DynTag::FiniArraySz>, ustl::traits::IntConstant<1>>>;
+    ustl::TypeMapEntry<DynTagMatcher<DynTag::InitArray>, std::integral_constant<int, 0>>,
+    ustl::TypeMapEntry<DynTagMatcher<DynTag::InitArraySz>, std::integral_constant<int, 1>>,
+    ustl::TypeMapEntry<DynTagMatcher<DynTag::FiniArray>, std::integral_constant<int, 0>>,
+    ustl::TypeMapEntry<DynTagMatcher<DynTag::FiniArraySz>, std::integral_constant<int, 1>>>;
 
 template <typename Traits, DynTag Array, DynTag ArraySz, DynTag Legacy>
 using DynInitFiniObserverBase =
@@ -381,8 +381,8 @@ struct StrTableInfo final: public Observable<Traits, StrTableInfo<Traits>> {
 };
 
 using DynStrTagToIndexMap =
-    ustl::TypeMap<ustl::TypeMapEntry<DynTagMatcher<DynTag::StrTab>, ustl::traits::IntConstant<0>>,
-                  ustl::TypeMapEntry<DynTagMatcher<DynTag::StrSz>, ustl::traits::IntConstant<1>>>;
+    ustl::TypeMap<ustl::TypeMapEntry<DynTagMatcher<DynTag::StrTab>, std::integral_constant<int, 0>>,
+                  ustl::TypeMapEntry<DynTagMatcher<DynTag::StrSz>, std::integral_constant<int, 1>>>;
 
 template <typename Traits>
 struct DynStrObserver;

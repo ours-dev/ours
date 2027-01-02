@@ -4,7 +4,7 @@
 // `ipc.bench`: in-kernel multi-scenario benchmark comparing the real traditional
 // 3-component IPC/driver stack (HandleTable + ChannelDispatcher/MessagePacket +
 // PortDispatcher/PortObserver + VirtualInterruptDispatcher, including real user_copy
-// across an attached user VmAspace) against the unified EventBroker + badged
+// across an attached user VmAspace) against the unified EventRing + badged
 // ECS capabilities + zero-copy FrameSlice + HwToken + CoroServiceHost stack.
 //
 // Scenarios:
@@ -28,6 +28,7 @@
 #include <ours/object/channel_dispatcher.hpp>
 #include <ours/object/dispatcher.hpp>
 #include <ours/object/endpoint_dispatcher.hpp>
+#include <ours/object/event_ring_dispatcher.hpp>
 #include <ours/object/handle.hpp>
 #include <ours/object/handle_table.hpp>
 #include <ours/object/interrupt_dispatcher.hpp>
@@ -52,7 +53,6 @@
 
 #include <bench/run.hpp>
 #include <ecs_cap/capability.hpp>
-#include <event_ring_k/event_broker.hpp>
 #include <gktl/command.hpp>
 #include <gktl/options.hpp>
 #include <gktl/report.hpp>
@@ -66,7 +66,25 @@
 
 namespace ours {
 namespace {
-    using event_ring_k::EventBroker;
+    using object::EventRingDispatcher;
+    using SharedPage = ours::SharedRingPage<ours::EVENT_RING_CAPACITY>;
+
+    /// What event_ring_enter does for a program whose handles are in |table|.
+    auto enter_ring(ustl::Arc<object::HandleTable> table, ours::Uandle const handle,
+                    u32 const max_submit, EventRingEnterOptions const options, u32 *const submitted,
+                    u32 *const ready) -> Status {
+        ustl::Arc<EventRingDispatcher> ring;
+        if (auto const status = table->get_dispatcher(handle, Rights::Read, &ring);
+            status != Status::Ok) {
+            return status;
+        }
+        EventRingDispatcher::Progress done;
+        auto const status = ring->enter(std::move(table), handle, max_submit, options,
+                                        time::Deadline::infinite(), &done);
+        *submitted = done.num_submitted;
+        *ready = done.num_ready;
+        return status;
+    }
     using object::ChannelDispatcher;
     using object::Dispatcher;
     using object::Handle;
@@ -214,7 +232,7 @@ namespace {
                 flags |= mm::MmuFlags::Writable;
             }
             auto mapped = m_aspace->root_vma()->map_vmo(VirtAddr::Anywhere, bytes, 0, flags,
-                                                        mm::VmaFlags::PermMask, ustl::move(vmo),
+                                                        mm::VmaFlags::PermMask, std::move(vmo),
                                                         mm::MapOptions::Lazy, "ipc.bench.ring");
             if (mapped.is_err()) {
                 return mapped.unwrap_err();
@@ -335,11 +353,11 @@ namespace {
                 st != Status::Ok) {
                 return st;
             }
-            auto port_h = Handle::make(KernelHandle<Dispatcher>(ustl::move(port_kh)), port_rights);
+            auto port_h = Handle::make(KernelHandle<Dispatcher>(std::move(port_kh)), port_rights);
             if (!port_h) {
                 return Status::NoResource;
             }
-            server_port = server_table->add(ustl::move(port_h));
+            server_port = server_table->add(std::move(port_h));
 
             for (usize i = 0; i < clients; ++i) {
                 KernelHandle<ChannelDispatcher> c_kh;
@@ -349,13 +367,13 @@ namespace {
                     st != Status::Ok) {
                     return st;
                 }
-                auto c_h = Handle::make(KernelHandle<Dispatcher>(ustl::move(c_kh)), ch_rights);
-                auto s_h = Handle::make(KernelHandle<Dispatcher>(ustl::move(s_kh)), ch_rights);
+                auto c_h = Handle::make(KernelHandle<Dispatcher>(std::move(c_kh)), ch_rights);
+                auto s_h = Handle::make(KernelHandle<Dispatcher>(std::move(s_kh)), ch_rights);
                 if (!c_h || !s_h) {
                     return Status::NoResource;
                 }
-                client_chs[i] = client_table->add(ustl::move(c_h));
-                server_chs[i] = server_table->add(ustl::move(s_h));
+                client_chs[i] = client_table->add(std::move(c_h));
+                server_chs[i] = server_table->add(std::move(s_h));
                 if (auto const st = server_table->attach_port_observer(
                         server_chs[i], server_port, static_cast<u64>(i),
                         Signals::Readable | Signals::PeerClosed, WaitAsyncOptions::None);
@@ -373,11 +391,11 @@ namespace {
                     return st;
                 }
                 auto irq_disp = irq_kh.dispatcher();
-                auto irq_h = Handle::make(KernelHandle<Dispatcher>(ustl::move(irq_kh)), irq_rights);
+                auto irq_h = Handle::make(KernelHandle<Dispatcher>(std::move(irq_kh)), irq_rights);
                 if (!irq_h) {
                     return Status::NoResource;
                 }
-                server_irq = server_table->add(ustl::move(irq_h));
+                server_irq = server_table->add(std::move(irq_h));
 
                 ustl::Arc<PortDispatcher> port_disp;
                 if (auto const st =
@@ -385,7 +403,7 @@ namespace {
                     st != Status::Ok) {
                     return st;
                 }
-                if (auto const st = irq_disp->bind(ustl::move(port_disp), BENCH_IRQ_KEY);
+                if (auto const st = irq_disp->bind(std::move(port_disp), BENCH_IRQ_KEY);
                     st != Status::Ok) {
                     return st;
                 }
@@ -414,7 +432,7 @@ namespace {
             }
             // MessagePacket::create allocates ktl::Vec<u8> buffer + MessagePacket object (2 allocs).
             heap_allocs += (num_bytes > 0 ? 2u : 1u);
-            return ch->write(ustl::move(packet));
+            return ch->write(std::move(packet));
         }
 
         // Executes sys_channel_read equivalent (HandleTable lookup + dequeue + UserOutPtr copy).
@@ -470,7 +488,7 @@ namespace {
     };
 
     // =========================================================================
-    // EventRing Kernel Stack: EventBroker + EventRingView +
+    // EventRing Kernel Stack: EventRingDispatcher + EventRingView +
     // FrameSlice + HwToken + CoroServiceHost
     // =========================================================================
 
@@ -544,39 +562,32 @@ namespace {
             if (!server_table || !client_table) {
                 return Status::NoMemory;
             }
-            auto &broker = EventBroker::global();
 
-            KernelHandle<object::EventRingDispatcher> server_ring;
-            Rights server_ring_rights = Rights::None;
-            Rights s_rights = Rights::None;
-            if (auto const st =
-                    broker.create_ring(server_table, EventRingCreateOptions::None, &server_ring,
-                                       &server_ring_rights, &server_vmo, &s_rights);
-                st != Status::Ok) {
-                return st;
+            auto server_ring =
+                EventRingDispatcher::create(server_table, EventRingCreateOptions::None);
+            if (!server_ring) {
+                return server_ring.unwrap_err();
             }
-            auto server_h =
-                Handle::make(ustl::move(server_ring), server_ring_rights, Handle::Charge::Nobody);
+            server_vmo = std::move(server_ring->memory);
+            auto server_h = Handle::make(std::move(server_ring->ring), server_ring->ring_rights,
+                                         Handle::Charge::Nobody);
             if (!server_h) {
                 return Status::NoResource;
             }
-            server_cap = server_table->add(ustl::move(server_h));
+            server_cap = server_table->add(std::move(server_h));
 
-            KernelHandle<object::EventRingDispatcher> client_ring;
-            Rights client_ring_rights = Rights::None;
-            Rights c_rights = Rights::None;
-            if (auto const st =
-                    broker.create_ring(client_table, EventRingCreateOptions::None, &client_ring,
-                                       &client_ring_rights, &client_vmo, &c_rights);
-                st != Status::Ok) {
-                return st;
+            auto client_ring =
+                EventRingDispatcher::create(client_table, EventRingCreateOptions::None);
+            if (!client_ring) {
+                return client_ring.unwrap_err();
             }
-            auto client_h =
-                Handle::make(ustl::move(client_ring), client_ring_rights, Handle::Charge::Nobody);
+            client_vmo = std::move(client_ring->memory);
+            auto client_h = Handle::make(std::move(client_ring->ring), client_ring->ring_rights,
+                                         Handle::Charge::Nobody);
             if (!client_h) {
                 return Status::NoResource;
             }
-            client_cap = client_table->add(ustl::move(client_h));
+            client_cap = client_table->add(std::move(client_h));
             if (auto const st =
                     aspace.map_prefaulted(server_vmo.dispatcher()->vmo(), EVENT_RING_VMO_BYTES,
                                           /*writable=*/true, &server_ring_va);
@@ -600,14 +611,14 @@ namespace {
                     st != Status::Ok) {
                     return st;
                 }
-                server_session_caps[i] = server_table->add(ustl::move(minted));
+                server_session_caps[i] = server_table->add(std::move(minted));
                 ustl::Box<Handle> dup;
                 if (auto const st =
                         server_table->duplicate(server_session_caps[i], Rights::Write, &dup);
                     st != Status::Ok) {
                     return st;
                 }
-                client_send_caps[i] = client_table->add(ustl::move(dup));
+                client_send_caps[i] = client_table->add(std::move(dup));
             }
 
             if (with_frame) {
@@ -628,12 +639,11 @@ namespace {
                     st != Status::Ok) {
                     return st;
                 }
-                auto frame_h =
-                    Handle::make(ustl::move(frame_vmo), f_rights, Handle::Charge::Nobody);
+                auto frame_h = Handle::make(std::move(frame_vmo), f_rights, Handle::Charge::Nobody);
                 if (!frame_h) {
                     return Status::NoResource;
                 }
-                client_frame_cap = client_table->add(ustl::move(frame_h));
+                client_frame_cap = client_table->add(std::move(frame_h));
             }
 
             if (with_irq) {
@@ -644,19 +654,19 @@ namespace {
                     st != Status::Ok) {
                     return st;
                 }
-                auto irq_h = Handle::make(ustl::move(virt_irq), irq_rights, Handle::Charge::Nobody);
+                auto irq_h = Handle::make(std::move(virt_irq), irq_rights, Handle::Charge::Nobody);
                 if (!irq_h) {
                     return Status::NoResource;
                 }
-                server_hw_cap = server_table->add(ustl::move(irq_h));
-                auto &server_page = *reinterpret_cast<EventBroker::SharedPage *>(server_ring_va);
+                server_hw_cap = server_table->add(std::move(irq_h));
+                auto &server_page = *reinterpret_cast<SharedPage *>(server_ring_va);
                 ours::EventRingView server_ep{server_page, server_cap};
                 auto _ = server_ep.push_sq(ours::SubmissionEntry::make_interrupt_bind(
                     server_hw_cap, server_ep.handle(), BENCH_IRQ_KEY));
                 u32 sub = 0;
                 u32 rdy = 0;
-                if (auto const st = broker.enter_ring(server_table, server_cap, 4,
-                                                      EventRingEnterOptions::None, &sub, &rdy);
+                if (auto const st = enter_ring(server_table, server_cap, 4,
+                                               EventRingEnterOptions::None, &sub, &rdy);
                     st != Status::Ok) {
                     return st;
                 }
@@ -671,20 +681,20 @@ namespace {
             ++transitions;
             u32 sub = 0;
             u32 rdy = 0;
-            return EventBroker::global().enter_ring(client_table, client_cap, max_submit,
-                                                    EventRingEnterOptions::None, &sub, &rdy);
+            return enter_ring(client_table, client_cap, max_submit, EventRingEnterOptions::None,
+                              &sub, &rdy);
         }
 
         auto enter_server(u32 const max_submit) -> Status {
             ++transitions;
             u32 sub = 0;
             u32 rdy = 0;
-            return EventBroker::global().enter_ring(server_table, server_cap, max_submit,
-                                                    EventRingEnterOptions::None, &sub, &rdy);
+            return enter_ring(server_table, server_cap, max_submit, EventRingEnterOptions::None,
+                              &sub, &rdy);
         }
 
         auto pump_coroutines() -> void {
-            auto &server_page = *reinterpret_cast<EventBroker::SharedPage *>(server_ring_va);
+            auto &server_page = *reinterpret_cast<SharedPage *>(server_ring_va);
             ours::EventRingView server_ep{server_page, server_cap};
             auto const hw_slot = server_hw_cap;
 
@@ -845,7 +855,7 @@ namespace {
             st != Status::Ok) {
             return st;
         }
-        auto &client_page = *reinterpret_cast<EventBroker::SharedPage *>(fx.client_ring_va);
+        auto &client_page = *reinterpret_cast<SharedPage *>(fx.client_ring_va);
         ours::EventRingView client_ep{client_page, fx.client_cap};
 
         auto const batches = INLINE_RPCS_PER_ROUND / batch;
@@ -981,7 +991,7 @@ namespace {
         for (usize w = 0; w < PAYLOAD_4K_WORDS; ++w) {
             frame_words[w] = 0xA5A5'0000'0000'0000ull ^ (w * 1315423911ull);
         }
-        auto &client_page = *reinterpret_cast<EventBroker::SharedPage *>(fx.client_ring_va);
+        auto &client_page = *reinterpret_cast<SharedPage *>(fx.client_ring_va);
         ours::EventRingView client_ep{client_page, fx.client_cap};
         u64 checksum = 0;
 
@@ -1131,7 +1141,7 @@ namespace {
             st != Status::Ok) {
             return st;
         }
-        auto &client_page = *reinterpret_cast<EventBroker::SharedPage *>(fx.client_ring_va);
+        auto &client_page = *reinterpret_cast<SharedPage *>(fx.client_ring_va);
         ours::EventRingView client_ep{client_page, fx.client_cap};
         u64 checksum = 0;
 
@@ -1193,13 +1203,13 @@ namespace {
                     st != Status::Ok) {
                     return st;
                 }
-                auto c_h = Handle::make(KernelHandle<Dispatcher>(ustl::move(c_kh)), ch_rights);
-                auto s_h = Handle::make(KernelHandle<Dispatcher>(ustl::move(s_kh)), ch_rights);
+                auto c_h = Handle::make(KernelHandle<Dispatcher>(std::move(c_kh)), ch_rights);
+                auto s_h = Handle::make(KernelHandle<Dispatcher>(std::move(s_kh)), ch_rights);
                 if (!c_h || !s_h) {
                     return Status::NoResource;
                 }
-                fx.client_chs[i] = fx.client_table->add(ustl::move(c_h));
-                fx.server_chs[i] = fx.server_table->add(ustl::move(s_h));
+                fx.client_chs[i] = fx.client_table->add(std::move(c_h));
+                fx.server_chs[i] = fx.server_table->add(std::move(s_h));
                 if (auto const st = fx.syscall_wait_async(static_cast<u32>(i)); st != Status::Ok) {
                     return st;
                 }
@@ -1243,8 +1253,7 @@ namespace {
             st != Status::Ok) {
             return st;
         }
-        auto &broker = EventBroker::global();
-        auto &server_page = *reinterpret_cast<EventBroker::SharedPage *>(fx.server_ring_va);
+        auto &server_page = *reinterpret_cast<SharedPage *>(fx.server_ring_va);
         ours::EventRingView server_ep{server_page, fx.server_cap};
         constexpr usize TOTAL_SESSIONS = LIFECYCLE_CYCLES_PER_ROUND * FAN_IN_CLIENTS;
         u64 revoked_sessions = 0;
@@ -1268,14 +1277,14 @@ namespace {
                     st != Status::Ok) {
                     return st;
                 }
-                fx.server_session_caps[i] = fx.server_table->add(ustl::move(minted));
+                fx.server_session_caps[i] = fx.server_table->add(std::move(minted));
                 ustl::Box<Handle> dup;
                 if (auto const st =
                         fx.server_table->duplicate(fx.server_session_caps[i], Rights::Write, &dup);
                     st != Status::Ok) {
                     return st;
                 }
-                fx.client_send_caps[i] = fx.client_table->add(ustl::move(dup));
+                fx.client_send_caps[i] = fx.client_table->add(std::move(dup));
             }
             for (usize i = 0; i < FAN_IN_CLIENTS; ++i) {
                 ++fx.transitions; // sys_uandle_revoke + BadgeRevoked notice
@@ -1286,10 +1295,11 @@ namespace {
                     return st;
                 }
                 auto const badge = target.badge->value();
-                if (auto const st = broker.revoke_badge(target); st != Status::Ok) {
+                if (auto const st = target.revoke(); st != Status::Ok) {
                     return st;
                 }
-                if (auto const st = broker.post_badge_revoked(*server_ring_disp, badge);
+                if (auto const st = server_ring_disp->post(ours::CompletionEntry{
+                        .kind = ours::CompletionKind::BadgeRevoked, .sender_badge = badge});
                     st != Status::Ok) {
                     return st;
                 }
@@ -1425,7 +1435,7 @@ namespace {
                     return st;
                 }
                 fx.heap_allocs += 2u;
-                if (auto const st = client_ch->write(ustl::move(req_pkt)); st != Status::Ok) {
+                if (auto const st = client_ch->write(std::move(req_pkt)); st != Status::Ok) {
                     return st;
                 }
             }
@@ -1501,8 +1511,8 @@ namespace {
 
         auto open(ustl::Arc<object::HandleTable> srv, ustl::Arc<object::HandleTable> cli)
             -> Status {
-            server = ustl::move(srv);
-            client = ustl::move(cli);
+            server = std::move(srv);
+            client = std::move(cli);
             if (!server || !client) {
                 return Status::InvArgs;
             }
@@ -1513,11 +1523,11 @@ namespace {
                 return st;
             }
             auto handle =
-                object::Handle::make(ustl::move(made), rights, object::Handle::Charge::Nobody);
+                object::Handle::make(std::move(made), rights, object::Handle::Charge::Nobody);
             if (!handle) {
                 return Status::NoResource;
             }
-            endpoint = server->add(ustl::move(handle));
+            endpoint = server->add(std::move(handle));
             return Status::Ok;
         }
 
@@ -1529,7 +1539,7 @@ namespace {
                 st != Status::Ok) {
                 return st;
             }
-            *out = client->add(ustl::move(minted));
+            *out = client->add(std::move(minted));
             return Status::Ok;
         }
     };
@@ -1541,19 +1551,18 @@ namespace {
             st != Status::Ok) {
             return st;
         }
-        auto &broker = EventBroker::global();
         BenchEndpoint endpoint;
         if (auto const st = endpoint.open(fx.server_table, fx.client_table); st != Status::Ok) {
             return st;
         }
-        auto &server_page = *reinterpret_cast<EventBroker::SharedPage *>(fx.server_ring_va);
+        auto &server_page = *reinterpret_cast<SharedPage *>(fx.server_ring_va);
         ours::EventRingView server_ep{server_page, fx.server_cap};
         auto _ = server_ep.push_sq(
             ours::SubmissionEntry::make_endpoint_attach(endpoint.endpoint, server_ep.handle()));
         u32 sub = 0;
         u32 rdy = 0;
-        if (auto const st = broker.enter_ring(fx.server_table, fx.server_cap, 4,
-                                              EventRingEnterOptions::None, &sub, &rdy);
+        if (auto const st = enter_ring(fx.server_table, fx.server_cap, 4,
+                                       EventRingEnterOptions::None, &sub, &rdy);
             st != Status::Ok) {
             return st;
         }
@@ -1562,7 +1571,7 @@ namespace {
             return st;
         }
 
-        auto &client_page = *reinterpret_cast<EventBroker::SharedPage *>(fx.client_ring_va);
+        auto &client_page = *reinterpret_cast<SharedPage *>(fx.client_ring_va);
         ours::EventRingView client_ep{client_page, fx.client_cap};
         fx.transitions = 0;
         fx.heap_allocs = 0;
@@ -1705,26 +1714,22 @@ namespace {
             st != Status::Ok) {
             return st;
         }
-        auto &broker = EventBroker::global();
         BenchEndpoint endpoint;
         if (auto const st = endpoint.open(fx.server_table, fx.client_table); st != Status::Ok) {
             return st;
         }
-        KernelHandle<object::EventRingDispatcher> worker2_ring;
-        Rights w2_ring_rights = Rights::None;
-        KernelHandle<VmoDispatcher> worker2_vmo{};
-        Rights w2_rights = Rights::None;
-        if (auto const st =
-                broker.create_ring(fx.server_table, EventRingCreateOptions::None, &worker2_ring,
-                                   &w2_ring_rights, &worker2_vmo, &w2_rights);
-            st != Status::Ok) {
-            return st;
+        auto worker2_ring =
+            EventRingDispatcher::create(fx.server_table, EventRingCreateOptions::None);
+        if (!worker2_ring) {
+            return worker2_ring.unwrap_err();
         }
-        auto w2_h = Handle::make(ustl::move(worker2_ring), w2_ring_rights, Handle::Charge::Nobody);
+        auto worker2_vmo = std::move(worker2_ring->memory);
+        auto w2_h = Handle::make(std::move(worker2_ring->ring), worker2_ring->ring_rights,
+                                 Handle::Charge::Nobody);
         if (!w2_h) {
             return Status::NoResource;
         }
-        ours::Uandle const worker2_cap = fx.server_table->add(ustl::move(w2_h));
+        ours::Uandle const worker2_cap = fx.server_table->add(std::move(w2_h));
         VirtAddr worker2_va = VirtAddr{0};
         if (auto const st =
                 aspace.map_prefaulted(worker2_vmo.dispatcher()->vmo(), EVENT_RING_VMO_BYTES,
@@ -1733,8 +1738,8 @@ namespace {
             return st;
         }
 
-        auto &w0_page = *reinterpret_cast<EventBroker::SharedPage *>(fx.server_ring_va);
-        auto &w1_page = *reinterpret_cast<EventBroker::SharedPage *>(worker2_va);
+        auto &w0_page = *reinterpret_cast<SharedPage *>(fx.server_ring_va);
+        auto &w1_page = *reinterpret_cast<SharedPage *>(worker2_va);
         ours::EventRingView w0_ep{w0_page, fx.server_cap};
         ours::EventRingView w1_ep{w1_page, worker2_cap};
         auto const ep_slot = endpoint.endpoint;
@@ -1744,8 +1749,8 @@ namespace {
             w0_ep.push_sq(ours::SubmissionEntry::make_endpoint_attach(ep_slot, w1_ep.handle()));
         u32 sub = 0;
         u32 rdy = 0;
-        if (auto const st = broker.enter_ring(fx.server_table, fx.server_cap, 4,
-                                              EventRingEnterOptions::None, &sub, &rdy);
+        if (auto const st = enter_ring(fx.server_table, fx.server_cap, 4,
+                                       EventRingEnterOptions::None, &sub, &rdy);
             st != Status::Ok) {
             aspace.unmap_range(worker2_va, EVENT_RING_VMO_BYTES);
             return st;
@@ -1766,7 +1771,7 @@ namespace {
             return Status::NoMemory;
         }
 
-        auto &client_page = *reinterpret_cast<EventBroker::SharedPage *>(fx.client_ring_va);
+        auto &client_page = *reinterpret_cast<SharedPage *>(fx.client_ring_va);
         ours::EventRingView client_ep{client_page, fx.client_cap};
         fx.transitions = 0;
         fx.heap_allocs = 0;
@@ -1816,9 +1821,9 @@ namespace {
                 w1_page.cq_ctrl.head.load(std::memory_order_relaxed)) {
                 worker2_host->pump_protocol<BenchProtocol>(w1_ep, accum_handler, [](u64) {});
                 ++fx.transitions;
-                if (auto const st = broker.enter_ring(fx.server_table, worker2_cap,
-                                                      static_cast<u32>(BATCH_SIZE),
-                                                      EventRingEnterOptions::None, &sub, &rdy);
+                if (auto const st =
+                        enter_ring(fx.server_table, worker2_cap, static_cast<u32>(BATCH_SIZE),
+                                   EventRingEnterOptions::None, &sub, &rdy);
                     st != Status::Ok) {
                     aspace.unmap_range(worker2_va, EVENT_RING_VMO_BYTES);
                     return st;

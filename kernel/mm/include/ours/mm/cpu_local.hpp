@@ -18,8 +18,6 @@
 
 #include <arch/auto_interrupt_disabler.hpp>
 #include <ustl/function/invoke.hpp>
-#include <ustl/traits/is_invocable.hpp>
-#include <ustl/util/move.hpp>
 #include <ustl/util/nonconstructible.hpp>
 #include <ustl/util/noncopyable.hpp>
 
@@ -185,7 +183,7 @@ class CpuLocal {
 
     template <typename T, typename F>
     FORCE_INLINE
-    static auto with_current(T &t, F &&f) -> ustl::traits::InvokeResultT<F, CpuNum, T &> {
+    static auto with_current(T &t, F &&f) -> std::invoke_result_t<F, CpuNum, T &> {
         // current_cpu() rather than Cpu::id(), a forwarder to it: this is the hot path.
         auto const cpu = Self::current_cpu();
         // has_unit(), not Cpu::online_mask(): what this needs is a valid offset for the calling
@@ -397,7 +395,7 @@ class CpuLocal::PerCpu final {
     /// `current_cpu()` away.
     template <typename F>
     FORCE_INLINE
-    auto with_current(F &&f) -> ustl::traits::InvokeResultT<F, T &> {
+    auto with_current(F &&f) -> std::invoke_result_t<F, T &> {
         return ustl::function::invoke(f, ref_mut());
     }
 

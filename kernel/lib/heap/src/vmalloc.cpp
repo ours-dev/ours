@@ -72,27 +72,27 @@ auto vmalloc(usize const size, Gaf const alloc_flags) -> ustl::Option<VmBuffer> 
     }
     auto const base = area->base();
     auto const mapping = area->map_vmo(base, mapped, 0, MmuFlags::Readable | MmuFlags::Writable,
-                                       PERMS, ustl::move(vmo), MapOptions::Resident, "vmalloc");
+                                       PERMS, std::move(vmo), MapOptions::Resident, "vmalloc");
     if (mapping.is_err()) {
         auto _ = WINDOW->destroy_child(*area);
         return ustl::none();
     }
     return ustl::some(VmBuffer{
-        ustl::move(area),
+        std::move(area),
         std::span{reinterpret_cast<std::byte *>(std::to_underlying(base)), size},
     });
 }
 
 VmBuffer::VmBuffer(ustl::Arc<VmArea> area, std::span<std::byte> const bytes)
-    : m_area(ustl::move(area)), m_bytes(bytes) {}
+    : m_area(std::move(area)), m_bytes(bytes) {}
 
 VmBuffer::VmBuffer(VmBuffer &&other) noexcept
-    : m_area(ustl::move(other.m_area)), m_bytes(std::exchange(other.m_bytes, {})) {}
+    : m_area(std::move(other.m_area)), m_bytes(std::exchange(other.m_bytes, {})) {}
 
 auto VmBuffer::operator=(VmBuffer &&other) noexcept -> VmBuffer & {
     if (this != &other) {
         reset();
-        m_area = ustl::move(other.m_area);
+        m_area = std::move(other.m_area);
         m_bytes = std::exchange(other.m_bytes, {});
     }
     return *this;

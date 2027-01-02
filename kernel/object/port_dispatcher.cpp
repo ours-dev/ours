@@ -61,7 +61,7 @@ auto PortDispatcher::create(PortCreateOptions const options, KernelHandle<Self> 
     if (!port) {
         return Status::NoMemory;
     }
-    *out = adopt_new(ustl::move(port));
+    *out = adopt_new(std::move(port));
     *rights = default_right();
 
     DISPATCHER_PORT_CREATE_COUNT.add(1);
@@ -407,7 +407,7 @@ auto PortDispatcher::maybe_reap(PortObserver *const observer) -> ustl::Box<PortO
 
 PortObserver::PortObserver(ustl::Arc<PortDispatcher> port, Dispatcher *const object, u64 const key,
                            Signals const trigger)
-    : m_packet(), m_port(ustl::move(port)), m_object(object) {
+    : m_packet(), m_port(std::move(port)), m_object(object) {
     m_packet.packet.key = key;
     m_packet.packet.type = PacketType::SignalOne;
     m_packet.packet.status = Status::Ok;

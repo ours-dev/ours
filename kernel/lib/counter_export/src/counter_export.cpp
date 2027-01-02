@@ -77,7 +77,7 @@ auto make_counts() -> ustl::Result<ustl::Arc<mm::VmObjectPhysical>, Status> {
     if (status != Status::Ok) {
         return ustl::err(status);
     }
-    return ustl::ok(ustl::move(vmo));
+    return ustl::ok(std::move(vmo));
 }
 
 auto make_names() -> ustl::Result<ustl::Arc<mm::VmObjectPaged>, Status> {
@@ -110,6 +110,6 @@ auto make_names() -> ustl::Result<ustl::Arc<mm::VmObjectPaged>, Status> {
         status != Status::Ok) {
         return ustl::err(status);
     }
-    return ustl::ok(ustl::move(vmo));
+    return ustl::ok(std::move(vmo));
 }
 } // namespace counter_export

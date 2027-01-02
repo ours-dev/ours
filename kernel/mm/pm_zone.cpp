@@ -265,7 +265,7 @@ auto PmZone::init_pcpu_cache() -> Status {
         return Status::OutOfMem;
     }
     cache.for_each([](CpuNum, PcpuCache &slot) { new (&slot) PcpuCache(); });
-    m_frame_cache = ustl::move(cache);
+    m_frame_cache = std::move(cache);
     m_pcpu_ready.store(true, std::memory_order_release);
     return Status::Ok;
 }

@@ -15,7 +15,7 @@ GKTL_COUNTER(CHANNEL_MESSAGES, "channel.messages");
 GKTL_COUNTER_DEFINE_EX(CHANNEL_BYTES, "channel.bytes", Sum, Bytes, Monotonic);
 
 namespace ours::object {
-ChannelDispatcher::ChannelDispatcher(ustl::Arc<PeerHolder> holder) : Base(ustl::move(holder)) {}
+ChannelDispatcher::ChannelDispatcher(ustl::Arc<PeerHolder> holder) : Base(std::move(holder)) {}
 
 ChannelDispatcher::~ChannelDispatcher() {
     // Whatever was never read. This runs when the last reference goes -- after
@@ -53,8 +53,8 @@ auto ChannelDispatcher::create(KernelHandle<Self> *const handle0, KernelHandle<S
     end0->update_state(Signals::None, Signals::Writable);
     end1->update_state(Signals::None, Signals::Writable);
 
-    *handle0 = adopt_new(ustl::move(end0));
-    *handle1 = adopt_new(ustl::move(end1));
+    *handle0 = adopt_new(std::move(end0));
+    *handle1 = adopt_new(std::move(end1));
     *rights = default_right();
 
     DISPATCHER_CHANNEL_CREATE_COUNT.add(1);

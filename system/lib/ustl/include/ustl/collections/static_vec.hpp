@@ -42,12 +42,20 @@ class StaticVec final {
     using reverse_iterator = std::reverse_iterator<iterator>;
     using const_reverse_iterator = std::reverse_iterator<const_iterator>;
 
-    constexpr StaticVec() noexcept = default;
+    /// Makes an empty vector.
+    ///
+    /// Behavior: the room for its elements is left unwritten, so that a large one costs no more than
+    /// a small one. A constant one is zeroed, as a constant has to be.
+    constexpr StaticVec() noexcept {
+        if consteval {
+            m_slots.fill(Slot{});
+        }
+    }
 
     StaticVec(StaticVec const &) = delete;
     auto operator=(StaticVec const &) -> StaticVec & = delete;
 
-    StaticVec(StaticVec &&other) noexcept {
+    StaticVec(StaticVec &&other) noexcept : StaticVec() {
         move_from(std::move(other));
     }
 
@@ -247,7 +255,7 @@ class StaticVec final {
         other.clear();
     }
 
-    std::array<Slot, Capacity> m_slots{};
+    std::array<Slot, Capacity> m_slots;
     size_type m_size{};
 };
 } // namespace ustl::collections
