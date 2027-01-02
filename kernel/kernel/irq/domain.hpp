@@ -46,8 +46,12 @@ class Domain final {
         return line >= m_first && static_cast<u32>(line) - static_cast<u32>(m_first) < num_lines();
     }
     [[nodiscard]]
-    auto source_limit() const -> usize {
+    auto line_slots() const -> usize {
         return m_storage.lines.size();
+    }
+    [[nodiscard]]
+    auto is_dense() const -> bool {
+        return !m_storage.dense_slots.empty();
     }
     [[nodiscard]]
     auto irq_for_source(HIrqNum source) const -> VIrqNum;
@@ -81,13 +85,24 @@ class Domain final {
 
   private:
     struct Storage {
-        ktl::Vec<VIrqNum> ids;
-        ktl::Vec<HIrqNum> sources;
+        /// Compact boxed lines, one per registered source, sorted by HIrqNum.
+        /// Slot `i` holds the line for `sources[i]` and `VIrqNum{m_first + i}`.
         ktl::Vec<ustl::Box<Line>> lines;
+        /// Sorted hardware numbers, parallel to `lines`.
+        ktl::Vec<HIrqNum> sources;
+        /// Direct `HIrqNum -> slot` index when dense; empty when sparse (falling
+        /// back to binary search over `sources`).
+        ktl::Vec<u32> dense_slots;
     };
 
     static constexpr auto VIRQ_ALIGNMENT = u32{32};
+    static constexpr auto NO_SLOT = u32{0xFFFF'FFFF};
+    static constexpr auto ALWAYS_DENSE_LIMIT = usize{64};
+    static constexpr auto MAX_DENSE_TABLE = usize{1024};
+    static constexpr auto DENSE_SPARSITY_FACTOR = usize{4};
 
+    [[nodiscard]]
+    auto slot_for_source(HIrqNum source) const -> ustl::Option<usize>;
     auto line_by_id(VIrqNum line) -> Line *;
     auto line_by_source(HIrqNum source) -> Line *;
 

@@ -411,7 +411,7 @@ auto VmObjectPaged::zero(usize const offset, usize const size) -> Status {
     if (size == 0) {
         return Status::Ok;
     }
-    if (m_cow_pages->has_page_source()) {
+    if (m_cow_pages->has_root_page_source()) {
         return Status::NotSupported;
     }
 
@@ -678,7 +678,7 @@ auto VmObjectPaged::copy_page_by_page(usize const offset, usize const size, bool
         return Status::Ok;
     }
 
-    bool const anonymous_read = !will_write && !m_cow_pages->has_page_source();
+    bool const anonymous_read = !will_write && !m_cow_pages->has_root_page_source();
 
     usize done = 0;
     // The last fault resolved, and how far the copy had got when it was taken;
@@ -861,20 +861,6 @@ auto VmObjectPaged::write(void const *const in, usize const offset, usize const 
                                  std::memcpy(page, src + done, chunk);
                                  return UserCopyCaptureResult{.status = Status::Ok, .fault = {}};
                              });
-}
-
-auto VmObjectPaged::store_u64(usize const offset, u64 const value) -> Status {
-    if ((static_cast<u64>(offset) % alignof(u64)) != 0) {
-        return Status::InvArgs;
-    }
-    return copy_page_by_page(
-        offset, sizeof(value), true, [value](u8 *const page, usize const done, usize const chunk) {
-            if (chunk != sizeof(value) || done != 0) {
-                return UserCopyCaptureResult{.status = Status::InvArgs, .fault = {}};
-            }
-            __atomic_store_n(reinterpret_cast<u64 *>(page), value, __ATOMIC_RELEASE);
-            return UserCopyCaptureResult{.status = Status::Ok, .fault = {}};
-        });
 }
 
 /// The page walk with copy_array_to_user_capture_faults() as its copy: a

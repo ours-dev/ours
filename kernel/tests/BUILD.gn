@@ -220,6 +220,10 @@ _kernel_tests = [
     deps = [ "//kernel/lib/arch:headers" ]
   },
   {
+    name = "clock_vdso"
+    deps = [ "//kernel/lib/arch:headers" ]
+  },
+  {
     name = "deadline_balance"
     extra_sources = [ "scheduler_test_access.hpp" ]
     deps = [
@@ -319,6 +323,10 @@ _kernel_tests = [
   },
   {
     name = "keep"
+    deps = [ "//kernel/lib/arch:headers" ]
+  },
+  {
+    name = "logz4_ring"
     deps = [ "//kernel/lib/arch:headers" ]
   },
   {

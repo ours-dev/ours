@@ -154,18 +154,18 @@ class AllocRequest final {
         return !!(m_alloc_flags & Gaf::CanWait);
     }
 
-    /// Whether a Low pass that finds no zone answers this request ShouldWait
-    /// instead of going on to Min, as far as the request can say: one that
-    /// can wait, is not confined (is_confined()), and allows no zone above
-    /// Normal. The watchdog's levels cover the zones' floors against a
-    /// request that allows up to Normal (zone_floor_frame_count()); a request
-    /// that allows more has higher floors in the zones below, which nothing
-    /// covers, so nothing is bound to end its wait either. The gate decides
-    /// the rest: with no watchdog armed, no request waits (AllocationRun).
+    /// Whether a Low pass that finds no zone answers this request ShouldWait instead of going on to
+    /// Min, as far as the request can say.
+    ///
+    /// Behavior: true for an order-0 request that can wait, is not confined (is_confined()), and
+    /// allows no zone above Normal. The watchdog's levels and FrameWaiters relief cover order-0
+    /// floors against a request that allows up to Normal (zone_floor_frame_count()); higher orders
+    /// or higher zones have floors nothing covers, so nothing is bound to end their wait either.
+    /// The gate decides the rest: with no watchdog armed, no request waits (AllocationRun).
     [[nodiscard]]
     FORCE_INLINE
     constexpr auto waits_at_low() const -> bool {
-        return may_wait() && !is_confined() && m_highest_zone <= ZoneType::Normal;
+        return m_order == 0 && may_wait() && !is_confined() && m_highest_zone <= ZoneType::Normal;
     }
 
     /// Whether the block is zeroed before it is handed out (Gaf::Zero).

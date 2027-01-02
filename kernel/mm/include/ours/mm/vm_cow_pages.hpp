@@ -48,6 +48,12 @@ class VmCowPages: public ustl::RefCounted<VmCowPages, ustl::sync::ThreadSafePoli
         /// Permanent residency for this node. Its frames stay on the pinned
         /// queue and cannot leave through cloning or page transfer.
         Pinned = 2_bit,
+
+        /// This node is a PageSource root or a COW descendant hanging under
+        /// one. Immutable after creation so lockless readers (such as
+        /// VmObjectPaged::copy_page_by_page() and zero()) can distinguish
+        /// source-backed trees from pure anonymous trees without taking locks.
+        BackedByPageSource = 3_bit,
     };
     USTL_ENABLE_INNER_ENUM_BITMASK(Flags);
 
@@ -64,14 +70,18 @@ class VmCowPages: public ustl::RefCounted<VmCowPages, ustl::sync::ThreadSafePoli
     static auto create(Gaf alloc_flags, usize size, Flags flags, ustl::Arc<VmCowPages> *out)
         -> Status;
 
-    /// A node of |size| bytes with no relatives whose pages come from |src|:
-    /// a page nobody has supplied is not zero but missing, and a lookup of it
-    /// raises a request against the source (Cursor::create_read_request()).
-    /// The node closes the source when it dies.
+    /// Creates a root node of |size| bytes whose missing pages are requested from |src|.
     ///
-    /// Such a node has no children: create_child() and create_clone_locked()
-    /// refuse it with NotSupported, because a lookup from a child stops at the
-    /// root without asking the root's source.
+    /// Behavior: A lookup of an unsupplied slot raises a request against |src|
+    /// (Cursor::create_read_request()), and the node closes |src| when it dies.
+    /// Unidirectional COW children (create_clone_locked()) may hang directly
+    /// under such a root: read misses on a child walk up and issue PageRequests
+    /// against |src| without writing to the root, while writes privatize
+    /// anonymous copies in the child.
+    ///
+    /// Returns:
+    ///   - Status::Ok on success with the new node stored in |*out|.
+    ///   - Status::OutOfMem if the node cannot be allocated.
     static auto with_source(ustl::Arc<PageSource> src, Gaf alloc_flags, usize size,
                             ustl::Arc<VmCowPages> *out) -> Status;
 
@@ -386,6 +396,13 @@ class VmCowPages: public ustl::RefCounted<VmCowPages, ustl::sync::ThreadSafePoli
         return static_cast<bool>(m_page_source);
     }
 
+    /// Reports whether this node has a page source or hangs under a page-source root (lockless).
+    [[nodiscard]]
+    FORCE_INLINE
+    auto has_root_page_source() const -> bool {
+        return !!(m_flags & Flags::BackedByPageSource);
+    }
+
     /// Puts the slots of |pages|, in order, one for each page of
     /// [offset, offset + len), into a node with a page source. Into a slot
     /// that is empty: a page goes in as it is, and a zero marker or a gap goes
@@ -598,9 +615,10 @@ class VmCowPages: public ustl::RefCounted<VmCowPages, ustl::sync::ThreadSafePoli
 
     /// Which queue a newly inserted page belongs on in file_page_locked():
     /// owned anonymous content, a freshly zeroed page eligible for zero-page
-    /// deduplication, or clean content supplied by an attached page source.
-    /// Reclaimable is opt-in so a write path cannot accidentally file dirty
-    /// data onto the eviction ring.
+    /// deduplication, clean content supplied by an attached page source, or
+    /// dirty/unpinned content owned by a page-source node. Reclaimable is
+    /// opt-in so a write path cannot accidentally file dirty data onto the
+    /// eviction ring.
     enum class Fill : u8 {
         /// Owned content that cannot be evicted back to a page source.
         Anonymous,
@@ -610,6 +628,10 @@ class VmCowPages: public ustl::RefCounted<VmCowPages, ustl::sync::ThreadSafePoli
 
         /// Clean content supplied by an attached page source (evictable).
         Reclaimable,
+
+        /// Dirty or unpinned content of a page-source node (non-evictable,
+        /// preserving source-backed dirty identity for future writeback).
+        PagerDirty,
     };
 
     /// Inserts |page| at |index| as an owned VMM page and files it with |fill|.
@@ -644,11 +666,10 @@ class VmCowPages: public ustl::RefCounted<VmCowPages, ustl::sync::ThreadSafePoli
     static auto unfile_page(VmPage *page) -> void;
 
     /// |page|, which a write is about to change in place at |index|, is no
-    /// longer content the page source can supply again: if this node has one,
-    /// the page leaves the reclaimable queues for the anonymous one, and stays
-    /// there. Writing it back is later work, and until then a reclaimer that
-    /// took it would throw the write away. A pinned node's page is already
-    /// where it belongs.
+    /// longer clean content the page source can supply again: if this node has
+    /// one, the page leaves the reclaimable queues for the pager-dirty queue,
+    /// staying non-evictable while preserving its source-backed identity for
+    /// future writeback. A pinned node's page is already where it belongs.
     TA_REQUIRES(m_lock)
     auto file_dirty_locked(VmPage *page, PgOff index) -> void;
 
@@ -674,20 +695,28 @@ class VmCowPages: public ustl::RefCounted<VmCowPages, ustl::sync::ThreadSafePoli
     TA_REQUIRES(m_lock) auto fill_block_locked(u64 offset) -> VmPage *;
 
     /// What a node sees at an offset, with where it was found: a page, a zero
-    /// marker, or nothing. Nothing is what the walk answers when it reached the
-    /// top, or a node's limit, without meeting either; it reads as zero, except
-    /// in a node with a page source, where it is content not supplied yet.
+    /// marker, a page-source miss, or nothing. Nothing is what the walk
+    /// answers when it reached an anonymous root, or a node's limit, without
+    /// meeting content; it reads as zero. A page-source miss means the walk
+    /// reached a PageSource root (this node or an ancestor) with an empty slot
+    /// inside the visible window, and the caller must raise a PageRequest
+    /// against |owner|'s page source at |offset|.
     struct FoundContent {
-        /// The page, or null for a zero marker and for nothing.
+        /// The page, or null for a zero marker, source miss, and nothing.
         VmPage *page;
         /// Whether what was found is a zero marker: zero, and recorded so.
         bool zero_marker;
-        /// The node that holds the page or the marker, this one or an
-        /// ancestor, and its offset in that node's coordinates: what a write
-        /// needs to take the page out or put a page in the marker's place.
-        /// Null and 0 for nothing.
+        /// True when the walk reached a PageSource node with an empty slot in
+        /// the caller's visible window.
+        bool source_miss;
+        /// The node that holds the page, marker, or page source, this one or
+        /// an ancestor, and its offset in that node's coordinates. Null and 0
+        /// for nothing.
         VmCowPages *owner;
         u64 offset;
+        /// Remaining bytes visible to the caller from |offset| in |owner| when
+        /// |source_miss| is true (0 otherwise).
+        u64 source_limit;
         /// The owner's lock, when the owner is an ancestor; held for as long
         /// as this is, so no other walk may be made meanwhile.
         LockedNode held;
@@ -1042,7 +1071,8 @@ class VmCowPages::Cursor {
 
     Cursor(VmCowPages *owner, usize offset, usize size);
     auto require_read_page(usize nr_pages, MultiPageRequest *request) -> ktl::Result<PageLookup>;
-    auto create_read_request(usize nr_pages, PageRequest *request) -> Status;
+    auto create_read_request(VmCowPages &source_node, u64 source_offset, u64 source_limit,
+                             usize nr_pages, PageRequest *request) -> Status;
 
     /// Marks |result|'s page used, unless disable_mark_accessed() said not to,
     /// and hands |result| back. Every exit that hands a page out goes through

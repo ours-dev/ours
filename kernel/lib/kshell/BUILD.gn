@@ -46,6 +46,7 @@ source_set("kshell") {
     ":command_words",
     ":line_buffer",
     "//kernel/phys:handoff",
+    "//kernel/platform:headers",
   ]
   visibility = [ "*" ]
 }

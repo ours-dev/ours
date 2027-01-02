@@ -114,9 +114,9 @@ enum class HandleType : u8 {
     /// as the built-in ours.boot.Acpi.
     VmoAcpi = 0xe1,
 
-    /// The clock page: a read-only physical VMO of the HPET MMIO page, so a
-    /// process can map it and the vDSO can load the main counter without a
-    /// trap. Present only when the HPET initialised.
+    /// The optional companion MMIO counter page: a read-only physical VMO mapped at
+    /// `VDSO_MMIO_COUNTER_BASE` when `VdsoTimePage::mode` uses `ClockReadMode::Mmio64`.
+    /// Absent when an instruction-based counter (such as TSC) or syscall fallback is used.
     VmoClockPage = 0xe2,
 
     /// The kernel's measurement counters, as a read-only VMO of the counts of every CPU, in the
@@ -127,6 +127,11 @@ enum class HandleType : u8 {
     /// What names the counts of VmoCounters: a read-only VMO of a table of descriptors, in the
     /// layout of <ours/counters.hpp>. Always handed with VmoCounters.
     VmoCounterNames = 0xe4,
+
+    /// The shared read-only `VdsoTimePage` RAM VMO (<ours/vdso_time_page.hpp>), mapped at
+    /// `VDSO_TIME_PAGE_BASE` in every process so the vDSO can read the active time anchor and
+    /// dispatch on `ClockReadMode` without trapping into the kernel.
+    VmoTimePage = 0xe5,
     User0 = 0xf0,
     User1 = 0xf1,
     User2 = 0xf2,

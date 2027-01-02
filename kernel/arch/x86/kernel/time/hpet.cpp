@@ -9,7 +9,7 @@
 #include <ours/mm/vm_area.hpp>
 #include <ours/mm/vm_aspace.hpp>
 #include <ours/mm/vm_mapping.hpp>
-#include <ours/platform/isa.hpp>
+#include <ours/platform/pc/isa.hpp>
 #include <ours/sync/spin_lock.hpp>
 #include <ours/time/cfg.hpp>
 #include <ours/time/clock_event_device.hpp>
@@ -64,7 +64,7 @@ class HpetClockSource {
     HpetClockSource()
         : m_canary(this)
         , m_spinlock(lockdep::lock_class<struct HpetClockLock, lockdep::ValidationOptions::Leaf>)
-        , m_clksrc("HPET-CLKSRC", &VTABLE)
+        , m_clksrc("HPET-CLKSRC", &VTABLE, ClockSource::Flags::HpClock)
         , m_cache(0) {}
 
     auto read() -> u64 {
@@ -336,7 +336,7 @@ static auto hpet_init_internal() -> Status {
     // to the IO-APIC under its register lock; the PIT's line is in the line
     // table, made at InitLevel::Irq, before this runs at ReferenceTimer.
     if (mmio->general_caps.support_legacy()) {
-        auto const line = platform::isa_irq_line(ISA_IRQ_PIT);
+        auto const line = platform::pc::isa_irq_line(platform::pc::ISA_IRQ_PIT);
         auto const masked = irq::mask(line);
         if (Status::Ok != masked) {
             log::error("HPET: masking the legacy timer's line {}: {}", static_cast<u32>(line),
@@ -406,6 +406,14 @@ auto hpet_init(PhysAddr mmio) -> Status {
         return status;
     }
 
+    // Advertise the HPET's 64-bit main counter MMIO page to the time subsystem so VdsoTime can
+    // export a read-only MMIO VMO if HPET remains the active clock source when userspace starts.
+    HPET_CLOCK_SOURCE.high_level_source().set_user_counter({
+        .mode = ClockReadMode::Mmio64,
+        .mmio_phys = HPET_MMIO_PHYS,
+        .mmio_offset = offsetof(arch::HpetRegs, main_counter_value),
+    });
+
     // enroll() logs every failure it answers, and the clocks then keep the
     // source they had; the comparators below do not depend on it.
     auto _ = ClockSource::enroll(&HPET_CLOCK_SOURCE.high_level_source(), HPET_FREQUENCY,
@@ -416,10 +424,6 @@ auto hpet_init(PhysAddr mmio) -> Status {
 
     time::set_global_clock_event(device);
     return Status::Ok;
-}
-
-auto hpet_mmio_phys() -> PhysAddr {
-    return HPET_MMIO_PHYS;
 }
 
 } // namespace ours

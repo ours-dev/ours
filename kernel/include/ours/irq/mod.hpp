@@ -94,18 +94,6 @@ auto is_kernel_owned(VIrqNum id) -> bool;
 [[nodiscard]]
 auto spurious_count(VIrqNum id) -> ustl::Option<u64>;
 
-/// Test seams retain the same reader scope and line guards as production.
-/// Synthetic delivery skips controller ACK/EOI; no interrupt is in service.
-[[nodiscard]]
-auto handle_irq_for_test(VIrqNum id) -> IrqReturn;
-[[nodiscard]]
-auto is_masked_for_test(VIrqNum id) -> ktl::Result<bool>;
-[[nodiscard]]
-auto root_source_exists_for_test(HIrqNum source) -> bool;
-[[nodiscard]]
-auto revoke_line_for_test(VIrqNum id) -> Status;
-auto unmark_dying_for_test(VIrqNum id) -> void;
-
 } // namespace ours::irq
 
 #endif // OURS_IRQ_MOD_HPP

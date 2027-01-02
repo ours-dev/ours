@@ -80,7 +80,7 @@ namespace {
                     "a physical window has no pages, and no pager");
         EXPECT_TRUE(window.read(&word, 0, sizeof(word)) == Status::NotSupported &&
                         window.write(&word, 0, sizeof(word)) == Status::NotSupported &&
-                        window.store_u64(0, word) == Status::NotSupported && word == 0x1234'5678,
+                        word == 0x1234'5678,
                     "generic VMO I/O does not touch physical memory");
         EXPECT_TRUE(window.read_user(user_copy::UserOutPtr<u8>{}, 0, 0) == Status::NotSupported &&
                         window.write_user(user_copy::UserInPtr<u8 const>{}, 0, 0) ==

@@ -28,11 +28,7 @@ namespace {
     TickBroadcast GROUPS[MAX_GROUPS];
 } // namespace
 
-TickBroadcast::TickBroadcast()
-    : m_device(nullptr)
-    , m_handler_installed(false)
-    , m_members()
-    , m_armed(UNKNOWN_DEADLINE) {
+TickBroadcast::TickBroadcast() : m_device(nullptr), m_members(), m_armed(UNKNOWN_DEADLINE) {
     for (auto &deadline: m_deadlines) {
         deadline = INFINITE_TIME;
     }
@@ -68,24 +64,16 @@ auto TickBroadcast::join(CpuNum cpu) -> Status {
 
     Guard guard{m_lock, IrqSave};
     if (m_members.none()) {
-        // The handler is put on the device once, by the first member the group
-        // ever has, and never taken off: it is the group's for as long as the
-        // device runs. The device interrupts a CPU that is not the one joining
-        // or leaving, and that CPU reads the handler without any lock, so a
-        // handler moved out of the device while it runs would be called half
-        // moved (see leave()). The device is quiet at this point, a device
-        // nobody claimed being detached, so there is no interrupt to read the
-        // slot while it is first written.
-        DEBUG_ASSERT(m_device->has_event_handler() == m_handler_installed,
+        // Install the group's handler while the device is detached; ClockEventDevice's leaf lock
+        // makes cross-CPU replacement/detachment tear-free.
+        DEBUG_ASSERT(!m_device->has_event_handler(),
                      "{} has an owner other than its broadcast group", m_device->name());
-        if (!m_handler_installed) {
-            m_device->set_event_handler([this](ClockEventDevice *) { on_device_event(); });
-            m_handler_installed = true;
-        }
+        m_device->set_event_handler({.fn = &on_device_event_thunk, .ctx = this});
 
         auto _ = m_device->switch_mode(ClockEventDevice::Mode::Shutdown);
         auto const status = m_device->switch_mode(ClockEventDevice::Mode::Oneshot);
         if (Status::Ok != status) {
+            m_device->clear_event_handler();
             return status;
         }
         m_armed = UNKNOWN_DEADLINE;
@@ -105,12 +93,12 @@ auto TickBroadcast::leave(CpuNum cpu) -> void {
     m_members.set(cpu, false);
     m_deadlines[cpu] = INFINITE_TIME;
     if (m_members.none()) {
-        // Stopped, but the handler stays (see join()). An interrupt that was
-        // already on its way finds no member whose deadline has come, and
-        // returns. Nor can this be called from inside that handler and take
-        // it from under its own feet, which happens when a member's queue
-        // ends in a refused deadline and the CPU leaves the group there.
+        // Detach both the hardware mode and the handler. ClockEventDevice::handle_event() copies
+        // the `{fn, ctx}` pair and drops its leaf lock before invoking `on_device_event()`, so
+        // clearing the handler here is safe even when `leave()` runs from inside an active
+        // callback (e.g. a refused re-arm) or concurrently with an IRQ on another CPU.
         auto _ = m_device->switch_mode(ClockEventDevice::Mode::Detached);
+        m_device->clear_event_handler();
         m_armed = UNKNOWN_DEADLINE;
         return;
     }
@@ -170,6 +158,10 @@ auto TickBroadcast::rearm_locked() -> Status {
 /// through set_deadline(), which the device refuses in turn, and that is the
 /// path that moves a CPU to another device (TickDevice::on_device_refused()).
 /// No IPI is sent for that refusal, so this does not repeat.
+auto TickBroadcast::on_device_event_thunk(void *const ctx) -> void {
+    static_cast<TickBroadcast *>(ctx)->on_device_event();
+}
+
 auto TickBroadcast::on_device_event() -> void {
     CpuMask due;
     {

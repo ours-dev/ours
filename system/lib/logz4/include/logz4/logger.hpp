@@ -17,6 +17,14 @@ class Logger {
 
     virtual auto write(char const *s, usize n) -> void = 0;
 
+    /// Writes `n` bytes from `s` through the direct panic-mode path.
+    ///
+    /// Behavior: used after logz4::enter_panic_mode(). Sinks with locks override
+    /// this to avoid deadlocking on a halted holder; default forwards to write().
+    virtual auto write_panic(char const *s, usize n) -> void {
+        write(s, n);
+    }
+
     /// True only for the pre-init placeholder. An Error-severity line
     /// arriving while the null logger is installed is routed to
     /// emergency_write() instead, so early panics still reach a boot port.

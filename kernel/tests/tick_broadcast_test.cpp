@@ -328,8 +328,8 @@ namespace {
             check_member(member);
         }
 
-        EXPECT_TRUE(group->device().has_event_handler(),
-                    "the group's handler is still on the device once its last member has left");
+        EXPECT_FALSE(group->device().has_event_handler(),
+                     "the group's handler is detached once its last member has left");
         EXPECT_GT(TickBroadcast::num_ipis_sent(), ipis_before,
                   "the group told a CPU by IPI that its timer was due");
         log::info("TickBroadcast: a device refused a deadline {} times",
@@ -337,6 +337,136 @@ namespace {
                       refused_before);
 
         delete members;
+    }
+
+    /// Verifies that when the last CPU leaves a TickBroadcast group, the handler is detached from
+    /// the global ClockEventDevice, and a subsequent join cleanly rebinds the handler and delivers
+    /// timers again.
+    KTEST(TickBroadcast, DetachesAndRebindsHandlerCleanly) {
+        if (!TickDevice::Current::is_mode_oneshot()) {
+            KTEST_SKIP("kernel.time.oneshot is off");
+        }
+        Find find;
+        ClockEventDevice::for_each_enrolled(find_global, &find);
+        if (find.best == nullptr) {
+            KTEST_SKIP("no global device can be armed for one instant");
+        }
+        auto const num_cpus = Cpu::num_online_cpus();
+        if (num_cpus < 2) {
+            KTEST_SKIP("a CPU besides the boot CPU is needed");
+        }
+
+        auto *const group = TickBroadcast::for_device(*find.best);
+        ASSERT_NONNULL(group, "the global device has a broadcast group");
+
+        struct CycleState {
+            CpuNum cpu = 0;
+            ClockEventDevice *global = nullptr;
+            TickBroadcast *group = nullptr;
+            bool joined_1 = false;
+            bool handler_during_1 = false;
+            bool fired_1 = false;
+            bool handler_after_leave_1 = true;
+            bool joined_2 = false;
+            bool handler_during_2 = false;
+            bool fired_2 = false;
+            bool handler_after_leave_2 = true;
+            std::atomic<bool> done{false};
+        };
+
+        auto *const state = new (mm::ALLOC_KERNEL) CycleState{};
+        ASSERT_NONNULL(state, "allocate rebind test state");
+        state->cpu = static_cast<CpuNum>(num_cpus - 1);
+        state->global = find.best;
+        state->group = group;
+
+        auto *const thread = task::Thread::spawn(
+            "tickbcast-rebind",
+            [](void *arg) -> i32 {
+                auto &s = *static_cast<CycleState *>(arg);
+                ClockEventDevice *own = nullptr;
+                for (int round = 0; round < 2; ++round) {
+                    bool joined = false;
+                    bool handler_during = false;
+                    bool fired = false;
+                    bool handler_after = true;
+                    {
+                        arch::AutoInterruptDisabler const no_interrupts;
+                        auto &tick = TickDevice::Current::get();
+                        own = tick.device();
+                        auto _ = tick.replace_with(*s.global, s.group);
+                        joined = tick.group() == s.group && tick.device() == s.global;
+                        handler_during = s.global->has_event_handler();
+                    }
+                    if (joined) {
+                        Fired f;
+                        Timer timer;
+                        auto const deadline = SteadyClock::now() + Milliseconds(2);
+                        timer.activate(Deadline::at(deadline), [pf = &f](Timer *) {
+                            pf->at = SteadyClock::now();
+                            pf->done.store(true, std::memory_order_release);
+                            return Timer::HandlerResult::Handled;
+                        });
+                        while (!f.done.load(std::memory_order_acquire) &&
+                               SteadyClock::now() < deadline + LOST_AFTER) {
+                            arch::spin_hint();
+                        }
+                        auto _ = timer.cancel();
+                        fired = f.done.load(std::memory_order_acquire);
+                    }
+                    {
+                        arch::AutoInterruptDisabler const no_interrupts;
+                        auto &tick = TickDevice::Current::get();
+                        if (tick.group() == s.group) {
+                            auto _ = tick.replace_with(*own, nullptr);
+                        }
+                        handler_after = s.global->has_event_handler();
+                    }
+                    if (round == 0) {
+                        s.joined_1 = joined;
+                        s.handler_during_1 = handler_during;
+                        s.fired_1 = fired;
+                        s.handler_after_leave_1 = handler_after;
+                    } else {
+                        s.joined_2 = joined;
+                        s.handler_during_2 = handler_during;
+                        s.fired_2 = fired;
+                        s.handler_after_leave_2 = handler_after;
+                    }
+                }
+                s.done.store(true, std::memory_order_release);
+                return 0;
+            },
+            state, task::DEFAULT_PRIORITY);
+        if (thread == nullptr) {
+            delete state;
+            FAIL("spawn rebind worker");
+        }
+        thread->set_cpu_affinity_hard(CpuMask::of(state->cpu));
+        auto _ = thread->detach();
+        auto _ = thread->resume();
+
+        auto const give_up = SteadyClock::now() + GIVE_UP;
+        while (!state->done.load(std::memory_order_acquire)) {
+            if (SteadyClock::now() >= give_up) {
+                FAIL("rebind worker did not finish; leaking state");
+            }
+            auto _ = task::Thread::Current::sleep_for(POLL_INTERVAL, task::Interruptible::No);
+        }
+
+        EXPECT_TRUE(state->joined_1, "round 1: joined broadcast group");
+        EXPECT_TRUE(state->handler_during_1, "round 1: handler installed while member active");
+        EXPECT_TRUE(state->fired_1, "round 1: timer fired through broadcast group");
+        EXPECT_FALSE(state->handler_after_leave_1,
+                     "round 1: handler cleanly detached when last member left");
+
+        EXPECT_TRUE(state->joined_2, "round 2: rejoined broadcast group cleanly");
+        EXPECT_TRUE(state->handler_during_2, "round 2: handler rebound on rejoin");
+        EXPECT_TRUE(state->fired_2, "round 2: timer fired after rebind");
+        EXPECT_FALSE(state->handler_after_leave_2,
+                     "round 2: handler cleanly detached again on final leave");
+
+        delete state;
     }
 
 } // namespace

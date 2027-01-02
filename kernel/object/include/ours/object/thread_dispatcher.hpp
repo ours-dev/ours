@@ -31,6 +31,7 @@ class ThreadDispatcher final: public ThreadDispatcherBase {
     using Base = ThreadDispatcherBase;
 
   public:
+    constexpr static auto THREAD_SLOT = task::ThreadSlot::ThreadDispatcher;
     /// Guarded by get_lock().
     ///
     ///   Initial    created, and not started: there is no kernel thread yet, and the thread is
@@ -279,7 +280,7 @@ class ThreadDispatcher final: public ThreadDispatcherBase {
     /// "still running" and "sent"; the wait runs without it, and the state is
     /// looked at again after it, so a kill that came during the wait wins
     /// over any answer. |held| holds the exception again after it, ready for
-    /// the next slot, unless the answer is Killed.
+    /// the next slot, when the answer is PassedOn or Unsent.
     [[nodiscard]]
     auto offer_exception(Exceptionate &slot, KernelHandle<ExceptionDispatcher> &held) -> Offer;
 

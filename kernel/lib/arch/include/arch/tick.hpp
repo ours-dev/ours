@@ -7,11 +7,11 @@
 
 namespace arch {
 
-/// A monotonic hardware tick count (e.g. x86's TSC). The counting rate is
-/// architecture- (and sometimes platform-) specific; converting to a time
-/// unit is left to the caller.
+/// A monotonic hardware tick count (e.g. x86 TSC, ARM CNTPCT_EL0, RISC-V time).
+/// The counting rate is architecture- (and sometimes platform-) specific;
+/// converting to a time unit is left to the caller.
 struct Tick final {
-    usize tsc;
+    usize value;
 
     [[nodiscard]]
     static auto get() -> Tick;

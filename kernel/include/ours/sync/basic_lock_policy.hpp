@@ -87,14 +87,16 @@ struct CpuState<lockdep::IrqSaveAndPreemptDisable> {
     CpuState<lockdep::PreemptDisable> preemption;
 
     auto save() -> void {
-        irq.save();
         preemption.save();
+        irq.save();
     }
 
-    /// Preemption first, so that a reschedule that waited for it runs with interrupts still off.
+    /// Interrupts first, then preemption: restoring interrupts while preemption stays disabled
+    /// keeps the critical section non-preemptible, and lets preemption.restore() observe the
+    /// caller's restored interrupt state so it does not preempt inside an outer IRQ-off region.
     auto restore() -> void {
-        preemption.restore();
         irq.restore();
+        preemption.restore();
     }
 };
 

@@ -146,6 +146,12 @@ class Line final {
     [[nodiscard]]
     auto is_masked() const -> ktl::Result<bool>;
 
+    /// Hardware source identity bound at construction; immutable after publication.
+    [[nodiscard]]
+    auto source() const -> HIrqNum {
+        return m_source.source;
+    }
+
     /// How many interrupts on this line no registration handled, since boot.
     [[nodiscard]]
     auto spurious_count() const -> u64 {

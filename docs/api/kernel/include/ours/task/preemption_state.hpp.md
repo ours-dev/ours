@@ -161,6 +161,22 @@ an active timeslice extension answers no until it has run out. A caller that
 drops a count first misses no request: an interrupt before the drop leaves its
 request for this look, and one after it preempts the thread itself.
 
+## ours::task::PreemptionState::hold_extension_if_active
+
+```cpp
+[[nodiscard]]
+FORCE_INLINE
+auto hold_extension_if_active() -> bool;
+```
+
+Whether an active timeslice extension currently holds off an explicit
+reschedule.
+
+**Behavior**
+
+arms the extension deadline on the first call, clears an expired extension, and
+answers false when no extension is active or it has run out.
+
 ## ours::task::PreemptionState::set_timeslice_extension
 
 ```cpp

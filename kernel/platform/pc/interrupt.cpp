@@ -3,9 +3,11 @@
 #include <ours/irq/entry.hpp>
 #include <ours/irq/mod.hpp>
 #include <ours/mm/cfg.hpp>
+#include <ours/phys/handoff.hpp>
 #include <ours/platform/acpi.hpp>
-#include <ours/platform/isa.hpp>
+#include <ours/platform/debug_console.hpp>
 #include <ours/platform/mmio.hpp>
+#include <ours/platform/pc/isa.hpp>
 
 #include <algorithm>
 
@@ -137,11 +139,11 @@ namespace {
             auto slot = gsis.try_push_back(gsi);
             ASSERT(slot, "Out of memory while collecting the GSIs of the IO-APIC pins");
         };
-        for (auto isa = IsaIrqNum{0}; isa < NUM_ISA_IRQS; ++isa) {
+        for (auto isa = platform::pc::IsaIrqNum{0}; isa < NUM_ISA_IRQS; ++isa) {
             // ISA 2 is the cascade between the two PICs and carries no device.
             // QEMU sends ISA 0 to GSI 2 without moving ISA 2 off it, so
             // programming ISA 2 would overwrite the PIT's entry.
-            if (isa == ISA_IRQ_PIC2) {
+            if (isa == platform::pc::ISA_IRQ_PIC2) {
                 continue;
             }
 
@@ -236,11 +238,28 @@ namespace {
 /// out: platform_init_apic() does not program it, and its GSI is commonly the
 /// timer's (q35 sends ISA 0 to GSI 2 and leaves ISA 2 on it), so naming it
 /// would hand out the timer's line under a second name.
-auto platform::isa_irq_line(u32 const isa_irq) -> VIrqNum {
+auto platform::pc::isa_irq_line(u32 const isa_irq) -> VIrqNum {
     if (isa_irq >= arch::NUM_ISA_IRQS || isa_irq == ISA_IRQ_PIC2) {
         return VIrqNum::Invalid;
     }
     return irq::irq_for_source(irq::DomainId::Root,
                                apic_io_isa_to_global(static_cast<u8>(isa_irq)));
+}
+
+auto platform::platform_console_irq(phys::UartHandoff const &uart) -> VIrqNum {
+    if (uart.kind != phys::UartKind::X86Pio16550) {
+        return VIrqNum::Invalid;
+    }
+    if (uart.base == 0x3F8) {
+        return pc::isa_irq_line(pc::ISA_IRQ_SERIAL1);
+    }
+    if (uart.base == 0x2F8) {
+        return pc::isa_irq_line(pc::ISA_IRQ_SERIAL2);
+    }
+    return VIrqNum::Invalid;
+}
+
+auto platform::platform_console_tick_hz() -> u64 {
+    return apic_tsc_hz();
 }
 } // namespace ours

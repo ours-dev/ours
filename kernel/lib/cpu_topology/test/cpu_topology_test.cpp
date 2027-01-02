@@ -214,5 +214,32 @@ TEST_F(CpuTopologyTest, ABindingNobodyOwnsPlacesNobody) {
     EXPECT_EQ(numa::Topology::firmware_node(0), 1U);
     EXPECT_EQ(numa::Topology::firmware_node(1), NodeId(ours::MAX_NODES));
 }
+
+TEST_F(CpuTopologyTest, BroadcastApicIdsAreIgnored) {
+    auto madt = Madt{};
+    madt.add(apic(0))
+        .add(apic(0xFF))
+        .add(apic(2))
+        .add(x2apic(0xFFFFFFFF))
+        .add(x2apic(255))
+        .add(x2apic(258));
+
+    auto const census = count_cpus(madt.seal(), 0);
+    EXPECT_EQ(census.topology.count(), 4U);
+    EXPECT_EQ(census.num_left_out, 0U);
+    EXPECT_FALSE(census.malformed);
+    EXPECT_EQ(*census.topology.cpu_for_arch_id(0), 0U);
+    EXPECT_EQ(*census.topology.cpu_for_arch_id(2), 1U);
+    EXPECT_EQ(*census.topology.cpu_for_arch_id(255), 2U);
+    EXPECT_EQ(*census.topology.cpu_for_arch_id(258), 3U);
+    EXPECT_TRUE(census.topology.cpu_for_arch_id(0xFFFFFFFF).is_none());
+
+    auto xapic_only = Madt{};
+    xapic_only.add(apic(0)).add(apic(0xFF));
+    auto const xapic_census = count_cpus(xapic_only.seal(), 0);
+    EXPECT_EQ(xapic_census.topology.count(), 1U);
+    EXPECT_EQ(xapic_census.num_left_out, 0U);
+    EXPECT_TRUE(xapic_census.topology.cpu_for_arch_id(0xFF).is_none());
+}
 // NOLINTEND(modernize-use-trailing-return-type)
 } // namespace

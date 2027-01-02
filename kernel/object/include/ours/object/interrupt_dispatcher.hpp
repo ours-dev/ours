@@ -158,6 +158,10 @@ class InterruptDispatcher: public Dispatcher {
 
     /// Unbinds the interrupt from its EventRing and releases the ring's reserved slot.
     ///
+    /// Behavior: a completion still unread on the ring restores the interrupt as pending
+    /// (Triggered) for the next wait or bind, matching unbind(port). One already read stays in
+    /// NeedAck, owed its ack.
+    ///
     /// Returns:
     /// - `Status::Ok` on unbind.
     /// - `Status::NotFound` if not bound to a ring; `Status::Cancelled` if destroyed.
@@ -277,8 +281,9 @@ class InterruptDispatcher: public Dispatcher {
     ///     nothing is pending; m_waiter names it. Never while bound. A
     ///     trigger moves it on to Triggered, which is why the state alone
     ///     cannot say whether someone waits.
-    ///   - Triggered: an interrupt is pending and the next wait takes it.
-    ///     Never while bound: a pending interrupt is sent at once.
+    ///   - Triggered: an interrupt is pending and the next wait or bind takes it.
+    ///     A bound ring that failed delivery (closed or spoilt) also stays here
+    ///     until unbound.
     ///   - NeedAck: a wait took an interrupt, and the next wait is its ack;
     ///     or, bound, a packet went out, and ack() is its ack. Interrupts
     ///     arriving meanwhile only fold into m_timestamp.
@@ -375,6 +380,8 @@ class InterruptDispatcher: public Dispatcher {
         u64 key = 0;
         /// Where the last completion sent there stands on its queue.
         ustl::Option<u32> last_position;
+        /// The timestamp delivered at |last_position|, restored if unbind_ring() finds it unread.
+        Instant last_timestamp = 0;
     };
     RingBinding m_ring TA_GUARDED(m_spinlock);
 };

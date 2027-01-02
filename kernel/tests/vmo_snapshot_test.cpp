@@ -827,7 +827,7 @@ namespace {
         ustl::Arc<mm::VmObjectPaged> slice;
         auto const made = mm::VmObjectPaged::create(mm::ALLOC_USER, 2 * PAGE_SIZE,
                                                     mm::VmoFlags::Lazy, &parent) == Status::Ok &&
-                          parent->store_u64(TAIL, OLD) == Status::Ok &&
+                          parent->write(&OLD, TAIL, sizeof(OLD)) == Status::Ok &&
                           parent->create_slice(0, PAGE_SIZE, &slice) == Status::Ok;
         EXPECT_TRUE(made, "a one-page view sits over a larger VMO");
         if (!made) {
@@ -850,9 +850,8 @@ namespace {
                         parent->lookup_contiguous(0, 2 * PAGE_SIZE, &pa) == Status::BadState,
                     "physical lookup distinguishes alignment, bounds and missing backing");
         EXPECT_TRUE(slice->unpin_range(0, 0) == Status::InvArgs &&
-                        slice->unpin_range(PAGE_SIZE, PAGE_SIZE) == Status::OutOfRange &&
-                        slice->store_u64(TAIL + 1, OLD) == Status::InvArgs,
-                    "invalid unpin and atomic store requests are rejected");
+                        slice->unpin_range(PAGE_SIZE, PAGE_SIZE) == Status::OutOfRange,
+                    "invalid unpin requests are rejected");
     }
 
 #if MM_TEST_ALLOC_FAILURE

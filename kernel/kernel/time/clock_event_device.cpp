@@ -13,15 +13,6 @@
 
 #include <logz4/log.hpp>
 namespace ours::time {
-namespace {
-    /// One local APIC timer per possible CPU, the HPET, the PIT, and room.
-    constexpr usize MAX_ENROLLED = 2 * MAX_CPU;
-
-    // NOLINTNEXTLINE(readability-identifier-naming): UPPER_CASE, as every namespace-scope object.
-    std::atomic<ClockEventDevice *> ENROLLED[MAX_ENROLLED];
-    // NOLINTNEXTLINE(readability-identifier-naming): as above.
-    std::atomic<usize> NUM_ENROLLED{0};
-} // namespace
 
 auto to_string(ClockEventDevice::Mode state) -> char const * {
     switch (state) {
@@ -58,7 +49,7 @@ ClockEventDevice::ClockEventDevice(char const *name, Vtable const *vtable, Featu
     , m_cpumask(cpumask)
     , m_event_handler()
     , m_failed(false)
-    , m_enrolled_hook() {}
+    , m_next_enrolled(nullptr) {}
 
 auto ClockEventDevice::enroll(Self &self, usize freq, Ticks min_delta, Ticks max_delta) -> void {
     self.m_canary.verify<Self>();
@@ -113,27 +104,20 @@ auto ClockEventDevice::enroll(Self &self, usize freq, Ticks min_delta, Ticks max
 
     self.configure(freq, min_delta, max_delta);
     {
-        // No IrqSave here, deliberately. GCED_MUTEX is a sync::Mutex, which
-        // parks the caller on an OwnedWaitQueue when contended; disabling
-        // interrupts around a lock that can block is how a CPU stops coming
-        // back. The tag used to be written here and did nothing -- Guard
-        // ignored its options -- so removing it changes no behaviour today
-        // and keeps it that way now that the options are live.
-        Guard guard{GCED_MUTEX};
-        GCED.push_back(self);
-
-        // The same devices again, in an array that can be read without the
-        // mutex: the device a CPU falls back to is chosen where the mutex
-        // cannot be taken (ClockEventDevice::for_each_enrolled()). Only
-        // written under the mutex, so there is one writer; never shrinks,
-        // since a device is never unenrolled.
-        auto const index = NUM_ENROLLED.load(std::memory_order_relaxed);
-        if (index < MAX_ENROLLED) {
-            ENROLLED[index].store(&self, std::memory_order_relaxed);
-            NUM_ENROLLED.store(index + 1, std::memory_order_release);
+        // Append to the single lockless-iterable intrusive list of enrolled devices. Devices are
+        // never unenrolled, so release-storing the next/head pointer publishes `self` (and its
+        // `configure()` writes) to lockless readers in `for_each_enrolled()`.
+        Guard guard{ENROLLED_MUTEX};
+        DEBUG_ASSERT(self.m_next_enrolled.load(std::memory_order_relaxed) == nullptr &&
+                         ENROLLED_TAIL.load(std::memory_order_relaxed) != &self,
+                     "ClockEventDevice {} was enrolled twice", self.m_name);
+        self.m_next_enrolled.store(nullptr, std::memory_order_relaxed);
+        if (auto *const tail = ENROLLED_TAIL.load(std::memory_order_relaxed); tail != nullptr) {
+            tail->m_next_enrolled.store(&self, std::memory_order_release);
+            ENROLLED_TAIL.store(&self, std::memory_order_relaxed);
         } else {
-            log::error("ClockEventDevice {}: the table of devices a CPU can fall back to is full",
-                       self.m_name);
+            ENROLLED_TAIL.store(&self, std::memory_order_relaxed);
+            ENROLLED_HEAD.store(&self, std::memory_order_release);
         }
     }
 
@@ -159,11 +143,9 @@ auto ClockEventDevice::enroll(Self &self, usize freq, Ticks min_delta, Ticks max
 }
 
 auto ClockEventDevice::for_each_enrolled(Visitor visit, void *context) -> void {
-    // The count is read once, with acquire, so every entry below it was stored
-    // before it was counted.
-    auto const count = NUM_ENROLLED.load(std::memory_order_acquire);
-    for (usize i = 0; i < count; ++i) {
-        if (!visit(*ENROLLED[i].load(std::memory_order_relaxed), context)) {
+    for (auto *dev = ENROLLED_HEAD.load(std::memory_order_acquire); dev != nullptr;
+         dev = dev->m_next_enrolled.load(std::memory_order_acquire)) {
+        if (!visit(*dev, context)) {
             return;
         }
     }

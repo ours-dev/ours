@@ -51,7 +51,13 @@ auto apic_send_ipi_multicast(CpuMask const &targets, arch::IrqVec vector, ApicDe
     // the interrupt-disabled window below to nothing but register writes.
     u32 dests[MAX_CPU];
     auto count = usize{0};
-    targets.for_each([&dests, &count](CpuNum cpunum) { dests[count++] = apic_id_of(cpunum); });
+    targets.for_each([&dests, &count](CpuNum cpunum) {
+        DEBUG_ASSERT(apic_can_reach(cpunum));
+        if (!apic_can_reach(cpunum)) {
+            return;
+        }
+        dests[count++] = apic_id_of(cpunum);
+    });
 
     if (count == 0) {
         return;

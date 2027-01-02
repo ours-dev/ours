@@ -303,7 +303,11 @@ auto TimerQueue::activate_timer(Timer &timer, Deadline deadline, Timer::Handler 
 
         timer.m_deadline = deadline;
         timer.m_on_expired = std::move(on_expired);
-        timer.m_cancelled.store(false, std::memory_order_relaxed);
+        // Only reset m_cancelled on a fresh activation; when re-arming from inside our own
+        // handler, clearing m_cancelled could wipe out a concurrent cancel() from another CPU.
+        if (active_cpu == INVALID_CPU_NUM) {
+            timer.m_cancelled.store(false, std::memory_order_relaxed);
+        }
         // m_active_cpu is left alone: run_expired_timers() owns it.
         timer.m_queue.store(&self, std::memory_order_release);
 

@@ -334,8 +334,8 @@ namespace {
     /// ANSWER_WAIT_TICKS have passed. The ones that have not are reported as
     /// such.
     auto wait_for_answers(CpuMask const &targets) -> void {
-        auto const start = arch::Tick::get().tsc;
-        while (!all_answered(targets) && arch::Tick::get().tsc - start < ANSWER_WAIT_TICKS) {
+        auto const start = arch::Tick::get().value;
+        while (!all_answered(targets) && arch::Tick::get().value - start < ANSWER_WAIT_TICKS) {
             arch::spin_hint();
         }
     }

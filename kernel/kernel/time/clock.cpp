@@ -1,13 +1,13 @@
-#include <ours/time/anchor_page.hpp>
 #include <ours/time/clock.hpp>
 #include <ours/time/clock_source.hpp>
+#include <ours/time/vdso_time.hpp>
 
 namespace ours::time {
-/// A Clock is born without a source: both Clocks in <ours/time/clock.hpp> are `static inline`, so
-/// this runs inside `ccrt::init_global_static_objects()`, many init levels ahead of
-/// the first source. now() and ticks() answer zero until change_source() pins the first
-/// anchor.
-Clock::Clock() : m_canary(this), m_seqlock(), m_anchor{nullptr, 0, Duration::zero()} {}
+/// A Clock is born without a source: `SteadyClock::CLOCK` is `static inline`, so this runs inside
+/// `ccrt::init_global_static_objects()`, many init levels ahead of the first source. now() and
+/// ticks() answer zero until change_source() pins the first anchor.
+Clock::Clock()
+    : m_canary(this), m_seqlock(), m_anchor{nullptr, 0, Duration::zero(), Duration::zero()} {}
 
 /// The affine map itself. Reading the counter outside the seqlock is fine: the snapshot is
 /// internally consistent, sources are never destroyed, and a counter read that lands after a
@@ -31,6 +31,13 @@ auto Clock::now() const -> TimePoint {
     return TimePoint(time_of(anchor));
 }
 
+auto Clock::now_with_offset() const -> Duration {
+    m_canary.verify<Self>();
+
+    auto const anchor = m_seqlock.read([this] { return m_anchor; });
+    return anchor.realtime_offset + time_of(anchor);
+}
+
 auto Clock::ticks() const -> Ticks {
     m_canary.verify<Self>();
 
@@ -45,17 +52,34 @@ auto Clock::source() const -> ClockSource * {
     return m_seqlock.read([this] { return m_anchor.source; });
 }
 
-auto Clock::reading() const -> AnchorReading {
+auto Clock::set_realtime_offset(Duration const offset) -> void {
+    m_canary.verify<Self>();
+
+    m_seqlock.write([&] { m_anchor.realtime_offset = offset; });
+}
+
+auto Clock::realtime_offset() const -> Duration {
+    m_canary.verify<Self>();
+
+    return m_seqlock.read([this] { return m_anchor.realtime_offset; });
+}
+
+auto Clock::anchor() const -> AnchorSnapshot {
     return m_seqlock.read([this] {
-        AnchorReading reading;
-        reading.nanoseconds = m_anchor.time.count();
-        reading.ticks = m_anchor.ticks;
+        AnchorSnapshot snapshot;
+        snapshot.mono_ns_base = m_anchor.time.count();
+        snapshot.cycle_base = m_anchor.ticks;
+        snapshot.mono_to_utc_offset_ns = m_anchor.realtime_offset.count();
         if (m_anchor.source != nullptr) {
-            reading.numerator = m_anchor.source->ns_numerator();
-            reading.denominator = m_anchor.source->ns_denominator();
-            reading.frequency_hz = m_anchor.source->freq_hz();
+            snapshot.ns_numerator = m_anchor.source->ns_numerator();
+            snapshot.ns_denominator = m_anchor.source->ns_denominator();
+            snapshot.ticks_per_second = m_anchor.source->freq_hz();
+            auto const &user = m_anchor.source->user_counter();
+            snapshot.mode = user.mode;
+            snapshot.mmio_phys = user.mmio_phys;
+            snapshot.mmio_offset = user.mmio_offset;
         }
-        return reading;
+        return snapshot;
     });
 }
 
@@ -77,7 +101,7 @@ auto Clock::override_source(ClockSource *source) -> Status {
     // meanwhile spin on the odd sequence for the few instructions this takes.
     m_seqlock.write([&] {
         auto const time_now = time_of(m_anchor);
-        m_anchor = Anchor{source, source->read(), time_now};
+        m_anchor = Anchor{source, source->read(), time_now, m_anchor.realtime_offset};
     });
     return Status::Ok;
 }
@@ -86,8 +110,8 @@ auto SteadyClock::ticks() -> Ticks {
     return CLOCK.ticks();
 }
 
-auto SteadyClock::reading() -> AnchorReading {
-    return CLOCK.reading();
+auto SteadyClock::anchor() -> AnchorSnapshot {
+    return CLOCK.anchor();
 }
 
 auto SteadyClock::now() -> TimePoint {
@@ -98,28 +122,29 @@ auto SteadyClock::now() -> TimePoint {
 auto SteadyClock::notify(ClockSource *source) -> Status {
     auto const status = CLOCK.change_source(source);
     if (status == Status::Ok) {
-        publish_anchor(CLOCK.reading());
+        VdsoTime::publish(CLOCK.anchor());
     }
     return status;
 }
 
-/// The wall clock: the same counter as the steady clock, shifted by whatever REAL_BASE says the
-/// epoch was. REAL_BASE is zero and nothing sets it (nothing reads an RTC yet), so this answers
-/// what SteadyClock does: "the system booted at the epoch".
+/// The wall clock: derived directly from `SteadyClock::CLOCK`'s single hardware anchor plus the
+/// wall-clock offset stored under the same `SeqLock`, so switching clock sources never introduces
+/// skew between `SteadyClock` and `SystemClock`.
 auto SystemClock::now() -> TimePoint {
-    return TimePoint(REAL_BASE.time_since_epoch() + CLOCK.now().time_since_epoch());
+    return TimePoint(SteadyClock::CLOCK.now_with_offset());
 }
 
 auto SystemClock::ticks() -> Ticks {
-    return CLOCK.ticks();
+    return SteadyClock::ticks();
 }
 
 auto SystemClock::boot_offset() -> i64 {
-    return REAL_BASE.time_since_epoch().count();
+    return SteadyClock::CLOCK.realtime_offset().count();
 }
 
-auto SystemClock::notify(ClockSource *source) -> Status {
-    return CLOCK.change_source(source);
+auto SystemClock::set_realtime_offset(Duration const offset) -> void {
+    SteadyClock::CLOCK.set_realtime_offset(offset);
+    VdsoTime::publish(SteadyClock::CLOCK.anchor());
 }
 
 } // namespace ours::time

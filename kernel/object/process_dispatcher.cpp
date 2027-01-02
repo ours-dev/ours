@@ -539,6 +539,9 @@ namespace {
         }
 
         auto &mapping = static_cast<mm::VmMapping &>(node);
+        if (!mapping.is_active()) {
+            return;
+        }
         mapping.get_lock().assert_held_shared();
         auto vmo = mapping.vmo_locked();
         char vmo_name[MAX_NAME_LEN] = {};
@@ -650,6 +653,7 @@ auto ProcessDispatcher::read_memory(VirtAddr const va, user_copy::UserOutPtr<u8>
     return Status::Ok;
 }
 
+#if defined(ARCH_X86)
 /// No lock of the process's: the ports are the address space's, under its
 /// I/O bitmap's own lock. A process that is dying may still open some; no
 /// thread of it reaches ring 3 to use them.
@@ -662,5 +666,6 @@ auto ProcessDispatcher::close_ioports(u32 const base, u32 const count) -> Status
     m_canary.verify<Self>();
     return m_aspace->arch_aspace().close_ioports(base, count);
 }
+#endif
 
 } // namespace ours::object

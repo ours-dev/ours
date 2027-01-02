@@ -93,7 +93,11 @@ auto Timer::cancel() -> bool {
         TimerQueue::with_queue_locked(*this, [&](TimerQueue &queue) TA_NO_THREAD_SAFETY_ANALYSIS {
             if (is_linked()) {
                 queue.remove_locked(*this);
-                handler_not_running = true;
+                // Only report "handler never ran" if no invocation is currently in flight:
+                // a self-rearming callback may have re-inserted this timer while still running
+                // on another CPU (m_active_cpu != INVALID_CPU_NUM).
+                handler_not_running =
+                    m_active_cpu.load(std::memory_order_acquire) == INVALID_CPU_NUM;
             }
         });
         TimerQueue::get().notify_refusal();
@@ -101,8 +105,9 @@ auto Timer::cancel() -> bool {
 
     // Not queued and not on this CPU: the handler already finished, or is running on another CPU
     // right now. Wait it out, so the caller may free the timer, and everything the handler touches,
-    // the moment we return.
+    // the moment we return. If we observed an active CPU, an invocation was in flight.
     while (m_active_cpu.load(std::memory_order_acquire) != INVALID_CPU_NUM) {
+        handler_not_running = false;
         arch::spin_hint();
     }
 

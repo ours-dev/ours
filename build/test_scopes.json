@@ -547,6 +547,7 @@
         "kernel/kernel/time/"
       ],
       "suites": [
+        "ClockVdso",
         "Sleep",
         "TickBroadcast",
         "TickFallback",
@@ -565,6 +566,7 @@
       ],
       "suites": [
         "ActivityCounter",
+        "ClockVdso",
         "Dispatcher",
         "EventRing",
         "HandleRevoke",
@@ -624,14 +626,17 @@
         "kernel/kernel/dpc.cpp",
         "kernel/kernel/ipi_service.cpp",
         "kernel/lib/counter_export/",
+        "kernel/lib/logz4/",
         "kernel/lib/sampler/",
-        "system/lib/counters/"
+        "system/lib/counters/",
+        "system/lib/logz4/"
       ],
       "suites": [
         "Counter",
         "CpuLocal",
         "Dpc",
         "Hotplug",
+        "Logz4Ring",
         "SamplerClaim",
         "SamplerIdle",
         "ThreadJoin"

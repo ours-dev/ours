@@ -12,6 +12,7 @@
 
 #include <atomic>
 
+#include <arch/interrupt.hpp>
 #include <ktl/rwonce.hpp>
 #include <ustl/limits.hpp>
 
@@ -82,7 +83,7 @@ class PreemptionState {
     [[nodiscard]]
     FORCE_INLINE
     auto is_preemption_enabled() const -> bool {
-        return m_counter == 0;
+        return m_counter == 0 && !m_extension_active.load(std::memory_order_relaxed);
     }
 
     /// Whether a scope holds preemption off, whose end carries out a reschedule asked for
@@ -171,7 +172,17 @@ class PreemptionState {
     auto should_preempt() -> bool {
         // The read of the request is a compiler barrier, so the caller's count is written by then.
         return RescheduleRequest::is_raised() && !is_held_off_by_scope() &&
-               (m_counter == 0 || !is_extension_holding());
+               (!m_extension_active.load(std::memory_order_acquire) || !is_extension_holding());
+    }
+
+    /// Whether an active timeslice extension currently holds off an explicit reschedule.
+    ///
+    /// Behavior: arms the extension deadline on the first call, clears an expired extension, and
+    /// answers false when no extension is active or it has run out.
+    [[nodiscard]]
+    FORCE_INLINE
+    auto hold_extension_if_active() -> bool {
+        return m_extension_active.load(std::memory_order_acquire) && is_extension_holding();
     }
 
     /// Holds off preemption of this thread for |duration| at most, counted from the first request
@@ -211,11 +222,10 @@ class PreemptionState {
     static constexpr auto EAGER_MASK = u32{0xFF} << EAGER_SHIFT;
     static constexpr auto EAGER_STEP = u32{1} << EAGER_SHIFT;
     static constexpr auto COUNTS_MASK = PREEMPT_MASK | EAGER_MASK;
-    static constexpr auto TIMESLICE_EXT_BIT = u32{1} << 16;
 
     FORCE_INLINE
     auto preempt_if_due() -> void {
-        if (should_preempt()) [[unlikely]] {
+        if (!arch::irqs_disabled() && should_preempt()) [[unlikely]] {
             preempt();
         }
     }
@@ -229,11 +239,16 @@ class PreemptionState {
 
     auto flush_pending_remote_slow() -> void;
 
-    /// Bits 0..7 preemption disable count, bits 8..15 eager-reschedule disable count, bit 16
-    /// timeslice extension.
+    /// Bits 0..7 preemption disable count, bits 8..15 eager-reschedule disable count.
     u32 m_counter{0};
+    /// Whether a timeslice extension is active. Kept in its own atomic byte rather than inside
+    /// m_counter so an interrupt expiring the extension never races a count update.
+    std::atomic<bool> m_extension_active{false};
+    static_assert(std::atomic<bool>::is_always_lock_free);
     [[maybe_unused]]
-    u32 m_padding0{};
+    u8 m_padding0{};
+    [[maybe_unused]]
+    u16 m_padding1{};
 
     /// How long the extension may hold, and when it ends: none until the first request to preempt.
     Duration m_extension_length{};

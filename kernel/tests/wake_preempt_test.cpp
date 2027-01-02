@@ -10,6 +10,7 @@
 #include <ours/ipi_service.hpp>
 #include <ours/sync/event.hpp>
 #include <ours/sync/semaphore.hpp>
+#include <ours/task/auto_preempt_disabler.hpp>
 #include <ours/task/scheduler_profiles.hpp>
 #include <ours/task/thread.hpp>
 #include <ours/task/wait_queue.hpp>
@@ -283,6 +284,78 @@ namespace {
         EXPECT_FALSE(seen.ran_at_once, "the extension holds the woken thread off");
         EXPECT_TRUE(seen.held_for >= Milliseconds(20), "until it is cancelled");
         EXPECT_TRUE(seen.ran_later, "and the woken thread runs inside the cancel");
+    }
+
+    /// Waking an urgent thread while interrupts are off (without an explicit preemption scope)
+    /// must not preempt until interrupts are back on.
+    KTEST(WakePreempt, AWakeWithInterruptsOffDoesNotPreemptInsideTheSection) {
+        Sleeper<sync::Semaphore> sleeper{};
+        auto const here = CpuMask::of(Cpu::id());
+        Thread::Current::get()->set_cpu_affinity_hard(here);
+        ktest::ThreadGroup threads{[&] {
+            sleeper.stop.store(true, std::memory_order_release);
+            sleeper.wake.post();
+        }};
+        auto *const thread =
+            threads.spawn("wake/irqoff", &Sleeper<sync::Semaphore>::run, &sleeper, urgent());
+        ASSERT_NONNULL(thread);
+        thread->set_cpu_affinity_hard(here);
+        auto _ = thread->resume();
+        ASSERT_TRUE(sleep_until_true([&] { return is_parked(*thread); }), "waiter parked");
+
+        auto ran_inside = true;
+        auto irqs_stayed_off = false;
+        {
+            arch::AutoInterruptDisabler const no_interrupts;
+            sleeper.wake.post();
+            ran_inside = sleeper.wakes.load(std::memory_order_acquire) != 0;
+            irqs_stayed_off = arch::irqs_disabled();
+        }
+        Thread::Current::reschedule();
+        EXPECT_FALSE(ran_inside, "a wake with interrupts off must not switch away mid-section");
+        EXPECT_TRUE(irqs_stayed_off, "interrupts stay disabled until the scope ends");
+        EXPECT_TRUE(
+            sleep_until_true([&] { return sleeper.wakes.load(std::memory_order_acquire) != 0; }),
+            "the woken thread runs once interrupts are back on");
+    }
+
+    /// Calling Thread::Current::reschedule() while a timeslice extension is active arms its
+    /// deadline so the extension expires and yields cleanly rather than stranding the request.
+    KTEST(WakePreempt, ExplicitRescheduleArmsAnActiveTimesliceExtension) {
+        Sleeper<sync::Semaphore> sleeper{};
+        auto const here = CpuMask::of(Cpu::id());
+        Thread::Current::get()->set_cpu_affinity_hard(here);
+        ktest::ThreadGroup threads{[&] {
+            sleeper.stop.store(true, std::memory_order_release);
+            sleeper.wake.post();
+        }};
+        auto *const thread =
+            threads.spawn("wake/ext-resched", &Sleeper<sync::Semaphore>::run, &sleeper, urgent());
+        ASSERT_NONNULL(thread);
+        thread->set_cpu_affinity_hard(here);
+        auto _ = thread->resume();
+        ASSERT_TRUE(sleep_until_true([&] { return is_parked(*thread); }), "waiter parked");
+
+        auto &preemption = Thread::Current::preemption_state();
+        constexpr auto EXTENSION = Milliseconds(5);
+        constexpr auto PATIENCE = Milliseconds(500);
+        auto _ = preemption.set_timeslice_extension(EXTENSION);
+        auto const start = time::SteadyClock::now();
+        {
+            task::AutoPreemptDisabler const hold;
+            sleeper.wake.post();
+        }
+        // Explicitly invoke reschedule() while the extension is still active.
+        Thread::Current::reschedule();
+        auto const ran_before_expiry = sleeper.wakes.load(std::memory_order_acquire) != 0;
+        while (sleeper.wakes.load(std::memory_order_acquire) == 0 &&
+               time::SteadyClock::now() < start + PATIENCE) {
+            arch::spin_hint();
+        }
+        auto const ran_after_expiry = sleeper.wakes.load(std::memory_order_acquire) != 0;
+        preemption.cancel_timeslice_extension();
+        EXPECT_FALSE(ran_before_expiry, "extension still holds through explicit reschedule()");
+        EXPECT_TRUE(ran_after_expiry, "extension expires after reschedule() armed its deadline");
     }
 } // namespace
 } // namespace ours

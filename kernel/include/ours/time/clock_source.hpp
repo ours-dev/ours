@@ -7,6 +7,7 @@
 #include <ours/sync/mutex.hpp>
 #include <ours/time/types.hpp>
 #include <ours/types.hpp>
+#include <ours/vdso_time_page.hpp>
 
 #include <atomic>
 
@@ -17,6 +18,13 @@
 #include <ustl/collections/intrusive/list.hpp>
 
 namespace ours::time {
+/// Describes how Ring 3 may read a `ClockSource`'s counter without trapping into the kernel.
+struct ClockSourceUserCounter {
+    ClockReadMode mode = ClockReadMode::SyscallFallback;
+    PhysAddr mmio_phys{};
+    u64 mmio_offset = 0;
+};
+
 class ClockSource {
     using Self = ClockSource;
 
@@ -31,10 +39,13 @@ class ClockSource {
 
     class Default;
 
-    /// How good a time source this is, higher being better. The HPET, the only source enrolled
-    /// today, rates itself 250, leaving room above for a better counter (a TSC) and below for a
-    /// worse one (an ACPI PM timer). enqueue_source() keeps the registered list in descending order
-    /// of it, so select_best_source() walks from the front.
+    /// Describes how Ring 3 may read this source's counter without trapping into the kernel.
+    using UserCounter = ClockSourceUserCounter;
+
+    /// How good a time source this is, higher being better. The HPET rates itself 250, leaving room
+    /// above for an invariant TSC (300) and below for a worse counter (an ACPI PM timer).
+    /// enqueue_source() keeps the registered list in descending order of it, so
+    /// select_best_source() walks from the front.
     using Rating = u32;
 
     struct Vtable {
@@ -54,6 +65,26 @@ class ClockSource {
     /// an unsigned subtraction from a fixed anchor and never re-anchors, so a narrower counter
     /// would wrap under it.
     static auto enroll(Self *self, usize hz, Rating rating) -> Status;
+
+    /// Returns the currently active clock source, or null before any source has been enrolled.
+    [[nodiscard]]
+    static auto current() -> Self * {
+        return CURRENT_CLKSRC.load(std::memory_order_acquire);
+    }
+
+    [[nodiscard]]
+    auto user_counter() const -> UserCounter const & {
+        return m_user_counter;
+    }
+
+    /// Configures how Ring 3 may sample this source's counter.
+    ///
+    /// Pre:
+    ///   - called before `enroll()`.
+    auto set_user_counter(UserCounter const &counter) -> void {
+        DEBUG_ASSERT(!(m_flags & Flags::Enrolled), "user_counter must be set before enroll()");
+        m_user_counter = counter;
+    }
 
     [[nodiscard]]
     auto name() const -> char const * {
@@ -122,11 +153,13 @@ class ClockSource {
         return Status::Unsupported;
     }
 
-    ClockSource(char const *name, Vtable const *);
+    ClockSource(char const *name, Vtable const *, Flags flags = Flags::None,
+                UserCounter user_counter = {});
 
     ~ClockSource() = default;
 
   private:
+    friend struct ClockSourceTestAccess;
     ustl::collections::intrusive::ListMemberHook<> m_managed_hook;
     USTL_DECLARE_HOOK_OPTION(Self, m_managed_hook, ManagedOption);
     USTL_DECLARE_LIST(Self, List, ManagedOption);
@@ -159,7 +192,11 @@ class ClockSource {
     Ticks m_max_cycle;
     Ticks m_last_cycle;
 
-    static Self *CURRENT_CLKSRC;
+    UserCounter m_user_counter;
+
+    /// Written only under REGISTERED_SOURCES_MUTEX; read atomically by current() and lock-free
+    /// diagnostic callers.
+    static std::atomic<Self *> CURRENT_CLKSRC;
 };
 
 /// Jiffies: the software clock source that a periodic tick advances. It is the fallback before any

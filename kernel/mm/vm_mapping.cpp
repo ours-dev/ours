@@ -240,11 +240,13 @@ auto VmMapping::populate(VmObject &vmo, MmuFlags const access, MapOptions const 
 
     // The provider of a page may need the object, or this address space, to supply
     // it, so the wait holds neither's lock. Anything may have happened to the pages
-    // meanwhile, and the next pass looks again from the first one not mapped yet.
+    // meanwhile, and the next pass looks again from the first one not mapped yet
+    // (or restarts from 0 if a range change invalidated earlier pages).
     MultiPageRequest request;
     usize done = 0;
+    u64 gen = 0;
     while (true) {
-        if (auto const status = commit_pages(paged, access, request, done);
+        if (auto const status = commit_pages(paged, access, request, done, gen);
             Status::ShouldWait != status) {
             return status;
         }
@@ -332,10 +334,21 @@ auto VmMapping::populate_resident(VmObjectPaged &vmo, MmuFlags const access) -> 
 }
 
 auto VmMapping::commit_pages(VmObjectPaged &vmo, MmuFlags const access, MultiPageRequest &request,
-                             usize &done) -> Status {
+                             usize &done, u64 &gen) -> Status {
     Guard guard{vmo.lock(), vmo.lock_order()};
     if (state() != State::Publishing) {
         return Status::BadState;
+    }
+    if (done > 0 && m_range_change_gen.load(std::memory_order_relaxed) != gen) {
+        // An eviction, unmap, or clone touched this mapping while we slept on a page request.
+        // Drop the earlier entries and re-verify from offset 0 so Commit never publishes
+        // absent or write-narrowed pages.
+        if (auto const status = m_aspace->arch_aspace().unmap(base(), done >> PAGE_SHIFT,
+                                                              UnmapOptions::None, nullptr);
+            Status::Ok != status) {
+            return status;
+        }
+        done = 0;
     }
     auto cursor = vmo.lookup_cursor_locked(m_vmo_ofs + done, size() - done);
     if (!cursor) {
@@ -352,6 +365,7 @@ auto VmMapping::commit_pages(VmObjectPaged &vmo, MmuFlags const access, MultiPag
             // What was found so far is counted in |done| already, so it goes in
             // before the caller waits.
             auto const flushed = coalescer.flush();
+            gen = m_range_change_gen.load(std::memory_order_relaxed);
             return Status::Ok == flushed ? owned.unwrap_err() : flushed;
         }
 
@@ -444,6 +458,7 @@ auto VmMapping::range_change_locked_object(VmObject &object, usize const vmo_off
     if (first >= last) {
         return;
     }
+    m_range_change_gen.fetch_add(1, std::memory_order_relaxed);
     VirtAddr const va = base() + (first - m_vmo_ofs);
     usize const len_shown = last - first;
     auto &arch_aspace = m_aspace->arch_aspace();

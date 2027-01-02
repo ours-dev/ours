@@ -31,10 +31,12 @@ auto TimerDispatcher::arm_ring(time::Deadline const deadline, EventRingReservati
                                u64 const key) -> Status {
     DEBUG_ASSERT(slot.num_slots() == 1, "a timer armed without a slot for its expiry");
 
+    // Declared before op_guard so the last Arc<EventRingDispatcher> drops outside m_op_lock.
+    EventRingReservation last;
     Guard op_guard{m_op_lock};
     auto _ = m_timer.cancel();
     raise_owed_signal();
-    auto const last = take_slot();
+    last = take_slot();
     {
         Guard const guard{m_state_lock, IrqSaveAndPreemptDisable};
         if (!!(m_flags & Flags::Closed)) {
@@ -53,14 +55,16 @@ auto TimerDispatcher::arm_ring(time::Deadline const deadline, EventRingReservati
 }
 
 auto TimerDispatcher::cancel() -> void {
+    EventRingReservation last;
     Guard op_guard{m_op_lock};
     auto _ = m_timer.cancel();
     raise_owed_signal();
-    auto const last = take_slot();
+    last = take_slot();
     update_state(Signals::Signaled, Signals::None);
 }
 
 auto TimerDispatcher::on_zero_handles() -> void {
+    EventRingReservation last;
     Guard op_guard{m_op_lock};
     {
         Guard const guard{m_state_lock, IrqSaveAndPreemptDisable};
@@ -68,7 +72,7 @@ auto TimerDispatcher::on_zero_handles() -> void {
         m_flags &= ~Flags::SignalOwed;
     }
     auto _ = m_timer.cancel();
-    auto const last = take_slot();
+    last = take_slot();
 }
 
 auto TimerDispatcher::take_slot() -> EventRingReservation {
@@ -129,10 +133,11 @@ auto TimerDispatcher::on_signal_dpc(Dpc *const dpc) -> void {
         Guard const guard{self.m_state_lock, IrqSaveAndPreemptDisable};
         ref = std::move(self.m_signal_dpc_ref);
     }
+    EventRingReservation spent;
     Guard op_guard{self.m_op_lock};
     self.raise_owed_signal();
     // The slot this expiry spent, unless the timer is armed again.
-    auto const spent = [&self]() -> EventRingReservation {
+    spent = [&self]() -> EventRingReservation {
         Guard const guard{self.m_state_lock, IrqSaveAndPreemptDisable};
         if (self.m_slot) {
             return {};

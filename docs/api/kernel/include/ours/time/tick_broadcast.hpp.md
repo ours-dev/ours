@@ -36,11 +36,11 @@ and, in time, a CPU whose own device stops in a deep idle state. It does not
 make a CPU's timers faster: every deadline of a member costs the group's lock,
 an IPI and the device's latency.
 
-The device's handler is on the device from the first join and is never taken
-off, because the device interrupts another CPU than the one that joins or
-leaves, and that CPU reads the handler without the group's lock; moving it out
-would write a callable another CPU may be calling. A device with another use is
-another device with a handler of its own, or a member of this group.
+The device's handler is installed when the first member joins and detached when
+the last member leaves: `ClockEventDevice` guards its `{fn, ctx}` handler with a
+leaf spinlock that is released before invocation, so cross-CPU install/detach
+never tears or deadlocks even when `leave()` runs from inside
+`on_device_event()`.
 
 Locking: one spin lock, taken with interrupts off, covers the member set, the
 members' deadlines and what the device is armed for. The order is a member's
@@ -76,8 +76,8 @@ deadline through set_deadline() (TimerQueue::rearm_device()).
 auto leave(CpuNum cpu) -> void;
 ```
 
-Takes |cpu| out. The last member to leave stops the device and leaves the
-handler on it.
+Removes |cpu| from the broadcast group, stopping the device and detaching its
+handler when the last member leaves.
 
 ## ours::time::TickBroadcast::set_deadline
 

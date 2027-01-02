@@ -49,8 +49,10 @@
 #include <ours/lockdep.hpp>
 #include <ours/mm/alloc_flags.hpp>
 #include <ours/mm/memmap.hpp>
+#include <ours/mm/page_queues.hpp>
 #include <ours/mm/page_request.hpp>
 #include <ours/mm/physmap.hpp>
+#include <ours/mm/pm_node.hpp>
 #include <ours/mm/pmm.hpp>
 #include <ours/mm/priv/alloc_failure.hpp>
 #include <ours/mm/vm_area.hpp>
@@ -60,6 +62,9 @@
 #include <ours/mm/vm_object_paged.hpp>
 #include <ours/mm/vm_page_splice_list.hpp>
 #include <ours/mm/vmm.hpp>
+#include <ours/object/job_dispatcher.hpp>
+#include <ours/object/process_dispatcher.hpp>
+#include <ours/object/vma_dispatcher.hpp>
 #include <ours/sync/event.hpp>
 #include <ours/sync/mutex.hpp>
 #include <ours/task/thread.hpp>
@@ -776,6 +781,17 @@ namespace {
         return thread;
     }
 
+    /// Puts a zero marker at page |index| of |vmo|'s own pages.
+    ///
+    /// The analysis cannot tie the node's lock to the one add_zero_marker_locked()
+    /// requires; it is held from the guard to the end.
+    TA_NO_THREAD_SAFETY_ANALYSIS
+    auto mark_zero(mm::VmObjectPaged &vmo, usize const index) -> bool {
+        auto &node = const_cast<ustl::Arc<mm::VmCowPages> &>(vmo.cow_pages());
+        Guard guard{node->lock(), node->lock_order()};
+        return node->add_zero_marker_locked(index) == Status::Ok;
+    }
+
     /// A mapping made with Commit over pages nobody has supplied.
     auto check_commit(mm::VmAspace &aspace, Rig &rig) -> void {
         constexpr u64 P = PAGE_SIZE;
@@ -837,12 +853,31 @@ namespace {
             EXPECT_TRUE(elsewhere.is_ok() && root->unmap(where + 4 * P, P) == Status::Ok,
                         "the rest of the address space can be used meanwhile");
 
+            auto seen_in_walk = [&](VirtAddr const target) -> bool {
+                struct Probe {
+                    VirtAddr target;
+                    bool found = false;
+                } probe{target, false};
+                auto const status = aspace.for_each_node(
+                    &probe, [](void *const ctx, mm::VmAreaOrMapping &node, usize) {
+                        auto &p = *static_cast<Probe *>(ctx);
+                        if (node.is_mapping() && node.base() == p.target) {
+                            p.found = true;
+                        }
+                    });
+                EXPECT_OK(status);
+                return probe.found;
+            };
+            EXPECT_FALSE(seen_in_walk(where),
+                         "for_each_node hides a mapping that is still Publishing");
+
             EXPECT_TRUE(supply(*vmo, P, P) == Status::Ok, "page 1 is supplied");
             auto const done = thread != nullptr && finish(thread, source);
             EXPECT_TRUE(done && waiting.status == Status::Ok && in_tables(aspace, where) &&
                             in_tables(aspace, where + P) && provider.nr_queued() == 0 &&
                             aspace.find_mapping(where, &found) == Status::Ok,
                         "the commit succeeds, with both pages in the page tables");
+            EXPECT_TRUE(seen_in_walk(where), "for_each_node exposes the mapping once it is Active");
             found.reset();
             Access reader{.va = where + P};
             auto *const read = start(&aspace, &reader);
@@ -851,6 +886,83 @@ namespace {
                         "and the supplied bytes are read through it");
             EXPECT_TRUE(root->unmap(where, 2 * P) == Status::Ok && !in_tables(aspace, where + P),
                         "it is unmapped as any other");
+        }
+
+        // INFO_PROCESS_MAPS hides Publishing mappings, and a concurrent zero-dedup eviction during
+        // ShouldWait causes Commit to re-verify [0, done) so earlier pages are never published
+        // absent.
+        {
+            object::KernelHandle<object::ProcessDispatcher> process;
+            object::KernelHandle<object::VmaDispatcher> proc_root;
+            auto proc_rights = Rights::None;
+            auto vma_rights = Rights::None;
+            auto root_job = object::JobDispatcher::root_job();
+            ASSERT_OK(object::ProcessDispatcher::create(root_job, "pagesource.maps", process,
+                                                        proc_rights, proc_root, vma_rights),
+                      "create a process to query INFO_PROCESS_MAPS");
+
+            Rig evict_rig;
+            ASSERT_OK(make_rig(&evict_rig), "make a source for eviction-during-commit check");
+            ustl::Arc<mm::VmObjectPaged> evict_vmo;
+            ASSERT_OK(mm::VmObjectPaged::with_source(evict_rig.source, mm::ALLOC_USER, 2 * P,
+                                                     mm::VmoFlags::Lazy, &evict_vmo),
+                      "make a 2-page VMO with a source");
+            EXPECT_TRUE(mark_zero(*evict_vmo, 0), "page 0 is a zero marker, page 1 is unsupplied");
+            // Materialized zero markers on a direct PageSource VMO are filed as PagerDirty
+            // (non-dedupable), while a unidirectional COW clone materializes its private zero
+            // page as AnonymousZeroFork and still waits on the parent's PageSource for page 1.
+            ustl::Arc<mm::VmObjectPaged> evict_clone;
+            ASSERT_OK(evict_vmo->create_clone(0, 2 * P, &evict_clone),
+                      "create COW clone over the PageSource VMO");
+
+            auto proc_aspace = process.dispatcher()->aspace();
+            auto proc_vma = proc_aspace->root_vma();
+            auto const proc_where = proc_vma->base() + 16_mb;
+
+            auto const maps_contains = [&](VirtAddr const target) -> bool {
+                ktl::Vec<InfoMaps> records;
+                usize avail = 0;
+                EXPECT_OK(process.dispatcher()->get_maps(32, &records, &avail));
+                for (auto const &rec: records) {
+                    if (rec.type == InfoMapsType::Mapping &&
+                        rec.base == std::to_underlying(target)) {
+                        return true;
+                    }
+                }
+                return false;
+            };
+
+            Commit committing{
+                .area = proc_vma, .vmo = evict_clone, .where = proc_where, .size = 2 * P};
+            auto *const thread = start(&committing);
+            auto const waited = poll_until([&] { return evict_rig.source->nr_raised() == 1; }) &&
+                                is(evict_rig.provider->take(), P, P);
+            EXPECT_TRUE(waited, "commit mapped page 0 and sleeps waiting for page 1");
+            EXPECT_FALSE(maps_contains(proc_where),
+                         "INFO_PROCESS_MAPS hides a mapping while it is Publishing");
+
+            PhysAddr pa0{};
+            mm::MmuFlags flags0{};
+            EXPECT_OK(proc_aspace->arch_aspace().query(proc_where, &pa0, &flags0),
+                      "page 0 was mapped during pass 1");
+            auto const evicted = const_cast<ustl::Arc<mm::VmCowPages> &>(evict_clone->cow_pages())
+                                     ->dedup_zero_page(PgOff{0}, mm::phys_to_frame(pa0));
+            EXPECT_EQ(evicted, mm::VmCowPages::ReclaimResult::Evicted,
+                      "zero-dedup evicts page 0 while Commit sleeps on page 1");
+            EXPECT_FALSE(in_tables(*proc_aspace, proc_where),
+                         "page 0 was unmapped from the Publishing mapping");
+
+            EXPECT_OK(supply(*evict_vmo, P, P), "supply page 1 so Commit resumes");
+            auto const done = thread != nullptr && finish(thread, *evict_rig.source);
+            EXPECT_TRUE(done && committing.status == Status::Ok,
+                        "commit finishes after re-verifying [0, done)");
+            EXPECT_TRUE(in_tables(*proc_aspace, proc_where) &&
+                            in_tables(*proc_aspace, proc_where + P),
+                        "both page 0 and page 1 are present in the page tables after Commit");
+            EXPECT_TRUE(maps_contains(proc_where),
+                        "INFO_PROCESS_MAPS exposes the mapping once it is Active");
+            EXPECT_OK(proc_vma->unmap(proc_where, 2 * P));
+            process.dispatcher()->kill(0);
         }
 
         // The address space goes first.
@@ -945,17 +1057,6 @@ namespace {
                     "the resumed pin holds each page exactly once");
 
         auto _ = root->unmap(base, 2 * P);
-    }
-
-    /// Puts a zero marker at page |index| of |vmo|'s own pages.
-    ///
-    /// The analysis cannot tie the node's lock to the one add_zero_marker_locked()
-    /// requires; it is held from the guard to the end.
-    TA_NO_THREAD_SAFETY_ANALYSIS
-    auto mark_zero(mm::VmObjectPaged &vmo, usize const index) -> bool {
-        auto &node = const_cast<ustl::Arc<mm::VmCowPages> &>(vmo.cow_pages());
-        Guard guard{node->lock(), node->lock_order()};
-        return node->add_zero_marker_locked(index) == Status::Ok;
     }
 
     /// take_pages() out of an anonymous object and supply_pages() of what it
@@ -1225,6 +1326,212 @@ namespace {
         if (rig.provider != nullptr) {
             EXPECT_TRUE(rig.provider->closed(), "the VMO closes its source when it goes");
         }
+    }
+
+    TA_NO_THREAD_SAFETY_ANALYSIS
+    auto cow_owned_pages(mm::VmObjectPaged &vmo) -> usize {
+        auto &node = const_cast<ustl::Arc<mm::VmCowPages> &>(vmo.cow_pages());
+        Guard guard{node->lock(), node->lock_order()};
+        return node->nr_pages_locked();
+    }
+
+    TA_NO_THREAD_SAFETY_ANALYSIS
+    auto page_kind_at(mm::VmObjectPaged &vmo, u64 const offset) -> mm::PageQueues::PageKind {
+        auto &node = const_cast<ustl::Arc<mm::VmCowPages> &>(vmo.cow_pages());
+        Guard guard{node->lock(), node->lock_order()};
+        auto cursor = node->lookup_cursor_locked(offset, PAGE_SIZE);
+        cursor.disable_mark_accessed();
+        auto const found = cursor.maybe_page();
+        if (found.is_none()) {
+            return mm::PageQueues::PageKind::None;
+        }
+        auto *const page = found.value().page;
+        return mm::find_node(page->nid())->page_queues().kind_of(*page);
+    }
+
+    KTEST(PageSource, CowCloneOverPageSource) {
+        constexpr u64 P = PAGE_SIZE;
+        using Kind = mm::PageQueues::PageKind;
+
+        ustl::Arc<mm::VmAspace> aspace;
+        ASSERT_OK(mm::VmAspace::create(USER_ASPACE_BASE, USER_ASPACE_RESTRICTED_SIZE,
+                                       mm::VmasKind::User, mm::VmasFlags::None,
+                                       "pagesource.cow.test", &aspace),
+                  "create user address space for PageSource COW clone test");
+
+        Rig rig;
+        ASSERT_OK(make_rig(&rig), "create page source rig");
+        auto &source = *rig.source;
+        auto &provider = *rig.provider;
+
+        ustl::Arc<mm::VmObjectPaged> parent;
+        ASSERT_OK(mm::VmObjectPaged::with_source(rig.source, mm::ALLOC_USER, 4 * P,
+                                                 mm::VmoFlags::Lazy, &parent),
+                  "create PageSource-backed parent VMO");
+
+        // Create a COW clone covering [P, 4*P) of parent plus one extra zero tail page (size 4*P).
+        ustl::Arc<mm::VmObjectPaged> clone;
+        ASSERT_OK(parent->create_clone(P, 4 * P, &clone),
+                  "create unidirectional COW clone over PageSource root");
+        ASSERT_TRUE(static_cast<bool>(clone), "clone VMO is non-null");
+
+        // Keep decommit/zero/resize/take_pages restrictions intact on the clone.
+        EXPECT_EQ(clone->decommit(0, P), Status::NotSupported, "decommit on clone is NotSupported");
+        EXPECT_EQ(clone->zero(0, P), Status::NotSupported, "zero on clone is NotSupported");
+        EXPECT_EQ(clone->resize(2 * P), Status::NotSupported, "resize on clone is NotSupported");
+        {
+            mm::VmPageSpliceList splice(1);
+            EXPECT_EQ(clone->take_pages(0, P, &splice), Status::NotSupported,
+                      "take_pages on clone of PageSource is NotSupported");
+        }
+
+        // Map the clone RW into the user address space.
+        auto root_vma = aspace->root_vma();
+        auto const rw = mm::MmuFlags::Readable | mm::MmuFlags::Writable | mm::MmuFlags::User;
+        auto mapping = root_vma->map_vmo(VirtAddr::Anywhere, 4 * P, 0, rw, mm::VmaFlags::PermMask,
+                                         clone, mm::MapOptions::Lazy, "pagesource.cow.clone");
+        ASSERT_TRUE(mapping.is_ok(), "map COW clone");
+        auto const base = mapping.unwrap()->base();
+
+        // 1. Read fault on clone offset 0 (parent offset P) must raise a PageRequest
+        //    at parent offset P, wake on parent supply_pages(), read parent's pattern,
+        //    and allocate ZERO private pages in the clone (mapped read-only).
+        {
+            Access reader{.kind = Access::Kind::Load, .va = base};
+            auto *const t = start(aspace.as_ptr_mut(), &reader);
+            auto const asked = poll_until([&] { return source.nr_raised() == 1; });
+            EXPECT_TRUE(asked && is(provider.take(), P, P),
+                        "read fault on clone offset 0 asks parent PageSource for offset P");
+            EXPECT_OK(supply(*parent, P, P), "supply page P to parent");
+            auto const done = t != nullptr && finish(t, source);
+            PhysAddr pa{};
+            mm::MmuFlags flags{};
+            auto const queried = aspace->arch_aspace().query(base, &pa, &flags) == Status::Ok;
+            EXPECT_TRUE(done && reader.status == Status::Ok && reader.value == pattern(P) &&
+                            cow_owned_pages(*clone) == 0 && cow_owned_pages(*parent) == 1 &&
+                            queried && !(flags & mm::MmuFlags::Writable) &&
+                            page_kind_at(*parent, P) == Kind::Reclaimable,
+                        "clone read fault shares parent's clean frame RO without mutating parent");
+        }
+
+        // 2. While clone is alive and mapped, PageQueues::reclaim() must NOT evict
+        //    parent's clean frame out from under the clone's mapping.
+        {
+            mm::for_each_node(mm::NodeState::Online,
+                              [](mm::PmNode &node) { auto _ = node.page_queues().reclaim(100); });
+            EXPECT_EQ(cow_owned_pages(*parent), 1U,
+                      "reclaim does not evict parent PageSource pages while COW clone exists");
+            u64 check = 0;
+            EXPECT_TRUE(clone->read(&check, 0, sizeof(check)) == Status::Ok && check == pattern(P),
+                        "clone still reads intact parent page after reclaim pass");
+        }
+
+        // 3. Write fault on clone offset 0 privatizes an anonymous page in the clone
+        //    while leaving the parent PageSource VMO untouched and still Reclaimable.
+        constexpr u64 CHILD_VAL = 0x1122'3344'5566'7788;
+        {
+            Access writer{.kind = Access::Kind::Store, .va = base, .value = CHILD_VAL};
+            auto *const t = start(aspace.as_ptr_mut(), &writer);
+            auto const done = t != nullptr && finish(t, source);
+            u64 clone_read = 0;
+            u64 parent_read = 0;
+            EXPECT_TRUE(done && writer.status == Status::Ok &&
+                            clone->read(&clone_read, 0, sizeof(clone_read)) == Status::Ok &&
+                            clone_read == CHILD_VAL &&
+                            parent->read(&parent_read, P, sizeof(parent_read)) == Status::Ok &&
+                            parent_read == pattern(P) && cow_owned_pages(*clone) == 1 &&
+                            page_kind_at(*clone, 0) == Kind::Anonymous &&
+                            page_kind_at(*parent, P) == Kind::Reclaimable,
+                        "write fault in clone privatizes an Anonymous copy and leaves parent "
+                        "PageSource VMO untouched and Reclaimable");
+        }
+
+        // 4. Write fault on an unsupplied clone page (clone offset P -> parent offset 2*P):
+        //    must first pull page 2*P from PageSource into parent, then COW-privatize in clone.
+        constexpr u64 CHILD_VAL2 = 0xaabb'ccdd'eeff'0011;
+        {
+            Access writer{.kind = Access::Kind::Store, .va = base + P, .value = CHILD_VAL2};
+            auto *const t = start(aspace.as_ptr_mut(), &writer);
+            auto const asked = poll_until([&] { return source.nr_raised() == 1; });
+            EXPECT_TRUE(asked && is(provider.take(), 2 * P, P),
+                        "write fault on unsupplied clone offset P asks PageSource for 2*P");
+            EXPECT_OK(supply(*parent, 2 * P, P), "supply page 2*P to parent");
+            auto const done = t != nullptr && finish(t, source);
+            u64 clone_word = 0;
+            u64 parent_word = 0;
+            EXPECT_TRUE(done && writer.status == Status::Ok &&
+                            clone->read(&clone_word, P, sizeof(clone_word)) == Status::Ok &&
+                            clone_word == CHILD_VAL2 &&
+                            parent->read(&parent_word, 2 * P, sizeof(parent_word)) == Status::Ok &&
+                            parent_word == pattern(2 * P) &&
+                            page_kind_at(*parent, 2 * P) == Kind::Reclaimable,
+                        "write fault on unsupplied clone page faults source into parent then "
+                        "privatizes clone");
+        }
+
+        // 5. Tail past parent's end (clone offset 3*P, beyond parent's 4*P end from offset P):
+        //    reads zero and writes privately without asking the PageSource.
+        {
+            auto const sent_before = provider.nr_sent();
+            u64 tail_word = ~u64{0};
+            EXPECT_TRUE(clone->read(&tail_word, 3 * P, sizeof(tail_word)) == Status::Ok &&
+                            tail_word == 0 && provider.nr_sent() == sent_before,
+                        "reading clone tail past parent end returns zero without asking pager");
+            u64 const tail_write = 0x7a11'0000'0000'0001;
+            EXPECT_TRUE(clone->write(&tail_write, 3 * P, sizeof(tail_write)) == Status::Ok &&
+                            clone->read(&tail_word, 3 * P, sizeof(tail_word)) == Status::Ok &&
+                            tail_word == tail_write && provider.nr_sent() == sent_before,
+                        "writing clone tail allocates privately without asking pager");
+        }
+
+        // 6. Grandchild clone (clone of clone) reads unsupplied page 3*P from PageSource root
+        //    and privatizes its own writes without touching clone or parent.
+        {
+            ustl::Arc<mm::VmObjectPaged> grandchild;
+            ASSERT_OK(clone->create_clone(0, 4 * P, &grandchild),
+                      "create grandchild clone over PageSource child");
+            Access reader{
+                .kind = Access::Kind::VmoRead, .vmo = grandchild.as_ptr_mut(), .offset = 2 * P};
+            auto *const t = start(aspace.as_ptr_mut(), &reader);
+            auto const asked = poll_until([&] { return source.nr_raised() == 1; });
+            EXPECT_TRUE(asked && is(provider.take(), 3 * P, P),
+                        "grandchild read miss walks through hidden node to PageSource root");
+            EXPECT_OK(supply(*parent, 3 * P, P), "supply page 3*P to parent");
+            auto const done = t != nullptr && finish(t, source);
+            u64 grand_private = 0x9999'8888'7777'6666;
+            u64 clone_check = 0;
+            u64 parent_check = 0;
+            EXPECT_TRUE(done && reader.status == Status::Ok && reader.value == pattern(3 * P) &&
+                            grandchild->write(&grand_private, 0, sizeof(grand_private)) ==
+                                Status::Ok &&
+                            clone->read(&clone_check, 0, sizeof(clone_check)) == Status::Ok &&
+                            clone_check == CHILD_VAL &&
+                            parent->read(&parent_check, P, sizeof(parent_check)) == Status::Ok &&
+                            parent_check == pattern(P),
+                        "grandchild reads from root and privatizes writes independently");
+        }
+
+        // 7. Unmap clone and verify parent's clean pages become evictable again
+        //    once all COW clones are gone; then verify a clone outliving its
+        //    parent keeps the PageSource open until the clone dies.
+        EXPECT_OK(root_vma->unmap(base, 4 * P), "unmap clone");
+        EXPECT_OK(aspace->destroy(), "destroy address space");
+        aspace.reset();
+
+        clone.reset();
+        EXPECT_GT(cow_owned_pages(*parent), 0U, "parent still holds clean pages before reclaim");
+        mm::for_each_node(mm::NodeState::Online,
+                          [](mm::PmNode &node) { auto _ = node.page_queues().reclaim(100); });
+        EXPECT_EQ(cow_owned_pages(*parent), 0U,
+                  "once all COW clones die, parent's clean PageSource pages become evictable");
+
+        ustl::Arc<mm::VmObjectPaged> survivor;
+        ASSERT_OK(parent->create_clone(0, 2 * P, &survivor),
+                  "create survivor clone to test parent-first teardown");
+        parent.reset();
+        EXPECT_FALSE(provider.closed(), "PageSource stays open while COW clone outlives parent");
+        survivor.reset();
+        EXPECT_TRUE(provider.closed(), "PageSource closes once final COW clone dies");
     }
 } // namespace
 } // namespace ours

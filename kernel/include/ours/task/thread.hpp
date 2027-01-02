@@ -253,11 +253,25 @@ namespace task {
         /// The |T| this thread keeps in the slot |T| names, or null.
         ///
         /// Behavior: takes no lock, since only the thread itself looks there or writes it
-        /// (SlotScope).
+        /// (SlotScope), or a caller sets it before the thread starts (set_slot()).
         template <typename T>
         FORCE_INLINE
         auto slot() const -> T * {
             return static_cast<T *>(m_slots[std::to_underlying(T::THREAD_SLOT)]);
+        }
+
+        /// Sets |T|'s slot on a thread that has not started yet, for its whole life.
+        ///
+        /// Pre:
+        ///   - The thread is Initial, and the slot is empty.
+        ///   - |value| lives until UserThreadCallbacks::on_destroy() or the thread's destruction.
+        template <typename T>
+        FORCE_INLINE
+        auto set_slot(T &value) -> void {
+            DEBUG_ASSERT(is_state_initial(), "a permanent thread slot is set after start");
+            auto *&entry = m_slots[std::to_underlying(T::THREAD_SLOT)];
+            DEBUG_ASSERT(entry == nullptr, "a thread slot is filled twice");
+            entry = &value;
         }
 
         /// Keeps |value| in the running thread's slot for the scope's length.

@@ -590,4 +590,59 @@ TEST(Unwinder, RememberAndRestoreStateRoundTrip) {
     EXPECT_EQ(restored.bp, body.bp);
 }
 
+// NOLINTNEXTLINE(modernize-use-trailing-return-type): gtest's macro writes the signature.
+TEST(Unwind, ParameterizedArm64AndRiscv64ArchTraits) {
+    auto const verify_arch = [](unwind::DwarfArch const arch) {
+        SectionBuilder out;
+        std::size_t const cie_start = out.size();
+        out.u32(0)
+            .u32(0)
+            .u8(1)
+            .u8(0)
+            .uleb(1)
+            .sleb(-8)
+            .uleb(arch.ra_reg)
+            .u8(CFA_DEF_CFA)
+            .uleb(arch.sp_reg)
+            .uleb(0);
+        out.patch_u32(cie_start, static_cast<std::uint32_t>(out.size() - cie_start - 4));
+
+        // Frame allocates 16 bytes, saves FP at CFA-16 (factored 2) and RA at
+        // CFA-8 (factored 1), and sets CFA = FP + 16.
+        std::size_t const fde_start = out.size();
+        out.u32(0).u32(static_cast<std::uint32_t>(fde_start + 4 - cie_start));
+        out.u64(0x4000).u64(0x80);
+        out.u8(CFA_ADVANCE | 4)
+            .u8(CFA_DEF_CFA)
+            .uleb(arch.fp_reg)
+            .uleb(16)
+            .u8(static_cast<std::uint8_t>(CFA_OFFSET | arch.fp_reg))
+            .uleb(2)
+            .u8(static_cast<std::uint8_t>(CFA_OFFSET | arch.ra_reg))
+            .uleb(1);
+        out.patch_u32(fde_start, static_cast<std::uint32_t>(out.size() - fde_start - 4));
+
+        unwind::Section const section{out.data(), out.size(), unwind::Section::Kind::EhFrame, 0};
+        unwind::FdeIndex index;
+        std::vector<unwind::FdeIndex::Entry> entries;
+        entries.push_back(unwind::FdeIndex::Entry{0x4000, 0x4080, fde_start, 0});
+        index.init(entries.data(), entries.size());
+
+        FakeMemory stack;
+        stack.add_region(0x7FFF'0000, 0x200);
+        stack.write(0x7FFF'0100, 0x7FFF'0180); // saved FP at CFA-16
+        stack.write(0x7FFF'0108, 0xDEAD'BEEF); // saved RA at CFA-8
+
+        unwind::Unwinder const unwinder(&section, 1, &index, arch);
+        unwind::Registers regs{.pc = 0x4010, .sp = 0x7FFF'0100, .bp = 0x7FFF'0100};
+        EXPECT_EQ(unwinder.step(&regs, stack.reader()), unwind::StepResult::Ok);
+        EXPECT_EQ(regs.pc, std::uint64_t{0xDEAD'BEEF});
+        EXPECT_EQ(regs.sp, std::uint64_t{0x7FFF'0110});
+        EXPECT_EQ(regs.bp, std::uint64_t{0x7FFF'0180});
+    };
+
+    verify_arch(unwind::ARM64_ARCH);
+    verify_arch(unwind::RISCV64_ARCH);
+}
+
 } // namespace

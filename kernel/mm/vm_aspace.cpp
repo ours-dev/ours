@@ -322,6 +322,9 @@ auto VmAspace::for_each_node(void *const context, NodeVisitor const visit) -> St
         return Status::BadState;
     }
     for (auto const [node, depth]: VmArea::TreeEnumerator{*m_root_vma, 1}) {
+        if (!node->is_active()) {
+            continue;
+        }
         visit(context, *node, depth);
     }
     return Status::Ok;

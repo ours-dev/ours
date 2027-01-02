@@ -19,14 +19,13 @@
 #include <heap/new.hpp>
 #include <kelfload/loader.hpp>
 #include <logz4/log.hpp>
-#include <ours/arch/aspace_layout.hpp>
-#include <ours/arch/hpet.hpp>
 #include <ours/assert.hpp>
 #include <ours/boot/handoff.hpp>
 #include <ours/boot/options.hpp>
 #include <ours/mm/physmap.hpp>
 #include <ours/mm/pmm.hpp>
 #include <ours/object/channel_dispatcher.hpp>
+#include <ours/object/clock.hpp>
 #include <ours/object/handle.hpp>
 #include <ours/object/handle_table.hpp>
 #include <ours/object/job_dispatcher.hpp>
@@ -38,8 +37,7 @@
 #include <ours/platform/acpi.hpp>
 #include <ours/process_args.hpp>
 #include <ours/status.hpp>
-#include <ours/time/anchor_page.hpp>
-#include <ours/time_values.hpp>
+#include <ours/vdso_time_page.hpp>
 #include <ours/vma.hpp>
 #include <ustl/mem/align.hpp>
 #include <ustl/option.hpp>
@@ -109,7 +107,7 @@ namespace {
     /// is the guard. 64 KiB is room for a program that keeps a 2 KiB registry buffer and calls
     /// through several layers. The address is fixed because there is no ASLR; every process has its
     /// own address space, so two programs do not collide there.
-    constexpr VirtAddr USER_STACK_TOP = USER_ASPACE_BASE + 16_mb;
+    constexpr VirtAddr USER_STACK_TOP = PROCESS_ASPACE_BASE + 16_mb;
     constexpr usize USER_STACK_SIZE = 64_kb;
 
     /// The stack pointer a program starts with, given the top of its stack: aligned down to 16 and
@@ -145,15 +143,15 @@ namespace {
     };
     SharedVdso SHARED_VDSO;
 
-    /// The HPET MMIO page, one physical VMO mapped into every process the
-    /// kernel starts. Empty when hpet_init() did not succeed. The handle is
-    /// kept, like SHARED_VDSO: each process gets a new handle to the same
-    /// object.
-    object::KernelHandle<object::VmoDispatcher> CLOCK_PAGE_VMO;
+    /// Read-only time VMOs exported by `kernel/object::create_vdso_time_vmos()`:
+    /// - `TIME_PAGE_VMO`: always present, holds `ours::VdsoTimePage` (RAM page).
+    /// - `MMIO_COUNTER_VMO`: optional companion MMIO counter VMO, present only when
+    ///   `ClockReadMode::Mmio64` is used.
+    object::KernelHandle<object::VmoDispatcher> TIME_PAGE_VMO;
+    object::KernelHandle<object::VmoDispatcher> MMIO_COUNTER_VMO;
 
-    /// Read, map, duplicate, transfer, inspect. No Write: the page is MMIO
-    /// of a running counter.
-    constexpr auto CLOCK_PAGE_RIGHTS =
+    /// Read, map, duplicate, transfer, inspect. No Write: ring 3 only reads time pages.
+    constexpr auto TIME_PAGE_RIGHTS =
         Rights::Read | Rights::Map | Rights::Duplicate | Rights::Transfer | Rights::Inspect;
 
     /// The previous boot's crash record, copied into a VMO by stash_crashlog()
@@ -442,9 +440,13 @@ namespace {
     ///   ProcSelf    |process|, its handle to itself, also from launch();
     ///   VmoVdso     the vDSO's VMO, to map it into the processes this one is
     ///               to start;
+    ///   VmoTimePage
+    ///               the shared read-only `VdsoTimePage` RAM VMO, mapped into
+    ///               every process so the vDSO can read the active time anchor
+    ///               and dispatch on `ClockReadMode`;
     ///   VmoClockPage
-    ///               the HPET MMIO page, when the HPET initialised, so the
-    ///               next program can map it for a trap-free monotonic read;
+    ///               the optional companion MMIO counter page, present only
+    ///               when the active clock source uses `ClockReadMode::Mmio64`;
     ///   SystemResource
     ///               one per System slot minted here, the slot in the
     ///               uandle_info's argument: VMEX, SAMPLING and IOMMU always, DEBUG
@@ -482,56 +484,71 @@ namespace {
         -> Status {
         // Only handles that exist go in, and each info beside its handle in the same position:
         // MessagePacket takes the kernel's word that none is empty.
-        ustl::Box<object::Handle> handles[17];
-        u32 infos[17] = {};
+        constexpr u32 MAX_BOOTSTRAP_HANDLES = 20;
+        ustl::Box<object::Handle> handles[MAX_BOOTSTRAP_HANDLES];
+        u32 infos[MAX_BOOTSTRAP_HANDLES] = {};
         u32 count = 0;
-        handles[count] = std::move(root_vma);
-        infos[count++] = uandle_info(HandleType::VmaRoot, 0);
+        auto const push_handle = [&](ustl::Box<object::Handle> handle, u32 const info) -> void {
+            DEBUG_ASSERT(count < MAX_BOOTSTRAP_HANDLES, "bootstrap handle table overflow");
+            handles[count] = std::move(handle);
+            infos[count++] = info;
+        };
+        push_handle(std::move(root_vma), uandle_info(HandleType::VmaRoot, 0));
         // Its handle to itself, which every starter hands over and the
         // runtime keeps (ort::process_self()).
-        handles[count] = std::move(process);
-        infos[count++] = uandle_info(HandleType::ProcSelf, 0);
-        handles[count] = object::Handle::make_from_existing(object::JobDispatcher::root_job(),
-                                                            object::JobDispatcher::default_right());
-        if (!handles[count]) {
+        push_handle(std::move(process), uandle_info(HandleType::ProcSelf, 0));
+        auto root_job_handle = object::Handle::make_from_existing(
+            object::JobDispatcher::root_job(), object::JobDispatcher::default_right());
+        if (!root_job_handle) {
             log::error("userabi: could not make a handle to the root job");
             return Status::NoResource;
         }
-        infos[count++] = uandle_info(HandleType::JobDefault, 0);
+        push_handle(std::move(root_job_handle), uandle_info(HandleType::JobDefault, 0));
 
         // vmex: the one capability that turns a VMO executable (design D3,
         // K18). Minted here and nowhere else, so the first process is the only
         // one that ever holds it, and it decides who gets it next. The
         // uandle_info's argument is the slot: the receiver asks for
         // SystemResource with the slot it wants.
-        handles[count] = make_system_resource_handle(RSRC_SYSTEM_VMEX_BASE, "vmex");
-        if (!handles[count]) {
+        auto vmex_handle = make_system_resource_handle(RSRC_SYSTEM_VMEX_BASE, "vmex");
+        if (!vmex_handle) {
             return Status::NoResource;
         }
-        infos[count++] = uandle_info(HandleType::SystemResource, u16(RSRC_SYSTEM_VMEX_BASE));
+        push_handle(std::move(vmex_handle),
+                    uandle_info(HandleType::SystemResource, u16(RSRC_SYSTEM_VMEX_BASE)));
 
         // The vDSO's VMO, for the launcher the first process is to become (K23): it maps the vDSO
         // into each process it starts, and the kernel takes the mapping as the registration of that
         // process's vDSO range. The rights are the VMO defaults less Write plus Execute (design
         // D3): read, map and execute, never write, which no other object has over the vDSO's pages.
         // Execute is given because the kernel made this VMO itself.
-        handles[count] = object::Handle::make_from_existing(
+        auto vdso_handle = object::Handle::make_from_existing(
             SHARED_VDSO.image.vmo.dispatcher(),
             (object::RIGHTS_DEFAULT_VMO & ~Rights::Write) | Rights::Execute);
-        if (!handles[count]) {
+        if (!vdso_handle) {
             log::error("userabi: could not make a handle to the vDSO's VMO");
             return Status::NoResource;
         }
-        infos[count++] = uandle_info(HandleType::VmoVdso, 0);
+        push_handle(std::move(vdso_handle), uandle_info(HandleType::VmoVdso, 0));
 
-        if (CLOCK_PAGE_VMO.dispatcher()) {
-            handles[count] =
-                object::Handle::make_from_existing(CLOCK_PAGE_VMO.dispatcher(), CLOCK_PAGE_RIGHTS);
-            if (!handles[count]) {
-                log::error("userabi: could not make a handle to the clock page");
+        if (TIME_PAGE_VMO.dispatcher()) {
+            auto time_handle =
+                object::Handle::make_from_existing(TIME_PAGE_VMO.dispatcher(), TIME_PAGE_RIGHTS);
+            if (!time_handle) {
+                log::error("userabi: could not make a handle to the vDSO time page");
                 return Status::NoResource;
             }
-            infos[count++] = uandle_info(HandleType::VmoClockPage, 0);
+            push_handle(std::move(time_handle), uandle_info(HandleType::VmoTimePage, 0));
+        }
+
+        if (MMIO_COUNTER_VMO.dispatcher()) {
+            auto mmio_handle =
+                object::Handle::make_from_existing(MMIO_COUNTER_VMO.dispatcher(), TIME_PAGE_RIGHTS);
+            if (!mmio_handle) {
+                log::error("userabi: could not make a handle to the clock MMIO page");
+                return Status::NoResource;
+            }
+            push_handle(std::move(mmio_handle), uandle_info(HandleType::VmoClockPage, 0));
         }
 
         if (boot::options().debug_read()) {
@@ -673,7 +690,7 @@ namespace {
     /// are, since there is no ASLR. It is the mapping most worth randomising, being the only code
     /// in the address space that can enter the kernel; a per-process placement would replace this
     /// constant.
-    constexpr VirtAddr VDSO_BASE = USER_ASPACE_BASE + 8_mb;
+    constexpr VirtAddr VDSO_BASE = PROCESS_ASPACE_BASE + 8_mb;
 
     /// Maps the first user program's image and gives it a stack. |name| is a plain char const *
     /// because both the mapping and the process below want a C string.
@@ -694,7 +711,7 @@ namespace {
         if (Status::Ok != status) {
             return status;
         }
-        status = loader.map_segments(image, bytes, USER_ASPACE_BASE, VmOptions::None, name,
+        status = loader.map_segments(image, bytes, PROCESS_ASPACE_BASE, VmOptions::None, name,
                                      ELFLOAD_LOG, out.image);
         if (Status::Ok != status) {
             return status;
@@ -760,40 +777,37 @@ namespace {
         return Status::Ok;
     }
 
-    /// Maps the HPET MMIO page at CLOCK_PAGE_BASE, read-only and sealed. No-op
-    /// when the VMO was never made (the HPET did not initialise).
-    auto map_clock_page(object::VmaDispatcher &root_vma) -> Status {
-        if (!CLOCK_PAGE_VMO.dispatcher()) {
-            return Status::Ok;
-        }
-
+    /// Maps the shared `VdsoTimePage` RAM VMO at `VDSO_TIME_PAGE_BASE`, and the optional companion
+    /// MMIO counter VMO at `VDSO_MMIO_COUNTER_BASE`, both read-only and sealed.
+    auto map_time_pages(object::VmaDispatcher &root_vma) -> Status {
         constexpr auto OPTIONS = VmOptions::PermRead | VmOptions::CanMapRead | VmOptions::Specific |
                                  VmOptions::Sealed | VmOptions::MapRange;
-        auto const offset = clock_page_offset();
-        auto const mapped =
-            root_vma.map(OPTIONS, offset, *CLOCK_PAGE_VMO.dispatcher(), 0, PAGE_SIZE, "hpet");
-        if (mapped.is_err()) {
-            log::error("userboot: could not map the clock page: {}",
-                       to_string(mapped.unwrap_err()));
-            return mapped.unwrap_err();
+
+        if (TIME_PAGE_VMO.dispatcher()) {
+            auto const mapped =
+                root_vma.map(OPTIONS, vdso_time_page_offset(), *TIME_PAGE_VMO.dispatcher(), 0,
+                             PAGE_SIZE, "vdso-time");
+            if (mapped.is_err()) {
+                log::error("userboot: could not map the vDSO time page: {}",
+                           to_string(mapped.unwrap_err()));
+                return mapped.unwrap_err();
+            }
+            log::info("userboot: vDSO time page mapped at {:X}", VDSO_TIME_PAGE_BASE);
         }
 
-        time::bind_counter_va(CLOCK_COUNTER_VA);
-        log::info("userboot: clock page mapped at {:X}", CLOCK_PAGE_BASE);
+        if (MMIO_COUNTER_VMO.dispatcher()) {
+            auto const mapped =
+                root_vma.map(OPTIONS, vdso_mmio_counter_offset(), *MMIO_COUNTER_VMO.dispatcher(), 0,
+                             PAGE_SIZE, "clock-mmio");
+            if (mapped.is_err()) {
+                log::error("userboot: could not map the clock MMIO page: {}",
+                           to_string(mapped.unwrap_err()));
+                return mapped.unwrap_err();
+            }
+            log::info("userboot: clock MMIO page mapped at {:X}", VDSO_MMIO_COUNTER_BASE);
+        }
+
         return Status::Ok;
-    }
-
-    /// Copies into the vDSO VMO. Eight bytes go through one store: that is
-    /// the sequence word, and a byte copy of it can tear.
-    auto store_anchor(void *const context, u64 const offset, void const *const bytes,
-                      usize const size) -> Status {
-        auto &vmo = *static_cast<object::VmoDispatcher *>(context);
-        if (size == sizeof(u64)) {
-            u64 value = 0;
-            std::memcpy(&value, bytes, sizeof(value));
-            return vmo.store_u64(offset, value);
-        }
-        return vmo.write(bytes, offset, size);
     }
 
     /// st_value and size of |name| in the published-offset table, or an error.
@@ -915,43 +929,17 @@ namespace {
         // range (VmaDispatcher::map()).
         image.vmo.dispatcher()->mark_vdso(code);
 
-        // The monotonic anchor's place in the VMO. The packaged ELF is
-        // stripped, so the address comes from vdso.published, generated from
-        // the unstripped link and stored beside this file. The magic is a
-        // check that this kernel and this file are a pair.
+        // Verify the published version word inside the vDSO's read-only data so we catch a
+        // mismatched vDSO image at boot. Dynamic time state lives in the separate `VdsoTimePage`
+        // RAM VMO exported through `kernel/object` below, never mutated inside the vDSO ELF VMO.
         auto const table = package.file(VDSO_PUBLISHED);
         if (table.is_err()) {
             log::error("userabi: '{}' is not in the kernel package: {}", VDSO_PUBLISHED,
                        to_string(table.unwrap_err()));
             return table.unwrap_err();
         }
-        u64 offset = 0;
-        if (auto const status = published_offset(table.unwrap(), "ours_time_values",
-                                                 sizeof(TimeValues), image, offset);
-            status != Status::Ok) {
-            return status;
-        }
         auto &vmo = image.vmo.dispatcher().as_ref_mut();
-        u64 magic = 0;
-        if (vmo.read(&magic, offset, sizeof(magic)) != Status::Ok || magic != TIME_VALUES_MAGIC) {
-            log::error("userabi: the vDSO's monotonic anchor is not at the published offset "
-                       "({:#x}, word {:#x})",
-                       offset, magic);
-            return Status::InvArgs;
-        }
-        u64 ticks_at = 0;
-        u64 boot_at = 0;
         u64 version_at = 0;
-        if (auto const status = published_offset(table.unwrap(), "ours_published_ticks_hz",
-                                                 sizeof(u64), image, ticks_at);
-            status != Status::Ok) {
-            return status;
-        }
-        if (auto const status = published_offset(table.unwrap(), "ours_published_boot_offset",
-                                                 sizeof(u64), image, boot_at);
-            status != Status::Ok) {
-            return status;
-        }
         if (auto const status = published_offset(table.unwrap(), "ours_published_version_word",
                                                  sizeof(u64), image, version_at);
             status != Status::Ok) {
@@ -962,9 +950,6 @@ namespace {
             log::error("userabi: published version at +{:#x} is {}, not 1", version_at, version);
             return Status::InvArgs;
         }
-        time::bind_ticks_per_second(ticks_at);
-        time::bind_boot_offset(boot_at);
-        time::bind_anchor_page(store_anchor, &vmo, offset);
 
         SHARED_VDSO.image = std::move(image);
         SHARED_VDSO.file = file.unwrap();
@@ -972,19 +957,18 @@ namespace {
                   "every process",
                   pages, code.offset, code.size / PAGE_SIZE);
 
-        // The clock page, after HPET init (this runs at userboot, well after it). Without it a
-        // monotonic read still traps into the kernel; the vDSO is the one mapping that must exist.
-        auto const phys = hpet_mmio_phys();
-        if (phys != PhysAddr{}) {
-            Rights rights;
-            if (auto const status =
-                    object::VmoDispatcher::create_physical(phys, PAGE_SIZE, CLOCK_PAGE_VMO, rights);
-                Status::Ok != status) {
-                log::error("userabi: could not make the clock page VMO: {}", to_string(status));
-            } else {
-                log::info("userabi: clock page VMO over {:#x}", phys);
-            }
+        // Export the hardware-agnostic VdsoTimePage VMO (and optional companion MMIO counter VMO
+        // when the active clock source uses ClockReadMode::Mmio64) through kernel/object.
+        auto time_vmos = object::create_vdso_time_vmos();
+        if (time_vmos.is_err()) {
+            log::error("userabi: could not export vDSO time VMOs: {}",
+                       to_string(time_vmos.unwrap_err()));
+            return time_vmos.unwrap_err();
         }
+        TIME_PAGE_VMO = std::move(time_vmos.unwrap().time_page);
+        MMIO_COUNTER_VMO = std::move(time_vmos.unwrap().mmio_counter);
+        log::info("userabi: vDSO time page ready (companion MMIO counter: {})",
+                  MMIO_COUNTER_VMO.dispatcher() ? "present" : "none");
         return Status::Ok;
     }
     /// Starts the program |name| from |package| as a new process under |job|,
@@ -1086,7 +1070,7 @@ namespace {
             return status;
         }
 
-        status = map_clock_page(*root_vma.dispatcher());
+        status = map_time_pages(*root_vma.dispatcher());
         if (Status::Ok != status) {
             return status;
         }
