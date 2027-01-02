@@ -142,10 +142,10 @@ auto ClockEventDevice::enroll(Self &self, usize freq, Ticks min_delta, Ticks max
     }
 }
 
-auto ClockEventDevice::for_each_enrolled(Visitor visit, void *context) -> void {
+auto ClockEventDevice::for_each_enrolled(Visitor const visit) -> void {
     for (auto *dev = ENROLLED_HEAD.load(std::memory_order_acquire); dev != nullptr;
          dev = dev->m_next_enrolled.load(std::memory_order_acquire)) {
-        if (!visit(*dev, context)) {
+        if (!visit(*dev)) {
             return;
         }
     }

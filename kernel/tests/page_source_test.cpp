@@ -188,9 +188,9 @@ namespace {
 
         /// Bounded, so that a supply the test never makes fails a check rather
         /// than hanging the console.
-        auto wait_on_event(sync::Event *const event, bool const suspendable) -> Status override {
-            return event->wait(deadline_after(m_wait_limit),
-                               suspendable ? task::Interruptible::Yes : task::Interruptible::No);
+        auto wait_on_event(sync::Event *const event, task::Interruptible const interruptible)
+            -> Status override {
+            return event->wait(deadline_after(m_wait_limit), interruptible);
         }
 
         auto on_detach() -> void override {
@@ -276,12 +276,14 @@ namespace {
 
         source.on_pages_supplied(2 * P, 2 * P);
         EXPECT_EQ(source.nr_raised(), usize{2}, "the rest completes the request and its waiter");
-        EXPECT_TRUE(a.wait(false) == Status::Ok && b.wait(false) == Status::Ok,
+        EXPECT_TRUE(a.wait(task::Interruptible::No) == Status::Ok &&
+                        b.wait(task::Interruptible::No) == Status::Ok,
                     "the request and its waiter both see Ok");
 
         source.on_pages_failed(4 * P, 4 * P, Status::BadState);
         EXPECT_EQ(source.nr_raised(), usize{0}, "a failure completes the requests it covers");
-        EXPECT_TRUE(c.wait(false) == Status::BadState && d.wait(false) == Status::BadState,
+        EXPECT_TRUE(c.wait(task::Interruptible::No) == Status::BadState &&
+                        d.wait(task::Interruptible::No) == Status::BadState,
                     "a failed request reports the failure");
 
         // e is sent, f waits on it. Withdrawing e must not strand f: f takes
@@ -297,7 +299,7 @@ namespace {
                     "withdrawing a request someone waits on hands its place to the waiter");
         EXPECT_TRUE(is(provider.take(), 0, 2 * P), "the waiter asks for the same range");
         source.on_pages_supplied(0, 2 * P);
-        EXPECT_TRUE(f.wait(false) == Status::Ok && source.nr_raised() == 0,
+        EXPECT_TRUE(f.wait(task::Interruptible::No) == Status::Ok && source.nr_raised() == 0,
                     "the waiter is completed by the supply");
 
         // A waiter that leaves changes nothing for the request it waited on.
@@ -315,7 +317,7 @@ namespace {
         PageRequest i;
         auto _ = source.request_pages(0, P, &i);
         source.close();
-        EXPECT_TRUE(i.wait(false) == Status::Ok && source.nr_raised() == 0,
+        EXPECT_TRUE(i.wait(task::Interruptible::No) == Status::Ok && source.nr_raised() == 0,
                     "closing completes what is outstanding");
         PageRequest j;
         EXPECT_TRUE(source.request_pages(0, P, &j) == Status::BadState,
@@ -854,19 +856,14 @@ namespace {
                         "the rest of the address space can be used meanwhile");
 
             auto seen_in_walk = [&](VirtAddr const target) -> bool {
-                struct Probe {
-                    VirtAddr target;
-                    bool found = false;
-                } probe{target, false};
-                auto const status = aspace.for_each_node(
-                    &probe, [](void *const ctx, mm::VmAreaOrMapping &node, usize) {
-                        auto &p = *static_cast<Probe *>(ctx);
-                        if (node.is_mapping() && node.base() == p.target) {
-                            p.found = true;
-                        }
-                    });
+                bool found_target = false;
+                auto const status = aspace.for_each_node([&](mm::VmAreaOrMapping &node, usize) {
+                    if (node.is_mapping() && node.base() == target) {
+                        found_target = true;
+                    }
+                });
                 EXPECT_OK(status);
-                return probe.found;
+                return found_target;
             };
             EXPECT_FALSE(seen_in_walk(where),
                          "for_each_node hides a mapping that is still Publishing");

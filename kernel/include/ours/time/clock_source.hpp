@@ -169,11 +169,17 @@ class ClockSource {
     static List REGISTERED_SOURCES TA_GUARDED(REGISTERED_SOURCES_MUTEX);
 
   protected:
+    /// Whether `select_best_source()` considers the currently active source as a candidate.
+    enum class SelectPolicy : bool {
+        Any,
+        SkipCurrent,
+    };
+
     TA_REQUIRES(REGISTERED_SOURCES_MUTEX)
     static auto enqueue_source(Self *self) -> void;
 
     TA_REQUIRES(REGISTERED_SOURCES_MUTEX)
-    static auto select_best_source(bool skipcur) -> Self *;
+    static auto select_best_source(SelectPolicy policy = SelectPolicy::Any) -> Self *;
 
     gktl::Canary m_canary;
     Vtable const *m_vtable;

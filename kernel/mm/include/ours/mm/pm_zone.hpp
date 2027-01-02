@@ -225,14 +225,15 @@ class PmZone {
     /// (admits(), whose arguments these are), when it does by its whole stock.
     ///
     /// Behavior: takes a block of |order| from this CPU's cache. Without one, the caches go back to
-    /// the buddy and the zone is asked again: every CPU's when |can_block|, and this CPU's alone
-    /// when not. None when the zone is short with its caches counted, or others took the frames.
+    /// the buddy and the zone is asked again: every CPU's when |blocking| is Yes, and this CPU's
+    /// alone when No. None when the zone is short with its caches counted, or others took the
+    /// frames.
     ///
     /// Pre:
-    ///   - with |can_block|, interrupts are on and the caller holds no spin lock: it waits for the
-    ///     other CPUs to give their caches back.
+    ///   - with Blocking::Yes, interrupts are on and the caller holds no spin lock: it waits for
+    ///     the other CPUs to give their caches back.
     [[nodiscard]]
-    auto alloc_cached(usize order, AdmissionPass pass, bool can_block, ZoneType highest)
+    auto alloc_cached(usize order, AdmissionPass pass, Blocking blocking, ZoneType highest)
         -> ustl::Option<PmFrame &>;
 
     /// The zone's layer of mm::free_frames(): puts a block this zone owns back into its stock; the
@@ -462,18 +463,16 @@ class PmZone {
         return mm::admits(num_free_frames(), order, watermark(mark));
     }
 
-    /// Whether this zone may give 2^|order| frames to a request in |pass|:
-    /// the one question a zone answers about itself for the candidate walk,
-    /// from its own watermarks, its reserve and its free count. |can_block|
-    /// and |highest| are the request's: whether it may block, and the
-    /// highest zone type it allows, which decides how much of this zone is
-    /// held back from it. The zone reads no allocation flags. A snapshot,
-    /// like watermark_ok().
+    /// Returns whether this zone may admit 2^|order| frames for a request in |pass| given
+    /// |blocking| and |highest|.
+    ///
+    /// Behavior: compares this zone's free snapshot against its watermarks and lowmem reserve for
+    /// |highest| without inspecting allocation flags.
     [[nodiscard]]
     FORCE_INLINE
-    auto admits(usize const order, AdmissionPass const pass, bool const can_block,
+    auto admits(usize const order, AdmissionPass const pass, Blocking const blocking,
                 ZoneType const highest) const -> bool {
-        return mm::admits(num_free_frames(), order, floor_of(pass, can_block, highest));
+        return mm::admits(num_free_frames(), order, floor_of(pass, blocking, highest));
     }
 
     /// The frames of this zone held back from a request whose highest
@@ -595,9 +594,9 @@ class PmZone {
     /// The frames a request with these properties has to leave in the zone.
     [[nodiscard]]
     FORCE_INLINE
-    auto floor_of(AdmissionPass const pass, bool const can_block, ZoneType const highest) const
+    auto floor_of(AdmissionPass const pass, Blocking const blocking, ZoneType const highest) const
         -> usize {
-        return m_watermarks.floor(pass, can_block) + lowmem_reserve(highest);
+        return m_watermarks.floor(pass, blocking) + lowmem_reserve(highest);
     }
 
     /// Runs |move|, which changes what the buddy holds, under the zone lock.

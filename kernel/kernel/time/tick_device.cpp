@@ -503,38 +503,31 @@ auto TickDevice::on_device_refused() -> void {
 }
 
 auto TickDevice::pick_replacement(CpuNum cpu) -> Replacement {
-    struct Choice {
-        CpuNum cpu;
-        ClockEventDevice *own;
-        ClockEventDevice *global;
-    };
-    Choice choice{cpu, nullptr, nullptr};
+    ClockEventDevice *own = nullptr;
+    ClockEventDevice *global = nullptr;
 
-    ClockEventDevice::for_each_enrolled(
-        [](ClockEventDevice &device, void *context) -> bool {
-            auto &choice = *static_cast<Choice *>(context);
-            if (device.is_failed() || !device.has_feature(ClockEventDevice::Feature::Oneshot) ||
-                !device.cpumask().test(choice.cpu)) {
-                return true;
-            }
-
-            if (is_percpu(device, choice.cpu)) {
-                if (choice.own == nullptr || device.rating() > choice.own->rating()) {
-                    choice.own = &device;
-                }
-            } else if (&device == global_clock_event()) {
-                choice.global = &device;
-            }
+    ClockEventDevice::for_each_enrolled([&](ClockEventDevice &device) -> bool {
+        if (device.is_failed() || !device.has_feature(ClockEventDevice::Feature::Oneshot) ||
+            !device.cpumask().test(cpu)) {
             return true;
-        },
-        &choice);
+        }
 
-    if (choice.own != nullptr) {
-        return {choice.own, nullptr};
+        if (is_percpu(device, cpu)) {
+            if (own == nullptr || device.rating() > own->rating()) {
+                own = &device;
+            }
+        } else if (&device == global_clock_event()) {
+            global = &device;
+        }
+        return true;
+    });
+
+    if (own != nullptr) {
+        return {own, nullptr};
     }
-    if (choice.global != nullptr) {
-        if (auto *const group = TickBroadcast::for_device(*choice.global); group != nullptr) {
-            return {choice.global, group};
+    if (global != nullptr) {
+        if (auto *const group = TickBroadcast::for_device(*global); group != nullptr) {
+            return {global, group};
         }
     }
     return {};

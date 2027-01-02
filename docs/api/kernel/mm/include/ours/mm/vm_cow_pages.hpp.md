@@ -282,26 +282,7 @@ harvest_accessed() across every live source-backed VmCowPages.
 enum class ReclaimResult : u8
 ```
 
-What reclaim_page() or dedup_zero_page() did.
-
-## ours::mm::VmCowPages::reclaim_page
-
-```cpp
-auto reclaim_page(PgOff index, VmPage *page) -> ReclaimResult;
-```
-
-Gives |page|, the one a reclaimer found at |index| of this node, back to the
-system if it can be asked of the page source again: removes it from every
-mapping of every object over the node, takes it out of the node and frees it.
-Takes the node's lock itself.
-
-A reclaimer finds a page on a queue, with no lock of this node held, so
-everything it was told is checked again here: the page may have moved, gone, or
-been written since. Only a page the queues still file as reclaimable is evicted,
-and a page written is never that (see file_dirty_locked()).
-
-The last reference to this node must not be released by the caller while it
-holds a queue lock; the caller holds one of its own.
+What dedup_zero_page() did.
 
 ## ours::mm::VmCowPages::dedup_zero_page
 
@@ -309,20 +290,13 @@ holds a queue lock; the caller holds one of its own.
 auto dedup_zero_page(PgOff index, VmPage *page) -> ReclaimResult;
 ```
 
-Replaces |page|, the one a reclaimer found at |index| of this node among those
-committed in place of zero content, by a zero marker if it is all zero: removes
-it from every mapping and frees it, so a read then maps the shared zero page and
-a write commits a new one. Takes the node's lock itself and checks what the
-reclaimer was told again, as reclaim_page() does. A non-zero page stays mapped
-writable and moves to the anonymous queue; a page that looks zero is unmapped
-across every mapping (completing TLB shootdowns before returning), and if any
-mapping existed it is checked a second time once no CPU can write it without
-faulting on |m_lock|. If a write raced before the unmap completed, the page
-stays in its slot on the anonymous queue and re-faults on next touch; otherwise
-it becomes a zero marker and is freed. A page found not to be zero is filed
-anonymous, so it is not the reclaimer's again; so is one this node cannot dedup:
-a hidden node's pages are shared with the nodes below it, whose mappings are not
-this node's to take Write from.
+Replaces zero-fork |page| at |index| with a zero marker if it is still all zero.
+
+**Behavior**
+
+re-verifies under this node's lock, unmaps active mappings with TLB shootdowns,
+re-scans after shootdown so concurrent writes are never lost, and moves non-zero
+or non-dedupable pages to the anonymous queue.
 
 ## ours::mm::VmCowPages::ReclaimItem
 

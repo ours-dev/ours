@@ -25,6 +25,12 @@ enum class AdmissionPass : u8 {
     Min,
 };
 
+/// Whether a memory allocation caller's context permits blocking (reclaim / IPI drain).
+enum class Blocking : bool {
+    No,
+    Yes,
+};
+
 /// A zone's three watermarks, in frames: Min, the floor; Low, where reclaim is
 /// woken and the first pass stops; High, where reclaim stops. One value with
 /// named fields, so that the two an admission reads cannot be handed over the
@@ -35,16 +41,16 @@ struct Watermarks {
     usize high = 0;
 
     /// The frames the zone keeps back from a request in |pass|: it may not take the zone's free
-    /// count below this. |can_block| is whether the caller's context permits blocking. A caller
+    /// count below this. |blocking| is whether the caller's context permits blocking. A caller
     /// that cannot block gets the deeper floor because it cannot wait for memory to come back; one
     /// that can block is stopped first, which leaves the band below Min to the callers that have no
     /// alternative.
     [[nodiscard]]
-    constexpr auto floor(AdmissionPass const pass, bool const can_block) const -> usize {
+    constexpr auto floor(AdmissionPass const pass, Blocking const blocking) const -> usize {
         if (pass == AdmissionPass::Low) {
             return low;
         }
-        if (can_block) {
+        if (blocking == Blocking::Yes) {
             return min;
         }
         return min - min / 4;
