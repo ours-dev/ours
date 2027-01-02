@@ -15,6 +15,7 @@
 #include <ecs_cap/entity_id.hpp>
 #include <ecs_cap/quota_pool.hpp>
 #include <ustl/result.hpp>
+#include <ustl/traits/const_like.hpp>
 
 namespace ecs_cap {
 /// Structure-of-Arrays (SoA) kernel object pool backed by explicit quota accounting and O(1)
@@ -71,30 +72,19 @@ class SoaObjectPool final {
         return ustl::err(Err::PoolFull);
     }
 
-    /// Resolves a mutable pointer to |Component| for |id| after verifying generation liveness.
+    /// Resolves a pointer to |Component| for |id|, const in a const pool, after verifying
+    /// generation liveness.
     template <typename Component>
     [[nodiscard]]
-    auto column(EntityId<Tag> const id) noexcept -> ustl::Result<Component *, Err> {
+    auto column(this auto &self, EntityId<Tag> const id) noexcept
+        -> ustl::Result<ustl::traits::ConstLike<decltype(self), Component> *, Err> {
         if (!id.alive() || id.index >= Capacity) {
             return ustl::err(Err::InvalidId);
         }
-        if (m_generations[id.index].load(std::memory_order_acquire) != id.generation) {
+        if (self.m_generations[id.index].load(std::memory_order_acquire) != id.generation) {
             return ustl::err(Err::InvalidId);
         }
-        return ustl::ok(&std::get<std::array<Component, Capacity>>(m_columns)[id.index]);
-    }
-
-    /// Resolves a const pointer to |Component| for |id| after verifying generation liveness.
-    template <typename Component>
-    [[nodiscard]]
-    auto column(EntityId<Tag> const id) const noexcept -> ustl::Result<Component const *, Err> {
-        if (!id.alive() || id.index >= Capacity) {
-            return ustl::err(Err::InvalidId);
-        }
-        if (m_generations[id.index].load(std::memory_order_acquire) != id.generation) {
-            return ustl::err(Err::InvalidId);
-        }
-        return &std::get<std::array<Component, Capacity>>(m_columns)[id.index];
+        return ustl::ok(&std::get<std::array<Component, Capacity>>(self.m_columns)[id.index]);
     }
 
     /// Destroys |id|, clears its component columns, advances generation to the next even number,

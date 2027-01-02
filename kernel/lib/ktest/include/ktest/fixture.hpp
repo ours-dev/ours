@@ -23,6 +23,7 @@
 
 #include <gktl/types.hpp>
 #include <hsien/test.hpp>
+#include <ustl/traits/const_like.hpp>
 
 /// Where a record lands. On the kernel's ELF images that is the section the
 /// runner walks; the host has no such sections and its tests name the records
@@ -250,20 +251,11 @@ namespace internal {
         }
 
         [[nodiscard]]
-        auto find_slot(std::string_view const suite) const -> Slot const * {
-            for (auto i = usize{0}; i < m_count; ++i) {
-                if (m_slots[i].suite == suite) {
-                    return &m_slots[i];
-                }
-            }
-            return nullptr;
-        }
-
-        [[nodiscard]]
-        auto find_slot(std::string_view const suite) -> Slot * {
-            for (auto i = usize{0}; i < m_count; ++i) {
-                if (m_slots[i].suite == suite) {
-                    return &m_slots[i];
+        auto find_slot(this auto &self, std::string_view const suite)
+            -> ustl::traits::ConstLike<decltype(self), Slot> * {
+            for (auto i = usize{0}; i < self.m_count; ++i) {
+                if (self.m_slots[i].suite == suite) {
+                    return &self.m_slots[i];
                 }
             }
             return nullptr;
