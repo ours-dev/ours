@@ -5,7 +5,6 @@
 
 #include <ours/task/exception.hpp>
 
-#include <ustl/util/noncopyable.hpp>
 
 namespace ours::task {
 /// What a thread that runs a user program tells the layer that gave it the program.
@@ -15,7 +14,9 @@ namespace ours::task {
 /// interrupts on and no lock held, so an implementation may block.
 class UserThreadCallbacks {
   public:
-    USTL_NO_MOVEABLE_AND_COPYABLE(UserThreadCallbacks);
+    UserThreadCallbacks(UserThreadCallbacks const &) = delete ("its thread points to it");
+    auto operator=(UserThreadCallbacks const &)
+        -> UserThreadCallbacks & = delete ("its thread points to it");
 
     /// The thread is about to stop for a suspend.
     virtual auto on_suspend() -> void = 0;

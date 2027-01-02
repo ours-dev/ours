@@ -20,7 +20,6 @@
 #include <ustl/collections/intrusive/slist.hpp>
 #include <ustl/mem/lifetime.hpp>
 #include <ustl/option.hpp>
-#include <ustl/util/noncopyable.hpp>
 
 namespace ours::mm {
 class VmCowPages;
@@ -689,7 +688,9 @@ class PageFrame final {
   private:
     using Index = page::Index;
 
-    USTL_NO_MOVEABLE_AND_COPYABLE(PageFrame);
+    PageFrame(PageFrame const &) = delete ("a descriptor says which frame it is by its address");
+    auto operator=(PageFrame const &)
+        -> PageFrame & = delete ("a descriptor says which frame it is by its address");
     /// A tail's distance from its head: written only by the head's own
     /// block operations (make_block(), split(), clear_block()), so that a
     /// tail cannot be told it belongs to a head that does not know it.

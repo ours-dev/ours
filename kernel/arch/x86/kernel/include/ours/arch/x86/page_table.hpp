@@ -57,7 +57,8 @@ class PageTable final: public ::page_tables::X86PageTableImpl<PageTable> {
     PageTable() = default;
     ~PageTable() = default;
 
-    USTL_NO_MOVEABLE_AND_COPYABLE(PageTable);
+    PageTable(PageTable const &) = delete ("it owns its root table");
+    auto operator=(PageTable const &) -> PageTable & = delete ("it owns its root table");
 
     /// Allocate a fresh root table for a brand-new address space, of the kind
     /// |flags| says.

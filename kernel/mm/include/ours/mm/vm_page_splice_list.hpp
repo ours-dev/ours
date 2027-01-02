@@ -14,7 +14,6 @@
 #include <utility>
 
 #include <ustl/collections/allocator.hpp>
-#include <ustl/util/noncopyable.hpp>
 
 namespace ours::mm {
 /// A sparse, strictly ascending FIFO transfer buffer carrying a fixed-length
@@ -66,7 +65,9 @@ class VmPageSpliceList final {
         : m_chunk_alloc(resource), m_num_pages(num_pages) {}
 
     ~VmPageSpliceList();
-    USTL_NO_MOVEABLE_AND_COPYABLE(VmPageSpliceList);
+    VmPageSpliceList(VmPageSpliceList const &) = delete ("it points into itself");
+    auto operator=(VmPageSpliceList const &)
+        -> VmPageSpliceList & = delete ("it points into itself");
 
     /// Total length of the run in pages, gaps included.
     [[nodiscard]]

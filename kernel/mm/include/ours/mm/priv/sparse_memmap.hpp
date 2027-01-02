@@ -15,7 +15,6 @@
 #include <bit>
 
 #include <ustl/bit.hpp>
-#include <ustl/util/noncopyable.hpp>
 
 namespace ours::mm::priv {
 
@@ -122,7 +121,8 @@ class SparseMemMap final {
     SparseMemMap() = default;
     ~SparseMemMap() = default;
 
-    USTL_NOT_COPYABLE_AND_MOVEABLE(SparseMemMap);
+    SparseMemMap(SparseMemMap const &) = delete ("there is one memory map");
+    auto operator=(SparseMemMap const &) -> SparseMemMap & = delete ("there is one memory map");
 
     template <usize Level>
     [[nodiscard]] FORCE_INLINE

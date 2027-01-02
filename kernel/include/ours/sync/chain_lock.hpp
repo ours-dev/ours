@@ -14,7 +14,6 @@
 #include <kconcurrent/chain_lock_transaction.hpp>
 #include <lockdep/lock_policy.hpp>
 #include <lockdep/lock_traits.hpp>
-#include <ustl/util/noncopyable.hpp>
 
 namespace ours::sync {
 /// A spin lock whose word is a chain-lock token (`concurrent::ChainLock`): the lock of a node in a
@@ -98,7 +97,9 @@ class TA_CAPABILITY("ChainLock") ChainLock {
     /// that inherits a lock it cannot prove it holds.
     TA_ASSERT() auto assert_held() const -> void;
 
-    USTL_NO_MOVEABLE_AND_COPYABLE(ChainLock);
+    ChainLock(ChainLock const &) = delete ("a lock is the one object all its users share");
+    auto operator=(ChainLock const &)
+        -> ChainLock & = delete ("a lock is the one object all its users share");
 
   private:
     /// Taken and dropped around the word, so the holder is never named while

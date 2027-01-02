@@ -87,7 +87,8 @@ auto test_architecture_relocation_catalog() -> int {
     return 1;
 }
 
-auto test_rejects_symbolic_relative_relocation() -> int {
+// A relocation that names a symbol is left for the pass that binds symbols.
+auto test_skips_symbolic_relocation() -> int {
     using Traits = eftl::elf::Traits64;
     using Addr = Traits::Addr;
 
@@ -100,11 +101,11 @@ auto test_rejects_symbolic_relative_relocation() -> int {
     relocations.set_rela(ustl::views::make_span(&rela, 1), 1);
 
     bool visited = false;
-    if (relocations.visit_relative([](u32 type) { return type == 8; },
-                                   [&visited](auto) {
-                                       visited = true;
-                                       return true;
-                                   })) {
+    if (!relocations.visit_relative([](u32 type) { return type == 8; },
+                                    [&visited](auto) {
+                                        visited = true;
+                                        return true;
+                                    })) {
         return 1;
     }
     if (visited) {
@@ -113,15 +114,19 @@ auto test_rejects_symbolic_relative_relocation() -> int {
 
     alignas(Addr) std::array<u8, sizeof(Addr)> image{};
     ustl::io::DirectMemory memory(image.data(), image.size());
-    if (eftl::elf::relocate_relative(memory, relocations, Addr(0x100),
-                                     [](u32 type) { return type == 8; })) {
+    if (!eftl::elf::relocate_relative(memory, relocations, Addr(0x100),
+                                      [](u32 type) { return type == 8; })) {
         return 3;
+    }
+    auto const *const target = memory.read_at<Addr>(0);
+    if (target == nullptr || *target != 0) {
+        return 4;
     }
 
     return 0;
 }
 
-auto test_rejects_elf32_symbolic_relative_relocation() -> int {
+auto test_skips_elf32_symbolic_relocation() -> int {
     using Traits = eftl::elf::Traits32;
     using Addr = Traits::Addr;
 
@@ -133,11 +138,11 @@ auto test_rejects_elf32_symbolic_relative_relocation() -> int {
     relocations.set_rel(ustl::views::make_span(&rel, 1), 1);
 
     bool visited = false;
-    if (relocations.visit_relative([](u32 type) { return type == 8; },
-                                   [&visited](auto) {
-                                       visited = true;
-                                       return true;
-                                   })) {
+    if (!relocations.visit_relative([](u32 type) { return type == 8; },
+                                    [&visited](auto) {
+                                        visited = true;
+                                        return true;
+                                    })) {
         return 1;
     }
     if (visited) {
@@ -146,9 +151,13 @@ auto test_rejects_elf32_symbolic_relative_relocation() -> int {
 
     alignas(Addr) std::array<u8, sizeof(Addr)> image{};
     ustl::io::DirectMemory memory(image.data(), image.size());
-    if (eftl::elf::relocate_relative(memory, relocations, Addr(0x100),
-                                     [](u32 type) { return type == 8; })) {
+    if (!eftl::elf::relocate_relative(memory, relocations, Addr(0x100),
+                                      [](u32 type) { return type == 8; })) {
         return 3;
+    }
+    auto const *const target = memory.read_at<Addr>(0);
+    if (target == nullptr || *target != 0) {
+        return 4;
     }
 
     return 0;
@@ -321,11 +330,11 @@ int main() {
         return 40 + result;
     }
 
-    if (auto const result = test_rejects_symbolic_relative_relocation(); result != 0) {
+    if (auto const result = test_skips_symbolic_relocation(); result != 0) {
         return 50 + result;
     }
 
-    if (auto const result = test_rejects_elf32_symbolic_relative_relocation(); result != 0) {
+    if (auto const result = test_skips_elf32_symbolic_relocation(); result != 0) {
         return 60 + result;
     }
 

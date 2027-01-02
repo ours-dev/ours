@@ -11,7 +11,6 @@
 
 #include <arch/auto_interrupt_disabler.hpp>
 #include <arch/interrupt.hpp>
-#include <ustl/util/noncopyable.hpp>
 
 namespace ours::task {
 /// Read-copy-update for state read with interrupts off and removed rarely: the interrupt
@@ -50,7 +49,8 @@ class IrqRcuReadGuard final {
         }
     }
 
-    USTL_NO_MOVEABLE_AND_COPYABLE(IrqRcuReadGuard);
+    IrqRcuReadGuard(IrqRcuReadGuard const &) = delete ("one guard is one read");
+    auto operator=(IrqRcuReadGuard const &) -> IrqRcuReadGuard & = delete ("one guard is one read");
     ~IrqRcuReadGuard() = default;
 
   private:

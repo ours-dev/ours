@@ -81,7 +81,9 @@ class alignas(PageFrame::ALIGNMENT) FramePcpuCache final {
     }
 
   private:
-    USTL_NO_MOVEABLE_AND_COPYABLE(FramePcpuCache);
+    FramePcpuCache(FramePcpuCache const &) = delete ("its frames are linked into it");
+    auto operator=(FramePcpuCache const &)
+        -> FramePcpuCache & = delete ("its frames are linked into it");
 
     auto take(usize const order, PmFrame &frame) -> ustl::Option<PmFrame &> {
         frame.unlink();
@@ -515,7 +517,8 @@ class PmZone {
     constexpr static usize LOWMEM_RESERVE_RATIO = 256;
 
   private:
-    USTL_NO_MOVEABLE_AND_COPYABLE(PmZone);
+    PmZone(PmZone const &) = delete ("it owns its free frames");
+    auto operator=(PmZone const &) -> PmZone & = delete ("it owns its free frames");
 
     enum class Flags : u32 {
         Initialized = 0_bit,

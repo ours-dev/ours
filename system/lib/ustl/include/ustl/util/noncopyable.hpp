@@ -3,6 +3,8 @@
 #ifndef USTL_UTIL_NONCOPYABLE_HPP
 #define USTL_UTIL_NONCOPYABLE_HPP 1
 
+// For system/lib/lockdep alone, a repository of its own that still uses them. A class of this one
+// deletes its two copy functions itself and gives the reason: `= delete ("why")`.
 #define USTL_NOMOVEABLE(TYPE)                                                                      \
     TYPE(TYPE &&) = delete;                                                                        \
     auto operator=(TYPE &&)->TYPE & = delete
@@ -14,8 +16,6 @@
 #define USTL_NO_MOVEABLE_AND_COPYABLE(TYPE)                                                        \
     USTL_NOMOVEABLE(TYPE);                                                                         \
     USTL_NOCOPYABLE(TYPE)
-
-#define USTL_NOT_COPYABLE_AND_MOVEABLE(TYPE) USTL_NO_MOVEABLE_AND_COPYABLE(TYPE)
 
 namespace ustl {
 

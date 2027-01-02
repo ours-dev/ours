@@ -197,7 +197,8 @@ namespace {
         }
 
       private:
-        USTL_NO_MOVEABLE_AND_COPYABLE(OnTestCpu);
+        OnTestCpu(OnTestCpu const &) = delete ("the affinity is put back once");
+        auto operator=(OnTestCpu const &) -> OnTestCpu & = delete ("the affinity is put back once");
     };
 
     KTEST(BlockWeight, ABaseWeightThatChangesAsAThreadFallsAsleepIsCounted) {

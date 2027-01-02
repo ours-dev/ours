@@ -119,7 +119,8 @@ class DpcQueue {
     class Canceller;
 
     DpcQueue() = default;
-    USTL_NO_MOVEABLE_AND_COPYABLE(DpcQueue);
+    DpcQueue(DpcQueue const &) = delete ("its Dpcs point to it");
+    auto operator=(DpcQueue const &) -> DpcQueue & = delete ("its Dpcs point to it");
 
     /// Makes sure that start() has a thread to start.
     ///

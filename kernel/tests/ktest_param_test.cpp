@@ -24,7 +24,7 @@ KTEST_P(KtestParam, ValueIsOneOfTheTables) {
 
 // The parameter composes with a fixture: the object derives from the fixture
 // and the suite's param base, so one instantiation sees both.
-class KtestParamFixture: public ktest::Fixture<KtestParamFixture> {
+class KtestParamFixture: public ktest::Fixture {
   public:
     usize built_in_setup{};
 

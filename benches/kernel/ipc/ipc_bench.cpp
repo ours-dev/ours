@@ -1342,7 +1342,8 @@ namespace {
     class BusyTable {
       public:
         BusyTable() = default;
-        USTL_NO_MOVEABLE_AND_COPYABLE(BusyTable);
+        BusyTable(BusyTable const &) = delete ("its thread points to it");
+        auto operator=(BusyTable const &) -> BusyTable & = delete ("its thread points to it");
 
         ~BusyTable() {
             if (!m_started) {

@@ -37,7 +37,6 @@
 #include <ustl/function/bind.hpp>
 #include <ustl/mem/container_of.hpp>
 #include <ustl/util/enum_bits.hpp>
-#include <ustl/util/noncopyable.hpp>
 
 namespace logz4 {
 class Domain;
@@ -276,7 +275,9 @@ namespace task {
                 m_slot = &value;
             }
 
-            USTL_NO_MOVEABLE_AND_COPYABLE(SlotScope);
+            SlotScope(SlotScope const &) = delete ("one scope empties the slot once");
+            auto operator=(SlotScope const &)
+                -> SlotScope & = delete ("one scope empties the slot once");
 
             ~SlotScope() {
                 m_slot = nullptr;
