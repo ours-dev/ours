@@ -108,6 +108,22 @@ entries would ride into your merge commit and dirty collisions block git.
      boot needed).
    - Exit `3` (new tree): boot and verify in the target worktree's own `--out`.
 
+## Automatic post-merge wrap-up (no confirmation needed)
+
+Once a merge into `develop` passes `./ours merge --after` with exit `0`, finish
+the full wrap-up automatically without stopping to ask the user:
+
+1. **Clean up merged worktrees and local branches:** if `<branch>`'s worktree
+   is clean, run `./ours wt rm <branch>` and `git branch -d <branch>` (for a
+   `batch/<name>`, also remove any fully merged child task worktrees/branches
+   that are clean). Skip any worktree with uncommitted files and report it.
+1. **Sync closed tickets to GitHub:** if `.githooks/post-merge` closed one or
+   more `T-NNNN` tickets, run `./ours ticket sync <T-NNNN...>` so the
+   corresponding GitHub Issues close and `origin/tickets` stays up to date.
+1. **Push `develop`:** run `git push origin develop`. (Pushing `main`,
+   force-pushing, or deleting remote branches still requires explicit user
+   confirmation.)
+
 ## Commit message format
 
 - Into `develop`: `merge(develop): <branch> into develop`
