@@ -19,7 +19,7 @@ Written by `./ours ticket`; do not edit.
 | T-0013 | Medium | open | 2027-01-10 | - | build | gn check fails and 234 headers are unknown to GN |
 | T-0014 | Medium | open | 2027-01-10 | - | kernel/task | Nightly: 4 timing ktests and the numa step fail on CI |
 | T-0015 | Medium | open | 2027-01-10 | - | tools/ours | A third of kernel sources are in no test scope and run only smoke |
-| T-0016 | Low | open | 2027-02-25 | - | kernel/task | Balancer.AWokenThreadTakesAnIdleCpuOfItsNodeBeforeAnother fails on --numa 2: expects one CPU of a node with seven |
+| T-0016 | Low | claimed | 2027-02-25 | agents/claude/kernel-refactor | kernel/task | Balancer.AWokenThreadTakesAnIdleCpuOfItsNodeBeforeAnother fails on --numa 2: expects one CPU of a node with seven |
 | T-0017 | High | done | 2026-12-30 | agents/claude-code/895e2c75 | build | Build, tests and CI require a macOS arm64 host |
 | T-0018 | Medium | open | 2027-01-10 | - | kernel | TimerShare.NotStarvedByASlowerTimer is flaky on the Linux CI runner |
 | T-0019 | Medium | open | 2027-01-11 | - | tools/ours | A worktree keeps stale submodule copies after taking a newer baseline |
