@@ -180,42 +180,6 @@ class WaitQueueBase
 
 Shared wait queue storage and operations for both concrete queue types.
 
-## ours::task::WaitQueueBase::try_unpark_thread
-
-```cpp
-[[nodiscard]]
-auto try_unpark_thread(Thread *thread, Status = Status::Ok) -> bool;
-```
-
-Wakes |thread| out of this queue, if it is still waiting in it. The caller holds
-|thread|'s PI lock and keeps it: the wake is aimed at one thread because the
-caller has just looked at it under that lock and decided (suspend_or_kill() saw
-it Parked and interruptible, handle_timeout() won the lock against the thread's
-own timer cancel).
-
-The queue's lock, and for an owned queue the chain after it, is taken as a walk
-from the thread under the token |thread|'s lock is held under, and **false means
-an older walk held a lock on the way**: nothing was done, and the caller must
-let go of |thread|'s PI lock and begin again from reading what the thread is
-doing. A caller waits only for a younger holder, which gives way, since a walk
-along the priority inheritance chain may hold the queue and wait for the thread.
-The thread's edge into an owned queue is taken back under that chain, before the
-queue's lock goes.
-
-True when the thread was woken, and equally when it was no longer in this queue:
-a notify or a timeout got there first, and that wake is theirs.
-
-## ours::task::WaitQueueBase::unpark_give_ways
-
-```cpp
-static auto unpark_give_ways() -> u64;
-```
-
-How many times try_unpark_thread() has found a lock on the way held by an older
-walk and gone back to its caller, over all queues since boot: what a hot queue
-costs a timeout or a kill, and the evidence that the wake gave way and did not
-wait.
-
 ## ours::task::WaitQueueBase::requeue_waiter_locked
 
 ```cpp
@@ -233,6 +197,16 @@ its effective profile.
 
 - `TA_REQUIRES(get_lock())`
 
+## ours::task::WaitQueueBase::is_owned
+
+```cpp
+[[nodiscard]]
+FORCE_INLINE
+auto is_owned() const -> bool;
+```
+
+Whether this queue is an OwnedWaitQueue rather than a plain WaitQueue.
+
 ## ours::task::WaitQueueBase::get_lock
 
 ```cpp
@@ -246,24 +220,6 @@ capabilities by expression.
 **Postconditions**
 
 - `TA_RETURN_CAPABILITY(m_lock)`
-
-## ours::task::WaitQueueBase::owner
-
-```cpp
-auto owner() -> Thread *;
-```
-
-The thread that inherits the weight of this queue's waiters.
-
-**Returns**
-
-- the thread an OwnedWaitQueue was given to.
-- null: it has no owner, or is a plain WaitQueue, which never has one. A
-  priority inheritance chain ends here.
-
-**Preconditions**
-
-- `TA_REQUIRES(get_lock())`
 
 ## ours::task::WaitQueue::park_thread
 

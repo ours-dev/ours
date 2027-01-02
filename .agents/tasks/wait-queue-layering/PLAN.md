@@ -1,7 +1,7 @@
 # wait-queue-layering: 3-slice implementation plan
 
 **Date**: 2027-01-02
-**Status**: Accepted
+**Status**: Implemented
 
 ## Request
 

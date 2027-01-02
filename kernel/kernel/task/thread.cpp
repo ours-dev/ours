@@ -8,6 +8,7 @@
 #include <ours/mm/vmm.hpp>
 #include <ours/task/auto_preempt_disabler.hpp>
 #include <ours/task/idle_power_thread.hpp>
+#include <ours/task/pi_graph.hpp>
 #include <ours/task/scheduler.hpp>
 #include <ours/task/thread.hpp>
 #include <ours/time/clock.hpp>
@@ -311,10 +312,9 @@ auto Thread::suspend_or_kill(SuspendOrKillOp op) -> Status {
                 // the waiter's queue -- and takes this PI lock only afterwards, to
                 // unpark it: it is waiting for us, or about to. Leave the wake to it:
                 // the signal is set already, and the thread meets it once it
-                // runs. WaitQueueBase::handle_timeout() returns on a null queue for
+                // runs. PiGraph::handle_timeout() returns on a null queue for
                 // the same reason.
-                auto const wq = m_waiter_state.wait_queue();
-                if (wq != nullptr && !wq->try_unpark_thread(this, wakeup_status)) {
+                if (!PiGraph::try_unpark_waiter(this, wakeup_status)) {
                     return Transaction::Action::Backoff;
                 }
                 break;
@@ -437,7 +437,7 @@ auto Thread::set_cpu_affinity_soft(CpuMask const &affinity_mask) -> void {
 
 auto Thread::override_base_profile(BaseProfile const &profile) -> void {
     m_canary.verify<Self>();
-    return OwnedWaitQueue::override_thread_base_profile(this, profile);
+    return PiGraph::override_thread_base_profile(this, profile);
 }
 
 auto Thread::attach_user_thread(UserThreadCallbacks &callbacks, mm::VmAspace &aspace) -> void {
@@ -881,7 +881,7 @@ auto Thread::Current::exit(i32 retcode) -> void {
         Guard const guard{current_thread->get_pi_lock(), sync::NoIrqSave};
         current_thread->set_state_dying();
     }
-    OwnedWaitQueue::disown_all_queues(current_thread);
+    PiGraph::disown_all_queues(current_thread);
 
     auto is_detached = false;
     auto frees_itself = false;

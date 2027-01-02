@@ -170,7 +170,7 @@ class WaiterState {
   private:
     friend class Scheduler;
     friend class WaitQueueBase;
-    friend class OwnedWaitQueue;
+    friend class PiGraph;
 
     gktl::Canary m_canary;
     /// See wait_kind().
@@ -204,29 +204,6 @@ class WaitQueueBase {
     using Self = WaitQueueBase;
 
   public:
-    /// Wakes |thread| out of this queue, if it is still waiting in it. The caller holds |thread|'s
-    /// PI lock and keeps it: the wake is aimed at one thread because the caller has just looked at
-    /// it under that lock and decided (suspend_or_kill() saw it Parked and interruptible,
-    /// handle_timeout() won the lock against the thread's own timer cancel).
-    ///
-    /// The queue's lock, and for an owned queue the chain after it, is taken as a walk from the
-    /// thread under the token |thread|'s lock is held under, and **false means an older walk held a
-    /// lock on the way**: nothing was done, and the caller must let go of |thread|'s PI lock and
-    /// begin again from reading what the thread is doing. A caller waits only for a younger holder,
-    /// which gives way, since a walk along the priority inheritance chain may hold the queue and
-    /// wait for the thread. The thread's edge into an owned queue is taken back under that chain,
-    /// before the queue's lock goes.
-    ///
-    /// True when the thread was woken, and equally when it was no longer in this queue: a notify or
-    /// a timeout got there first, and that wake is theirs.
-    [[nodiscard]]
-    auto try_unpark_thread(Thread *thread, Status = Status::Ok) -> bool;
-
-    /// How many times try_unpark_thread() has found a lock on the way held by an older walk and
-    /// gone back to its caller, over all queues since boot: what a hot queue costs a timeout or a
-    /// kill, and the evidence that the wake gave way and did not wait.
-    static auto unpark_give_ways() -> u64;
-
     /// Puts |thread|, which waits in this queue, back at the place its weight now gives it: out of
     /// the tree, a new key from the time it parked and its effective weight, and in again. The
     /// arrival number is kept, so a waiter re-keyed by priority inheritance does not lose the
@@ -234,6 +211,13 @@ class WaitQueueBase {
     /// PI lock, and has already worked out its effective profile.
     TA_REQUIRES(get_lock())
     auto requeue_waiter_locked(Thread *thread) -> void;
+
+    /// Whether this queue is an OwnedWaitQueue rather than a plain WaitQueue.
+    [[nodiscard]]
+    FORCE_INLINE
+    auto is_owned() const -> bool {
+        return m_type == Type::Owned;
+    }
 
     FORCE_INLINE
     auto size() const -> usize {
@@ -251,15 +235,6 @@ class WaitQueueBase {
     TA_RETURN_CAPABILITY(m_lock) FORCE_INLINE auto get_lock() -> lockdep::Lock<sync::ChainLock> & {
         return m_lock;
     }
-
-    /// The thread that inherits the weight of this queue's waiters.
-    ///
-    /// Returns:
-    ///   - the thread an OwnedWaitQueue was given to.
-    ///   - null: it has no owner, or is a plain WaitQueue, which never has one. A priority
-    ///     inheritance chain ends here.
-    TA_REQUIRES(get_lock())
-    auto owner() -> Thread *;
 
   protected:
     enum class Type : u32 {
@@ -310,17 +285,16 @@ class WaitQueueBase {
 
     auto verify_type(Type type) const -> void;
 
-    static auto as_owned(Self *queue) -> OwnedWaitQueue *;
-
   private:
     friend class WaitQueue;
     friend class OwnedWaitQueue;
+    friend class PiGraph;
     friend struct WaitQueueTestAccess;
 
     explicit WaitQueueBase(Type type);
 
     /// The part of a park after its thread is queued: arms the deadline, leaves the CPU, and says
-    /// what woke it.
+    /// what woke it. Defined in pi_graph.cpp so WaitQueueBase stays independent of PI unpark logic.
     ///
     /// Pre:
     ///   - |curr| is the caller, Parked, with interrupts and preemption off.
@@ -338,9 +312,6 @@ class WaitQueueBase {
     TA_REQUIRES(get_lock())
     auto dequeue_waiter_locked(WaiterState &waiter, Status status) -> bool;
 
-    /// Handler for time counted tasks.
-    static auto handle_timeout(time::Timer *timer, Thread *thread) -> void;
-
     /// The canary checks the base storage. The immutable tag identifies the
     /// concrete queue for owner-specific operations.
     gktl::Canary m_canary;
@@ -349,8 +320,8 @@ class WaitQueueBase {
                           WaiterState::ManagedOption);
     Queue m_waiters;
     /// Held with interrupts off, always: a timeout firing on this CPU takes it from its timer
-    /// callback (handle_timeout(), through try_unpark_thread()) and would spin for ever on a holder
-    /// it had interrupted.
+    /// callback (PiGraph::handle_timeout(), through PiGraph::try_unpark_waiter()) and would spin
+    /// for ever on a holder it had interrupted.
     lockdep::Lock<sync::ChainLock> m_lock{lockdep::lock_class<struct WaitQueueLock>};
     /// Hands out QueueKey::seq. Per-queue rather than global: it only has
     /// to order waiters against their own queue's peers.

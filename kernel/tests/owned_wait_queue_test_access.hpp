@@ -5,6 +5,7 @@
 
 #include <ours/sync/chain_lock.hpp>
 #include <ours/task/owned_wait_queue.hpp>
+#include <ours/task/pi_graph.hpp>
 #include <ours/task/thread.hpp>
 
 #include <kconcurrent/chain_lock_transaction.hpp>
@@ -69,34 +70,30 @@ struct OwnedWaitQueueTestAccess {
 
     template <typename Node>
     static auto lock_refusing_cycles(Node *start) {
-        return OwnedWaitQueue::lock_pi_chain_common<OwnedWaitQueue::LockingBehavior::RefuseCycle>(
-            start);
+        return PiGraph::lock_chain<PiGraph::LockingBehavior::RefuseCycle>(start);
     }
 
     template <typename Node>
     static auto lock_stopping_at_cycles(Node *start) {
-        return OwnedWaitQueue::lock_pi_chain_common<OwnedWaitQueue::LockingBehavior::StopAtCycle>(
-            start);
+        return PiGraph::lock_chain<PiGraph::LockingBehavior::StopAtCycle>(start);
     }
 
     template <typename Node>
     static auto unlock(Node *start, void const *stop_point) -> void {
-        OwnedWaitQueue::unlock_pi_chain_common(start, stop_point);
+        PiGraph::unlock_chain(start, stop_point);
     }
 
     /// The edge from |upstream| to |downstream| is added or removed; the
     /// caller holds the chain, and |cycle_at| is what its walk reported.
     template <typename Upstream, typename Downstream>
     static auto add_edge(Upstream &upstream, Downstream &downstream, void const *cycle_at) -> void {
-        OwnedWaitQueue::begin_propagate(upstream, downstream, OwnedWaitQueue::ADD_SINGLE_EDGE_OP,
-                                        cycle_at);
+        PiGraph::begin_propagate(upstream, downstream, PiGraph::ADD_SINGLE_EDGE_OP, cycle_at);
     }
 
     template <typename Upstream, typename Downstream>
     static auto remove_edge(Upstream &upstream, Downstream &downstream, void const *cycle_at)
         -> void {
-        OwnedWaitQueue::begin_propagate(upstream, downstream, OwnedWaitQueue::REMOVE_SINGLE_EDGE_OP,
-                                        cycle_at);
+        PiGraph::begin_propagate(upstream, downstream, PiGraph::REMOVE_SINGLE_EDGE_OP, cycle_at);
     }
 
     static auto ipv(OwnedWaitQueue &queue) -> Weight {
@@ -112,7 +109,7 @@ struct OwnedWaitQueueTestAccess {
     }
 
     static auto profile_of(Thread &thread) -> Profile const & {
-        return OwnedWaitQueue::profile_of(thread);
+        return PiGraph::profile_of(thread);
     }
 
     /// Read by a test after it has seen the change it made under the queue's
@@ -126,7 +123,7 @@ struct OwnedWaitQueueTestAccess {
     }
 
     static auto walks_ended_by_a_wake() -> u64 {
-        return OwnedWaitQueue::walks_ended_by_a_wake();
+        return PiGraph::walks_ended_by_a_wake();
     }
 
     static auto lock_for_park_and_assign_owner_or_backoff(OwnedWaitQueue &queue, Thread *curr,

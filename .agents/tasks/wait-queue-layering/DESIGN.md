@@ -1,7 +1,7 @@
 # wait-queue-layering: decouple WaitQueueCore, OwnedWaitQueue, and PiGraph
 
 **Date**: 2027-01-02
-**Status**: Accepted
+**Status**: Implemented
 
 ## Problem
 

@@ -231,13 +231,13 @@ namespace {
         task::WaitQueue plain;
         {
             Guard const guard{plain.get_lock(), IrqSave};
-            EXPECT_NULL(plain.owner(), "a plain queue has none");
+            EXPECT_NULL(task::PiGraph::owner_of(plain), "a plain queue has none");
         }
 
         OwnedWaitQueue owned;
         auto const owner_of = [&owned] {
             Guard const guard{owned.get_lock(), IrqSave};
-            return owned.owner();
+            return task::PiGraph::owner_of(owned);
         };
         EXPECT_NULL(owner_of(), "a new queue is given to nobody");
 
@@ -2154,7 +2154,7 @@ namespace {
             arch::spin_hint();
         }
         race.disowning.store(true, std::memory_order_release);
-        OwnedWaitQueue::disown_all_queues(Thread::Current::get());
+        task::PiGraph::disown_all_queues(Thread::Current::get());
         race.disowned.store(true, std::memory_order_release);
         return 0;
     }
