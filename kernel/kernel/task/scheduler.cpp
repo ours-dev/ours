@@ -396,15 +396,13 @@ auto Scheduler::Impl::reschedule_mask(CpuMask const &mask) -> void {
     }
 }
 
-INIT_CODE
-auto Scheduler::init(CpuNum cpunum) -> void {
-    new (this) Self();
+CPU_LOCAL_OBJECT(Scheduler, Scheduler::PER_CPU, cpu);
 
-    // task::init() constructs every CPU's scheduler from the boot CPU, so store |cpunum| rather
-    // than Cpu::id().
-    m_which_cpu = cpunum;
-    m_fair.init(cpunum);
-    m_deadline.init(cpunum);
+INIT_CODE
+Scheduler::Scheduler(CpuNum const cpu)
+    : m_which_cpu(cpu) {
+    m_fair.init(cpu);
+    m_deadline.init(cpu);
 }
 
 auto Scheduler::balance(BalanceMode const mode, CpuMask const &victims) -> usize {

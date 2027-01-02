@@ -19,8 +19,6 @@ class IpiService {
     /// caller's frame.
     using SyncTask = auto (*)(void *context) -> void;
 
-    static auto init() -> void;
-
     static auto send_resched(CpuNum dest) -> void;
 
     static auto send_resched(CpuMask const &dest) -> void;

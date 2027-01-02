@@ -377,15 +377,14 @@ static auto longest_steal_nanoseconds(CpuNum cpu) -> u64;
 
 Nanoseconds spent in the single longest balance look for |cpu|.
 
-## ours::task::Scheduler::init
+## ours::task::Scheduler::Scheduler
 
 ```cpp
 INIT_CODE
-auto init(CpuNum cpunum) -> void;
+explicit Scheduler(CpuNum cpu);
 ```
 
-Sets up the scheduler of |cpunum|, which need not be the CPU running this: the
-boot CPU does it for every possible CPU.
+|cpu|'s scheduler, with no thread to run until init_first_thread().
 
 ## ours::task::Scheduler::balance
 

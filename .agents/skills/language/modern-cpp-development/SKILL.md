@@ -62,7 +62,8 @@ its invariant into every call site.
   `disable_preemption()` and `enable_preemption()`.
 - The constructor establishes the invariant. Zero-filled per-CPU storage is not
   a constructed object: an intrusive list in it has null links, not an empty
-  ring. Placement-new it, as `Scheduler::init()` does.
+  ring. A per-CPU object is a `CPU_LOCAL_OBJECT`, constructed in place on every
+  CPU, as `Scheduler::PER_CPU` is.
 - Keep the lock beside the data, as members with `TA_GUARDED`. The analysis
   cannot check state it cannot tie to a lock, which is what globals and
   `static` members of a stateless class give it.

@@ -1,7 +1,8 @@
+#include <ours/init.hpp>
 #include <ours/platform/acpi.hpp>
-#include <ours/platform/init.hpp>
 #include <ours/start.hpp>
 
+#include <gktl/init_hook.hpp>
 #include <logz4/log.hpp>
 
 namespace ours {
@@ -58,6 +59,6 @@ static auto x86_init_numa() -> void {
 /// Gathers NUMA topology before the PMM initializes, when the architecture supports it. A hook
 /// keeps `init_platform_early` free of the preprocessor macros that would enable or disable NUMA
 /// there.
-GKTL_INIT_HOOK(NumaInit, x86_init_numa, PlatformInitLevel::PrePmm + 1);
+GKTL_INIT_HOOK(NumaInit, x86_init_numa, gktl::InitLevel::Numa);
 
 } // namespace ours

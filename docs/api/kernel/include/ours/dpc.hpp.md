@@ -169,16 +169,6 @@ Per-CPU home for `Dpc` worker threads: one `mm::CpuLocal` instance per CPU, one
 worker per `DpcPriority` tier on each. `enqueue()` resolves through the calling
 CPU's instance, so a `Dpc` runs on the CPU that submitted it.
 
-## ours::DpcRunner::init
-
-```cpp
-static auto init(CpuNum cpu) -> void;
-```
-
-Builds |cpu|'s runner. Storage only -- no threads are spawned, so this is safe
-for a CPU that has not been started yet, and must run for every possible CPU
-before anything can enqueue.
-
 ## ours::DpcRunner::prepare_workers
 
 ```cpp

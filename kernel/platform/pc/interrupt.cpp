@@ -113,17 +113,8 @@ namespace {
         init_local_apic();
         init_io_apic(ustl::views::Span(io_apics), ustl::views::Span(io_apic_isa_overrides));
 
-        [[maybe_unused]]
-        u32 num_local_apics = 0;
-        for (auto const &entry: acpi::entries<acpi::madt::LocalApicEntry>(*madt)) {
-            [[maybe_unused]]
-            auto const cpunum = assign_cpunum_for_apic(entry.apic_id);
-            DEBUG_ASSERT(num_local_apics <= MAX_CPU && INVALID_CPU_NUM != cpunum);
-            ++num_local_apics;
-        }
-
         using namespace arch;
-        auto const bspid = current_apic_id();
+        auto const bspid = apic_id_of(Cpu::id());
 
         // Every pin of every IO-APIC is programmed, masked, at its GSI with
         // vector PlatformIrqMin + GSI: first the pins the ISA lines reach, as
@@ -231,8 +222,8 @@ namespace {
         arch::local_irq_enable();
     }
     // Before every kernel driver that uses a line: the PIT, which attaches to
-    // its line at Irq + 1, and the HPET, which masks that line across its
-    // switch at Irq + 2, find the lines this builds. A user-space driver's
+    // its line at IrqDevices, and the HPET, which masks that line across its
+    // switch at ReferenceTimer, find the lines this builds. A user-space driver's
     // interrupt_create comes long after.
     GKTL_INIT_HOOK(ApicInit, platform_init_apic, gktl::InitLevel::Irq);
 } // namespace

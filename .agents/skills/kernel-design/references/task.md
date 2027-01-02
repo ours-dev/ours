@@ -463,8 +463,8 @@ shape or synchronization protocol.
   raises both scheduler disable counts. leave_trap restores frame/counts
   before architecture preempts or delivers signals. Nested exit restores
   the outer frame. NMI, double fault and machine check remain separate.
-- Actual startup is the platform InitLevel::Irq hook. Empty generic/arch IRQ
-  init calls and the unbound invalid LAPIC controller table are retired.
+- Actual startup is the platform's hook at InitLevel::Irq. Empty generic/arch
+  IRQ init calls and the unbound invalid LAPIC controller table are retired.
   Local APIC fixed vectors retain their architecture-owned handling.
 
 Controller adapters, contexts, endpoints and registration storage have explicit

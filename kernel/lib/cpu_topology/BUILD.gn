@@ -1,0 +1,54 @@
+# The table of the machine's CPU numbers.
+source_set("cpu_topology") {
+  sources = [ "src/cpu_topology.cpp" ]
+  public_deps = [ ":headers" ]
+}
+
+# What fills it from a MADT, and what reads an SRAT against it. Apart from the
+# table, so that who only looks a CPU up does not depend on ACPI.
+source_set("acpi") {
+  sources = [ "src/acpi.cpp" ]
+  public_deps = [
+    ":acpi-headers",
+    ":cpu_topology",
+  ]
+  deps = [
+    "//kernel/lib/acpi",
+    "//kernel/lib/numa",
+  ]
+}
+
+cpp_interface("headers") {
+  public = [ "include/cpu_topology/cpu_topology.hpp" ]
+
+  # MP_MAX_CPUS in a host build, and where <ours/cpu_mask.hpp> is.
+  public_configs = [ "//kernel/lib/numa:machine_shape" ]
+  public_deps = [
+    "//system/lib/ustl:headers",
+    "//system/public",
+  ]
+}
+
+cpp_interface("acpi-headers") {
+  public = [ "include/cpu_topology/acpi.hpp" ]
+  public_deps = [
+    ":headers",
+    "//kernel/lib/acpi:header",
+  ]
+}
+
+if (is_host_toolchain) {
+  host_test("cpu-topology-test") {
+    sources = [ "test/cpu_topology_test.cpp" ]
+    deps = [
+      ":acpi",
+      "//kernel/lib/numa",
+      "//vendor/googletest:gtest_main",
+    ]
+  }
+}
+
+group("tests") {
+  testonly = true
+  deps = [ ":cpu-topology-test($host_toolchain)" ]
+}

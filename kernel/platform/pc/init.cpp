@@ -1,3 +1,5 @@
+/// SPDX-License-Identifier: MIT
+/// Copyright (c) 2026 ours Developers
 #include <ours/arch/mp.hpp>
 #include <ours/cpu.hpp>
 #include <ours/mm/init.hpp>
@@ -5,16 +7,13 @@
 #include <ours/platform/init.hpp>
 
 #include <arch/x86/pic.hpp>
+#include <gktl/init_hook.hpp>
 
 namespace ours {
 extern "C" INIT_CODE
 auto init_platform_early() -> void {
-    set_platform_init_level(PlatformInitLevel::StartUp);
-
-    set_platform_init_level(PlatformInitLevel::PrePmm);
-
+    gktl::set_init_level(gktl::InitLevel::Pmm);
     platform_init_pmm();
-    set_platform_init_level(PlatformInitLevel::Pmm);
 }
 
 FORCE_INLINE

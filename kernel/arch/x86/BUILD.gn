@@ -59,6 +59,7 @@ cpp_interface("headers") {
     "arch/paging/arch_mmu_flags.hpp",
     "arch/paging/x86_pagings.hpp",
     "arch/x86/apic/common.hpp",
+    "arch/x86/apic/id.hpp",
     "arch/x86/apic/ioapic.hpp",
     "arch/x86/apic/xapic.hpp",
     "arch/x86/boot_marker.hpp",

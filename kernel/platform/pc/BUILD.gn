@@ -3,6 +3,7 @@ source_set("pc") {
     # acpi.cpp was absent from this list, so g_acpi_parser had no definition and
     # the AcpiInit hook that fills it never got linked in.
     "acpi.cpp",
+    "cpu_topology.cpp",
     "debug_console.cpp",
     "hpet.cpp",
     "init.cpp",
@@ -19,6 +20,7 @@ source_set("pc") {
   deps = [
     "//kernel/arch/x86/kernel:headers",
     "//kernel/lib/acpi",
+    "//kernel/lib/cpu_topology:acpi",
     "//kernel/lib/gktl",
     "//kernel/lib/ktl:headers",
     "//kernel/mm:headers",

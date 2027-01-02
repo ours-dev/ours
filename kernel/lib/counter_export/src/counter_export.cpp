@@ -1,6 +1,7 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
 #include <ours/counters.hpp>
+#include <ours/cpu.hpp>
 #include <ours/mm/alloc_flags.hpp>
 #include <ours/mm/vm_object_paged.hpp>
 #include <ours/mm/vm_object_physical.hpp>
@@ -47,7 +48,7 @@ auto make_counts() -> ustl::Result<ustl::Arc<mm::VmObjectPhysical>, Status> {
 
     auto runs = std::array<mm::PhysRun, mm::VmObjectPhysical::MAX_RUNS>{};
     auto count = usize{0};
-    for (auto cpu = CpuNum(0); cpu < MAX_CPU; ++cpu) {
+    for (auto cpu = CpuNum(0); cpu < Cpu::num_possible_cpus(); ++cpu) {
         auto const base = gktl::Counter::storage_base(cpu);
         for (auto offset = usize{0}; offset < stride; offset += PAGE_SIZE) {
             auto const page = mm::virt_to_phys(base + offset);
@@ -89,7 +90,7 @@ auto make_names() -> ustl::Result<ustl::Arc<mm::VmObjectPaged>, Status> {
     auto const table = CounterTable{
         .magic = COUNTER_TABLE_MAGIC,
         .version = COUNTER_TABLE_VERSION,
-        .cpu_count = static_cast<u32>(MAX_CPU),
+        .cpu_count = static_cast<u32>(Cpu::num_possible_cpus()),
         .counter_count = static_cast<u32>(descriptors.size()),
         .stride_bytes = static_cast<u32>(gktl::Counter::storage_bytes()),
         .descriptors_offset = static_cast<u32>(sizeof(CounterTable)),

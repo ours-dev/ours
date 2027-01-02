@@ -57,6 +57,10 @@ class TickDevice {
     /// has no timer to wait on.
     static constexpr u32 ATTEMPTS_BEFORE_RETIRING = 3;
 
+    /// One for each CPU. Public for CPU_LOCAL_OBJECT, which defines it; the rest goes through
+    /// Current.
+    static mm::CpuLocal::Object<TickDevice> PER_CPU;
+
     TickDevice();
 
     ~TickDevice() = default;
@@ -216,20 +220,29 @@ class TickDevice {
     TickBroadcast *m_group;
 };
 
-class TickDevice::Current: public mm::CpuLocal::Current<TickDevice> {
-    using Self = TickDevice::Current;
-
+/// This CPU's TickDevice, and any CPU's. Every possible CPU has one from CpuLocal::init() on.
+class TickDevice::Current {
   public:
-    /// Faster than Current::get().is_mode_oneshot(): one instruction, so the mode is the one of the
-    /// CPU it runs on with nothing held off.
+    FORCE_INLINE
+    static auto get() -> TickDevice & {
+        return PER_CPU.get();
+    }
+
+    FORCE_INLINE
+    static auto get(CpuNum const cpu) -> TickDevice & {
+        return PER_CPU.get(cpu);
+    }
+
+    /// Faster than get().is_mode_oneshot(): one instruction, so the mode is the one of the CPU it
+    /// runs on with nothing held off.
     FORCE_INLINE
     static auto is_mode_oneshot() -> bool {
-        return mm::CpuLocal::read(CURRENT_INSTANCE.m_mode) == Mode::Oneshot;
+        return PER_CPU.read<&TickDevice::m_mode>() == Mode::Oneshot;
     }
 
     FORCE_INLINE
     static auto is_mode_periodic() -> bool {
-        return mm::CpuLocal::read(CURRENT_INSTANCE.m_mode) == Mode::Periodic;
+        return PER_CPU.read<&TickDevice::m_mode>() == Mode::Periodic;
     }
 };
 

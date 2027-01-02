@@ -35,24 +35,17 @@ namespace {
     constexpr TimePoint<> NO_HOLD_OFF = TimePoint<>::min();
 } // namespace
 
-TimerQueue::TimerQueue()
+CPU_LOCAL_OBJECT(TimerQueue, TimerQueue::PER_CPU, cpu);
+
+TimerQueue::TimerQueue(CpuNum const cpu)
     : m_canary(this)
-    , m_cpunum(INVALID_CPU_NUM)
+    , m_cpunum(cpu)
     , m_running(nullptr)
     , m_armed_deadline(INFINITE_TIME)
     , m_preemption_deadline(INFINITE_TIME)
     , m_hold_off_until(NO_HOLD_OFF)
     , m_refused(false)
     , m_bases() {}
-
-INIT_CODE
-auto TimerQueue::init(CpuNum cpunum) -> void {
-    m_canary.verify<Self>();
-    DEBUG_ASSERT(cpunum != INVALID_CPU_NUM);
-    DEBUG_ASSERT(m_cpunum == INVALID_CPU_NUM, "TimerQueue of CPU[{}] bound twice", m_cpunum);
-
-    m_cpunum = cpunum;
-}
 
 auto TimerQueue::base_of(ClockId clockid) -> ClockBase & {
     DEBUG_ASSERT(clockid < ClockId::MaxNumClocks);

@@ -272,10 +272,13 @@ class Scheduler {
     [[nodiscard]]
     static auto longest_steal_nanoseconds(CpuNum cpu) -> u64;
 
-    /// Sets up the scheduler of |cpunum|, which need not be the CPU running this: the boot CPU does
-    /// it for every possible CPU.
+    /// One for each CPU. Public for CPU_LOCAL_OBJECT, which defines it; the rest goes through
+    /// current() and of().
+    static mm::CpuLocal::Object<Scheduler> PER_CPU;
+
+    /// |cpu|'s scheduler, with no thread to run until init_first_thread().
     INIT_CODE
-    auto init(CpuNum cpunum) -> void;
+    explicit Scheduler(CpuNum cpu);
 
     /// Runs a cross-CPU balance pass in rank order under |mode|, pulling only from |victims|: every
     /// online CPU unless the caller narrows it.
@@ -470,7 +473,7 @@ class Scheduler {
     /// Held with interrupts off by every holder because timer interrupt handlers also wake threads.
     lockdep::Lock<sync::SpinLock> m_rqlock{lockdep::lock_class<struct RunQueueLock>};
 
-    CpuNum m_which_cpu{};
+    CpuNum m_which_cpu;
     SchedTime m_clock TA_GUARDED(m_rqlock){};
     SchedTime m_curr_started_time TA_GUARDED(m_rqlock){};
 
@@ -509,13 +512,13 @@ class Scheduler {
 [[nodiscard]]
 FORCE_INLINE
 inline auto Scheduler::current() -> Scheduler & {
-    return mm::CpuLocal::Current<Scheduler>::get();
+    return Scheduler::PER_CPU.get();
 }
 
 [[nodiscard]]
 FORCE_INLINE
 inline auto Scheduler::of(CpuNum cpu) -> Scheduler & {
-    return mm::CpuLocal::Current<Scheduler>::get(cpu);
+    return Scheduler::PER_CPU.get(cpu);
 }
 
 } // namespace ours::task

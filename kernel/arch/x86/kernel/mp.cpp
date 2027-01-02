@@ -321,6 +321,13 @@ INIT_CODE
 auto x86_bring_aps(CpuMask targets) -> void {
     using task::Thread;
     targets.set(0, false);
+    Cpu::possible_mask().for_each([&targets](CpuNum const cpu) {
+        if (targets.test(cpu) && !apic_can_reach(cpu)) {
+            log::warn("CPU[{}] stays off: its APIC id {:#x} needs the x2APIC mode", cpu,
+                      apic_id_of(cpu));
+            targets.set(cpu, false);
+        }
+    });
 
     targets.for_each([](CpuNum cpu) {
         log::trace("Attemp to wake up CPU[{}]", cpu);
@@ -396,6 +403,12 @@ auto x86_bring_aps(CpuMask targets) -> void {
             if (time::SteadyClock::now() - started > STARTUP_TIMEOUT) {
                 log::error("CPU[{}] did not come online within {}ms; carrying on without it", cpu,
                            Milliseconds(STARTUP_TIMEOUT).count());
+                // Held in INIT, so that it cannot wake up late and run from the trampoline, whose
+                // data is by then the next CPU's.
+                if (!apic_try_send_ipi_unicast(cpu, arch::IrqVec(), ApicDeliveryMode::Init)) {
+                    log::error("CPU[{}] did not accept the INIT IPI", cpu);
+                }
+                ASSERT(!Cpu::is_online(cpu), "CPU[{}] came online as it was given up on", cpu);
                 return;
             }
             arch::spin_hint();

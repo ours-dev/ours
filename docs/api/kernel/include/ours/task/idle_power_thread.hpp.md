@@ -22,10 +22,11 @@ Where the CPU stands in its power lifecycle.
 ## ours::task::IdlePowerThread::init
 
 ```cpp
-auto init(CpuNum cpunum) -> void;
+auto init() -> void;
 ```
 
-Constructs and spawns the idle power thread for |cpunum|.
+Spawns this CPU's idle thread, which need not be the CPU running this: the boot
+CPU does it for every possible CPU during task::init().
 
 ## ours::task::IdlePowerThread::run
 
@@ -144,3 +145,12 @@ auto thread() -> Thread &;
 ```
 
 The underlying kernel thread that executes this CPU's idle loop.
+
+## ours::task::IdlePowerThread::Current
+
+```cpp
+class IdlePowerThread::Current
+```
+
+This CPU's idle power thread, and any CPU's. Every possible CPU has one from
+CpuLocal::init() on, and its thread from task::init() on.

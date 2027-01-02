@@ -1,4 +1,5 @@
 #include <ours/arch/apic.hpp>
+#include <ours/assert.hpp>
 
 #include <ustl/views/span.hpp>
 
@@ -28,15 +29,19 @@ namespace {
 } // namespace
 
 auto apic_send_ipi_unicast(CpuNum target, arch::IrqVec vector, ApicDeliveryMode mode) -> void {
+    DEBUG_ASSERT(apic_can_reach(target));
     auto request = make_ipi_request(vector, mode);
-    request.set_dest(cpunum_to_apic_id(target));
+    request.set_dest(apic_id_of(target));
     XAPIC->send_ipi(request);
 }
 
 auto apic_try_send_ipi_unicast(CpuNum target, arch::IrqVec vector, ApicDeliveryMode mode)
     -> bool {
+    if (!apic_can_reach(target)) {
+        return false;
+    }
     auto request = make_ipi_request(vector, mode);
-    request.set_dest(cpunum_to_apic_id(target));
+    request.set_dest(apic_id_of(target));
     return XAPIC->try_send_ipi(request);
 }
 
@@ -46,7 +51,7 @@ auto apic_send_ipi_multicast(CpuMask const &targets, arch::IrqVec vector, ApicDe
     // the interrupt-disabled window below to nothing but register writes.
     u32 dests[MAX_CPU];
     auto count = usize{0};
-    targets.for_each([&dests, &count](CpuNum cpunum) { dests[count++] = cpunum_to_apic_id(cpunum); });
+    targets.for_each([&dests, &count](CpuNum cpunum) { dests[count++] = apic_id_of(cpunum); });
 
     if (count == 0) {
         return;

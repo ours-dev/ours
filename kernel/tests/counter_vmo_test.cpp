@@ -9,6 +9,7 @@
 // What a handle to it may do is userboot's to say, and is checked from user space.
 #include <ours/arch/aspace_layout.hpp>
 #include <ours/counters.hpp>
+#include <ours/cpu.hpp>
 #include <ours/mm/physmap.hpp>
 #include <ours/mm/vm_aspace.hpp>
 #include <ours/mm/vmm.hpp>
@@ -40,9 +41,9 @@ namespace {
         auto vmo = made.unwrap();
         EXPECT_TRUE(vmo->cache_policy() == mm::CachePolicy::Cached,
                     "the VMO is cached, as the kernel maps these frames");
-        EXPECT_EQ(vmo->size(), MAX_CPU * stride);
+        EXPECT_EQ(vmo->size(), Cpu::num_possible_cpus() * stride);
 
-        for (auto cpu = CpuNum(0); cpu < MAX_CPU; ++cpu) {
+        for (auto cpu = CpuNum(0); cpu < Cpu::num_possible_cpus(); ++cpu) {
             auto const count = isize(1000) + isize(cpu);
             PROBE.add(cpu, count);
 
@@ -82,12 +83,12 @@ namespace {
                   "a region is made");
 
         auto const stride = gktl::Counter::storage_bytes();
-        auto const mapping =
-            region.dispatcher()->map(VmOptions::PermRead | VmOptions::CanMapRead, 0,
-                                     *counters.dispatcher(), 0, MAX_CPU * stride, "counter.test");
+        auto const mapping = region.dispatcher()->map(
+            VmOptions::PermRead | VmOptions::CanMapRead, 0, *counters.dispatcher(), 0,
+            Cpu::num_possible_cpus() * stride, "counter.test");
         ASSERT_TRUE(mapping.is_ok(), "the whole VMO maps read-only");
 
-        for (auto cpu = CpuNum(0); cpu < MAX_CPU; ++cpu) {
+        for (auto cpu = CpuNum(0); cpu < Cpu::num_possible_cpus(); ++cpu) {
             for (auto offset = usize{0}; offset < stride; offset += PAGE_SIZE) {
                 auto pa = PhysAddr{};
                 auto flags = mm::MmuFlags{};
@@ -115,7 +116,7 @@ namespace {
         ASSERT_OK(names->read(&table, 0, sizeof(table)), "the header is read");
         EXPECT_EQ(table.magic, COUNTER_TABLE_MAGIC);
         EXPECT_EQ(table.version, COUNTER_TABLE_VERSION);
-        EXPECT_EQ(table.cpu_count, u32(MAX_CPU));
+        EXPECT_EQ(table.cpu_count, u32(Cpu::num_possible_cpus()));
         EXPECT_EQ(table.stride_bytes, u32(gktl::Counter::storage_bytes()));
         EXPECT_EQ(table.counter_count, u32(gktl::Counter::count()));
         EXPECT_EQ(table.descriptors_offset, u32(sizeof(CounterTable)));

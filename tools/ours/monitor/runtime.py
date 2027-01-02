@@ -23,7 +23,7 @@ PAGE_SIZE = 4096
 RUNTIME_SYMBOLS = (
     "ours::mm::CpuLocal::CPU_OFFSETS",
     "ours::mm::CpuLocal::Current<ours::task::Thread*>::CURRENT_INSTANCE",
-    "ours::mm::CpuLocal::Current<ours::task::Scheduler>::CURRENT_INSTANCE",
+    "ours::task::Scheduler::PER_CPU",
     "ours::mm::(anonymous namespace)::NODES",
     "ours::mm::PmZone::TABLE",
 )

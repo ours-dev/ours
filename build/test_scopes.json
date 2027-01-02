@@ -52,6 +52,7 @@
       "name": "mm",
       "paths": [
         "kernel/arch/x86/mm/",
+        "kernel/lib/cpu_topology/",
         "kernel/lib/heap/",
         "kernel/lib/ktl/",
         "kernel/lib/numa/",
@@ -59,8 +60,11 @@
       ],
       "suites": [
         "ActivityCounter",
+        "BootMappings",
         "Bti",
         "BtiStress",
+        "CpuLocal",
+        "CpuTopology",
         "Heap",
         "KernelStack",
         "KtlVec",

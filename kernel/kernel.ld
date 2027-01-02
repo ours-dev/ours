@@ -251,10 +251,12 @@ SECTIONS {
 
     PROVIDE_HIDDEN(__init_rodata_start = .);
     .init.rodata : AT(ADDR(.init.rodata)) {
-        /* gktl::InitHook */
-        PROVIDE_HIDDEN(__init_hook_start = .);
-        KEEP(*(SORT_BY_ALIGNMENT(.gktl.init_hook*)))
-        PROVIDE_HIDDEN(__init_hook_end = .);
+        /* ours::mm::CpuLocal::Constructor, one for each CPU_LOCAL_OBJECT. KEEP:
+         * the walk in CpuLocal::init() is the only reference to them. */
+        . = ALIGN(8);
+        PROVIDE_HIDDEN(__percpu_ctors_start = .);
+        KEEP(*(.init.percpu_ctors))
+        PROVIDE_HIDDEN(__percpu_ctors_end = .);
 
         /* gktl::Counter descriptors */
         PROVIDE_HIDDEN(__gktl_counter_desc_start = .);
@@ -312,6 +314,13 @@ SECTIONS {
         /* ours::CpuLocal end*/
 
         . = ALIGN(CONSTANT(MAXPAGESIZE));
+
+        /* A pointer to each gktl::InitHook, which gktl::InitSequence sorts in
+         * place. The hooks they point at are in .init.rodata above. */
+        PROVIDE_HIDDEN(__init_hooks_start = .);
+        KEEP(*(.init.data.gktl.init_hooks))
+        PROVIDE_HIDDEN(__init_hooks_end = .);
+
         *(SORT_BY_ALIGNMENT(.init.data*))
     }
 

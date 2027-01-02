@@ -31,20 +31,28 @@ namespace ours::time {
 /// queue's head, so the queue stays the one writer of the device and nothing ticks to find out
 /// whether a slice is over. The scheduler writes it under its run queue lock, so that lock comes
 /// before this one.
-class TimerQueue: public mm::CpuLocal::Current<TimerQueue> {
+class TimerQueue {
     using Self = TimerQueue;
 
   public:
-    TimerQueue();
+    /// |cpu|'s queue, empty.
+    ///
+    /// Behavior: made for every possible CPU before any of them but the boot CPU runs, since a
+    /// timer may be activated for a CPU that has not started.
+    explicit TimerQueue(CpuNum cpu);
 
     ~TimerQueue() = default;
 
-    /// Binds this queue to the CPU whose per-CPU unit it lives in. The constructor cannot: it runs
-    /// once, on the template copy that `CpuLocal::init()` replicates into every unit.
-    /// `time::init()` calls this on each possible CPU's unit from the BSP, since a timer may be
-    /// activated for a CPU before that CPU has run a single instruction.
-    INIT_CODE
-    auto init(CpuNum cpunum) -> void;
+    /// This CPU's queue, or |cpu|'s.
+    FORCE_INLINE
+    static auto get() -> Self & {
+        return PER_CPU.get();
+    }
+    FORCE_INLINE
+    static auto get(CpuNum const cpu) -> Self & {
+        return PER_CPU.get(cpu);
+    }
+    static mm::CpuLocal::Object<Self> PER_CPU;
 
     /// Runs every timer on this CPU whose deadline has passed, then reprograms the tick.
     ///

@@ -79,6 +79,7 @@ group("host_tests") {
       "//kernel/arch/x86/lib/idle_states:tests",
       "//kernel/arch/x86/lib/page_tables:tests",
       "//kernel/lib/acpi:tests",
+      "//kernel/lib/cpu_topology:tests",
       "//kernel/lib/arch:tests",
       "//kernel/lib/crashlog:tests",
       "//system/lib/ecs_cap:tests",

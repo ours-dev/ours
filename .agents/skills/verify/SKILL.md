@@ -170,20 +170,23 @@ cheapest way to run the clamp in `srat.cpp`.
 `MEMLESS=<k>` makes the last `k` generated nodes hold CPUs and no memory, with
 the CPUs dealt out in blocks over every node. It is the only machine with a
 CPU on a proximity domain that owns no memory, the case
-`NodePlacement::seed_from_firmware()` in `kernel/mm/node_placement.cpp` (reached
-through `claim_unplaced_cpus()`) and the `PmNode.MatchesTheMachineItRunsOn`
-verdict "every CPU the
-firmware placed on a node with no memory runs from one that exists" are for:
+`CpuNodeMap::seed()` in `kernel/mm/cpu_node_map.cpp` and the
+`PmNode.MatchesTheMachineItRunsOn` verdict "every CPU the firmware placed on a
+node with no memory runs from one that exists" are for:
 
 ```bash
 NUMA=2 MEMLESS=1 ./ours ktest --out out/bringup.x86/verify-numa 'ktest sel=PmNode.*'
 ```
 
 Run it with and without `SLIT=1`. With the existence check in
-`NodePlacement::seed_from_firmware()` taken out, the dbg image panics (`CPU 4
-was claimed by node 1, which does not exist`) in both forms, while the rel
+`CpuNodeMap::seed()` taken out, the dbg image panics (`CPU 4
+is on node 1, which does not exist`) in both forms, while the rel
 image boots without a symptom: its assertions are compiled out, so only the
 dbg image can tell.
+
+`SOCKETS=<k>` deals the CPUs out over `k` sockets. `SMP=6 SOCKETS=2` gives them
+the APIC ids 0, 1, 2, 4, 5 and 6, the machine whose CPU numbers are not its
+APIC ids: for a change to `CpuTopology`, the MADT or SRAT parse, or an IPI.
 
 All of these need the `mm_numa = true` build of the `numa` profile. On the
 default build they boot, pass and test nothing, because `MAX_NODES` is 1 and

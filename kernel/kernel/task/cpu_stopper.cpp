@@ -16,7 +16,9 @@ namespace {
     }
 } // namespace
 
-using Current = mm::CpuLocal::Current<CpuStopper>;
+namespace {
+    CPU_LOCAL_OBJECT(CpuStopper, STOPPERS);
+} // namespace
 
 lockdep::Lock<sync::Mutex> CpuStopper::STOP_CPUS_MUTEX{lockdep::lock_class<struct StopCpusMutex>};
 
@@ -92,7 +94,7 @@ auto CpuStopper::queue_work(Work &work) -> bool {
 }
 
 auto CpuStopper::queue_work_cpu(CpuNum cpu, Work &work) -> bool {
-    return Current::get(cpu).queue_work(work);
+    return STOPPERS.get(cpu).queue_work(work);
 }
 
 auto CpuStopper::queue_work_cpus(CpuMask const &cpus, Fn const &fn, Done *done) -> bool {
@@ -100,7 +102,7 @@ auto CpuStopper::queue_work_cpus(CpuMask const &cpus, Fn const &fn, Done *done) 
 
     task::AutoPreemptDisabler preemption_disabler{};
     cpus.for_each([&is_queued, &fn, done](CpuNum cpu) {
-        auto &stopper = Current::get(cpu);
+        auto &stopper = STOPPERS.get(cpu);
         stopper.m_canary.verify<Self>();
 
         // Assigned, not reconstructed over the old Work, so the old fn is destroyed by the

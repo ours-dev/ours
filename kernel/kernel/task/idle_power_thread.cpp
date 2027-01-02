@@ -133,21 +133,19 @@ auto IdlePowerThread::halted_time(CpuNum const cpu, TimePoint<> const now) -> Du
     }
 }
 
+CPU_LOCAL_OBJECT(IdlePowerThread, IdlePowerThread::PER_CPU, cpu);
+
 // Ordered as the members are declared (-Wreorder).
-IdlePowerThread::IdlePowerThread(CpuNum cpunum)
+IdlePowerThread::IdlePowerThread(CpuNum const cpu)
     : m_states({.current = State::Booting, .target = State::Running})
-    , m_cpu(cpunum)
+    , m_cpu(cpu)
     , m_arch()
     , m_thread()
     , m_transitioned()
     , m_halted(false)
     , m_last_halt() {}
 
-auto IdlePowerThread::init(CpuNum cpunum) -> void {
-    // |cpunum| is the CPU this idler belongs to, which need not be the caller: the boot CPU builds
-    // every CPU's idler during task::init().
-    new (this) IdlePowerThread(cpunum);
-
+auto IdlePowerThread::init() -> void {
     // Where the boot CPU's idler comes in, switched to by Thread::Current::become_idle(). A
     // started CPU's is on its stack already and calls run() itself. Neither comes through the
     // scheduler, so there is no switch to complete and no entry point to call.

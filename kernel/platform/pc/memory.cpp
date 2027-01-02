@@ -11,6 +11,7 @@
 #include <type_traits>
 #include <utility>
 
+#include <gktl/init_hook.hpp>
 #include <heap/new.hpp>
 #include <ustl/util/type_list.hpp>
 #include <ustl/util/type_map.hpp>

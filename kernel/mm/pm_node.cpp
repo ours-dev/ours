@@ -204,13 +204,4 @@ auto PmNode::remove_cpu(CpuNum const cpu, CpuPlacementKey) -> void {
     m_work_cpus.set(cpu, 0);
 }
 
-auto PmNode::join_hard_affinity(CpuNum const cpu, CpuPlacementKey) -> void {
-    m_canary.verify<Self>();
-    DEBUG_ASSERT(cpu < MAX_CPU);
-
-    if (numa::Topology::firmware_node(cpu) == m_id) {
-        m_hard_affinity.set(cpu);
-    }
-}
-
 } // namespace ours::mm

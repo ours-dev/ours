@@ -8,13 +8,17 @@
 #include <ours/compiler.hpp>
 #include <ours/cpu.hpp>
 #include <ours/cpu_mask.hpp>
+#include <ours/init.hpp>
 #include <ours/lockdep.hpp>
 #include <ours/task/types.hpp>
 
 #include <array>
 #include <atomic>
+#include <memory>
 #include <new>
 #include <type_traits>
+
+#include <cstddef>
 
 #include <arch/auto_interrupt_disabler.hpp>
 #include <ustl/function/invoke.hpp>
@@ -26,7 +30,32 @@
 #define CPU_LOCAL LINK_SECTION(".init.data.cpu_local") USED
 #define CPU_LOCAL_SPECIAL(GROUP) LINK_SECTION(".init.data.cpu_local" GROUP) USED
 
+/// Defines NAME, a CpuLocal::Object<T>, and has CpuLocal::init() construct one T for every possible
+/// CPU. What follows NAME are the constructor's arguments, in which `cpu` is the CPU the object is
+/// for. At namespace scope only; NAME may be a static member declared in its class. The order in
+/// which two such objects are made is not defined, so no constructor may reach another one's, and
+/// none may allocate: CpuLocal::init() runs before the slab.
+#define CPU_LOCAL_OBJECT(T, NAME, ...)                                                             \
+    CPU_LOCAL_OBJECT_NUMBERED(__COUNTER__, T, NAME __VA_OPT__(, ) __VA_ARGS__)
+#define CPU_LOCAL_OBJECT_NUMBERED(NUMBER, T, NAME, ...)                                            \
+    CPU_LOCAL_OBJECT_DEFINE(NUMBER, T, NAME __VA_OPT__(, ) __VA_ARGS__)
+#define CPU_LOCAL_OBJECT_DEFINE(NUMBER, T, NAME, ...)                                              \
+    CPU_LOCAL constinit ::ours::mm::CpuLocal::Object<T> NAME{};                                    \
+    INIT_CODE static auto construct_cpu_local_object_##NUMBER(                                     \
+        [[maybe_unused]] ::ours::CpuNum const cpu) -> void {                                       \
+        NAME.construct(cpu __VA_OPT__(, ) __VA_ARGS__);                                            \
+    }                                                                                              \
+    LINK_SECTION(".init.percpu_ctors")                                                             \
+    USED static constexpr ::ours::mm::CpuLocal::Constructor CPU_LOCAL_CTOR_##NUMBER =              \
+        &construct_cpu_local_object_##NUMBER
+
 namespace ours::mm {
+/// What a `CPU_LOCAL` variable may be: a type whose every CPU's copy can be made by copying bytes,
+/// since that is how CpuLocal::init() makes them, an atomic included. Any other type, such as one
+/// that links to itself, is a CPU_LOCAL_OBJECT, which is constructed where it stays.
+template <typename T>
+concept CpuLocalValue = std::is_trivially_copyable_v<T>;
+
 /// Per-CPU storage. The whole interface is one equation:
 ///
 ///     address = handle + offset(cpu)
@@ -62,8 +91,14 @@ class CpuLocal {
     template <typename T>
     class PerCpu;
 
-    template <typename T, typename... Options>
+    template <CpuLocalValue T, typename... Options>
     class Current;
+
+    template <typename T>
+    class Object;
+
+    /// Constructs one CPU_LOCAL_OBJECT's instance for the CPU it is given.
+    using Constructor = auto (*)(CpuNum) -> void;
 
     /// Handle value that names nothing. Handles live in the template's address
     /// range, which is never near zero, so null is free to mean empty.
@@ -100,8 +135,11 @@ class CpuLocal {
     /// area, its offset zero.
     static auto init_early() -> void;
 
-    /// Gives every possible CPU its own unit and seeds it from the canonical
-    /// area. Requires the physical allocator, so it runs at `InitStage::Pmm`.
+    /// Gives every possible CPU its own unit, copied from the canonical area, and constructs every
+    /// CPU_LOCAL_OBJECT in it.
+    ///
+    /// Pre:
+    ///   - The possible CPUs are known (InitLevel::CpuTopology), and the page allocator runs.
     static auto init() -> void;
 
     /// Installs `cpu`'s unit on the CPU that calls it. Each secondary CPU runs
@@ -128,14 +166,14 @@ class CpuLocal {
     /// The two below take a CPU_LOCAL variable and reach this CPU's copy. %gs holds `offset(cpu)`,
     /// so the displacement is the variable's own address, its handle, and nothing has to be
     /// subtracted first.
-    template <typename T>
+    template <CpuLocalValue T>
     FORCE_INLINE
     static auto read(T &t) -> T {
         static_assert(sizeof(t) <= sizeof(usize));
         return ArchCpuLocal::read<T>(VirtAddr{reinterpret_cast<usize>(&t)});
     }
 
-    template <typename T>
+    template <CpuLocalValue T>
     FORCE_INLINE
     static auto write(T &t, T value) -> void {
         static_assert(sizeof(t) <= sizeof(usize));
@@ -155,13 +193,13 @@ class CpuLocal {
         return reinterpret_cast<void *>(address);
     }
 
-    template <typename T>
+    template <CpuLocalValue T>
     FORCE_INLINE
     static auto access(T &t) -> T & {
         return *static_cast<T *>(Self::relocate(&t, Self::read(CURRENT_CPU_OFFSET)));
     }
 
-    template <typename T>
+    template <CpuLocalValue T>
     FORCE_INLINE
     static auto access(T &t, CpuNum cpunum) -> T & {
         return *static_cast<T *>(Self::relocate(&t, Self::offset_of(cpunum)));
@@ -183,7 +221,7 @@ class CpuLocal {
         return ONLINE_UNITS.load(std::memory_order_acquire).test(cpu);
     }
 
-    template <typename T, typename F>
+    template <CpuLocalValue T, typename F>
     FORCE_INLINE
     static auto with_current(T &t, F &&f) -> ustl::traits::InvokeResultT<F, CpuNum, T &> {
         // current_cpu() rather than Cpu::id(), a forwarder to it: this is the hot path.
@@ -201,10 +239,8 @@ class CpuLocal {
     /// run until the end of init_arch_early(), and MemCache::init() runs inside that window, where
     /// a walk of the online mask would visit nothing), and these walks exist to reach every copy of
     /// an object, summing a counter or draining a cache, so a CPU that went offline still has its
-    /// copy and skipping it loses data. Not possible_mask() either: it is filled from the MADT,
-    /// parsed after init_pmm(), so it is not meaningful when the first per-CPU walks happen. init()
-    /// builds a unit for all MAX_CPU slots for the same reason, and allocate()/reset() construct
-    /// and destroy across the same range.
+    /// copy and skipping it loses data. Not possible_mask() either: before init() the boot CPU alone
+    /// has storage, whatever the mask says.
     template <typename F>
     FORCE_INLINE
     static auto for_each_unit(F &&f) -> void {
@@ -217,7 +253,7 @@ class CpuLocal {
     }
 
     /// For each instance on different CPU.
-    template <typename T, typename F>
+    template <CpuLocalValue T, typename F>
     FORCE_INLINE
     static auto for_each(T &t, F &&f) -> void {
         return Self::for_each_unit([&t, &f](CpuNum cpunum) {
@@ -226,7 +262,7 @@ class CpuLocal {
         });
     }
 
-    template <typename U, typename T, typename F>
+    template <typename U, CpuLocalValue T, typename F>
     FORCE_INLINE
     static auto fold(T &t, U acc, F &&f) -> U {
         Self::for_each_unit([&acc, &t, &f](CpuNum cpunum) {
@@ -238,9 +274,8 @@ class CpuLocal {
 
     /// Reserves `n` objects of `T` on every CPU slot and value-initializes each copy. The result is
     /// empty if `n == 0`, the size overflows, the alignment is invalid, or the dynamic area is
-    /// exhausted. Every slot up to MAX_CPU is constructed, not just the possible ones: the first
-    /// chunk is built before the MADT is parsed, so `possible_mask` is not yet meaningful when the
-    /// slab calls this, and a CPU that comes online later must not find raw storage.
+    /// exhausted. Only once init() has run: every possible CPU's copy is constructed here, since a
+    /// CPU that comes online later must not find raw storage.
     template <typename T>
     static auto allocate(usize n = 1, usize align = alignof(T)) -> PerCpu<T>;
 
@@ -294,6 +329,62 @@ class CpuLocal {
     static std::atomic<CpuMask> ONLINE_UNITS;
     static isize CURRENT_CPU_OFFSET;
     static CpuNum CURRENT_CPUNUM;
+
+    /// Every CPU_LOCAL_OBJECT is constructed. Set once by init(), on the boot CPU alone.
+    static bool OBJECTS_BUILT;
+};
+
+/// One T for every possible CPU, constructed in that CPU's own unit and never moved.
+///
+/// The linker's template holds only room for it, so nothing ever copies a T: one that links to
+/// itself, registers its address or knows its CPU is as good here as anywhere. Made with
+/// CPU_LOCAL_OBJECT. The T's live as long as the kernel, and none is destroyed.
+template <typename T>
+class CpuLocal::Object final {
+    static_assert(alignof(T) <= ArchCpuLocal::UNIT_ALIGN, "a unit is not aligned enough for T");
+
+  public:
+    constexpr Object() = default;
+
+    /// The calling CPU's T.
+    ///
+    /// Pre:
+    ///   - The caller stays on this CPU while it uses the T (CpuLocal::Pinned says why).
+    FORCE_INLINE
+    auto get() -> T & {
+        DEBUG_ASSERT(OBJECTS_BUILT, "a per-CPU object is used before CpuLocal::init() made it");
+        return reinterpret_cast<T &>(CpuLocal::access(m_storage));
+    }
+
+    /// |cpu|'s T.
+    FORCE_INLINE
+    auto get(CpuNum const cpu) -> T & {
+        DEBUG_ASSERT(OBJECTS_BUILT, "a per-CPU object is used before CpuLocal::init() made it");
+        return reinterpret_cast<T &>(CpuLocal::access(m_storage, cpu));
+    }
+
+    /// The value of |Field| in the calling CPU's T, read in one instruction.
+    ///
+    /// Behavior: the value is that of the CPU the caller is on at that instant, with nothing held
+    /// off. Through get() it would be two reads, and the caller could change CPU between them.
+    template <auto Field>
+    FORCE_INLINE
+    auto read() {
+        DEBUG_ASSERT(OBJECTS_BUILT, "a per-CPU object is used before CpuLocal::init() made it");
+        return CpuLocal::read(reinterpret_cast<T &>(m_storage).*Field);
+    }
+
+    /// Makes |cpu|'s T, for the function CPU_LOCAL_OBJECT defines, which CpuLocal::init() calls.
+    template <typename... Args>
+    auto construct(CpuNum const cpu, Args &&...args) -> void {
+        std::construct_at(reinterpret_cast<T *>(&CpuLocal::access(m_storage, cpu)),
+                          static_cast<Args &&>(args)...);
+    }
+
+  private:
+    USTL_NO_MOVEABLE_AND_COPYABLE(Object);
+
+    alignas(T) std::array<std::byte, sizeof(T)> m_storage{};
 };
 
 /// Points the calling CPU's base register at `cpu`'s unit for the lifetime of the object, and puts
@@ -427,14 +518,12 @@ class CpuLocal::PerCpu final {
             return;
         }
 
-        // Mirrors allocate(): every slot was constructed, so every slot is destroyed, whichever
-        // CPUs are possible now.
-        for (auto cpunum = CpuNum(0); cpunum < MAX_CPU; ++cpunum) {
-            auto *base = reinterpret_cast<T *>(CpuLocal::resolve(m_handle, cpunum));
+        CpuLocal::for_each_unit([this](CpuNum const cpunum) {
+            auto *const base = reinterpret_cast<T *>(CpuLocal::resolve(m_handle, cpunum));
             for (auto i = m_count; i-- > 0;) {
-                base[i].~T();
+                std::destroy_at(base + i);
             }
-        }
+        });
 
         CpuLocal::free_raw(m_handle, m_count * sizeof(T));
         m_handle = NOWHERE;
@@ -480,12 +569,12 @@ auto CpuLocal::allocate(usize n, usize align) -> PerCpu<T> {
         return PerCpu<T>();
     }
 
-    for (auto cpunum = CpuNum(0); cpunum < MAX_CPU; ++cpunum) {
-        auto *base = reinterpret_cast<T *>(Self::resolve(handle, cpunum));
+    Self::for_each_unit([handle, n](CpuNum const cpunum) {
+        auto *const base = reinterpret_cast<T *>(Self::resolve(handle, cpunum));
         for (auto i = usize(0); i < n; ++i) {
-            new (static_cast<void *>(base + i)) T();
+            std::construct_at(base + i);
         }
-    }
+    });
 
     return PerCpu<T>(handle, n);
 }
@@ -527,6 +616,7 @@ class CpuLocal::Pinned final {
     /// The calling CPU's copy of a CPU_LOCAL variable.
     FORCE_INLINE
     Pinned(T &var, lockdep::OptionTag<Option>)
+        requires CpuLocalValue<T>
         : m_saver(), m_cpu(CpuLocal::current_cpu()), m_object(&CpuLocal::access(var, m_cpu)) {}
 
     /// The calling CPU's copy of a dynamic allocation.
@@ -605,43 +695,24 @@ struct CpuLocal::PinnedSaver<IrqSaveAndPreemptDisable> {
     using Type = Pair<::arch::AutoInterruptDisabler, task::AutoPreemptDisabler>;
 };
 
-template <typename T, typename... Options>
+/// A per-CPU variable of its own for T, a scalar read and written as a value: in every use a pointer
+/// that names which object is current on this CPU (the running Thread, this CPU's PmNode). |Options|
+/// tell apart two variables of one type.
+///
+/// Each access is one instruction. Through access() a read is two (load %gs:CURRENT_CPU_OFFSET, then
+/// the slot at template + offset), and a thread preempted between them and resumed on another CPU
+/// loads the first CPU's slot, which for Thread::Current names whichever thread that CPU switched
+/// to. In one, a preemption lands before or after it, and the slot read is that of the CPU the
+/// caller is on at that instant. An object per CPU is a CPU_LOCAL_OBJECT.
+template <CpuLocalValue T, typename... Options>
 class CpuLocal::Current {
-  public:
-    /// Whether get() and set() read and write T as a value, in one
-    /// %gs-relative instruction, rather than reach the object: a scalar that
-    /// fits in a register is a value, anything else an object.
-    static constexpr bool IS_VALUE = std::is_scalar_v<T> && sizeof(T) <= sizeof(usize);
+    static_assert(std::is_scalar_v<T> && sizeof(T) <= sizeof(usize),
+                  "an object per CPU is a CPU_LOCAL_OBJECT");
 
-    /// This CPU's instance: the value when T is a scalar that fits in a register, a reference to it
-    /// otherwise. An object is something the caller goes on working with, so it gets a reference,
-    /// and keeping the caller on this CPU meanwhile is the caller's job (CpuLocal::Pinned). A
-    /// scalar is, in every instance in the tree, a pointer naming which object is current on this
-    /// CPU (the running Thread, this CPU's PmNode), read once and used as a value, and that read
-    /// has to be one instruction: through access() it is two (load %gs:CURRENT_CPU_OFFSET, then the
-    /// slot at template + offset), and a thread preempted between them and resumed on another CPU
-    /// loads the first CPU's slot, which for Thread::Current names whichever thread that CPU
-    /// switched to. CpuLocal::read() is a single %gs-relative load, so a preemption lands before or
-    /// after it and either way it reads the slot of the CPU the caller is on at that instant.
-    ///
-    /// A CPU with nothing to run takes a queued thread from another (Scheduler::Balancer::steal_work()),
-    /// a preempted one included, so the two-load form is only for a caller that cannot be
-    /// preempted, with preemption or interrupts off. Every caller of the one-argument form was read
-    /// on 2026-11-05 and is such a caller (ChainLockTransaction::current() has none to check); the
-    /// forms built on a CPU read in two steps are not, and are items 28 to 31 of
-    /// docs/repairs/261103/kernel-task-sched.md.
-    ///
-    /// The test is whether T is a scalar, not only whether it fits: a small class is still an
-    /// object, and a copy of it would leave every change made through get() on the copy (TickSched,
-    /// down to 8 bytes, once came back as a copy its atomic member refused to make). set() makes
-    /// the same test to choose write().
+  public:
     FORCE_INLINE
-    static auto get() -> decltype(auto) {
-        if constexpr (IS_VALUE) {
-            return CpuLocal::read(CURRENT_INSTANCE);
-        } else {
-            return CpuLocal::access(CURRENT_INSTANCE);
-        }
+    static auto get() -> T {
+        return CpuLocal::read(CURRENT_INSTANCE);
     }
 
     FORCE_INLINE
@@ -651,11 +722,7 @@ class CpuLocal::Current {
 
     FORCE_INLINE
     static auto set(T const &t) -> void {
-        if constexpr (IS_VALUE) {
-            CpuLocal::write(CURRENT_INSTANCE, t);
-        } else {
-            CpuLocal::access(CURRENT_INSTANCE) = t;
-        }
+        CpuLocal::write(CURRENT_INSTANCE, t);
     }
 
     FORCE_INLINE
@@ -667,7 +734,7 @@ class CpuLocal::Current {
     static T CURRENT_INSTANCE;
 };
 
-template <typename T, typename... Options>
+template <CpuLocalValue T, typename... Options>
 CPU_LOCAL inline T CpuLocal::Current<T, Options...>::CURRENT_INSTANCE;
 
 } // namespace ours::mm

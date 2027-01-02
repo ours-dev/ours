@@ -13,8 +13,10 @@ namespace ours::boot {
 /// Validates and installs the phys-to-kernel handoff during kernel entry.
 auto setup_handoff(PhysAddr handoff) -> void;
 
-/// The validated handoff remains available for later boot stages, such as
-/// userboot, through the kernel physmap.
+/// The validated handoff, the kernel's own copy.
+///
+/// Behavior: what it points at is named through the physmap, so it can be read for as long as the
+/// kernel runs.
 [[nodiscard]]
 auto handoff() -> phys::Handoff const &;
 

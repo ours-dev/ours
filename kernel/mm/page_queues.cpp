@@ -769,7 +769,7 @@ namespace {
             log::info("mm: node {} ages its pages every {} s", node.nid(), seconds);
         });
     }
-    GKTL_INIT_HOOK(PageAging, start_page_aging, gktl::InitLevel::Threading + 1);
+    GKTL_INIT_HOOK(PageAging, start_page_aging, gktl::InitLevel::KernelThreads);
 } // namespace
 
 } // namespace ours::mm

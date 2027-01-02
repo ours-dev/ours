@@ -660,7 +660,7 @@ class Analysis(unittest.TestCase):
 
 RUNTIME_NM = NM + """\
 0000000000005000 0000000000000008 d ours::mm::CpuLocal::Current<ours::task::Thread*>::CURRENT_INSTANCE
-0000000000005100 0000000000000190 d ours::mm::CpuLocal::Current<ours::task::Scheduler>::CURRENT_INSTANCE
+0000000000005100 0000000000000190 d ours::task::Scheduler::PER_CPU
 0000000000006000 0000000000000010 b ours::mm::(anonymous namespace)::NODES
 0000000000006100 0000000000000050 b ours::mm::PmZone::TABLE
 """

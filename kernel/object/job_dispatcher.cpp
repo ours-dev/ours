@@ -31,7 +31,7 @@ namespace {
             panic("Failed to create the root job");
         }
     }
-    GKTL_INIT_HOOK(JobRootInit, init_root_job, gktl::InitLevel::Vmm + 1);
+    GKTL_INIT_HOOK(JobRootInit, init_root_job, gktl::InitLevel::KernelObjects);
 } // namespace
 
 auto JobDispatcher::root_job() -> ustl::Arc<Self> & {

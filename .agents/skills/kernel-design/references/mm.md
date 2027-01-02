@@ -31,7 +31,10 @@ produce the corresponding scoped address type in constant expressions.
 ## Bring-up order
 
 physboot hands the memory layout over through OBI; a temporary allocator and
-mapper take over; the arch/platform layer parses NUMA; `PmNode` registers the
+mapper take over; the platform numbers the CPUs from the MADT
+(`ours::CpuTopology`, one table between CPU numbers and hardware ids, made once)
+and the arch layer then parses NUMA, looking each SRAT binding's CPU up in that
+table and numbering none itself; `PmNode` registers the
 nodes (registration only); `MemMap` builds the PhysAddr-to-frame descriptors
 with the temporary allocator; `PmNode` then stands up its own allocators on
 `MemMap`. After that: **PMM, CpuLocal, object cache, VMM**. CpuLocal cannot come
@@ -338,6 +341,14 @@ The kernel still tears down sealed mappings during address-space destruction.
   (`pcpu_embed_first_chunk`, units aligned to ride the 2 MB physmap mappings),
   page-table mapping only as the fallback, with a `max_distance` guard so either
   layout can grow.
+- A `CPU_LOCAL` variable is a value: `CpuLocal::init()` makes each CPU's copy
+  with `memcpy`, and a type that is not trivially copyable does not compile
+  there. Anything with a list head, a lock that links to itself or its own CPU
+  number is a `CPU_LOCAL_OBJECT(T, NAME, args...)`, constructed in place for
+  every possible CPU at the end of `CpuLocal::init()` (T-0077). Never pair a raw
+  slot with an `init()` that placement-news it, and never with a "ready" flag.
+- Only possible CPUs have a unit, so a walk over CPUs stops at
+  `Cpu::num_possible_cpus()` or uses `for_each_unit()`, never at `MAX_CPU`.
 
 ## The kernel heap (T-0067, 2026-12-31)
 

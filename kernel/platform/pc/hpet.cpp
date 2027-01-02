@@ -32,5 +32,5 @@ static auto platform_hpet_init() -> void {
         log::info("Failed to initialize HPET: {}", u32(status));
     }
 }
-GKTL_INIT_HOOK(PlatformHpetInit, platform_hpet_init, gktl::InitLevel::Irq + 2);
+GKTL_INIT_HOOK(PlatformHpetInit, platform_hpet_init, gktl::InitLevel::ReferenceTimer);
 } // namespace ours

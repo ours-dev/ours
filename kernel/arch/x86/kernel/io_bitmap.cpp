@@ -28,7 +28,8 @@ namespace {
         u64 version;
     };
 
-    using CurrentLoaded = mm::CpuLocal::Current<Loaded>;
+    CPU_LOCAL
+    Loaded LOADED;
 
     auto this_tss() -> X86Tss & {
         return mm::CpuLocal::access(X86_PCPU).tss;
@@ -194,7 +195,7 @@ auto IoBitmap::close_in(X86Tss &tss) -> void {
 /// preemption, which keeps this on one CPU but lets the reload in.
 auto IoBitmap::load(IoBitmap &next) -> void {
     ::arch::AutoInterruptDisabler const no_interrupts;
-    auto &loaded = CurrentLoaded::get();
+    auto &loaded = mm::CpuLocal::access(LOADED);
     auto &tss = this_tss();
 
     if (auto *const previous = loaded.bitmap; previous != nullptr) {
@@ -222,7 +223,7 @@ auto IoBitmap::open_here(u32 const port) -> bool {
 /// arriving midway would change it under the comparison.
 auto IoBitmap::stale_here() -> bool {
     ::arch::AutoInterruptDisabler const no_interrupts;
-    auto const &loaded = CurrentLoaded::get();
+    auto const &loaded = mm::CpuLocal::access(LOADED);
     auto *const bitmap = loaded.bitmap;
     if (bitmap == nullptr) {
         return false;
@@ -237,7 +238,7 @@ auto IoBitmap::stale_here() -> bool {
 /// running its address space.
 auto IoBitmap::reload(void *const context) -> void {
     auto &bitmap = *static_cast<Self *>(context);
-    auto &loaded = CurrentLoaded::get();
+    auto &loaded = mm::CpuLocal::access(LOADED);
     if (loaded.bitmap != &bitmap) {
         // Switched to another address space since it was sent; that switch
         // closed this one's ports.

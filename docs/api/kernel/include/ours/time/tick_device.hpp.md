@@ -162,6 +162,15 @@ auto has_device() const -> bool;
 
 False while this CPU still points at the placeholder device.
 
+## ours::time::TickDevice::Current
+
+```cpp
+class TickDevice::Current
+```
+
+This CPU's TickDevice, and any CPU's. Every possible CPU has one from
+CpuLocal::init() on.
+
 ## ours::time::TickDevice::Current::is_mode_oneshot
 
 ```cpp
@@ -169,5 +178,5 @@ FORCE_INLINE
 static auto is_mode_oneshot() -> bool;
 ```
 
-Faster than Current::get().is_mode_oneshot(): one instruction, so the mode is
-the one of the CPU it runs on with nothing held off.
+Faster than get().is_mode_oneshot(): one instruction, so the mode is the one of
+the CPU it runs on with nothing held off.

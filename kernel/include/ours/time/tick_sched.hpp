@@ -28,16 +28,27 @@ namespace ours::time {
 /// CPU is woken by its own timers alone.
 ///
 /// Whether the scheduler exists is kept here and nowhere else (start()). Ticks arrive before it
-/// does (the PIT is enrolled at Irq + 1 and the local APIC calibrates itself by counting them), and
+/// does (the PIT is enrolled at InitLevel::IrqDevices and the local APIC calibrates itself by counting them), and
 /// until start() on_tick() does nothing with them, since there is no thread to preempt until
 /// task::init() has run.
-class TickSched: public mm::CpuLocal::Current<TickSched> {
+class TickSched {
     using Self = TickSched;
 
   public:
     TickSched();
 
     ~TickSched() = default;
+
+    /// This CPU's, or |cpu|'s.
+    FORCE_INLINE
+    static auto get() -> Self & {
+        return PER_CPU.get();
+    }
+    FORCE_INLINE
+    static auto get(CpuNum const cpu) -> Self & {
+        return PER_CPU.get(cpu);
+    }
+    static mm::CpuLocal::Object<Self> PER_CPU;
 
     /// This CPU's scheduler exists: from now on a tick is handed to it. It only publishes that
     /// fact, so it may be called for any CPU from any CPU, as the start hook does for all of them

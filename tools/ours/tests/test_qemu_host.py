@@ -41,5 +41,18 @@ class HostTools(unittest.TestCase):
             qemu.host_tools("FreeBSD", ROOT)
 
 
+class Sockets(unittest.TestCase):
+    def test_one_socket_is_qemus_own_layout(self):
+        self.assertEqual(qemu.smp_arg(4, 1), "4")
+
+    def test_sockets_of_three_leave_a_gap_in_the_apic_ids(self):
+        self.assertEqual(qemu.smp_arg(6, 2), "6,sockets=2,cores=3,threads=1")
+
+    def test_sockets_that_do_not_divide_the_cpus_are_refused(self):
+        for smp, sockets in ((4, 3), (4, 0), (2, 4)):
+            with self.subTest(smp=smp, sockets=sockets), self.assertRaises(SystemExit):
+                qemu.smp_arg(smp, sockets)
+
+
 if __name__ == "__main__":
     unittest.main()
