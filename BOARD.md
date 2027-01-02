@@ -117,7 +117,7 @@ Written by `./ours ticket`; do not edit.
 | T-0111 | Low | open | 2027-03-02 | - | kernel/object | A dispatcher's on_zero_handles() with a wrong parameter list is skipped without a diagnostic |
 | T-0112 | Low | done | 2027-03-02 | agents/claude/cpp26-refactor | system/lib/eftl | Replace CRTP that only reaches *this with an explicit object parameter |
 | T-0113 | Medium | open | 2027-01-15 | - | benches/kernel/ipc | ipc.bench stops at a checksum mismatch on 16-batch-rtt |
-| T-0114 | Low | claimed | 2027-03-02 | agents/claude/cpp26-refactor | system/lib/ustl | Delete copies in the class, with the reason, instead of through a macro |
+| T-0114 | Low | done | 2027-03-02 | agents/claude/cpp26-refactor | system/lib/ustl | Delete copies in the class, with the reason, instead of through a macro |
 | T-0115 | Low | open | 2027-03-02 | - | system/lib/lockdep | lockdep still uses the USTL_NOCOPYABLE macros, which keeps their header |
 | T-0116 | Low | claimed | 2027-03-02 | agents/claude/cpp26-refactor | system/lib/ustl | Write a member function once for const and non-const when its body does something |
 | T-0117 | Medium | claimed | 2027-01-15 | agents/claude/thread-exit-wait | kernel/task | The context switch wakes the joiner of an exited thread; whoever frees a thread should wait for on_cpu instead |
