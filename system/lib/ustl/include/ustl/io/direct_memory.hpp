@@ -4,14 +4,13 @@
 #ifndef USTL_IO_DIRECT_MEMORY_HPP
 #define USTL_IO_DIRECT_MEMORY_HPP 1
 
+#include <ustl/traits/const_like.hpp>
 #include <ustl/views/span.hpp>
 
 #include <limits>
 #include <type_traits>
 
 #include <cstring>
-
-#include <ours/types.hpp>
 
 namespace ustl::io {
 struct DirectMemory final {
@@ -24,86 +23,50 @@ struct DirectMemory final {
 
     template <typename T>
     [[nodiscard]]
-    auto read_at(usize offset = 0) noexcept -> T * {
+    auto read_at(this auto &self, usize offset = 0) noexcept
+        -> ustl::traits::ConstLike<decltype(self), T> * {
         static_assert(std::is_trivially_copyable_v<T>);
-        if (!contains(offset, sizeof(T))) {
+        if (!self.contains(offset, sizeof(T))) {
             return nullptr;
         }
-        if ((reinterpret_cast<usize>(m_buffer.data() + offset) % alignof(T)) != 0) {
+        if ((reinterpret_cast<usize>(self.m_buffer.data() + offset) % alignof(T)) != 0) {
             return nullptr;
         }
-        return reinterpret_cast<T *>(m_buffer.data() + offset);
+        return reinterpret_cast<ustl::traits::ConstLike<decltype(self), T> *>(self.m_buffer.data() +
+                                                                              offset);
     }
 
     template <typename T>
     [[nodiscard]]
-    auto read_at(usize offset = 0) const noexcept -> T const * {
-        static_assert(std::is_trivially_copyable_v<T>);
-        if (!contains(offset, sizeof(T))) {
-            return nullptr;
-        }
-        if ((reinterpret_cast<usize>(m_buffer.data() + offset) % alignof(T)) != 0) {
-            return nullptr;
-        }
-        return reinterpret_cast<T const *>(m_buffer.data() + offset);
-    }
-
-    template <typename T>
-    [[nodiscard]]
-    auto read_at_n(usize offset, usize count) noexcept -> ustl::views::Span<T> {
+    auto read_at_n(this auto &self, usize offset, usize count) noexcept
+        -> ustl::views::Span<ustl::traits::ConstLike<decltype(self), T>> {
         static_assert(std::is_trivially_copyable_v<T>);
         if (count > std::numeric_limits<usize>::max() / sizeof(T)) {
             return {};
         }
         auto const size = count * sizeof(T);
-        if (!contains(offset, size)) {
+        if (!self.contains(offset, size)) {
             return {};
         }
         if (count == 0) {
             return {};
         }
-        if ((reinterpret_cast<usize>(m_buffer.data() + offset) % alignof(T)) != 0) {
+        if ((reinterpret_cast<usize>(self.m_buffer.data() + offset) % alignof(T)) != 0) {
             return {};
         }
-        return {reinterpret_cast<T *>(m_buffer.data() + offset), count};
+        return {reinterpret_cast<ustl::traits::ConstLike<decltype(self), T> *>(
+                    self.m_buffer.data() + offset),
+                count};
     }
 
     template <typename T>
     [[nodiscard]]
-    auto read_at_n(usize offset, usize count) const noexcept -> ustl::views::Span<T const> {
-        static_assert(std::is_trivially_copyable_v<T>);
-        if (count > std::numeric_limits<usize>::max() / sizeof(T)) {
-            return {};
-        }
-        auto const size = count * sizeof(T);
-        if (!contains(offset, size)) {
-            return {};
-        }
-        if (count == 0) {
-            return {};
-        }
-        if ((reinterpret_cast<usize>(m_buffer.data() + offset) % alignof(T)) != 0) {
-            return {};
-        }
-        return {reinterpret_cast<T const *>(m_buffer.data() + offset), count};
-    }
-
-    template <typename T>
-    [[nodiscard]]
-    auto read_and_cast(usize offset, usize size) noexcept -> ustl::views::Span<T> {
+    auto read_and_cast(this auto &self, usize offset, usize size) noexcept
+        -> ustl::views::Span<ustl::traits::ConstLike<decltype(self), T>> {
         if (size % sizeof(T) != 0) {
             return {};
         }
-        return read_at_n<T>(offset, size / sizeof(T));
-    }
-
-    template <typename T>
-    [[nodiscard]]
-    auto read_and_cast(usize offset, usize size) const noexcept -> ustl::views::Span<T const> {
-        if (size % sizeof(T) != 0) {
-            return {};
-        }
-        return read_at_n<T>(offset, size / sizeof(T));
+        return self.template read_at_n<T>(offset, size / sizeof(T));
     }
 
     template <typename T>
