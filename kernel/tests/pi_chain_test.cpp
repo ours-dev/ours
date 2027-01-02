@@ -1679,16 +1679,14 @@ namespace {
                 token = transaction.token();
                 auto &pi_lock = curr->get_pi_lock().lock();
                 take_alone(pi_lock);
-                auto const result =
-                    OwnedWaitQueueTestAccess::lock_for_park_and_assign_owner_or_backoff(
-                        queue, curr, fixture->thread[c.new_owner]);
+                auto const result = queue.lock_for_park_and_assign_owner_or_backoff(
+                    curr, fixture->thread[c.new_owner]);
                 locked = result.is_some();
                 if (locked) {
                     new_owner = result->new_owner;
                     stop_point = result->stop_point;
                     held = held_under(*fixture, token);
-                    OwnedWaitQueueTestAccess::cancel_park_and_assign_owner_locked(queue, curr,
-                                                                                  *result);
+                    queue.cancel_park_and_assign_owner_locked(curr, *result);
                     left = held_under(*fixture, token);
                     queue_held = Locks::token_of(queue.get_lock().lock()) == token;
                     release(queue.get_lock().lock());
@@ -1911,11 +1909,11 @@ namespace {
             ++race.transaction_attempts;
             auto &pi_lock = curr->get_pi_lock().lock();
             pi_lock.acquire_first_in_chain();
-            auto const locked = OwnedWaitQueueTestAccess::lock_for_park_and_assign_owner_or_backoff(
-                queue, curr, fixture.thread[0]);
+            auto const locked =
+                queue.lock_for_park_and_assign_owner_or_backoff(curr, fixture.thread[0]);
             if (locked) {
                 race.transaction_locked = true;
-                OwnedWaitQueueTestAccess::cancel_park_and_assign_owner_locked(queue, curr, *locked);
+                queue.cancel_park_and_assign_owner_locked(curr, *locked);
                 release(queue.get_lock().lock());
             }
             release(pi_lock);

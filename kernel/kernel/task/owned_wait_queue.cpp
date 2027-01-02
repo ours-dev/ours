@@ -145,44 +145,43 @@ TA_NO_THREAD_SAFETY_ANALYSIS auto OwnedWaitQueue::wake_threads_locked(UnparkThre
 }
 
 TA_NO_THREAD_SAFETY_ANALYSIS
-auto OwnedWaitQueue::wake_with(WakePlanFn const plan_fn, WakeCommitFn const commit_fn,
-                               AfterWakeFn const after_wake, OnBackoff const on_backoff) -> usize {
+auto OwnedWaitQueue::wake_threads(usize const max_wake, INotifyRequeueHook &hook,
+                                  WakeOption const option) -> usize {
     verify_owned();
+    ASSERT(option != WakeOption::AssignOwner || max_wake <= 1,
+           "a wake that assigns the owner wakes one thread");
 
     return Transaction::until_done(
         lockdep::IrqSaveAndPreemptDisable,
         [&]() TA_NO_THREAD_SAFETY_ANALYSIS -> Transaction::Result<usize> {
             ChainGuard const queue_guard{node_lock(*this)};
-            auto const plan = plan_fn();
-            DEBUG_ASSERT(plan.hook != nullptr, "a wake plan must supply a hook");
-
-            auto threads =
-                lock_for_wake_operation_locked<Thread::UnparkList>(plan.max_wake, *plan.hook);
+            auto threads = lock_for_wake_operation_locked<Thread::UnparkList>(max_wake, hook);
             if (!threads) {
-                if (on_backoff) {
-                    on_backoff();
-                }
                 return Transaction::Action::Backoff;
             }
             Transaction::finalize();
 
             auto const count = threads->size();
-            Thread *const front = count != 0 ? &*threads->front() : nullptr;
-            auto const option = commit_fn(WakeBatchView{.count = count, .front = front});
-            auto const woken_onto = wake_threads_locked(std::move(*threads), *plan.hook, option);
-            if (after_wake) {
-                after_wake(woken_onto);
-            }
+            wake_threads_locked(std::move(*threads), hook, option);
             return count;
         });
 }
 
-auto OwnedWaitQueue::wake_threads(usize const max_wake, INotifyRequeueHook &hook,
-                                  WakeOption const option) -> usize {
-    ASSERT(option != WakeOption::AssignOwner || max_wake <= 1,
-           "a wake that assigns the owner wakes one thread");
-    return wake_with([max_wake, &hook] { return WakePlan{.max_wake = max_wake, .hook = &hook}; },
-                     [option](WakeBatchView const &) { return option; });
+template auto
+OwnedWaitQueue::lock_for_wake_operation_locked<Thread::UnparkList>(usize, INotifyRequeueHook &)
+    -> ustl::Option<Thread::UnparkList>;
+template auto OwnedWaitQueue::wake_threads_locked(Thread::UnparkList, INotifyRequeueHook &,
+                                                  WakeOption) -> CpuNum;
+
+TA_NO_THREAD_SAFETY_ANALYSIS
+auto OwnedWaitQueue::claim_owner_locked(Thread *const curr) -> void {
+    verify_owned();
+    DEBUG_ASSERT(curr == Thread::Current::get());
+    DEBUG_ASSERT(node_lock(*this).is_held() && node_lock(*curr).is_held(),
+                 "claiming ownership requires the queue's lock and the thread's PI lock");
+    DEBUG_ASSERT(m_owner == nullptr && curr->waiter_state().wait_queue() == nullptr,
+                 "the running thread takes an unowned queue");
+    PiGraph::begin_propagate(*this, *curr, PiGraph::ADD_SINGLE_EDGE_OP);
 }
 
 TA_NO_THREAD_SAFETY_ANALYSIS
@@ -486,9 +485,9 @@ auto OwnedWaitQueue::cancel_park_and_assign_owner_locked(Thread *const curr,
 }
 
 TA_NO_THREAD_SAFETY_ANALYSIS
-auto OwnedWaitQueue::park_with(Thread *const curr, time::Deadline const &deadline,
-                               Interruptible const interruptible, ParkDecide const decide,
-                               ParkCommit const on_commit, OnBackoff const on_backoff) -> Status {
+auto OwnedWaitQueue::park_and_assign_owner(Thread *const curr, Thread *const new_owner,
+                                           time::Deadline const &deadline,
+                                           Interruptible const interruptible) -> Status {
     verify_owned();
     DEBUG_ASSERT(curr == Thread::Current::get());
 
@@ -497,52 +496,19 @@ auto OwnedWaitQueue::park_with(Thread *const curr, time::Deadline const &deadlin
         ChainGuard const pi_guard{node_lock(*curr)};
         ChainGuard queue_guard{node_lock(*this), ChainGuard::DEFER};
         if (!queue_guard.acquire_or_backoff()) {
-            if (on_backoff) {
-                on_backoff();
-            }
+            PARK_GIVE_WAYS.fetch_add(1, std::memory_order_relaxed);
             return Transaction::Action::Backoff;
         }
-
-        auto const decision = decide();
-        switch (decision.action) {
-            case ParkDecision::Action::Done:
-                return ustl::some(decision.status);
-            case ParkDecision::Action::ClaimOwner:
-                DEBUG_ASSERT(m_owner == nullptr && curr->waiter_state().wait_queue() == nullptr,
-                             "the running thread takes an unowned queue");
-                Transaction::finalize();
-                PiGraph::begin_propagate(*this, *curr, PiGraph::ADD_SINGLE_EDGE_OP);
-                if (on_commit) {
-                    on_commit();
-                }
-                return ustl::some(Status::Ok);
-            case ParkDecision::Action::Park: {
-                auto const locked = lock_for_park_and_assign_owner_locked(curr, decision.owner);
-                if (!locked) {
-                    if (on_backoff) {
-                        on_backoff();
-                    }
-                    return Transaction::Action::Backoff;
-                }
-                Transaction::finalize();
-                if (on_commit) {
-                    on_commit();
-                }
-                return park_and_assign_owner_locked(curr, deadline, *locked, interruptible,
-                                                    decision.place, decision.tag);
-            }
+        auto const locked = lock_for_park_and_assign_owner_locked(curr, new_owner);
+        if (!locked) {
+            PARK_GIVE_WAYS.fetch_add(1, std::memory_order_relaxed);
+            return Transaction::Action::Backoff;
         }
-        unreachable();
+        Transaction::finalize();
+
+        return park_and_assign_owner_locked(curr, deadline, *locked, interruptible);
     };
     return park(curr, deadline, attempt);
-}
-
-auto OwnedWaitQueue::park_and_assign_owner(Thread *const curr, Thread *const new_owner,
-                                           time::Deadline const &deadline,
-                                           Interruptible const interruptible) -> Status {
-    return park_with(
-        curr, deadline, interruptible, [new_owner] { return ParkDecision::park(new_owner); }, {},
-        [] { PARK_GIVE_WAYS.fetch_add(1, std::memory_order_relaxed); });
 }
 
 auto OwnedWaitQueue::park_give_ways() -> u64 {
