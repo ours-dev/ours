@@ -145,4 +145,4 @@ Written by `./ours ticket`; do not edit.
 | T-0139 | Low | done | 2027-03-03 | agents/antigravity/simplify-wq | kernel/task | Restore Thread::State::Sleeping, fold PiGraph back into OwnedWaitQueue/WaitQueueBase, and remove redundant PI/sleep state from WaiterState |
 | T-0140 | Low | done | 2027-03-03 | agents/antigravity/drop-owq-effective | kernel/task | Remove redundant EffectiveProfile m_effective from OwnedWaitQueue |
 | T-0141 | Low | done | 2027-03-03 | agents/antigravity/park-tx | kernel/task | Promote WaitQueueBase::park to public WaitQueueBase::park_transaction and drop using WaitQueueBase::park from OwnedWaitQueue |
-| T-0142 | Medium | open | 2027-01-16 | - | kernel/task | Introduce ours::task::sched::Discipline, thread-only CBS PI (Option A), and remove Scheduler::Pi |
+| T-0142 | Medium | claimed | 2027-01-16 | agents/antigravity/sched-discipline | kernel/task | Introduce ours::task::sched::Discipline, thread-only CBS PI (Option A), and remove Scheduler::Pi |
