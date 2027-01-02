@@ -17,11 +17,6 @@ template <typename TValueTraits, bool LeftConst, bool RightConst>
 constexpr auto operator==(TreeIter<TValueTraits, LeftConst> const &left,
                           TreeIter<TValueTraits, RightConst> const &right) noexcept -> bool;
 
-template <typename TValueTraits, bool LeftConst, bool RightConst>
-[[nodiscard]]
-constexpr auto operator!=(TreeIter<TValueTraits, LeftConst> const &left,
-                          TreeIter<TValueTraits, RightConst> const &right) noexcept -> bool;
-
 template <typename TValueTraits, bool IsConst>
 class TreeIter final {
     using Types = Iiter<TValueTraits, IsConst, std::bidirectional_iterator_tag>;
@@ -160,11 +155,6 @@ class TreeIter final {
                                      TreeIter<OtherValueTraits, RightConst> const &right) noexcept
         -> bool;
 
-    template <typename OtherValueTraits, bool LeftConst, bool RightConst>
-    friend constexpr auto operator!=(TreeIter<OtherValueTraits, LeftConst> const &left,
-                                     TreeIter<OtherValueTraits, RightConst> const &right) noexcept
-        -> bool;
-
     IiterMembers<NodePtr, ConstValueTraitsPtr, Types::IS_STATEFUL_VALUE_TRAITS> m_members{};
 };
 
@@ -173,13 +163,6 @@ template <typename TValueTraits, bool LeftConst, bool RightConst>
 constexpr auto operator==(TreeIter<TValueTraits, LeftConst> const &left,
                           TreeIter<TValueTraits, RightConst> const &right) noexcept -> bool {
     return left.pointed_node() == right.pointed_node();
-}
-
-template <typename TValueTraits, bool LeftConst, bool RightConst>
-[[nodiscard]]
-constexpr auto operator!=(TreeIter<TValueTraits, LeftConst> const &left,
-                          TreeIter<TValueTraits, RightConst> const &right) noexcept -> bool {
-    return !(left == right);
 }
 } // namespace ustl::collections::intrusive::detail
 
