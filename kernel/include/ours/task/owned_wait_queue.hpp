@@ -6,18 +6,24 @@
 #include <ours/task/scheduler_profiles.hpp>
 #include <ours/task/wait_queue.hpp>
 
+#include <type_traits>
+
 #include <ustl/collections/intrusive/list.hpp>
 #include <ustl/function/function.hpp>
 #include <ustl/option.hpp>
 #include <ustl/result.hpp>
 
 namespace ours::task {
+template <typename Upstream, typename Downstream>
+concept PropagatingStream =
+    (std::is_same_v<Upstream, Thread> && std::is_same_v<Downstream, OwnedWaitQueue>) ||
+    (std::is_same_v<Upstream, OwnedWaitQueue> && std::is_same_v<Downstream, Thread>);
+
 /// A wait queue that may be owned by a thread for priority inheritance.
 ///
 /// Owns per-queue owner and PI profile state, one-shot operations (`assign_owner()`,
-/// `park_and_assign_owner()`, `wake_threads()`), and two-phase locked primitives for sync types
-/// (`Mutex`, `RwLock`) that co-own a `ChainLockTransaction`. Whole-graph chain walking and
-/// propagation live in `PiGraph`.
+/// `park_and_assign_owner()`, `wake_threads()`), two-phase locked primitives for sync types
+/// (`Mutex`, `RwLock`) that co-own a `ChainLockTransaction`, and PI chain walking/propagation.
 class OwnedWaitQueue final: public WaitQueueBase {
     using Base = WaitQueueBase;
     using Self = OwnedWaitQueue;
@@ -51,6 +57,14 @@ class OwnedWaitQueue final: public WaitQueueBase {
     };
 
     static auto default_wake_hook() -> INotifyRequeueHook &;
+
+    /// Takes every owned wait queue |thread| owns away from it.
+    ///
+    /// Behavior: queues assigned concurrently before the thread becomes Dying are disowned as well.
+    static auto disown_all_queues(Thread *thread) -> void;
+
+    /// Installs |profile| as |thread|'s base profile, re-keying its wait queue and propagating PI.
+    static auto override_thread_base_profile(Thread *thread, BaseProfile const &profile) -> void;
 
     OwnedWaitQueue();
 
@@ -218,6 +232,85 @@ class OwnedWaitQueue final: public WaitQueueBase {
     TA_NO_THREAD_SAFETY_ANALYSIS
     auto take_new_owner_locked(OwnerReplacement const &, bool owner_changes) -> void;
 
+    enum class PropagateOp {
+        AddSingleEdge,
+        RemoveSingleEdge,
+        BaseProfileOverrided,
+    };
+
+    template <PropagateOp>
+    struct PropagateTag {};
+
+    constexpr static auto ADD_SINGLE_EDGE_OP = PropagateTag<PropagateOp::AddSingleEdge>{};
+    constexpr static auto REMOVE_SINGLE_EDGE_OP = PropagateTag<PropagateOp::RemoveSingleEdge>{};
+    constexpr static auto BASE_PROFILE_OVERRIDED_OP =
+        PropagateTag<PropagateOp::BaseProfileOverrided>{};
+
+    /// What a walk down the inheritance chain does on reaching a node it already holds.
+    enum class LockingBehavior {
+        /// An error: the walk lets go of what it took and reports Cycle.
+        RefuseCycle,
+
+        /// The end of the walk: the nodes before the one it came back to are held, and the node is
+        /// reported in PiChainLock::cycle_at.
+        StopAtCycle,
+    };
+
+    /// Whether a walk waits for a lock a younger walk holds.
+    enum class Waiting {
+        /// Waits for younger holders, which give way when they meet this walk.
+        ForYounger,
+
+        /// Never waits: any held lock answers Backoff.
+        Never,
+    };
+
+    /// The result of lock_pi_chain_common().
+    struct PiChainLock {
+        sync::ChainLock::Result result;
+        void const *cycle_at;
+        bool walk_took_cycle_node;
+
+        [[nodiscard]]
+        auto stop_point() const -> void const * {
+            if (walk_took_cycle_node) {
+                return nullptr;
+            }
+            return cycle_at;
+        }
+    };
+
+    [[nodiscard]]
+    static auto acquire_chain_lock(sync::ChainLock &lock, bool wait_for_younger)
+        -> sync::ChainLock::Result;
+
+    template <LockingBehavior Behavior, typename Applicant>
+    TA_NO_THREAD_SAFETY_ANALYSIS static auto lock_pi_chain_common(Applicant *start,
+                                                                  Waiting = Waiting::ForYounger)
+        -> PiChainLock;
+
+    template <typename Applicant>
+    TA_NO_THREAD_SAFETY_ANALYSIS static auto unlock_pi_chain_common(Applicant *start,
+                                                                    void const *stop_point) -> void;
+
+    TA_NO_THREAD_SAFETY_ANALYSIS
+    static auto unlock_chain_from(Thread &head, void const *stop_point) -> void;
+
+    template <PropagateOp Op, typename Upstream, typename Downstream>
+        requires PropagatingStream<Upstream, Downstream>
+    static auto begin_propagate(Upstream &, Downstream &, PropagateTag<Op>) -> void;
+
+    template <PropagateOp Op, typename Upstream, typename Downstream>
+        requires PropagatingStream<Upstream, Downstream>
+    static auto complete_propagate(Upstream &, Downstream &, InheritedProfile const *added,
+                                   InheritedProfile const *lost, PropagateTag<Op>) -> void;
+
+    /// Returns |thread|'s scheduling profile for propagation tests.
+    static auto profile_of(Thread &thread) -> Profile const &;
+
+    /// Counts how many chain walks stopped early because a concurrent wake dequeued the waiter.
+    static auto walks_ended_by_a_wake() -> u64;
+
     /// Counts how many times park_and_assign_owner() backed off for an older walk.
     static auto park_give_ways() -> u64;
 
@@ -226,7 +319,7 @@ class OwnedWaitQueue final: public WaitQueueBase {
     auto reset_owner() -> void;
 
     friend class Scheduler;
-    friend class PiGraph;
+    friend class WaitQueueBase;
 
     /// The tests build chains by hand and inspect private state.
     friend struct OwnedWaitQueueTestAccess;

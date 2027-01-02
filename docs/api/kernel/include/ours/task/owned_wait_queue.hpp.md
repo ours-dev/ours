@@ -12,10 +12,9 @@ class OwnedWaitQueue final: public WaitQueueBase
 A wait queue that may be owned by a thread for priority inheritance.
 
 Owns per-queue owner and PI profile state, one-shot operations
-(`assign_owner()`, `park_and_assign_owner()`, `wake_threads()`), and two-phase
+(`assign_owner()`, `park_and_assign_owner()`, `wake_threads()`), two-phase
 locked primitives for sync types (`Mutex`, `RwLock`) that co-own a
-`ChainLockTransaction`. Whole-graph chain walking and propagation live in
-`PiGraph`.
+`ChainLockTransaction`, and PI chain walking/propagation.
 
 ## ours::task::OwnedWaitQueue::WakeOption
 
@@ -42,6 +41,28 @@ struct INotifyRequeueHook
 
 Asked under the queue's spin lock, so none of the three may allocate: Function
 keeps each target inline and refuses at compile time one larger than 24 bytes.
+
+## ours::task::OwnedWaitQueue::disown_all_queues
+
+```cpp
+static auto disown_all_queues(Thread *thread) -> void;
+```
+
+Takes every owned wait queue |thread| owns away from it.
+
+**Behavior**
+
+queues assigned concurrently before the thread becomes Dying are disowned as
+well.
+
+## ours::task::OwnedWaitQueue::override_thread_base_profile
+
+```cpp
+static auto override_thread_base_profile(Thread *thread, BaseProfile const &profile) -> void;
+```
+
+Installs |profile| as |thread|'s base profile, re-keying its wait queue and
+propagating PI.
 
 ## ours::task::OwnedWaitQueue::owner
 

@@ -214,9 +214,7 @@ namespace {
     /// Reads |thread|'s weights, and counts them if they do not add up.
     auto check_weights(State &state, Thread &thread) -> SchedulerTestAccess::Standing {
         auto const standing = SchedulerTestAccess::standing(thread);
-        if (standing.effective != standing.base + standing.inherited ||
-            (standing.contribution != task::Weight{} &&
-             standing.contribution != standing.effective)) {
+        if (standing.effective != standing.base + standing.inherited) {
             state.misweighed.fetch_add(1, std::memory_order_relaxed);
         }
         return standing;

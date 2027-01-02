@@ -8,7 +8,7 @@
 #include <ours/mm/vmm.hpp>
 #include <ours/task/auto_preempt_disabler.hpp>
 #include <ours/task/idle_power_thread.hpp>
-#include <ours/task/pi_graph.hpp>
+#include <ours/task/owned_wait_queue.hpp>
 #include <ours/task/scheduler.hpp>
 #include <ours/task/thread.hpp>
 #include <ours/time/clock.hpp>
@@ -74,6 +74,8 @@ auto to_string(Thread::State state) -> char const * {
             return "Initial";
         case Thread::State::Parked:
             return "Parked";
+        case Thread::State::Sleeping:
+            return "Sleeping";
     }
     return "?";
 }
@@ -94,8 +96,8 @@ Thread::Thread(KoId tid, char const *name, BaseProfile const &profile)
     , m_preemption_state()
     , m_task_state()
     , m_waiter_state()
-    , m_pi_state()
     , m_alloc_state()
+    , m_owned_wait_queues()
     , m_spawned_hook()
     , m_migrating_hook()
     , m_unpark_hook() {
@@ -223,6 +225,7 @@ auto Thread::resume() -> Status {
         case State::Ready:
         case State::Running:
         case State::Parked:
+        case State::Sleeping:
             clear_signal(ThreadSignals::Suspend);
             break;
         case State::Dying:
@@ -296,13 +299,14 @@ auto Thread::suspend_or_kill(SuspendOrKillOp op) -> Status {
                 }
                 break;
             }
+            case State::Sleeping:
             case State::Parked: {
                 // Not interruptible: the wait ends by itself and nowhere else, and
                 // the thread meets the signal when it does.
                 if (!m_waiter_state.is_interruptible()) {
                     break;
                 }
-                if (m_waiter_state.is_asleep()) {
+                if (state() == State::Sleeping) {
                     m_waiter_state.wake_from_sleep(this, wakeup_status);
                     break;
                 }
@@ -312,9 +316,9 @@ auto Thread::suspend_or_kill(SuspendOrKillOp op) -> Status {
                 // the waiter's queue -- and takes this PI lock only afterwards, to
                 // unpark it: it is waiting for us, or about to. Leave the wake to it:
                 // the signal is set already, and the thread meets it once it
-                // runs. PiGraph::handle_timeout() returns on a null queue for
+                // runs. WaitQueueBase::handle_timeout() returns on a null queue for
                 // the same reason.
-                if (!PiGraph::try_unpark_waiter(this, wakeup_status)) {
+                if (!WaitQueueBase::try_unpark_thread(this, wakeup_status)) {
                     return Transaction::Action::Backoff;
                 }
                 break;
@@ -437,7 +441,7 @@ auto Thread::set_cpu_affinity_soft(CpuMask const &affinity_mask) -> void {
 
 auto Thread::override_base_profile(BaseProfile const &profile) -> void {
     m_canary.verify<Self>();
-    return PiGraph::override_thread_base_profile(this, profile);
+    return OwnedWaitQueue::override_thread_base_profile(this, profile);
 }
 
 auto Thread::attach_user_thread(UserThreadCallbacks &callbacks, mm::VmAspace &aspace) -> void {
@@ -459,7 +463,7 @@ auto Thread::destroy() -> void {
         Guard guard{get_pi_lock(), IrqSave};
         DEBUG_ASSERT(state() == State::Dead, "thread {} is freed in state {}", name(),
                      to_string(state()));
-        DEBUG_ASSERT(m_pi_state.owns_no_queues(), "thread {} is freed while it owns a wait queue",
+        DEBUG_ASSERT(m_owned_wait_queues.empty(), "thread {} is freed while it owns a wait queue",
                      name());
         nofree = !!(m_flags & Flags::NoFree);
     }
@@ -582,7 +586,7 @@ auto Thread::Current::become_idle() -> void {
     arch::local_irq_disable();
     {
         Guard const guard{boot_thread->get_pi_lock(), IrqSaveAndPreemptDisable};
-        DEBUG_ASSERT(boot_thread->m_pi_state.owns_no_queues());
+        DEBUG_ASSERT(boot_thread->m_owned_wait_queues.empty());
         boot_thread->set_state_dead();
         boot_thread->erase_from_global_list();
     }
@@ -649,7 +653,7 @@ auto Thread::Current::sleep_etc(time::Deadline const &deadline, Interruptible in
                         // kill may have woken it, and the timer stays armed until it runs and
                         // cancels it. Unsleeping it again would put a Ready or Running thread on a
                         // run queue.
-                        if (current_thread->m_waiter_state.is_asleep()) {
+                        if (current_thread->is_state_sleeping()) {
                             current_thread->m_waiter_state.wake_from_sleep(current_thread,
                                                                            Status::Ok);
                         }
@@ -660,7 +664,7 @@ auto Thread::Current::sleep_etc(time::Deadline const &deadline, Interruptible in
                 });
             }
 
-            current_thread->set_state_parked();
+            current_thread->set_state_sleeping();
             current_thread->m_waiter_state.prepare_sleep(current_thread, interruptible,
                                                          Status::ShouldWait);
         }
@@ -881,7 +885,7 @@ auto Thread::Current::exit(i32 retcode) -> void {
         Guard const guard{current_thread->get_pi_lock(), sync::NoIrqSave};
         current_thread->set_state_dying();
     }
-    PiGraph::disown_all_queues(current_thread);
+    OwnedWaitQueue::disown_all_queues(current_thread);
 
     auto is_detached = false;
     auto frees_itself = false;
@@ -889,7 +893,7 @@ auto Thread::Current::exit(i32 retcode) -> void {
         // Ends with this block: no lock goes into the scheduler. The disablers above keep
         // interrupts and preemption off from here to the switch.
         Guard guard{current_thread->get_pi_lock(), sync::NoIrqSave};
-        DEBUG_ASSERT(current_thread->m_pi_state.owns_no_queues());
+        DEBUG_ASSERT(current_thread->m_owned_wait_queues.empty());
         current_thread->set_state_dead();
         current_thread->m_task_state.set_retcode(retcode);
         // A joinable thread stays on the list until it is joined.

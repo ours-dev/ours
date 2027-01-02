@@ -135,7 +135,7 @@ namespace {
     /// which is what suspend_or_kill() decides by.
     auto is_asleep(task::Thread *const thread) -> bool {
         Guard const guard{thread->get_pi_lock(), IrqSave};
-        return thread->is_state_parked();
+        return thread->is_state_sleeping();
     }
 
     auto spawn_on(char const *const name, task::Thread::StartRoutine routine, void *const arg,

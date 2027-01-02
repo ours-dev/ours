@@ -3,17 +3,25 @@
 #include <ours/lockdep.hpp>
 #include <ours/sync/spin_lock.hpp>
 #include <ours/task/auto_preempt_disabler.hpp>
+#include <ours/task/owned_wait_queue.hpp>
 #include <ours/task/scheduler.hpp>
 #include <ours/task/scheduler_common.hpp>
 #include <ours/task/thread.hpp>
 #include <ours/task/wait_queue.hpp>
 #include <ours/time/clock.hpp>
 
+#include <atomic>
+
 #include <kconcurrent/chain_lock_transaction.hpp>
 #include <ustl/limits.hpp>
 
 namespace ours::task {
 namespace {
+    using Transaction = kconcurrent::ChainLockTransaction;
+
+    /// WaitQueueBase::unpark_give_ways().
+    std::atomic<u64> UNPARK_GIVE_WAYS{0};
+
     /// Secondary ordering key within a waiter's discipline: active EDF `finish_time` for
     /// `Deadline`, and arrival time plus one virtual period at effective weight for `Normal`.
     [[nodiscard]]
@@ -37,16 +45,15 @@ namespace {
 auto WaiterState::prepare_sleep(Thread *thread, Interruptible interruptible, Status status)
     -> void {
     thread->get_pi_lock().assert_held();
-    DEBUG_ASSERT(m_kind == WaitKind::Idle && m_waitqueue == nullptr,
+    DEBUG_ASSERT(thread->is_state_sleeping() && m_waitqueue == nullptr,
                  "sleep entered while thread is already waiting");
     m_blocked_status = status;
     m_interruptible = interruptible;
-    m_kind = WaitKind::Sleeping;
 }
 
 auto WaiterState::wake_from_sleep(Thread *thread, Status status) -> CpuNum {
     thread->get_pi_lock().assert_held();
-    DEBUG_ASSERT(m_kind == WaitKind::Sleeping && m_waitqueue == nullptr,
+    DEBUG_ASSERT(thread->is_state_sleeping() && m_waitqueue == nullptr,
                  "wake_from_sleep() called on a thread that is not sleeping");
     m_blocked_status = status;
     end_wait(thread);
@@ -55,8 +62,7 @@ auto WaiterState::wake_from_sleep(Thread *thread, Status status) -> CpuNum {
 
 auto WaiterState::wake_from_queue(Thread *thread, Status status) -> CpuNum {
     thread->get_pi_lock().assert_held();
-    DEBUG_ASSERT((m_kind == WaitKind::QueuedPlain || m_kind == WaitKind::QueuedOwned) &&
-                     m_waitqueue == nullptr,
+    DEBUG_ASSERT(thread->is_state_parked() && m_waitqueue == nullptr,
                  "wake_from_queue() called on a thread not dequeued from a wait queue");
     m_blocked_status = status;
     end_wait(thread);
@@ -66,7 +72,6 @@ auto WaiterState::wake_from_queue(Thread *thread, Status status) -> CpuNum {
 auto WaiterState::end_wait(Thread *thread) -> void {
     thread->get_pi_lock().assert_held();
     m_interruptible = Interruptible::No;
-    m_kind = WaitKind::Idle;
 }
 
 WaitQueueBase::WaitQueueBase(Type const type)
@@ -75,6 +80,115 @@ WaitQueueBase::WaitQueueBase(Type const type)
 auto WaitQueueBase::verify_type([[maybe_unused]] Type const type) const -> void {
     m_canary.verify<Self>();
     DEBUG_ASSERT(m_type == type);
+}
+
+auto WaitQueueBase::as_owned() -> OwnedWaitQueue * {
+    if (!is_owned()) {
+        return nullptr;
+    }
+    return static_cast<OwnedWaitQueue *>(this);
+}
+
+auto WaitQueueBase::owner() -> Thread * {
+    DEBUG_ASSERT(m_lock.lock().is_held());
+    if (auto *const owned = as_owned(); owned != nullptr) {
+        return owned->m_owner;
+    }
+    return nullptr;
+}
+
+auto WaitQueueBase::park_queued(Thread *thread, time::Deadline deadline) -> Status {
+    using namespace time;
+    DEBUG_ASSERT(Thread::Current::get() == thread);
+
+    auto const use_timer = Deadline::infinite() != deadline;
+
+    Timer timer;
+    if (use_timer) {
+        timer.activate(deadline, [thread](Timer *timer) {
+            WaitQueueBase::handle_timeout(timer, thread);
+            return Timer::HandlerResult::Handled;
+        });
+    }
+
+    Scheduler::park_thread(thread);
+
+    if (use_timer) {
+        timer.cancel();
+    }
+    return thread->waiter_state().status();
+}
+
+/// Wakes a waiter whose deadline has passed, with Status::TimeOut.
+///
+/// The PI lock is only tried, and the attempt ends once cancel() has marked the
+/// timer: there is nothing left to time out, and the woken thread, which spins
+/// in cancel() until this handler returns, does not wait for whoever holds its
+/// lock. Interrupts are off already: timer handlers run from the tick.
+auto WaitQueueBase::handle_timeout(time::Timer *timer, Thread *thread) -> void {
+    using sync::ChainGuard;
+
+    auto const attempt = [&]() TA_NO_THREAD_SAFETY_ANALYSIS -> Transaction::Result<> {
+        ChainGuard pi_guard{thread->get_pi_lock().lock(), ChainGuard::DEFER};
+        if (timer->trylock_or_cancel(pi_guard)) {
+            return Transaction::Done{};
+        }
+
+        if (!try_unpark_thread(thread, Status::TimeOut)) {
+            return Transaction::Action::Backoff;
+        }
+        return Transaction::Done{};
+    };
+    Transaction::until_done(ours::sync::NoIrqSave, attempt);
+}
+
+TA_NO_THREAD_SAFETY_ANALYSIS
+auto WaitQueueBase::try_unpark_thread(Thread *thread, Status status) -> bool {
+    thread->get_pi_lock().assert_held();
+    auto &waiter = thread->waiter_state();
+    auto *const wq = waiter.wait_queue();
+    if (wq == nullptr) {
+        return true;
+    }
+    DEBUG_ASSERT(thread->is_state_parked());
+
+    // The walk from the thread, in the transaction that holds its lock: this
+    // queue, and for an owned queue the chain after it, which taking the
+    // thread's edge back writes. It waits only for a younger holder, which
+    // gives way, and answers Backoff for an older one: a walk along the
+    // inheritance chain takes the queue before the thread, and one that holds
+    // the queue and waits for the thread would wait for us while we waited
+    // for it. So we give the thread's lock up instead, and the caller begins
+    // again once the walk has let go.
+    auto const chain =
+        OwnedWaitQueue::lock_pi_chain_common<OwnedWaitQueue::LockingBehavior::StopAtCycle>(thread);
+    if (chain.result != sync::ChainLock::Result::Ok) {
+        UNPARK_GIVE_WAYS.fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
+
+    // Gone from the queue: a plain queue's notify took it off under the queue's
+    // lock alone, and the walk, finding it gone once it held the queue, let go
+    // of the queue and holds nothing. That wake is the thread's.
+    if (waiter.wait_queue() != wq) {
+        return true;
+    }
+
+    [[maybe_unused]]
+    auto const dequeued = wq->dequeue_waiter_locked(waiter, status);
+    DEBUG_ASSERT(dequeued);
+    if (auto *const owq = wq->as_owned(); owq != nullptr) {
+        OwnedWaitQueue::begin_propagate(*thread, *owq, OwnedWaitQueue::REMOVE_SINGLE_EDGE_OP);
+        OwnedWaitQueue::unlock_pi_chain_common(owq, chain.stop_point());
+    }
+    wq->get_lock().lock().release();
+
+    waiter.wake_from_queue(thread, status);
+    return true;
+}
+
+auto WaitQueueBase::unpark_give_ways() -> u64 {
+    return UNPARK_GIVE_WAYS.load(std::memory_order_relaxed);
 }
 
 auto WaitQueueBase::park_thread_preamble_locked(Thread *thread, time::Deadline deadline,
@@ -99,11 +213,7 @@ auto WaitQueueBase::park_thread_preamble_locked(Thread *thread, time::Deadline d
     thread->set_state_parked();
 
     auto &waiter_state = thread->waiter_state();
-    DEBUG_ASSERT(waiter_state.m_kind == WaiterState::WaitKind::Idle &&
-                     waiter_state.m_waitqueue == nullptr,
-                 "parking a thread that is already waiting");
-    waiter_state.m_kind = m_type == Type::Owned ? WaiterState::WaitKind::QueuedOwned
-                                                : WaiterState::WaitKind::QueuedPlain;
+    DEBUG_ASSERT(waiter_state.m_waitqueue == nullptr, "parking a thread that is already queued");
     waiter_state.m_waitqueue = this;
     waiter_state.m_interruptible = interruptible;
     waiter_state.m_tag = tag;
@@ -172,7 +282,6 @@ auto WaitQueue::park_thread(Thread *thread, time::Deadline deadline, ThreadSigna
                             Interruptible interruptible, ParkCheck const check) -> Status {
     verify_type(Type::Plain);
 
-    using Transaction = kconcurrent::ChainLockTransaction;
     using sync::ChainGuard;
 
     auto const attempt =

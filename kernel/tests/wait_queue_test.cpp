@@ -46,7 +46,6 @@
 #include <ours/sync/event.hpp>
 #include <ours/task/auto_preempt_disabler.hpp>
 #include <ours/task/owned_wait_queue.hpp>
-#include <ours/task/pi_graph.hpp>
 #include <ours/task/thread.hpp>
 #include <ours/time/clock.hpp>
 
@@ -149,8 +148,8 @@ namespace {
         task::OwnedWaitQueue queue;
         auto *const current = task::Thread::Current::get();
         auto const deadline = time::Deadline::at(time::SteadyClock::now() + TIMEOUT);
-        auto const status = task::OwnedWaitQueueTestAccess::park_without_edge(
-            queue, current, deadline, task::Interruptible::No);
+        auto const status =
+            queue.park_and_assign_owner(current, nullptr, deadline, task::Interruptible::No);
 
         EXPECT_EQ(status, Status::TimeOut, "the owned wait ends at its deadline");
         EXPECT_TRUE(current->waiter_state().wait_queue() == nullptr, "the back-pointer is clear");
@@ -295,8 +294,8 @@ namespace {
             deadline = time::Deadline::at(time::SteadyClock::now() + TIMED_WAIT);
             interruptible = task::Interruptible::No;
         }
-        c.woken_status = task::OwnedWaitQueueTestAccess::park_without_edge(
-            c.queue, task::Thread::Current::get(), deadline, interruptible);
+        c.woken_status = c.queue.park_and_assign_owner(task::Thread::Current::get(), nullptr,
+                                                       deadline, interruptible);
         c.woken.store(true, std::memory_order_release);
 
         // Not interruptible, as in suspended_waiter(): the Suspend signal is
@@ -333,11 +332,12 @@ namespace {
 
             if (c.queue_result == Result::Ok) {
                 auto const give_up = time::SteadyClock::now() + WALK_WAITS_FOR_THE_WAKE;
-                while (task::PiGraph::unpark_give_ways() == c.give_ways_before &&
+                while (task::WaitQueueBase::unpark_give_ways() == c.give_ways_before &&
                        time::SteadyClock::now() < give_up) {
                     arch::spin_hint();
                 }
-                c.walk_saw_wake_give_way = task::PiGraph::unpark_give_ways() != c.give_ways_before;
+                c.walk_saw_wake_give_way =
+                    task::WaitQueueBase::unpark_give_ways() != c.give_ways_before;
 
                 // The wake holds this lock and has asked for the queue, or
                 // is about to hold it. It is younger, so it must give way.
@@ -419,7 +419,7 @@ namespace {
             return outcome;
         }
 
-        c->give_ways_before = task::PiGraph::unpark_give_ways();
+        c->give_ways_before = task::WaitQueueBase::unpark_give_ways();
 
         // Start the suspender before the walk: suspender spins on walk_began,
         // whereas older_walk runs on WALK_CPU (CPU 0) with interrupts disabled
@@ -456,7 +456,7 @@ namespace {
         outcome.walk_saw_wake_give_way = c->walk_saw_wake_give_way;
         outcome.thread_lock_is_the_walks = c->thread_lock_is_the_walks;
         outcome.woken_status = c->woken_status;
-        outcome.give_ways = task::PiGraph::unpark_give_ways() - c->give_ways_before;
+        outcome.give_ways = task::WaitQueueBase::unpark_give_ways() - c->give_ways_before;
 
         if (!timed) {
             auto _ = c->waiter->resume();

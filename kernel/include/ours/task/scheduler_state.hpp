@@ -399,7 +399,7 @@ class SchedulerState {
     friend class FairScheduler;
     friend class DeadlineScheduler;
     friend class WaitQueueBase;
-    friend class task::PiGraph;
+    friend class OwnedWaitQueue;
     friend struct SchedulerTestAccess;
 
     /// Recompute off the run queue: both the weight and the discipline can change.

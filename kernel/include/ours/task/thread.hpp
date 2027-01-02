@@ -20,7 +20,6 @@
 #include <ours/sync/event.hpp>
 #include <ours/sync/spin_lock.hpp>
 #include <ours/task/owned_wait_queue.hpp>
-#include <ours/task/pi_graph.hpp>
 #include <ours/task/preemption_state.hpp>
 #include <ours/task/scheduler_state.hpp>
 #include <ours/task/types.hpp>
@@ -104,12 +103,12 @@ namespace task {
         using Self = Thread;
 
       public:
-        /// Where a thread is in its life, in the order it goes through it; Ready, Running, Parked
-        /// and Suspended repeat.
+        /// Where a thread is in its life, in the order it goes through it; Ready, Running, Parked,
+        /// Sleeping and Suspended repeat.
         ///
         ///     Initial ---> Ready <--> Running ---> Dying ---> Dead
         ///                    ^           |
-        ///                    +--- Parked / Suspended
+        ///                    +--- Parked / Sleeping / Suspended
         ///
         /// From Dying on it does not come back: no wait queue is given to it, and no signal reaches
         /// it.
@@ -119,8 +118,10 @@ namespace task {
             /// On a run queue.
             Ready,
             Running,
-            /// Waits on a wait queue, or sleeps (WaiterState::is_asleep()).
+            /// Waits on a wait queue.
             Parked,
+            /// Sleeps on a timer, in no wait queue.
+            Sleeping,
             /// Stopped by suspend(), until resume() or kill().
             Suspended,
             /// Runs the last of its exit, which gives up what it owns.
@@ -377,6 +378,11 @@ namespace task {
         }
 
         FORCE_INLINE
+        auto is_state_sleeping() const -> bool {
+            return state() == State::Sleeping;
+        }
+
+        FORCE_INLINE
         auto is_state_running() const -> bool {
             return state() == State::Running;
         }
@@ -390,7 +396,8 @@ namespace task {
         FORCE_INLINE
         auto is_state_wakeable() const -> bool {
             auto const now = state();
-            return now == State::Initial || now == State::Parked || now == State::Suspended;
+            return now == State::Initial || now == State::Parked || now == State::Sleeping ||
+                   now == State::Suspended;
         }
 
         FORCE_INLINE
@@ -435,18 +442,6 @@ namespace task {
         FORCE_INLINE
         auto waiter_state() -> WaiterState & {
             return m_waiter_state;
-        }
-
-        [[nodiscard]]
-        FORCE_INLINE
-        auto pi_state() -> PiNodeState & {
-            return m_pi_state;
-        }
-
-        [[nodiscard]]
-        FORCE_INLINE
-        auto pi_state() const -> PiNodeState const & {
-            return m_pi_state;
         }
 
         FORCE_INLINE
@@ -569,6 +564,10 @@ namespace task {
             ktl::write_once(m_state, State::Parked);
         }
 
+        TA_REQUIRES(get_pi_lock()) FORCE_INLINE auto set_state_sleeping() -> void {
+            ktl::write_once(m_state, State::Sleeping);
+        }
+
         TA_REQUIRES(get_pi_lock()) FORCE_INLINE auto set_state_suspended() -> void {
             ktl::write_once(m_state, State::Suspended);
         }
@@ -620,7 +619,6 @@ namespace task {
         friend WaitQueueBase;
         friend WaitQueue;
         friend OwnedWaitQueue;
-        friend PiGraph;
         // The scheduler's kernel tests read and write a thread's scheduling state.
         friend struct SchedulerTestAccess;
 
@@ -677,7 +675,7 @@ namespace task {
 
         /// Guards what the thread holds, such as its memory allocation policy, which may be
         /// replaced only under this lock, as opposed to its place in the PI graph, which is the PI
-        /// lock's (see m_pi_state). Taken IrqSave, like every spin lock in the tree: one
+        /// lock's (see m_owned_wait_queues). Taken IrqSave, like every spin lock in the tree: one
         /// of its holders, mm's thread_policy(), runs on the frame-allocation path, which the page
         /// fault path reaches with interrupts already off.
         lockdep::Lock<sync::SpinLock> m_resource_lock{
@@ -724,9 +722,6 @@ namespace task {
         /// it under.
         TaskState m_task_state;
         WaiterState m_waiter_state;
-        /// Incoming and outgoing PI graph edges; guarded by m_pi_lock (and the wait queue's lock
-        /// while mutating the upstream edge).
-        PiNodeState m_pi_state;
         mm::AllocState m_alloc_state;
 
         /// The logz4::LogDomain scope this thread is in, or null: what every line it logs through
@@ -736,6 +731,16 @@ namespace task {
         /// only reader; an interrupt that arrives meanwhile gets a slot of its own
         /// (kernel/lib/logz4/kernel.cpp).
         logz4::Domain const *m_log_domain = nullptr;
+
+        /// The wait queues this thread owns: the outgoing edges of its node in the profile
+        /// inheritance graph. Under the PI lock, not the resource lock: every walk of a PI chain
+        /// (thread, owned queue, that queue's owner, ...) arrives at a thread holding only its PI
+        /// lock, which OwnedWaitQueue::assign_owner asserts before it touches an owner. An edge set
+        /// under a second lock would make each hop take two locks of different classes, and the
+        /// back-off protocol orders a single lock class only. The PI lock covers the thread's edges
+        /// in the inheritance graph; the resource lock covers what the thread holds, and no PI walk
+        /// takes it.
+        OwnedWaitQueue::List m_owned_wait_queues TA_GUARDED(get_pi_lock());
 
         /// [Optional] Available on LockDep enabled.
         [[no_unique_address]]
