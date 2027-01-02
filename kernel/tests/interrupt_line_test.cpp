@@ -82,7 +82,7 @@
 #include <ours/object/interrupt_dispatcher.hpp>
 #include <ours/object/interrupt_event_dispatcher.hpp>
 #include <ours/object/port_dispatcher.hpp>
-#include <ours/platform/isa.hpp>
+#include <ours/platform/pc/isa.hpp>
 #include <ours/port.hpp>
 #include <ours/syscall.hpp>
 #include <ours/task/auto_preempt_disabler.hpp>
@@ -96,6 +96,7 @@
 #include <arch/x86/interrupt.hpp>
 #include <gktl/defer.hpp>
 #include <heap/new.hpp>
+#include <kernel/kernel/irq/mod_test_access.hpp>
 #include <ktest/ktest.hpp>
 #include <logz4/log.hpp>
 
@@ -122,11 +123,11 @@ namespace {
     /// The free line, by the number the irq layer names it: q35 has no
     /// override for ISA 3, so it is GSI 3.
     auto free_line() -> VIrqNum {
-        return platform::isa_irq_line(ISA_IRQ_SERIAL2);
+        return platform::pc::isa_irq_line(platform::pc::ISA_IRQ_SERIAL2);
     }
 
     auto timer_line() -> VIrqNum {
-        return platform::isa_irq_line(ISA_IRQ_PIT);
+        return platform::pc::isa_irq_line(platform::pc::ISA_IRQ_PIT);
     }
 
     /// Whether the free line's pin is masked, and unmasked, read from its
@@ -283,7 +284,7 @@ namespace {
                     "and VIrqNum::Invalid, which is no line, is not");
         // Every line the machine has: the timer's and the console's, COM1's,
         // are the only two.
-        EXPECT_TRUE(irq::is_kernel_owned(platform::isa_irq_line(ISA_IRQ_SERIAL1)),
+        EXPECT_TRUE(irq::is_kernel_owned(platform::pc::isa_irq_line(platform::pc::ISA_IRQ_SERIAL1)),
                     "the console's line, COM1's, is the kernel's own too");
         auto owned = usize{0};
         for (u32 source = 0; source < 256; ++source) {
@@ -1157,7 +1158,8 @@ namespace {
     auto check_refusals() -> void {
         KernelHandle<InterruptDispatcher> interrupt;
         auto rights = Rights::None;
-        EXPECT_TRUE(InterruptEventDispatcher::create(&interrupt, &rights, VIrqNum{ISA_IRQ_SERIAL2},
+        EXPECT_TRUE(InterruptEventDispatcher::create(&interrupt, &rights,
+                                                     VIrqNum{platform::pc::ISA_IRQ_SERIAL2},
                                                      InterruptOptions::Virtual) == Status::InvArgs,
                     "a physical line refuses Virtual");
         EXPECT_TRUE(make(&interrupt, static_cast<InterruptOptions>(5U << 1)) == Status::InvArgs,

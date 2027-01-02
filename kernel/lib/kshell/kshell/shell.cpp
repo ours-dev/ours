@@ -2,43 +2,23 @@
 /// Copyright (c) 2026 ours Developers
 //
 // A minimal serial-interactive shell over the gktl command registry: a bring-up console that reads
-// COM1 lines and dispatches them, which is also how the sampling profiler is driven in automated
-// runs.
+// lines through the unified platform debug console driver (interrupt-driven RX) and dispatches
+// commands, which is also how the sampling profiler and ktest are driven in automated runs.
 #include <ours/boot/options.hpp>
+#include <ours/platform/debug_console.hpp>
 #include <ours/task/thread.hpp>
-#include <ours/time/clock.hpp>
 
-#include <arch/x86/io.hpp>
 #include <gktl/command.hpp>
 #include <gktl/init_hook.hpp>
 #include <kshell/command_words.hpp>
 #include <kshell/line_buffer.hpp>
 #include <logz4/domain.hpp>
 #include <logz4/log.hpp>
-#include <ustl/fmt/format_to.hpp>
 
 namespace kshell {
 namespace {
-    constexpr std::uint16_t COM1_PORT = 0x3F8;
-
-    auto serial_putc(char c) -> void {
-        while ((arch::inb(COM1_PORT + 5) & 0x20) == 0) {
-        }
-        arch::outb(COM1_PORT, static_cast<std::uint8_t>(c));
-    }
-
-    auto serial_write(char const *s, std::size_t n) -> void {
-        for (std::size_t i = 0; i < n; ++i) {
-            serial_putc(s[i]);
-        }
-    }
-
-    auto serial_read_ready() -> bool {
-        return (arch::inb(COM1_PORT + 5) & 0x01) != 0;
-    }
-
-    auto serial_getc() -> char {
-        return static_cast<char>(arch::inb(COM1_PORT));
+    auto console_write(char const *const s, usize const n) -> void {
+        ours::platform::debug_console_write(s, n);
     }
 
     auto dispatch(char *line) -> void {
@@ -55,9 +35,6 @@ namespace {
             // The shell's own line, in the shell's domain. The scope closes before the command
             // runs: a LogDomain reaches every callee, and `prof: stopped` is prof talking, not
             // kshell, nor should `log level kshell warn` silence it.
-            //
-            // Debug, not info: one line per command is noise at the prompt. It earns its place when
-            // a command seems to do nothing: this line shows what the shell parsed and handed over.
             {
                 logz4::LogDomain<"kshell"> domain;
                 log::debug("run '{}' with {} argument(s)", argv[0], argc - 1);
@@ -84,34 +61,40 @@ namespace {
     }
 
     auto shell_main() -> i32 {
-        serial_write("\n", 1);
-        char prompt[] = "kshell> ";
-        serial_write(prompt, sizeof(prompt) - 1);
+        console_write("\n", 1);
+        constexpr char PROMPT[] = "kshell> ";
+        console_write(PROMPT, sizeof(PROMPT) - 1);
 
         LineBuffer line;
+        char chunk[32];
         for (;;) {
-            if (!serial_read_ready()) {
-                auto _ = ours::task::Thread::Current::sleep_for(ours::Milliseconds(10),
-                                                                ours::task::Interruptible::No);
+            usize actual = 0;
+            auto const status = ours::platform::debug_console_read(chunk, sizeof(chunk), &actual);
+            if (status == ours::Status::NotSupported) {
+                return 0;
+            }
+            if (status != ours::Status::Ok) {
                 continue;
             }
 
-            char const c = serial_getc();
-            if (c == '\r' || c == '\n') {
-                serial_write("\n", 1);
-                end_line(line);
-                serial_write(prompt, sizeof(prompt) - 1);
-                continue;
-            }
-            if (c == 8 || c == 127) { // backspace / delete
-                if (line.pop()) {
-                    serial_write("\b \b", 3);
+            for (usize i = 0; i < actual; ++i) {
+                char const c = chunk[i];
+                if (c == '\r' || c == '\n') {
+                    console_write("\n", 1);
+                    end_line(line);
+                    console_write(PROMPT, sizeof(PROMPT) - 1);
+                    continue;
                 }
-                continue;
-            }
-            if (c >= 32 && c < 127) {
-                line.push(c);
-                serial_putc(c);
+                if (c == 8 || c == 127) { // backspace / delete
+                    if (line.pop()) {
+                        console_write("\b \b", 3);
+                    }
+                    continue;
+                }
+                if (c >= 32 && c < 127) {
+                    line.push(c);
+                    console_write(&c, 1);
+                }
             }
         }
     }
@@ -121,16 +104,6 @@ namespace {
         // Thread::spawn() logs on the shell's behalf, is kshell's.
         logz4::LogDomain<"kshell"> domain;
 
-        // `kernel.shell` is off unless the image asks for it: this thread runs any registered
-        // command, in ring 0, for whoever can write to COM1. So a kernel that carries the shell
-        // still has to be told to run it.
-        //
-        // Checked here, when the thread would start, rather than by leaving the hook unregistered:
-        // registration is a linker-section record and cannot depend on the command line, and not
-        // linking the shell at all is the build's decision (kernel_shell_enabled), not the boot's.
-        //
-        // Said out loud rather than returning quietly, so "no prompt" is distinguishable from "no
-        // shell".
         if (!ours::boot::options().shell()) {
             log::info("not started ({} is off)", ours::boot::BootOptions::SHELL_OPTION);
             return;
@@ -144,19 +117,11 @@ namespace {
             return;
         }
 
-        // spawn() builds a thread; it does not start one, so the console thread needs both calls
-        // (every other caller pairs spawn() with them: kernel/top/main.cpp,
-        // kernel/kernel/task/dpc.cpp).
-        //
-        // detach() as well as resume(): nothing joins this thread and it never returns, so leaving
-        // it joinable only keeps a corpse nobody collects. detach() fails only for a thread that is
-        // already Dead or that a join() has claimed, and one just spawned is neither; resume()
-        // answers only Ok.
         [[maybe_unused]]
         auto const detached = thread->detach();
         DEBUG_ASSERT(ours::Status::Ok == detached);
         auto _ = thread->resume();
-        log::info("console on COM1");
+        log::info("console ready (interrupt-driven RX)");
     }
 
     GKTL_INIT_HOOK(KShellInit, spawn, gktl::InitLevel::Platform)

@@ -319,6 +319,10 @@ _kernel_tests = [
     deps = [ "//kernel/lib/arch:headers" ]
   },
   {
+    name = "logz4_ring"
+    deps = [ "//kernel/lib/arch:headers" ]
+  },
+  {
     name = "mutex_handoff"
     extra_sources = [ "mutex_test_access.hpp" ]
     deps = [ "//kernel/lib/arch:headers" ]

@@ -45,8 +45,9 @@ class Unwinder final {
     /// against corrupt data looping forever.
     static constexpr std::uint32_t MAX_CFI_OPS = 4096;
 
-    Unwinder(Section const *sections, std::size_t section_count, FdeIndex const *index) noexcept
-        : m_sections(sections), m_section_count(section_count), m_index(index) {}
+    Unwinder(Section const *sections, std::size_t section_count, FdeIndex const *index,
+             DwarfArch arch = native_arch()) noexcept
+        : m_sections(sections), m_section_count(section_count), m_index(index), m_arch(arch) {}
 
     /// Advance `regs` from the current frame to its caller. On anything but
     /// `StepResult::Ok` the registers are left untouched.
@@ -64,6 +65,7 @@ class Unwinder final {
     Section const *m_sections;
     std::size_t m_section_count;
     FdeIndex const *m_index;
+    DwarfArch m_arch;
 };
 
 } // namespace unwind

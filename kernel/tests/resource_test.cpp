@@ -35,8 +35,8 @@
 #include <ours/mm/pmm.hpp>
 #include <ours/mm/vmm.hpp>
 #include <ours/object/resource_dispatcher.hpp>
-#include <ours/platform/ioport.hpp>
 #include <ours/platform/mmio.hpp>
+#include <ours/platform/pc/ioport.hpp>
 
 #include <algorithm>
 #include <string_view>
@@ -115,7 +115,7 @@ namespace {
 
         auto denied = usize{0};
         auto granted = usize{0};
-        for (auto const &range: platform::kernel_ioports()) {
+        for (auto const &range: platform::pc::kernel_ioports()) {
             auto const first = u64{range.base};
             auto const last = first + range.count - 1;
             auto const refused = [&](u64 const base, u64 const size) {
@@ -136,7 +136,7 @@ namespace {
             // The ports on either side, unless another of the kernel's own
             // ranges begins or ends there.
             auto const kernel_owned = [](u64 const port) {
-                for (auto const &other: platform::kernel_ioports()) {
+                for (auto const &other: platform::pc::kernel_ioports()) {
                     if (port >= other.base && port < u64{other.base} + other.count) {
                         return true;
                     }
@@ -153,7 +153,7 @@ namespace {
                 granted += 1;
             }
         }
-        auto const ranges = platform::kernel_ioports().size();
+        auto const ranges = platform::pc::kernel_ioports().size();
         log::info("resource:   {} of the kernel's port ranges", ranges);
         EXPECT_TRUE(ranges != 0, "the platform names ports of its own");
         EXPECT_EQ(denied, ranges, "the root grants none of the kernel's ports");

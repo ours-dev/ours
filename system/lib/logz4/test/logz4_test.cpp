@@ -22,8 +22,15 @@ class CaptureLogger final: public logz4::Logger {
         ++writes;
     }
 
+    auto write_panic(char const *s, usize n) -> void override {
+        panic_text.append(s, n);
+        ++panic_writes;
+    }
+
     std::string text;
     usize writes = 0;
+    std::string panic_text;
+    usize panic_writes = 0;
 };
 
 constexpr auto &ALPHA = logz4::Domain::NAMED<"alpha">;
@@ -377,6 +384,79 @@ auto main() -> int {
         assert(level == logz4::Level::Error);
         assert(!logz4::parse_level("nope", level));
         assert(std::string_view(logz4::level_name(logz4::Level::Warn)) == "warn");
+    }
+
+    // AppendGuardHooks bracket every ring::append() / try_append() with
+    // balanced enter/leave calls and propagate the saved state token.
+    {
+        reset();
+        logger = CaptureLogger{};
+        logz4::set_global_logger(logger);
+
+        static usize ENTERS = 0;
+        static usize LEAVES = 0;
+        static usize LAST_LEFT_STATE = 0;
+        ENTERS = 0;
+        LEAVES = 0;
+        LAST_LEFT_STATE = 0;
+
+        logz4::ring::set_append_guard({
+            .enter = []() -> usize {
+                ++ENTERS;
+                return 0xA5A5u + ENTERS;
+            },
+            .leave = [](usize const state) -> void {
+                ++LEAVES;
+                LAST_LEFT_STATE = state;
+            },
+        });
+
+        log::info("guarded one");
+        assert(ENTERS == 1 && LEAVES == 1 && LAST_LEFT_STATE == 0xA5A6u);
+        assert(logz4::ring::try_append("direct\n", 7, 0, 0, logz4::Level::Info, nullptr));
+        assert(ENTERS == 2 && LEAVES == 2 && LAST_LEFT_STATE == 0xA5A7u);
+
+        // Even when a slot is wedged in SlotState::Writing, try_append() does
+        // not spin and still balances leave().
+        auto const wedged = logz4::ring::wedge_next_slot_for_test();
+        assert(!logz4::ring::try_append("skipped\n", 8, 0, 0, logz4::Level::Error, nullptr));
+        assert(ENTERS == 3 && LEAVES == 3 && LAST_LEFT_STATE == 0xA5A8u);
+        logz4::ring::unwedge_slot_for_test(wedged);
+
+        logz4::ring::set_append_guard({});
+    }
+
+    // Panic-mode bypass: a halted CPU holding SlotState::Writing on the next
+    // slot must never deadlock panic logging; the line still reaches the
+    // sink's direct panic path (and emergency_write when no logger is set).
+    {
+        reset();
+        logger = CaptureLogger{};
+        logz4::set_global_logger(logger);
+        log::info("before panic");
+
+        auto const wedged = logz4::ring::wedge_next_slot_for_test();
+        logz4::enter_panic_mode();
+
+        log::error("panic while slot wedged");
+        assert(logger.panic_writes == 1);
+        assert(logger.panic_text == "[error] panic while slot wedged\n");
+        assert(logger.writes == 1);
+
+        // The next ticket lands on the following slot, which is free: it still
+        // enters the ring AND goes through write_panic().
+        log::error("second panic line");
+        assert(logger.panic_writes == 2);
+        assert(logger.panic_text.find("[error] second panic line\n") != std::string::npos);
+
+        // Replaying the ring skips the wedged slot without hanging and
+        // preserves the committed lines around it.
+        CaptureLogger dump;
+        assert(logz4::ring::dump_to(dump) == 2);
+        assert(dump.text == "[info] before panic\n[error] second panic line\n");
+
+        logz4::ring::unwedge_slot_for_test(wedged);
+        logz4::reset_panic_mode_for_test();
     }
 
     return 0;

@@ -31,42 +31,47 @@ auto Domain::init(ustl::views::Span<HIrqNum const> const sources, ControllerOps 
     if (sources.empty() || !controller.is_valid()) {
         return Status::InvArgs;
     }
-    auto highest = HIrqNum{0};
     for (auto const source: sources) {
         if (source == HIrqNum::Invalid) {
             return Status::InvArgs;
         }
-        highest = std::max(highest, source);
     }
-    auto const slots = static_cast<usize>(highest) + 1;
-    auto const first = ustl::round_up(std::max(slots, static_cast<usize>(minimum)), VIRQ_ALIGNMENT);
-    if (first + sources.size() >= static_cast<usize>(VIrqNum::Invalid)) {
+
+    auto const count = sources.size();
+    auto const first =
+        ustl::round_up(std::max(count, static_cast<usize>(minimum)), usize{VIRQ_ALIGNMENT});
+    if (first + count >= static_cast<usize>(VIrqNum::Invalid)) {
         return Status::InvArgs;
     }
 
     Storage storage;
-    if (storage.ids.try_resize(slots).is_err() ||
-        storage.sources.try_resize(sources.size()).is_err() ||
-        storage.lines.try_resize(slots).is_err()) {
+    if (storage.sources.try_resize(count).is_err() || storage.lines.try_resize(count).is_err()) {
         return Status::OutOfMem;
     }
-    std::ranges::fill(storage.ids, VIrqNum::Invalid);
-    for (auto const source: sources) {
-        auto const index = static_cast<usize>(source);
-        if (storage.ids[index] != VIrqNum::Invalid) {
+    for (usize i = 0; i < count; ++i) {
+        storage.sources[i] = sources[i];
+    }
+    std::ranges::sort(storage.sources);
+    for (usize i = 1; i < count; ++i) {
+        if (storage.sources[i] == storage.sources[i - 1]) {
             return Status::AlreadyExists;
         }
-        storage.ids[index] = VIrqNum{0};
     }
-    auto next = first;
-    for (usize index = 0; index < slots; ++index) {
-        if (storage.ids[index] == VIrqNum::Invalid) {
-            continue;
+
+    auto const highest = static_cast<usize>(storage.sources[count - 1]);
+    auto const use_dense =
+        highest < MAX_DENSE_TABLE &&
+        (highest < ALWAYS_DENSE_LIMIT || highest + 1 <= count * DENSE_SPARSITY_FACTOR);
+    if (use_dense) {
+        if (storage.dense_slots.try_resize(highest + 1).is_err()) {
+            return Status::OutOfMem;
         }
-        auto const source = static_cast<HIrqNum>(index);
-        auto const id = static_cast<VIrqNum>(next);
-        storage.ids[index] = id;
-        storage.sources[next - first] = source;
+        std::ranges::fill(storage.dense_slots, NO_SLOT);
+    }
+
+    for (usize slot = 0; slot < count; ++slot) {
+        auto const source = storage.sources[slot];
+        auto const id = static_cast<VIrqNum>(first + slot);
         auto line = ustl::Box<Line>::adopt(new (mm::ALLOC_KERNEL) Line(source, id));
         if (!line) {
             return Status::OutOfMem;
@@ -74,8 +79,10 @@ auto Domain::init(ustl::views::Span<HIrqNum const> const sources, ControllerOps 
         if (auto const status = line->init(controller, context); status != Status::Ok) {
             return status;
         }
-        storage.lines[index] = std::move(line);
-        ++next;
+        storage.lines[slot] = std::move(line);
+        if (use_dense) {
+            storage.dense_slots[static_cast<usize>(source)] = static_cast<u32>(slot);
+        }
     }
     m_first = static_cast<VIrqNum>(first);
     m_storage = std::move(storage);
@@ -117,34 +124,59 @@ auto Domain::finish_removal() -> void {
     }
 }
 
+auto Domain::slot_for_source(HIrqNum const source) const -> ustl::Option<usize> {
+    if (source == HIrqNum::Invalid || m_storage.sources.empty()) {
+        return ustl::none();
+    }
+    if (!m_storage.dense_slots.empty()) {
+        auto const index = static_cast<usize>(source);
+        if (index >= m_storage.dense_slots.size()) {
+            return ustl::none();
+        }
+        auto const slot = m_storage.dense_slots[index];
+        if (slot == NO_SLOT) {
+            return ustl::none();
+        }
+        return ustl::some(static_cast<usize>(slot));
+    }
+    auto const span = ustl::views::Span<HIrqNum const>(m_storage.sources);
+    auto const it = std::ranges::lower_bound(span, source);
+    if (it == span.end() || *it != source) {
+        return ustl::none();
+    }
+    return ustl::some(static_cast<usize>(it - span.begin()));
+}
+
 auto Domain::irq_for_source(HIrqNum const source) const -> VIrqNum {
-    if (static_cast<usize>(source) >= m_storage.ids.size()) {
+    auto const slot = slot_for_source(source);
+    if (slot.is_none()) {
         return VIrqNum::Invalid;
     }
-    return m_storage.ids[static_cast<usize>(source)];
+    return static_cast<VIrqNum>(static_cast<u32>(m_first) + static_cast<u32>(*slot));
 }
 
 auto Domain::source_for_irq(VIrqNum const id) const -> HIrqNum {
-    if (id < m_first ||
-        static_cast<u32>(id) - static_cast<u32>(m_first) >= m_storage.sources.size()) {
+    if (!contains(id)) {
         return HIrqNum::Invalid;
     }
     return m_storage.sources[static_cast<u32>(id) - static_cast<u32>(m_first)];
 }
 
-/// The control path. A number that is no virq of the domain, VIrqNum::Invalid
-/// included, becomes HIrqNum::Invalid, which is past the table.
+/// The control path: direct O(1) lookup into the compact line table.
 auto Domain::line_by_id(VIrqNum const id) -> Line * {
-    return line_by_source(source_for_irq(id));
-}
-
-/// The interrupt path, and the second half of the control path.
-auto Domain::line_by_source(HIrqNum const source) -> Line * {
-    if (static_cast<usize>(source) >= m_storage.lines.size()) {
+    if (!contains(id)) {
         return nullptr;
     }
+    return m_storage.lines[static_cast<u32>(id) - static_cast<u32>(m_first)].as_ptr_mut();
+}
 
-    return m_storage.lines[static_cast<usize>(source)].as_ptr_mut();
+/// The interrupt path: direct index when dense, binary search when sparse.
+auto Domain::line_by_source(HIrqNum const source) -> Line * {
+    auto const slot = slot_for_source(source);
+    if (slot.is_none()) {
+        return nullptr;
+    }
+    return m_storage.lines[*slot].as_ptr_mut();
 }
 
 auto Domain::find_line(VIrqNum const id, task::IrqRcuReadGuard const &) -> ktl::Result<Line *> {

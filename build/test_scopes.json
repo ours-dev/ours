@@ -288,14 +288,17 @@
         "kernel/kernel/cpu.cpp",
         "kernel/kernel/task/dpc.cpp",
         "kernel/lib/counter_export/",
+        "kernel/lib/logz4/",
         "kernel/lib/sampler/",
-        "system/lib/counters/"
+        "system/lib/counters/",
+        "system/lib/logz4/"
       ],
       "suites": [
         "Counter",
         "CpuLocal",
         "Dpc",
         "Hotplug",
+        "Logz4Ring",
         "SamplerClaim",
         "SamplerIdle",
         "ThreadJoin"

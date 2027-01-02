@@ -41,7 +41,7 @@ namespace {
         }
         usize entropy;
         if (!arch::rand(&entropy)) {
-            entropy = arch::Tick::get().tsc;
+            entropy = arch::Tick::get().value;
         }
         return ustl::round_down(entropy % limit, PAGE_SIZE);
     }

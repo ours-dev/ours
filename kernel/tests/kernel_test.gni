@@ -10,6 +10,8 @@
 # The test sources need only the headers of what they use: the kernel they are
 # linked into already carries the implementations.  Common kernel header deps
 # are added automatically unless `use_default_deps = false`.
+import("//build/ours/cpu.gni")
+
 template("kernel_test") {
   assert(defined(invoker.sources), "kernel_test($target_name) requires sources")
 
@@ -41,6 +43,9 @@ template("kernel_test") {
         "//system/lib/logz4:headers",
         "//system/lib/ustl:headers",
       ]
+      if (ours_cpu == "x86") {
+        deps += [ "//kernel/platform/pc:headers" ]
+      }
     }
   }
 }

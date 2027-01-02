@@ -12,13 +12,6 @@
 #include <kernel/kernel/irq/domain_registry.hpp>
 
 namespace ours::irq {
-struct DomainRegistry::Entry {
-    DomainId const id;
-    ustl::Box<Domain> domain;
-    DomainEndpoint *const endpoint;
-};
-
-DomainRegistry::DomainRegistry() = default;
 DomainRegistry::~DomainRegistry() = default;
 
 auto DomainRegistry::claim_locked(DomainId const id, usize *const index) const -> Status {

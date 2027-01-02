@@ -1,5 +1,6 @@
 cpp_interface("headers") {
   public = [
+    "include/unwind/arch.hpp",
     "include/unwind/cfi.hpp",
     "include/unwind/cursor.hpp",
     "include/unwind/fde_index.hpp",

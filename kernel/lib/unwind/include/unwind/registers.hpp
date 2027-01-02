@@ -3,6 +3,8 @@
 #ifndef UNWIND_REGISTERS_HPP
 #define UNWIND_REGISTERS_HPP 1
 
+#include <unwind/arch.hpp>
+
 #include <cstddef>
 #include <cstdint>
 
@@ -12,8 +14,8 @@ namespace unwind {
 /// pointer of the frame being unwound *from*, `sp`/`bp` the corresponding
 /// stack pointer and frame pointer as they were at `pc`.
 ///
-/// x86-64 DWARF register numbers this library relies on: `RBP` is 6, `RSP`
-/// is 7 and the return-address column is conventionally 16.
+/// Architecture-specific DWARF register numbers live in `<unwind/arch.hpp>`
+/// (`DwarfArch`).
 struct Registers final {
     std::uint64_t pc;
     std::uint64_t sp;
@@ -27,10 +29,6 @@ struct Registers final {
     /// it, are at `pc - 1`, which is still inside the caller. Unwinder::step()
     /// sets it; whoever builds the first frame leaves it false.
     bool pc_is_return_address = false;
-
-    static constexpr std::uint64_t RBP = 6;
-    static constexpr std::uint64_t RSP = 7;
-    static constexpr std::uint64_t RIP = 16;
 };
 
 } // namespace unwind

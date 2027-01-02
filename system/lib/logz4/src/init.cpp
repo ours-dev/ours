@@ -55,6 +55,10 @@ auto in_panic_mode() -> bool {
     return PANIC_MODE.load(std::memory_order_relaxed);
 }
 
+auto reset_panic_mode_for_test() -> void {
+    PANIC_MODE.store(false, std::memory_order_relaxed);
+}
+
 auto init(Logger *logger) -> void {
     if (logger == nullptr) {
         return;

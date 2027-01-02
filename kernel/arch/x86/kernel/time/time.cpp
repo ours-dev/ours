@@ -4,7 +4,7 @@
 #include <ours/driver/i8253.hpp>
 #include <ours/irq/mod.hpp>
 #include <ours/irq/registration.hpp>
-#include <ours/platform/isa.hpp>
+#include <ours/platform/pc/isa.hpp>
 #include <ours/time/clock_event_device.hpp>
 
 #include <atomic>
@@ -91,7 +91,7 @@ auto setup_pit() -> void {
 auto arch_time_init() -> void {
     setup_pit();
 
-    auto const line = platform::isa_irq_line(ISA_IRQ_PIT);
+    auto const line = platform::pc::isa_irq_line(platform::pc::ISA_IRQ_PIT);
     auto const attached = irq::attach(line, LEGACY_TIMER_ACTION);
     if (Status::Ok != attached) {
         log::error("Failed to attach the legacy timer to line {}: {}", static_cast<u32>(line),

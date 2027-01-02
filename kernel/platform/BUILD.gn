@@ -1,20 +1,26 @@
 import("//build/ours/cpu.gni")
 
 # Stable platform seam used by the kernel executable. Architecture-specific
-# implementations stay behind the local x86/arm/riscv directory names.
+# implementations stay behind the local pc/arm/riscv directory names.
 if (toolchain_environment == "kernel") {
-  # mmio.cpp is the one source every platform shares: the RAM half of the
-  # question touches_kernel_physical() answers comes from the boot memory map,
-  # which does not depend on the CPU.
+  # mmio.cpp and debug_console.cpp are shared by every platform: MMIO RAM
+  # reservation comes from the boot memory map, and debug_console.cpp drives the
+  # single Handoff::uart (PIO 16550, MMIO 16550, or PL011) with interrupt-fed
+  # RX.
   source_set("platform") {
-    sources = [ "mmio.cpp" ]
+    sources = [
+      "debug_console.cpp",
+      "mmio.cpp",
+    ]
     public_deps = [ ":headers" ]
 
-    # mmio.cpp copies the memory manager's map of RAM
-    # (<ours/mm/early_mem.hpp>) from an init hook.
     deps = [
+      "//kernel/lib/arch:headers",
       "//kernel/lib/gktl",
+      "//kernel/lib/sampler:request",
       "//kernel/mm:headers",
+      "//kernel/phys:handoff",
+      "//system/lib/lockdep",
       "//system/lib/logz4:headers",
     ]
   }
@@ -25,15 +31,11 @@ cpp_interface("headers") {
     "include/ours/platform/acpi.hpp",
     "include/ours/platform/debug_console.hpp",
     "include/ours/platform/init.hpp",
-    "include/ours/platform/ioport.hpp",
-    "include/ours/platform/isa.hpp",
     "include/ours/platform/mmio.hpp",
     "include/ours/platform/power.hpp",
     "include/ours/platform/timer.hpp",
   ]
 
-  # ours/platform/acpi.hpp includes <acpi/table_set.hpp>, and
-  # ours/platform/ioport.hpp <ustl/views/span.hpp>.
   public_deps = [
     "//kernel/lib/acpi:header",
     "//system/lib/ustl:headers",

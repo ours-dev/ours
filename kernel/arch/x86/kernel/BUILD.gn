@@ -68,6 +68,7 @@ if (is_kernel) {
       "//kernel/lib/lockup_detector",
       "//kernel/lib/mtl:headers",
       "//kernel/mm:headers",
+      "//kernel/platform/pc:headers",
       "//system/lib/logz4:headers",
     ]
     visibility = [ "*" ]

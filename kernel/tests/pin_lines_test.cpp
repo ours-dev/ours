@@ -46,12 +46,13 @@
 #include <ours/object/handle.hpp>
 #include <ours/object/interrupt_dispatcher.hpp>
 #include <ours/object/interrupt_event_dispatcher.hpp>
-#include <ours/platform/isa.hpp>
+#include <ours/platform/pc/isa.hpp>
 
 #include <algorithm>
 #include <type_traits>
 
 #include <arch/x86/interrupt.hpp>
+#include <kernel/kernel/irq/mod_test_access.hpp>
 #include <ktest/ktest.hpp>
 #include <logz4/log.hpp>
 
@@ -206,8 +207,8 @@ namespace {
     auto check_isa_lines() -> void {
         auto wrong = usize{0};
         for (auto isa = u32{0}; isa < arch::NUM_ISA_IRQS; ++isa) {
-            auto const line = platform::isa_irq_line(isa);
-            if (isa == ISA_IRQ_PIC2) {
+            auto const line = platform::pc::isa_irq_line(isa);
+            if (isa == platform::pc::ISA_IRQ_PIC2) {
                 if (line != VIrqNum::Invalid) {
                     wrong += 1;
                     log::error("pinlines:   the cascade names line {}", static_cast<u32>(line));
@@ -225,10 +226,10 @@ namespace {
         EXPECT_EQ(wrong, usize{0},
                   "each ISA IRQ names the line made for the pin the MADT sends it to, the cascade "
                   "none");
-        EXPECT_TRUE(platform::isa_irq_line(arch::NUM_ISA_IRQS) == VIrqNum::Invalid &&
-                        platform::isa_irq_line(200) == VIrqNum::Invalid &&
-                        platform::isa_irq_line(0x100) == VIrqNum::Invalid &&
-                        platform::isa_irq_line(0x103) == VIrqNum::Invalid,
+        EXPECT_TRUE(platform::pc::isa_irq_line(arch::NUM_ISA_IRQS) == VIrqNum::Invalid &&
+                        platform::pc::isa_irq_line(200) == VIrqNum::Invalid &&
+                        platform::pc::isa_irq_line(0x100) == VIrqNum::Invalid &&
+                        platform::pc::isa_irq_line(0x103) == VIrqNum::Invalid,
                     "a number past the ISA IRQs is no ISA IRQ, one that wraps as 8 bits included");
     }
 

@@ -1,9 +1,9 @@
 import("//build/ours/cpu.gni")
 
-# Kernel-only glue: serial sink, emergency_write, clock/cpu. phys images
-# link //system/lib/logz4 directly and must not pull this target in — it
-# needs CpuLocal and gktl. The `log` console command that used to live here
-# moved to //kernel/commands with the rest of the kshell front end.
+# Kernel-only glue: routes logz4 TX/panic writes through the unified platform
+# debug console, installs IRQ-off ring append guards, and wires clock/cpu/domain
+# hooks. phys images link //system/lib/logz4 directly and must not pull this
+# target in — it needs CpuLocal and gktl.
 source_set("logz4") {
   sources = [ "kernel.cpp" ]
   public_deps = [ "//system/lib/logz4" ]
@@ -14,6 +14,7 @@ source_set("logz4") {
     "//kernel/lib/gktl:headers",
     "//kernel/lib/sampler:request",
     "//kernel/mm:headers",
+    "//kernel/platform:headers",
   ]
   visibility = [ "*" ]
 }
