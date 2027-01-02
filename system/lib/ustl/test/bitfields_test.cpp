@@ -69,6 +69,23 @@ constexpr auto test_field_at() -> bool {
 
 static_assert(test_field_at());
 
+// Fields without a start follow the one before them, wherever that one starts, and a disabled
+// field takes no room. Of an option given twice the first counts.
+constexpr auto test_layout() -> bool {
+    using namespace ustl::bitfields;
+    using Mixed = ustl::BitFields<
+        ustl::Field<Id<0>, Bits<2>>, ustl::Field<Id<1>, StartBit<8>, Bits<4>, Bits<9>>,
+        ustl::Field<Name<"off">, Id<2>, Bits<7>, Enable<false>>, ustl::Field<Id<3>, Bits<3>>>;
+    static_assert(Mixed::NUM_BITS == 15);
+    static_assert(sizeof(Mixed) == sizeof(std::uint16_t));
+    Mixed fields;
+    fields.set<0>(3).set<1>(0xf).set<2>(0x7f).set<3>(5);
+    return fields.into<std::uint16_t>() == 0x5f03 && fields.get<2>() == 0;
+}
+
+static_assert(test_layout());
+static_assert(ustl::BitFields<>::NUM_BITS == 0);
+
 constexpr auto test_natural_field() -> bool {
     AddrState addr;
     addr.set<FLAG>(true).set<ADDR>(0x1234'5678'9000ULL);

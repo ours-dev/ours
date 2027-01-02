@@ -4,6 +4,9 @@
 #ifndef USTL_BITFIELDS_HPP
 #define USTL_BITFIELDS_HPP 1
 
+#include <ustl/util/type_list.hpp>
+
+#include <array>
 #include <limits>
 #include <tuple>
 #include <type_traits>
@@ -69,171 +72,69 @@ namespace bitfields {
         using StorageUnitType = Value;
     };
 
+    template <typename... Options>
+    struct Field;
+
     namespace detail {
 
         inline constexpr std::size_t AUTOMATIC_START_BIT = std::numeric_limits<std::size_t>::max();
 
-        template <typename... Options>
-        struct HasId: std::false_type {};
+        /// Whether two options come from the same template, as `Bits<3>` and `Bits<1>` do.
+        template <typename Left, typename Right>
+        inline constexpr bool SAME_KIND = false;
 
-        template <auto Value, typename... Options>
-        struct HasId<Id<Value>, Options...>: std::true_type {};
+        template <template <auto> typename Kind, auto Left, auto Right>
+        inline constexpr bool SAME_KIND<Kind<Left>, Kind<Right>> = true;
 
-        template <typename Option, typename... Options>
-        struct HasId<Option, Options...>: HasId<Options...> {};
+        template <template <typename> typename Kind, typename Left, typename Right>
+        inline constexpr bool SAME_KIND<Kind<Left>, Kind<Right>> = true;
 
-        template <auto Default, typename... Options>
-        struct IdValue {
-            static constexpr auto VALUE = Default;
-        };
-
-        template <auto Default, auto Value, typename... Options>
-        struct IdValue<Default, Id<Value>, Options...> {
-            static constexpr auto VALUE = Value;
-        };
-
-        template <auto Default, typename Option, typename... Options>
-        struct IdValue<Default, Option, Options...>: IdValue<Default, Options...> {};
-
-        template <std::size_t Default, typename... Options>
-        struct BitsValue {
-            static constexpr std::size_t VALUE = Default;
-        };
-
-        template <std::size_t Default, std::size_t Value, typename... Options>
-        struct BitsValue<Default, Bits<Value>, Options...> {
-            static constexpr std::size_t VALUE = Value;
-        };
-
-        template <std::size_t Default, typename Option, typename... Options>
-        struct BitsValue<Default, Option, Options...>: BitsValue<Default, Options...> {};
-
-        template <std::size_t Default, typename... Options>
-        struct StartBitValue {
-            static constexpr std::size_t VALUE = Default;
-        };
-
-        template <std::size_t Default, std::size_t Value, typename... Options>
-        struct StartBitValue<Default, StartBit<Value>, Options...> {
-            static constexpr std::size_t VALUE = Value;
-        };
-
-        template <std::size_t Default, typename Option, typename... Options>
-        struct StartBitValue<Default, Option, Options...>: StartBitValue<Default, Options...> {};
-
-        template <bool Default, typename... Options>
-        struct EnableValue {
-            static constexpr bool VALUE = Default;
-        };
-
-        template <bool Default, bool Value, typename... Options>
-        struct EnableValue<Default, Enable<Value>, Options...> {
-            static constexpr bool VALUE = Value;
-        };
-
-        template <bool Default, typename Option, typename... Options>
-        struct EnableValue<Default, Option, Options...>: EnableValue<Default, Options...> {};
-
-        template <bool Default, typename... Options>
-        struct NaturalValue {
-            static constexpr bool VALUE = Default;
-        };
-
-        template <bool Default, bool Value, typename... Options>
-        struct NaturalValue<Default, Natural<Value>, Options...> {
-            static constexpr bool VALUE = Value;
-        };
-
-        template <bool Default, typename Option, typename... Options>
-        struct NaturalValue<Default, Option, Options...>: NaturalValue<Default, Options...> {};
-
+        /// The first of |Options| of |Default|'s kind, |Default| if there is none.
         template <typename Default, typename... Options>
-        struct TypeValue {
-            using Type = Default;
-        };
-
-        template <typename Default, typename Value, typename... Options>
-        struct TypeValue<Default, Type<Value>, Options...> {
-            using Type = Value;
-        };
-
-        template <typename Default, typename Option, typename... Options>
-        struct TypeValue<Default, Option, Options...>: TypeValue<Default, Options...> {};
+        using OptionOr = TypeAt<first_true({SAME_KIND<Options, Default>...}), Options..., Default>;
 
         template <typename T>
-        struct IsField: std::false_type {};
+        inline constexpr bool IS_FIELD = false;
 
-        template <typename T>
-        struct IsStorageUnit: std::false_type {};
+        template <typename... Options>
+        inline constexpr bool IS_FIELD<Field<Options...>> = true;
 
-        template <typename T>
-        struct IsStorageUnit<StorageUnit<T>>: std::true_type {};
-
-        template <std::size_t Cursor, typename... Fields>
-        struct LayoutExtent;
-
-        template <std::size_t Cursor>
-        struct LayoutExtent<Cursor> {
-            static constexpr std::size_t VALUE = Cursor;
+        template <std::size_t NumFields>
+        struct Layout {
+            std::array<std::size_t, NumFields> start_bits{};
+            std::size_t num_bits{};
+            bool overlaps{};
         };
 
-        template <std::size_t Cursor, typename Field, typename... Fields>
-        struct LayoutExtent<Cursor, Field, Fields...> {
-            static constexpr std::size_t START =
-                Field::START_BIT == AUTOMATIC_START_BIT ? Cursor : Field::START_BIT;
-            static_assert(START >= Cursor, "bit field start bit overlaps a preceding field");
-            static constexpr std::size_t END = START + (Field::ENABLE ? Field::BITS : 0);
-            static constexpr std::size_t VALUE = LayoutExtent<END, Fields...>::VALUE;
-        };
-
-        template <auto Query, std::size_t Cursor, typename... Fields>
-        struct LocatedField;
-
-        template <auto Query, std::size_t Cursor>
-        struct LocatedField<Query, Cursor> {
-            static_assert(false, "bit field ID does not exist");
-        };
-
-        template <bool Matches, auto Query, std::size_t Start, std::size_t NextCursor,
-                  typename Field, typename... Remaining>
-        struct LocatedFieldSelect;
-
-        template <auto Query, std::size_t Start, std::size_t NextCursor, typename Field,
-                  typename... Remaining>
-        struct LocatedFieldSelect<true, Query, Start, NextCursor, Field, Remaining...> {
-            using Type = Field;
-            static constexpr std::size_t OFFSET = Start;
-        };
-
-        template <auto Query, std::size_t Start, std::size_t NextCursor, typename Field,
-                  typename... Remaining>
-        struct LocatedFieldSelect<false, Query, Start, NextCursor, Field, Remaining...>
-            : LocatedField<Query, NextCursor, Remaining...> {};
-
-        template <auto Query, std::size_t Cursor, typename Field, typename... Remaining>
-        struct LocatedField<Query, Cursor, Field, Remaining...>
-            : LocatedFieldSelect<
-                  Query == Field::ID, Query,
-                  Field::START_BIT == AUTOMATIC_START_BIT ? Cursor : Field::START_BIT,
-                  (Field::START_BIT == AUTOMATIC_START_BIT ? Cursor : Field::START_BIT) +
-                      (Field::ENABLE ? Field::BITS : 0),
-                  Field, Remaining...> {};
-
-        template <typename Field, typename... Remaining>
-        consteval auto HasDuplicateId() -> bool {
-            return ((Field::ID == Remaining::ID) || ... || false);
+        /// Places the fields in order: each where it says, or else after the one before it. A
+        /// disabled field takes no room.
+        template <typename... Fields>
+        consteval auto lay_out() -> Layout<sizeof...(Fields)> {
+            Layout<sizeof...(Fields)> layout;
+            std::size_t index = 0;
+            template for (constexpr auto TAG: {std::type_identity<Fields>{}...}) {
+                using Field = typename decltype(TAG)::type;
+                auto const start =
+                    Field::START_BIT == AUTOMATIC_START_BIT ? layout.num_bits : Field::START_BIT;
+                layout.overlaps |= start < layout.num_bits;
+                layout.start_bits[index++] = start;
+                layout.num_bits = start + (Field::ENABLE ? Field::BITS : 0);
+            }
+            return layout;
         }
 
         template <typename... Fields>
-        struct HasDuplicateIds;
+        inline constexpr auto LAYOUT = lay_out<Fields...>();
 
-        template <>
-        struct HasDuplicateIds<>: std::false_type {};
-
-        template <typename Field, typename... Remaining>
-        struct HasDuplicateIds<Field, Remaining...>
-            : std::bool_constant<HasDuplicateId<Field, Remaining...>() ||
-                                 HasDuplicateIds<Remaining...>::value> {};
+        template <typename... Fields>
+        consteval auto has_duplicate_ids() -> bool {
+            // Each ID equals itself once, so any more matches are between two fields.
+            std::size_t num_matches = 0;
+            template for (constexpr auto ID: {Fields::ID...}) {
+                num_matches += (std::size_t{ID == Fields::ID} + ... + 0);
+            }
+            return num_matches != sizeof...(Fields);
+        }
 
         template <std::size_t Bits>
         struct DefaultStorage {
@@ -247,17 +148,25 @@ namespace bitfields {
         class BitFieldsImpl {
             using Self = BitFieldsImpl;
 
-            static_assert((IsField<Fields>::value && ...),
-                          "BitFields accepts only Field descriptors");
-            static_assert(!HasDuplicateIds<Fields...>::value, "BitFields has duplicated field IDs");
+            static_assert((IS_FIELD<Fields> && ...), "BitFields accepts only Field descriptors");
+            static_assert(!has_duplicate_ids<Fields...>(), "BitFields has duplicated field IDs");
+            static_assert(!LAYOUT<Fields...>.overlaps,
+                          "bit field start bit overlaps a preceding field");
             static_assert(std::is_integral_v<Storage> && std::is_unsigned_v<Storage>,
                           "BitFields storage must be an unsigned integer");
 
             template <auto Id>
-            using FieldFor = typename LocatedField<Id, 0, Fields...>::Type;
+            static consteval auto index_of() -> std::size_t {
+                constexpr auto INDEX = first_true({Id == Fields::ID...});
+                static_assert(INDEX < sizeof...(Fields), "bit field ID does not exist");
+                return INDEX;
+            }
 
             template <auto Id>
-            static constexpr std::size_t OFFSET_FOR = LocatedField<Id, 0, Fields...>::OFFSET;
+            using FieldFor = TypeAt<index_of<Id>(), Fields..., void>;
+
+            template <auto Id>
+            static constexpr std::size_t OFFSET_FOR = LAYOUT<Fields...>.start_bits[index_of<Id>()];
 
             static constexpr std::size_t STORAGE_BITS = std::numeric_limits<Storage>::digits;
 
@@ -331,7 +240,7 @@ namespace bitfields {
           public:
             using StorageUnit = Storage;
 
-            static constexpr std::size_t NUM_BITS = LayoutExtent<0, Fields...>::VALUE;
+            static constexpr std::size_t NUM_BITS = LAYOUT<Fields...>.num_bits;
             static constexpr std::size_t NUM_UNITS = 1;
             static_assert(NUM_BITS <= STORAGE_BITS, "bit fields span more than one storage unit");
 
@@ -426,7 +335,7 @@ namespace bitfields {
 
         template <typename... Args>
         struct MakeBitFields {
-            using Storage = typename DefaultStorage<LayoutExtent<0, Args...>::VALUE>::Type;
+            using Storage = typename DefaultStorage<LAYOUT<Args...>.num_bits>::Type;
             using Type = BitFieldsImpl<Storage, Args...>;
         };
 
@@ -439,25 +348,18 @@ namespace bitfields {
 
     template <typename... Options>
     struct Field {
-        static_assert(detail::HasId<Options...>::value, "each Field needs an Id option");
+        static_assert((detail::SAME_KIND<Options, Id<0>> || ...), "each Field needs an Id option");
 
-        using ValueType = typename detail::TypeValue<std::size_t, Options...>::Type;
-        static constexpr auto ID = detail::IdValue<std::size_t{0}, Options...>::VALUE;
-        static constexpr std::size_t BITS = detail::BitsValue<1, Options...>::VALUE;
+        using ValueType = typename detail::OptionOr<Type<std::size_t>, Options...>::ValueType;
+        static constexpr auto ID = detail::OptionOr<Id<std::size_t{0}>, Options...>::ID;
+        static constexpr std::size_t BITS = detail::OptionOr<Bits<1>, Options...>::BITS;
         static constexpr std::size_t START_BIT =
-            detail::StartBitValue<detail::AUTOMATIC_START_BIT, Options...>::VALUE;
-        static constexpr bool ENABLE = detail::EnableValue<true, Options...>::VALUE;
-        static constexpr bool NATURAL = detail::NaturalValue<false, Options...>::VALUE;
+            detail::OptionOr<StartBit<detail::AUTOMATIC_START_BIT>, Options...>::START_BIT;
+        static constexpr bool ENABLE = detail::OptionOr<Enable<true>, Options...>::ENABLE;
+        static constexpr bool NATURAL = detail::OptionOr<Natural<false>, Options...>::NATURAL;
 
         static_assert(BITS > 0, "a bit field must contain at least one bit");
     };
-
-    namespace detail {
-
-        template <typename... Options>
-        struct IsField<Field<Options...>>: std::true_type {};
-
-    } // namespace detail
 
     // Convenience alias for the common case where a field's Id (typically an
     // enum whose value is the bit's position, e.g. `Cr0Bits::Wp = 16`) already
