@@ -79,15 +79,23 @@ namespace {
         // Past the largest size class, so that the storage is a block of pages as well.
         constexpr auto COUNT = usize{4 * PAGE_SIZE};
         ktl::Vec<u8> vec;
+        auto alive = 0;
+        ktl::Vec<Token> tokens;
         {
             arch::AutoInterruptDisabler const irq;
             task::AutoPreemptDisabler const preempt;
             ASSERT_FALSE(vec.try_push_back(u8{7}, mm::ALLOC_ATOMIC).is_err());
             ASSERT_FALSE(vec.try_resize(COUNT, mm::ALLOC_ATOMIC).is_err());
+            for (auto i = 0; i < 6; ++i) {
+                ASSERT_FALSE(tokens.try_emplace_back_with(mm::ALLOC_ATOMIC, alive).is_err());
+            }
         }
         EXPECT_EQ(vec.size(), COUNT);
         EXPECT_EQ(vec[0], u8{7});
         EXPECT_EQ(vec[COUNT - 1], u8{0});
+        EXPECT_EQ(alive, 6);
+        tokens.clear();
+        EXPECT_EQ(alive, 0);
     }
 
     KTEST(KtlVec, WhatTheHeapCannotServeIsAnErrorAndChangesNothing) {
@@ -95,6 +103,7 @@ namespace {
         ASSERT_FALSE(vec.try_push_back(u8{7}).is_err());
         EXPECT_TRUE(vec.try_reserve(heap::KMALLOC_MAX_SIZE + 1).unwrap_err() == Error::OutOfMemory);
         EXPECT_TRUE(vec.try_resize(heap::KMALLOC_MAX_SIZE + 1).unwrap_err() == Error::OutOfMemory);
+        EXPECT_TRUE(vec.try_insert(vec.size() + 1, u8{9}).unwrap_err() == Error::InvArgs);
 
         ktl::Vec<u64> wide;
         EXPECT_TRUE(wide.try_reserve(~usize{0}).unwrap_err() == Error::CapacityOverflow);

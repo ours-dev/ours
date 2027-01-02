@@ -25,10 +25,13 @@ auto vpanic(std::string_view) -> void {
 }
 } // namespace ours
 
+namespace {
+std::mutex FAILURE_LOCK;
+} // namespace
+
 auto NoteFailures::report(hsien::Failure const &failure) -> void {
     // A test's own threads report beside it, as they may to the kernel's log.
-    static std::mutex LOCK;
-    std::scoped_lock const guard{LOCK};
+    std::scoped_lock const guard{FAILURE_LOCK};
     FAILURES.push_back(std::string{failure.test_name} + ": " + failure.message);
 }
 
@@ -45,6 +48,7 @@ auto current_thread() -> void const * {
 }
 
 auto framework_error(char const *what) -> void {
+    std::scoped_lock const guard{FAILURE_LOCK};
     FRAMEWORK_ERRORS += 1;
     FAILURES.push_back(std::string{"framework: "} + what);
 }

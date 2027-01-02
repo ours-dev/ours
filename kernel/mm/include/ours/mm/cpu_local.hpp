@@ -350,14 +350,14 @@ class CpuLocal::Object final {
     FORCE_INLINE
     auto get() -> T & {
         DEBUG_ASSERT(OBJECTS_BUILT, "a per-CPU object is used before CpuLocal::init() made it");
-        return reinterpret_cast<T &>(CpuLocal::access(m_storage));
+        return *std::launder(reinterpret_cast<T *>(&CpuLocal::access(m_storage)));
     }
 
     /// |cpu|'s T.
     FORCE_INLINE
     auto get(CpuNum const cpu) -> T & {
         DEBUG_ASSERT(OBJECTS_BUILT, "a per-CPU object is used before CpuLocal::init() made it");
-        return reinterpret_cast<T &>(CpuLocal::access(m_storage, cpu));
+        return *std::launder(reinterpret_cast<T *>(&CpuLocal::access(m_storage, cpu)));
     }
 
     /// The value of |Field| in the calling CPU's T, read in one instruction.
@@ -368,7 +368,18 @@ class CpuLocal::Object final {
     FORCE_INLINE
     auto read() {
         DEBUG_ASSERT(OBJECTS_BUILT, "a per-CPU object is used before CpuLocal::init() made it");
-        return CpuLocal::read(reinterpret_cast<T &>(m_storage).*Field);
+        // Compute the field byte offset from CPU 0's live constructed T rather than forming a T &
+        // over the unconstructed linker template bytes in m_storage ([basic.life]/7). The address
+        // difference cancels the base pointer and folds to a constant offset.
+        auto const &live = get(CpuNum{0});
+        auto const &member = live.*Field;
+        using FieldType = std::remove_cvref_t<decltype(member)>;
+        static_assert(CpuLocalValue<FieldType> && sizeof(FieldType) <= sizeof(usize),
+                      "CpuLocal::Object::read requires a register-sized CpuLocalValue field");
+        auto const offset = reinterpret_cast<usize>(std::addressof(member)) -
+                            reinterpret_cast<usize>(std::addressof(live));
+        return ArchCpuLocal::read<FieldType>(
+            VirtAddr{reinterpret_cast<usize>(m_storage.data()) + offset});
     }
 
     /// Makes |cpu|'s T, for the function CPU_LOCAL_OBJECT defines, which CpuLocal::init() calls.

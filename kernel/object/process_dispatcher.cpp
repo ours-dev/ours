@@ -539,6 +539,9 @@ namespace {
         }
 
         auto &mapping = static_cast<mm::VmMapping &>(node);
+        if (!mapping.is_active()) {
+            return;
+        }
         mapping.get_lock().assert_held_shared();
         auto vmo = mapping.vmo_locked();
         char vmo_name[MAX_NAME_LEN] = {};

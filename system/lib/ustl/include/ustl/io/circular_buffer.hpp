@@ -10,6 +10,7 @@
 #include <ustl/result.hpp>
 
 #include <memory>
+#include <new>
 #include <type_traits>
 #include <utility>
 
@@ -22,7 +23,7 @@ namespace ustl::io {
 /// scancodes drops the stalest input instead of the newest.
 ///
 /// Default construction allocates nothing, so an instance can live as a
-/// static object built before the heap exists; call `resize()` once the
+/// static object built before the heap exists; call `try_resize()` once the
 /// allocator is up to give it capacity. Until then the buffer holds
 /// nothing and every push is discarded.
 ///
@@ -45,6 +46,9 @@ class CircularBuffer final {
     using pointer = value_type *;
 
     constexpr CircularBuffer() noexcept = default;
+
+    constexpr explicit CircularBuffer(allocator_type allocator) noexcept
+        : m_allocator(std::move(allocator)) {}
 
     CircularBuffer(CircularBuffer const &) = delete;
     auto operator=(CircularBuffer const &) -> CircularBuffer & = delete;
@@ -92,17 +96,26 @@ class CircularBuffer final {
         return m_capacity;
     }
 
-    /// Gives the buffer a new capacity, discarding whatever it held. The
-    /// contents are dropped rather than migrated because a ring that has
-    /// wrapped has no meaningful order to preserve across a resize, and
-    /// the one caller does this during init while the buffer is empty.
-    auto resize(size_type capacity) noexcept -> Result<void, collections::Error> {
+    /// Gives the buffer a new capacity, discarding whatever it held.
+    ///
+    /// Behavior: contents are dropped rather than migrated because a ring that has wrapped has no
+    /// meaningful order to preserve across a resize, and callers do this during init while the
+    /// buffer is empty.
+    ///
+    /// Returns:
+    /// - Ok: capacity() is |capacity|
+    /// - the allocator's Error, leaving the buffer unchanged
+    template <typename... Hints>
+        requires collections::AllocatorFor<A, T, Hints...>
+    [[nodiscard]]
+    auto try_resize(size_type const capacity, Hints const... hints) noexcept
+        -> Result<void, collections::Error> {
         if (capacity == 0U) {
             release();
             return ok();
         }
 
-        auto fresh = m_allocator.try_allocate(capacity);
+        auto fresh = m_allocator.try_allocate(capacity, hints...);
         if (fresh.is_err()) {
             return err(fresh.unwrap_err());
         }
@@ -113,27 +126,41 @@ class CircularBuffer final {
         return ok();
     }
 
-    /// Appends |value|, dropping the oldest element if the ring is full.
-    /// Returns nothing on purpose: overwriting is the defined behaviour of
-    /// a full ring, not a failure. A push into a buffer that has no
-    /// capacity yet -- see the class comment -- is silently discarded.
-    auto push_back(value_type const &value) noexcept -> void {
+    /// Constructs an element at the back from |args|, dropping the oldest element if the ring is
+    /// full.
+    ///
+    /// Behavior: overwriting is the defined behaviour of a full ring, not a failure; a push into a
+    /// buffer that has no capacity yet is silently discarded.
+    template <typename... Args>
+        requires std::is_constructible_v<T, Args &&...>
+    auto emplace_back(Args &&...args) noexcept -> void {
         if (m_capacity == 0U) {
             return;
         }
 
-        auto *const slot = m_data + (m_head + m_size) % m_capacity;
         if (m_size == m_capacity) {
             // Full: the slot is the oldest element's, so that one goes first and the head follows
-            // it round. Copied before, since |value| may be that element.
-            auto copy = value;
-            std::destroy_at(slot);
-            std::construct_at(slot, std::move(copy));
-            m_head = (m_head + 1U) % m_capacity;
+            // it round. Constructed before destroying, since |args| may refer to that element.
+            value_type replacement(std::forward<Args>(args)...);
+            auto *const raw = m_data + m_head;
+            std::destroy_at(std::launder(raw));
+            std::construct_at(raw, std::move(replacement));
+            m_head = advance(m_head);
         } else {
-            std::construct_at(slot, value);
+            std::construct_at(m_data + index_at(m_size), std::forward<Args>(args)...);
             m_size += 1U;
         }
+    }
+
+    /// Appends |value|, dropping the oldest element if the ring is full.
+    auto push_back(value_type const &value) noexcept -> void
+        requires std::is_copy_constructible_v<T>
+    {
+        emplace_back(value);
+    }
+
+    auto push_back(value_type &&value) noexcept -> void {
+        emplace_back(std::move(value));
     }
 
     [[nodiscard]]
@@ -142,33 +169,51 @@ class CircularBuffer final {
             return NONE;
         }
 
-        auto result = Option<value_type>(std::move(m_data[m_head]));
-        std::destroy_at(m_data + m_head);
-        m_head = (m_head + 1U) % m_capacity;
+        auto *const head = slot(m_head);
+        auto result = Option<value_type>(std::move(*head));
+        std::destroy_at(head);
+        m_head = advance(m_head);
         m_size -= 1U;
         return result;
     }
 
     [[nodiscard]]
     auto front() noexcept -> Option<reference> {
-        return empty() ? NONE : Option<reference>(m_data[m_head]);
+        return empty() ? NONE : Option<reference>(*slot(m_head));
     }
 
     [[nodiscard]]
     auto back() noexcept -> Option<reference> {
-        return empty() ? NONE : Option<reference>(m_data[(m_head + m_size - 1U) % m_capacity]);
+        return empty() ? NONE : Option<reference>(*slot(index_at(m_size - 1U)));
     }
 
     auto clear() noexcept -> void {
         while (!empty()) {
-            std::destroy_at(m_data + m_head);
-            m_head = (m_head + 1U) % m_capacity;
+            std::destroy_at(slot(m_head));
+            m_head = advance(m_head);
             m_size -= 1U;
         }
         m_head = 0U;
     }
 
   private:
+    /// Index |offset| slots past m_head without adding m_head + offset (overflow-safe).
+    [[nodiscard]]
+    auto index_at(size_type const offset) const noexcept -> size_type {
+        auto const tail_room = m_capacity - m_head;
+        return offset < tail_room ? m_head + offset : offset - tail_room;
+    }
+
+    [[nodiscard]]
+    auto advance(size_type const index) const noexcept -> size_type {
+        return index == m_capacity - 1U ? 0U : index + 1U;
+    }
+
+    [[nodiscard]]
+    auto slot(size_type const index) noexcept -> pointer {
+        return std::launder(m_data + index);
+    }
+
     auto release() noexcept -> void {
         clear();
         m_allocator.deallocate(std::exchange(m_data, nullptr), std::exchange(m_capacity, 0U));
