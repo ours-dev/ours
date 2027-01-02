@@ -6,7 +6,8 @@
 //
 //   - the boot CPU's idle thread runs on its own guarded stack, as every other
 //     CPU's does, and the boot thread is gone;
-//   - a thread killed before it was started is Dead without having run;
+//   - a thread killed before it was started exits as any other does, telling
+//     its callbacks, and its entry never runs;
 //   - a thread suspended before it was started parks ahead of its entry;
 //   - a thread that exits lets go of the wait queues it owns, and none is given
 //     to it from then on.
@@ -15,9 +16,12 @@
 // path's doing.
 #include <ours/cpu.hpp>
 #include <ours/cpu_mask.hpp>
+#include <ours/mm/alloc_flags.hpp>
+#include <ours/mm/vm_aspace.hpp>
 #include <ours/sync/event.hpp>
 #include <ours/task/owned_wait_queue.hpp>
 #include <ours/task/thread.hpp>
+#include <ours/task/user_thread_callbacks.hpp>
 #include <ours/time/clock.hpp>
 #include <ours/time/timer.hpp>
 
@@ -25,6 +29,7 @@
 
 #include "owned_wait_queue_test_access.hpp"
 #include "scheduler_test_access.hpp"
+#include <heap/new.hpp>
 #include <ktest/ktest.hpp>
 
 namespace ours {
@@ -112,8 +117,7 @@ namespace {
         ASSERT_NONNULL(thread);
 
         EXPECT_OK(thread->kill());
-        EXPECT_TRUE(thread->is_state_dead(), "it is Dead at once");
-        EXPECT_OK(thread->resume(), "a resume finds nothing to start");
+        EXPECT_OK(thread->resume(), "a resume does not take the kill back");
         auto retcode = i32{-1};
         EXPECT_OK(thread->join(&retcode, deadline_after(LOST_AFTER)));
         EXPECT_FALSE(ran.load(std::memory_order_acquire), "its entry never ran");
@@ -133,6 +137,47 @@ namespace {
                     "it leaves the list");
         auto _ = Thread::Current::sleep_for(WOULD_HAVE_RUN, task::Interruptible::No);
         EXPECT_FALSE(ran.load(std::memory_order_acquire), "its entry never ran");
+    }
+
+    /// What a user thread's layer is told of its end, in order.
+    struct EndNotes final: public task::UserThreadCallbacks {
+        auto on_suspend() -> void override {}
+        auto on_resume() -> void override {}
+        auto on_user_exception(task::ExceptionContext const &) -> task::ExceptionOutcome override {
+            return task::ExceptionOutcome::End;
+        }
+        auto on_exit() -> void override {
+            has_exited.store(true, std::memory_order_release);
+        }
+        auto on_destroy() -> void override {
+            had_exited = has_exited.load(std::memory_order_acquire);
+            // The last touch: the test frees this once it reads it.
+            is_destroyed.store(true, std::memory_order_release);
+        }
+
+        std::atomic<bool> ran{false};
+        std::atomic<bool> has_exited{false};
+        bool had_exited = false;
+        std::atomic<bool> is_destroyed{false};
+    };
+
+    KTEST(ThreadLife, AUserThreadKilledBeforeItStartsTellsItsCallbacks) {
+        auto *const notes = new (mm::ALLOC_KERNEL) EndNotes;
+        ASSERT_NONNULL(notes);
+        auto *const thread =
+            Thread::spawn("life/user", note_that_it_ran, &notes->ran, task::DEFAULT_PRIORITY);
+        if (thread == nullptr) {
+            delete notes;
+            FAIL("the thread is made");
+        }
+        thread->attach_user_thread(*notes, *mm::VmAspace::kernel_aspace());
+
+        EXPECT_OK(thread->kill());
+        ASSERT_TRUE(poll_until([&] { return notes->is_destroyed.load(std::memory_order_acquire); }),
+                    "it is freed; leaking its callbacks");
+        EXPECT_TRUE(notes->had_exited, "told of the exit before it was freed");
+        EXPECT_FALSE(notes->ran.load(std::memory_order_acquire), "its entry never ran");
+        delete notes;
     }
 
     KTEST(ThreadLife, AThreadSuspendedBeforeItStartsParksAheadOfItsEntry) {
