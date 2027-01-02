@@ -42,7 +42,10 @@ static ObjectCache<Thread> THREAD_CACHE;
 
 INIT_CODE
 static auto init_thread_cache() -> void {
-    if (Status::Ok != THREAD_CACHE.init("ThreadCache", mm::MemCache::Options::Folio)) {
+    using Options = mm::MemCache::Options;
+
+    // On a cache line, so which members share one is the same for every thread.
+    if (Status::Ok != THREAD_CACHE.init("ThreadCache", Options::Folio | Options::CacheAlign)) {
         panic("Failed to create the object cache for Thread");
     }
     log::trace("ThreadCache has been created");
@@ -76,14 +79,15 @@ auto to_string(Thread::State state) -> char const * {
 
 Thread::Thread(KoId tid, char const *name, BaseProfile const &profile)
     // Initializer order follows the member declaration order in thread.hpp.
-    : m_arch_thread()
+    : m_flags()
+    , m_arch_thread()
     , m_name(name)
     , m_aspace()
     , m_user_callbacks(nullptr)
     , m_stack()
     , m_tid(tid)
-    , m_flags()
     , m_state(State::Initial)
+    , m_is_idle(false)
     , m_signals()
     , m_scheduler_state(profile)
     , m_preemption_state()

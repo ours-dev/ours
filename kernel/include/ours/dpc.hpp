@@ -30,6 +30,11 @@ enum class DpcPriority {
     Count,
 };
 
+// Every byte a thread is made of has a name: a gap is a padding member, sized to be renamed into
+// the next field that needs the room.
+#pragma clang diagnostic push
+#pragma clang diagnostic error "-Wpadded"
+
 /// A deferred callback, run later on the enqueuing CPU's `DpcRunner` worker thread, for interrupt
 /// or scheduler context where the work must not run inline or must not block. A bare descriptor,
 /// linked and unlinked by reference: the owner keeps it alive and at a fixed address while
@@ -88,6 +93,12 @@ class Dpc final: public ustl::collections::intrusive::ListBaseHook<> {
     /// Written under the lock of the queue m_queue names. Setting Idle is the queue's last touch of
     /// the Dpc, which its owner may free as soon as it reads that.
     std::atomic<State> m_state{State::Idle};
+    [[maybe_unused]]
+    u8 m_padding0{};
+    [[maybe_unused]]
+    u16 m_padding1{};
+    [[maybe_unused]]
+    u32 m_padding2{};
 
     /// The queue it is on or was last on, null until it is first enqueued. Once set, it changes
     /// only under that queue's lock, so it is read, that lock taken, and read again
@@ -97,6 +108,7 @@ class Dpc final: public ustl::collections::intrusive::ListBaseHook<> {
     Func m_func;
     void *m_arg;
 };
+#pragma clang diagnostic pop
 
 /// One tier of one CPU: a queue of Dpcs and the worker thread that runs them.
 class DpcQueue {

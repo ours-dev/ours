@@ -321,8 +321,8 @@ Whether this thread is a per-CPU idle thread.
 
 **Behavior**
 
-reads m_flags without its lock because Idle is set once during
-IdlePowerThread::init() before publication and never changes.
+the answer never changes once the thread can run, so any CPU may ask with no
+lock held.
 
 ## ours::task::Thread::get_resource_lock
 
