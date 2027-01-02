@@ -596,7 +596,7 @@ def cpus(debugger: lldb.SBDebugger, command: str, exe_ctx: lldb.SBExecutionConte
             bad = _canary(sched, "ours::task::Scheduler")
             if bad:
                 notes.append(f"scheduler {bad}")
-            fair_q = _word(_child(sched, "m_fair", "m_queue", "m_num_queued"))
+            fair_q = _word(_child(sched, "m_fair", "m_num_queued"))
             dl_q = _word(_child(sched, "m_deadline", "m_num_queued"))
             queued = "?" if fair_q is None or dl_q is None else str(fair_q + dl_q)
             total = _fixed(_child(sched, "m_fair", "m_load"))

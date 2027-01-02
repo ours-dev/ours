@@ -10,7 +10,6 @@
 #include <ours/sync/seqlock.hpp>
 #include <ours/task/auto_preempt_disabler.hpp>
 #include <ours/task/idle_power_thread.hpp>
-#include <ours/task/schedule.hpp>
 #include <ours/task/scheduler.hpp>
 #include <ours/time/clock.hpp>
 #include <ours/time/timer_queue.hpp>

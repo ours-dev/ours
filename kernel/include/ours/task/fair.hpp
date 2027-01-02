@@ -6,25 +6,24 @@
 #include <ours/assert.hpp>
 #include <ours/chrono.hpp>
 #include <ours/compiler.hpp>
-#include <ours/task/schedule.hpp>
 #include <ours/task/scheduler_common.hpp>
 #include <ours/task/scheduler_state.hpp>
 
-#include <array>
 #include <atomic>
 
 #include <gktl/canary.hpp>
 #include <ustl/collections/intrusive/set.hpp>
-#include <ustl/function/function.hpp>
-#include <ustl/option.hpp>
 
 namespace ours::task::sched {
-/// Fair (EEVDF) discipline's per-CPU waiting tree, running pointer, and virtual-time sums.
+/// Fair (EEVDF) discipline's per-CPU run queue, running pointer, virtual-time sums, nomination
+/// slot, and relaxed load hints.
 ///
-/// Held directly inside each CPU's `FairScheduler` instance under outer `Scheduler`'s run queue
-/// lock.
+/// Embedded directly in per-CPU `Scheduler`; queue mutations execute under outer `Scheduler`'s
+/// run queue lock through global `FairDiscipline`.
 class FairRunQueue {
     using Self = FairRunQueue;
+    friend class FairDiscipline;
+    friend struct task::SchedulerTestAccess;
 
   public:
     FORCE_INLINE
@@ -178,6 +177,24 @@ class FairRunQueue {
         m_num_queued -= 1;
     }
 
+    /// The number of active Normal threads on this CPU, running thread included.
+    ///
+    /// Behavior: exact under this CPU's run queue lock, and a relaxed hint when read unlocked.
+    [[nodiscard]]
+    FORCE_INLINE
+    auto num_runnable() const -> usize {
+        return m_num_runnable.load(std::memory_order_relaxed);
+    }
+
+    /// The combined weight of active Normal threads counted by `num_runnable()`.
+    ///
+    /// Behavior: exact under this CPU's run queue lock, and an independent relaxed hint without it.
+    [[nodiscard]]
+    FORCE_INLINE
+    auto load() const -> Weight {
+        return m_load.load(std::memory_order_relaxed);
+    }
+
   private:
     [[nodiscard]]
     FORCE_INLINE
@@ -205,121 +222,14 @@ class FairRunQueue {
     /// The origin offsets are measured against; kept near the mean to prevent overflow.
     SchedDuration zero_vruntime_;
     usize m_num_queued = 0;
-};
 
-/// Per-CPU EEVDF scheduler for `DisciplineKind::Normal`, owning its `FairRunQueue`, nomination slot,
-/// atomic weight hints, and hierarchical `SchedDomain` balancing policy directly.
-class FairScheduler final: public ISchedule {
-    friend struct task::SchedulerTestAccess;
-
-  public:
-    /// Binds this per-CPU schedule instance to |cpu| and publishes it in the peer-hint table.
-    auto init(CpuNum const cpu) -> void {
-        DEBUG_ASSERT(cpu < MAX_CPU);
-        m_cpu = cpu;
-        INSTANCES[cpu] = this;
-    }
-
-    /// The number of active Normal threads on this CPU, running thread included.
-    ///
-    /// Behavior: exact under this CPU's run queue lock, and a relaxed hint when read unlocked.
-    [[nodiscard]]
-    FORCE_INLINE
-    auto num_runnable() const -> usize {
-        return m_num_runnable.load(std::memory_order_relaxed);
-    }
-
-    /// The combined weight of active Normal threads counted by `num_runnable()`.
-    ///
-    /// Behavior: exact under this CPU's run queue lock, and an independent relaxed hint without it.
-    [[nodiscard]]
-    FORCE_INLINE
-    auto load() const -> Weight {
-        return m_load.load(std::memory_order_relaxed);
-    }
-
-    auto enqueue_thread(Thread &thread, EnqueueOptions options) -> void override;
-    [[nodiscard]]
-    auto dequeue_thread(Thread &thread, DequeueOptions options) -> bool override;
-
-    auto yield_thread(Thread &curr) -> void override;
-    [[nodiscard]]
-    auto yield_to_thread(Thread &curr, Thread &next) -> bool override;
-
-    [[nodiscard]]
-    auto pick_thread(Thread &curr) -> Thread * override;
-    auto put_prev_thread(Thread &prev) -> void override;
-    auto set_next_thread(Thread &next) -> void override;
-
-    [[nodiscard]]
-    auto update_thread(Thread &curr, SchedDuration elapsed) -> bool override;
-    [[nodiscard]]
-    auto next_event(SchedTime at) -> ustl::Option<SchedTime> override;
-    [[nodiscard]]
-    auto unpark_preempt(Thread &curr, Thread &thread) -> bool override;
-
-    [[nodiscard]]
-    auto profile_changed(Thread &curr, Thread &target, EffectiveProfile const &old_ep)
-        -> bool override;
-    auto switched_from(Thread &target) -> void override;
-    [[nodiscard]]
-    auto switched_to(Thread &curr, Thread &target) -> bool override;
-
-    [[nodiscard]]
-    auto on_thread_unpark(Thread &curr, Thread &thread, bool preempted, CpuMask const &pending)
-        -> CpuMask override;
-    [[nodiscard]]
-    auto on_thread_affinity_changed(Thread &thread) -> CpuMask override;
-
-    [[nodiscard]]
-    auto select_thread_cpu(Thread &thread, CpuNum prev_cpu, UnparkOptions options)
-        -> CpuNum override;
-    [[nodiscard]]
-    auto balance(BalanceMode mode, Puller &puller) -> usize override;
-    auto on_cpu_offline() -> void override;
-    auto for_each_waiting(ustl::function::Function<bool(Thread &)> const &visit) -> void override;
-
-  private:
-    [[nodiscard]]
-    FORCE_INLINE
-    static auto of(CpuNum const cpu) -> FairScheduler const & {
-        DEBUG_ASSERT(cpu < MAX_CPU && INSTANCES[cpu] != nullptr);
-        return *INSTANCES[cpu];
-    }
-
-    [[nodiscard]]
-    static auto pick_near(CpuNum from, CpuMask const &candidates) -> CpuNum;
-
-    [[nodiscard]]
-    auto find_idle_peer(Thread const &waiter, CpuMask const &except) const -> CpuMask;
-
-    [[nodiscard]]
-    FORCE_INLINE
-    auto evaluate_next_thread(Thread &curr) -> Thread *;
-    [[nodiscard]]
-    auto try_to_delay_dequeue(SchedulerState &ctx, DequeueOptions options) const -> bool;
-    auto adjust_vlag(SchedulerState &ctx, EnqueueOptions options) -> void;
-    auto update_vlag(SchedulerState &object) -> void;
-    auto collect_debt() -> void;
-
-    static auto start_request(SchedulerState &object) -> void;
-    static auto resume_request(SchedulerState &object) -> void;
-    [[nodiscard]]
-    static auto owed_limit(SchedulerState const &object) -> WeightedTime;
-    [[nodiscard]]
-    static auto take_owed(SchedulerState &object, bool is_alone) -> WeightedTime;
-
-    FairRunQueue m_queue;
     Thread *m_nominated = nullptr;
     std::atomic<Weight> m_load{};
     std::atomic<usize> m_num_runnable{};
     static_assert(decltype(m_load)::is_always_lock_free);
     static_assert(decltype(m_num_runnable)::is_always_lock_free);
     TimePoint<> m_next_balance{};
-    CpuNum m_cpu = 0;
     bool m_had_cpu = false;
-
-    static inline std::array<FairScheduler *, MAX_CPU> INSTANCES{};
 };
 
 } // namespace ours::task::sched

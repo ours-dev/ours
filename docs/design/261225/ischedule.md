@@ -1,7 +1,7 @@
 # ischedule: stateful per-CPU discipline schedulers with outer locking and hierarchical domains
 
 **Date**: 2026-12-25
-**Status**: Implemented
+**Status**: Superseded by `.agents/tasks/sched-discipline/DESIGN.md` (2027-01-02: `ISchedule` retired in favor of global stateless `ours::task::sched::Discipline` singletons operating on per-CPU `FairRunQueue` / `DeadlineRunQueue` data owned by `Scheduler`)
 
 ## Problem
 

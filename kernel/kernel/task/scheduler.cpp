@@ -27,7 +27,6 @@
 #include <ours/mm/cpu_node_map.hpp>
 #include <ours/task/auto_preempt_disabler.hpp>
 #include <ours/task/idle_power_thread.hpp>
-#include <ours/task/schedule.hpp>
 #include <ours/task/scheduler.hpp>
 #include <ours/task/scheduler_state.hpp>
 #include <ours/task/thread.hpp>
@@ -56,8 +55,10 @@ using ours::sync::SpinLock;
 namespace ours::task {
 using sched::BalanceMode;
 using sched::DequeueOptions;
+using sched::Discipline;
 using sched::EnqueueOptions;
-using sched::ISchedule;
+using sched::PreemptReason;
+using sched::Puller;
 namespace {
     // Of the context switches: those to the idle thread, and those that took the CPU from a thread
     // that would have gone on. A switch is both when that thread may not stay, by its budget or its
@@ -117,26 +118,18 @@ struct Scheduler::Local {
         }
     }
 
-    FORCE_INLINE
-    static auto schedule_unlocked(Scheduler &self, DisciplineKind const discipline) -> ISchedule & {
-        auto *const schedule = self.m_schedules[std::to_underlying(discipline)];
-        DEBUG_ASSERT(schedule != nullptr, "No scheduler for discipline[{}]",
-                     std::to_underlying(discipline));
-        return *schedule;
-    }
-
     template <typename Visit>
     TA_REQUIRES(self.get_lock())
     static auto for_each_waiting(Scheduler &self, Visit &&visit) -> void {
         bool more = true;
-        for (auto const discipline: DISCIPLINES_BY_RANK) {
-            if (auto *const schedule = self.m_schedules[std::to_underlying(discipline)];
-                schedule != nullptr && more) {
-                schedule->for_each_waiting([&visit, &more](Thread &thread) -> bool {
-                    more = visit(thread);
-                    return more;
-                });
+        for (auto const kind: DISCIPLINES_BY_RANK) {
+            if (!more) {
+                break;
             }
+            Discipline::of(kind).for_each_waiting(self, [&visit, &more](Thread &thread) -> bool {
+                more = visit(thread);
+                return more;
+            });
         }
     }
 
@@ -194,7 +187,7 @@ struct Scheduler::Local {
             recompute();
 
             if (update.old_ep.discipline != context.m_profile.effective.discipline) {
-                Impl::schedule_of(scheduler, update.old_ep.discipline).switched_from(target);
+                Discipline::of(update.old_ep.discipline).switched_from(scheduler, target);
             }
 
             scheduler.enqueue_thread(&target, EnqueueOptions::Restore);
@@ -213,7 +206,7 @@ struct Scheduler::Local {
     }
 };
 
-auto sched::ISchedule::Puller::note_look() -> void {
+auto sched::Puller::note_look() -> void {
     if (!m_looked) {
         m_looked = true;
         m_look_start = time::SteadyClock::now();
@@ -221,7 +214,7 @@ auto sched::ISchedule::Puller::note_look() -> void {
     }
 }
 
-auto sched::ISchedule::Puller::pull_from(CpuNum const victim_cpu, SelectFn const &select)
+auto sched::Puller::pull_from(CpuNum const victim_cpu, SelectFn const select)
     -> ustl::Option<usize> {
     auto &thief = Scheduler::of(m_thief);
     thief.m_canary.verify<Scheduler>();
@@ -240,11 +233,11 @@ auto sched::ISchedule::Puller::pull_from(CpuNum const victim_cpu, SelectFn const
 
         auto const active_mask = Scheduler::peek_active_mask();
         auto const thief_cpu = m_thief;
-        IsMovableFn const movable = [thief_cpu, active_mask](Thread const &queued) -> bool {
+        auto const movable = [thief_cpu, active_mask](Thread const &queued) -> bool {
             return is_movable(queued, thief_cpu, active_mask);
         };
 
-        count = select(Scheduler::Impl::schedule_of(victim, m_discipline), movable, batch);
+        count = select(victim, movable, batch);
         DEBUG_ASSERT(count <= batch.size());
         for (usize i = 0; i < count; ++i) {
             victim.detach_thread(batch[i]);
@@ -261,8 +254,6 @@ auto sched::ISchedule::Puller::pull_from(CpuNum const victim_cpu, SelectFn const
         if (thief.is_state_active()) {
             for (usize i = 0; i < count; ++i) {
                 thief.attach_thread(batch[i], EnqueueOptions::None);
-                Scheduler::Impl::schedule_of(thief, batch[i]->scheduler_state().discipline())
-                    .on_thread_migrated(*batch[i], m_thief);
             }
             queued_on_thief = true;
         }
@@ -290,25 +281,21 @@ auto Scheduler::waiter_for(CpuNum const thief) -> ustl::Option<Waiter> {
     if (!is_state_active()) {
         return ustl::NONE;
     }
-    // One object to capture: the walk's callback holds no more than three pointers' worth.
-    struct {
-        CpuNum thief;
-        CpuMask active;
-        usize num_left;
-        ustl::Option<Thread &> found;
-    } walk{thief, peek_active_mask(), sched_balance::MAX_SCAN, ustl::NONE};
-    m_fair.for_each_waiting([&walk](Thread &queued) -> bool {
-        if (is_movable(queued, walk.thief, walk.active)) {
-            walk.found = ustl::Option<Thread &>{queued};
+    auto const active = peek_active_mask();
+    usize num_left = sched_balance::MAX_SCAN;
+    ustl::Option<Thread &> found = ustl::NONE;
+    Discipline::of(DisciplineKind::Normal).for_each_waiting(*this, [&](Thread &queued) -> bool {
+        if (is_movable(queued, thief, active)) {
+            found = ustl::Option<Thread &>{queued};
             return false;
         }
-        walk.num_left -= 1;
-        return walk.num_left > 0;
+        num_left -= 1;
+        return num_left > 0;
     });
-    if (walk.found.is_none()) {
+    if (found.is_none()) {
         return ustl::NONE;
     }
-    return Waiter{walk.found->m_name, num_runnable()};
+    return Waiter{found->m_name, num_runnable()};
 }
 
 auto Scheduler::trampoline_handoff() -> void {
@@ -331,30 +318,23 @@ auto Scheduler::trampoline_handoff() -> void {
 auto Scheduler::select_cpu_for(Thread &thread, UnparkOptions const options) -> CpuNum {
     auto const prev_cpu = thread.is_state_initial() ? mm::CpuLocal::current_cpu()
                                                     : thread.scheduler_state().curr_cpu();
-    return Local::schedule_unlocked(of(prev_cpu), thread.scheduler_state().discipline())
+    return Discipline::of(thread.scheduler_state().discipline())
         .select_thread_cpu(thread, prev_cpu, options);
 }
 
 auto Scheduler::on_thread_init(Thread *thread, [[maybe_unused]] BaseProfile const &profile,
-                               CpuNum target_cpu) -> void {
+                               CpuNum const target_cpu) -> void {
     auto &context = thread->scheduler_state();
 
     Guard thread_guard{thread->get_pi_lock(), IrqSave};
 
-    // Install affinity before select_cpu_for() filters candidates through it.
     if (INVALID_CPU_NUM == target_cpu) {
         // Track online_mask_live() dynamically so threads spawned on the boot CPU before AP
         // bring-up are not frozen to CPU 0.
         context.m_affinity.set_affinity_hard_shared(Cpu::online_mask_live());
-        target_cpu = select_cpu_for(*thread, UnparkOptions::Initial);
     } else {
         context.m_affinity.set_affinity_hard(CpuMask::of(target_cpu));
     }
-
-    auto &self = of(target_cpu);
-    self.m_canary.verify<Self>();
-    Guard rq_guard{self.get_lock(), sync::NoIrqSave};
-    Impl::schedule_of(self, context.discipline()).on_thread_init(*thread);
 }
 
 auto Scheduler::init_first_thread(Thread *thread, CpuNum cpunum) -> void {
@@ -383,13 +363,7 @@ auto Scheduler::on_thread_dead(Thread *thread) -> void {
     DEBUG_ASSERT(thread);
     // An exit tells who frees the thread while it is still on its stack, ahead of its last switch.
     wait_until_off_cpu(*thread);
-    auto &context = thread->scheduler_state();
-    DEBUG_ASSERT(context.placement().state == Placement::State::OffQueue);
-
-    auto &self = of(context.curr_cpu());
-    self.m_canary.verify<Self>();
-    Guard rq_guard{self.get_lock(), IrqSave};
-    Impl::schedule_of(self, context.discipline()).on_thread_dead(*thread);
+    DEBUG_ASSERT(thread->scheduler_state().placement().state == Placement::State::OffQueue);
 }
 
 auto Scheduler::place_woken_thread(Thread *thread, UnparkOptions const options, CpuMask &pending)
@@ -411,8 +385,13 @@ auto Scheduler::place_woken_thread(Thread *thread, UnparkOptions const options, 
             if (preempt) {
                 pending.set(target.m_which_cpu);
             }
-            pending |= Impl::schedule_of(target, thread->scheduler_state().discipline())
-                           .on_thread_unpark(*target.m_curr_thread, *thread, preempt, pending);
+            auto const kind = thread->scheduler_state().discipline();
+            auto const *const curr = target.m_curr_thread;
+            auto const &waiter =
+                (preempt && !curr->is_idle_thread() && curr->scheduler_state().discipline() == kind)
+                    ? *curr
+                    : *thread;
+            pending |= Discipline::of(kind).find_idle_peer(target, waiter, pending);
         });
 }
 
@@ -466,10 +445,7 @@ CPU_LOCAL_OBJECT(Scheduler, Scheduler::PER_CPU, cpu);
 
 INIT_CODE
 Scheduler::Scheduler(CpuNum const cpunum)
-    : m_which_cpu(cpunum) {
-    m_fair.init(cpunum);
-    m_deadline.init(cpunum);
-}
+    : m_which_cpu(cpunum) {}
 
 auto Scheduler::balance(BalanceMode const mode, CpuMask const &victims) -> usize {
     m_canary.verify<Self>();
@@ -482,15 +458,12 @@ auto Scheduler::balance(BalanceMode const mode, CpuMask const &victims) -> usize
     TimePoint<> look_start{};
     usize total_pulled = 0;
 
-    for (auto const discipline: DISCIPLINES_BY_RANK) {
-        if (auto *const schedule = m_schedules[std::to_underlying(discipline)];
-            schedule != nullptr) {
-            ISchedule::Puller puller{m_which_cpu, discipline, victims, looked, look_start};
-            auto const pulled = schedule->balance(mode, puller);
-            total_pulled += pulled;
-            if (pulled > 0 && mode == BalanceMode::Idle) {
-                break;
-            }
+    for (auto const kind: DISCIPLINES_BY_RANK) {
+        Puller puller{m_which_cpu, victims, looked, look_start};
+        auto const pulled = Discipline::of(kind).balance(*this, mode, puller);
+        total_pulled += pulled;
+        if (pulled > 0 && mode == BalanceMode::Idle) {
+            break;
         }
     }
 
@@ -565,8 +538,7 @@ auto Scheduler::enforce_affinity(Thread *thread) -> void {
         auto &state = thread->scheduler_state();
         if (!is_misplaced(*thread, here)) {
             if (state.placement().state == Placement::State::Queued) {
-                pending |=
-                    Impl::schedule_of(from, state.discipline()).on_thread_affinity_changed(*thread);
+                pending |= Discipline::of(state.discipline()).find_idle_peer(from, *thread, {});
             }
             return;
         }
@@ -621,8 +593,6 @@ auto Scheduler::finish_migration(Thread *thread, CpuMask &pending) -> void {
         target.get_lock().assert_held();
         DEBUG_ASSERT(thread->scheduler_state().placement().state == Placement::State::Migrating);
         target.attach_thread(thread, EnqueueOptions::None);
-        Impl::schedule_of(target, thread->scheduler_state().discipline())
-            .on_thread_migrated(*thread, target.m_which_cpu);
         if (target.check_unpark_preempt(*thread)) {
             pending.set(target.m_which_cpu);
         }
@@ -650,7 +620,7 @@ auto Scheduler::put_prev_thread(Thread *prev, bool const is_blocking) -> void {
 
     ctx.m_last_cpu = m_which_cpu;
 
-    Impl::schedule_of(*this, ctx.discipline()).put_prev_thread(*prev);
+    Discipline::of(ctx.discipline()).put_prev_thread(*this, *prev);
 
     if (ctx.m_placement.load().state != Placement::State::Migrating) {
         if (ctx.runqueue_state().is_active()) {
@@ -669,17 +639,14 @@ auto Scheduler::arm_preemption_deadline(Thread const *const next) -> void {
     auto const stop_after = next->scheduler_state().discipline();
     auto earliest = INFINITE_TIME;
 
-    for (auto const discipline: DISCIPLINES_BY_RANK) {
-        if (auto *const schedule = m_schedules[std::to_underlying(discipline)];
-            schedule != nullptr) {
-            if (auto const event = schedule->next_event(m_clock)) {
-                auto const at = to_time_point(*event);
-                if (at < earliest) {
-                    earliest = at;
-                }
+    for (auto const kind: DISCIPLINES_BY_RANK) {
+        if (auto const event = Discipline::of(kind).next_event(*this, m_clock)) {
+            auto const at = to_time_point(*event);
+            if (at < earliest) {
+                earliest = at;
             }
         }
-        if (!is_idle && discipline == stop_after) {
+        if (!is_idle && kind == stop_after) {
             break;
         }
     }
@@ -743,7 +710,7 @@ auto Scheduler::set_next_thread(Thread *next) -> void {
     ctx.m_placement.mark_running(m_which_cpu);
     ctx.m_on_cpu.store(true, std::memory_order_relaxed);
 
-    Impl::schedule_of(*this, ctx.discipline()).set_next_thread(*next);
+    Discipline::of(ctx.discipline()).set_next_thread(*this, *next);
 }
 
 auto Scheduler::prepare_next_thread(Thread *curr, Mode const mode) -> Thread * {
@@ -770,12 +737,9 @@ auto Scheduler::pick_next_thread(Thread *curr, bool const is_blocking) -> Thread
         return m_idle_thread;
     }
 
-    for (auto const discipline: DISCIPLINES_BY_RANK) {
-        if (auto *const schedule = m_schedules[std::to_underlying(discipline)];
-            schedule != nullptr) {
-            if (auto *const next = schedule->pick_thread(*curr); next != nullptr) {
-                return next;
-            }
+    for (auto const kind: DISCIPLINES_BY_RANK) {
+        if (auto *const next = Discipline::of(kind).pick_thread(*this, *curr); next != nullptr) {
+            return next;
         }
     }
 
@@ -828,7 +792,7 @@ auto Scheduler::update_runtime() -> void {
     ctx.m_exec_runtime += elapsed;
 
     if (curr != m_idle_thread) {
-        if (Impl::schedule_of(*this, ctx.discipline()).update_thread(*curr, elapsed)) {
+        if (Discipline::of(ctx.discipline()).update_thread(*this, *curr, elapsed)) {
             request_reschedule();
         }
     }
@@ -867,7 +831,7 @@ auto Scheduler::reschedule_common(Thread *curr, Mode mode) -> void {
     curr->preemption_state().flush_pending_remote();
 
     if (Mode::Yield == mode) {
-        Impl::schedule_of(*this, curr->scheduler_state().discipline()).yield_thread(*curr);
+        (void)Discipline::of(curr->scheduler_state().discipline()).yield_thread(*this, *curr);
     } else if (is_blocking) {
         auto _ = dequeue_thread(curr, DequeueOptions::Sleep);
     }
@@ -910,7 +874,7 @@ auto Scheduler::enqueue_thread(Thread *thread, EnqueueOptions const options) -> 
     auto &so = thread->scheduler_state();
     DEBUG_ASSERT(!so.runqueue_state().is_active(), "Enqueueing thread {} again on CPU[{}]",
                  thread->name(), m_which_cpu);
-    Impl::schedule_of(*this, so.discipline()).enqueue_thread(*thread, options);
+    Discipline::of(so.discipline()).enqueue_thread(*this, *thread, options);
     account_enqueue(options);
 }
 
@@ -921,7 +885,7 @@ auto Scheduler::dequeue_thread(Thread *thread, DequeueOptions const options) -> 
     auto &so = thread->scheduler_state();
     DEBUG_ASSERT(so.runqueue_state().is_active(),
                  "Dequeueing thread {} that is not active on CPU[{}]", thread->name(), m_which_cpu);
-    if (!Impl::schedule_of(*this, so.discipline()).dequeue_thread(*thread, options)) {
+    if (!Discipline::of(so.discipline()).dequeue_thread(*this, *thread, options)) {
         return false;
     }
 
@@ -981,7 +945,8 @@ auto Scheduler::check_unpark_preempt(Thread &thread) -> bool {
     if constexpr (!SCHED_UNPARK_PREEMPT) {
         return true;
     }
-    return Impl::schedule_of(*this, ours).unpark_preempt(*curr, thread);
+    return Discipline::of(ours).should_preempt_thread(
+        *this, *curr, thread, PreemptReason{.kind = PreemptReason::Kind::Unpark});
 }
 
 auto Scheduler::check_profile_preempt(Thread &thread, EffectiveProfile const &old_ep) -> bool {
@@ -996,7 +961,9 @@ auto Scheduler::check_profile_preempt(Thread &thread, EffectiveProfile const &ol
         if (outranks(curr_disci, target_disci)) {
             return false;
         }
-        return Impl::schedule_of(*this, target_disci).switched_to(*curr, thread);
+        return Discipline::of(target_disci)
+            .should_preempt_thread(*this, *curr, thread,
+                                   PreemptReason{.kind = PreemptReason::Kind::SwitchedTo});
     }
 
     if (curr->is_idle_thread() || outranks(target_disci, curr_disci)) {
@@ -1005,7 +972,10 @@ auto Scheduler::check_profile_preempt(Thread &thread, EffectiveProfile const &ol
     if (outranks(curr_disci, target_disci)) {
         return false;
     }
-    return Impl::schedule_of(*this, target_disci).profile_changed(*curr, thread, old_ep);
+    return Discipline::of(target_disci)
+        .should_preempt_thread(
+            *this, *curr, thread,
+            PreemptReason{.kind = PreemptReason::Kind::ProfileChanged, .old_ep = &old_ep});
 }
 
 auto Scheduler::deactivate() -> void {
@@ -1018,11 +988,6 @@ auto Scheduler::deactivate() -> void {
     {
         Guard guard{self.get_lock(), sync::NoIrqSave};
         self.set_state(State::Active, false);
-        for (auto *const schedule: self.m_schedules) {
-            if (schedule != nullptr) {
-                schedule->on_cpu_offline();
-            }
-        }
     }
 
     CpuMask moved_to;
@@ -1128,11 +1093,6 @@ auto Scheduler::reactivate() -> void {
     auto &self = current();
     Guard guard{self.get_lock(), sync::NoIrqSave};
     self.set_state(State::Active, true);
-    for (auto *const schedule: self.m_schedules) {
-        if (schedule != nullptr) {
-            schedule->on_cpu_online();
-        }
-    }
 }
 
 auto Scheduler::preempt(Thread *curr) -> void {
@@ -1183,7 +1143,7 @@ auto Scheduler::yield_to_thread(Thread *curr, Thread *next) -> Status {
                                  at.cpu == self.m_which_cpu &&
                                  next_so.runqueue_state().is_active() && next->is_state_ready();
         if (queued_here && curr_so.discipline() == next_so.discipline()) {
-            yielded = Impl::schedule_of(self, curr_so.discipline()).yield_to_thread(*curr, *next)
+            yielded = Discipline::of(curr_so.discipline()).yield_thread(self, *curr, next)
                           ? Status::Ok
                           : Status::NotSupported;
         }

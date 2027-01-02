@@ -26,6 +26,30 @@ constexpr auto to_sched_duration(std::chrono::duration<Rep, Period> duration) ->
 Templated over the period so the readable constants keep their units:
 `Milliseconds(8)` says what it is in a way `8'000'000` does not.
 
+## ours::task::sched::EnqueueOptions
+
+```cpp
+enum class EnqueueOptions
+```
+
+[[=bits::Enumask]]
+
+## ours::task::sched::DequeueOptions
+
+```cpp
+enum class DequeueOptions
+```
+
+[[=bits::Enumask]]
+
+## ours::task::sched::BalanceMode
+
+```cpp
+enum class BalanceMode : u8
+```
+
+Trigger context for a cross-CPU discipline balance pass.
+
 ## ours::task::has_feature
 
 ```cpp

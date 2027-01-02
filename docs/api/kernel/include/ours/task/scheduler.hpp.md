@@ -12,9 +12,9 @@ class Scheduler
 The root of one CPU's scheduling.
 
 Owns the CPU's run queue lock, monotonic queue clock, running/idle thread slots,
-topology roots, and cross-CPU migration locks, dispatching discipline-local
-queue and balancing policy to `ISchedule` children in `DISCIPLINES_BY_RANK`
-order.
+topology roots, per-discipline run queues, and cross-CPU migration locks,
+dispatching scheduling policy to global `sched::Discipline` singletons in
+`DISCIPLINES_BY_RANK` order.
 
 ## ours::task::Scheduler::CountWatch
 

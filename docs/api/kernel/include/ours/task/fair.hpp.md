@@ -9,11 +9,11 @@
 class FairRunQueue
 ```
 
-Fair (EEVDF) discipline's per-CPU waiting tree, running pointer, and
-virtual-time sums.
+Fair (EEVDF) discipline's per-CPU run queue, running pointer, virtual-time sums,
+nomination slot, and relaxed load hints.
 
-Held directly inside each CPU's `FairScheduler` instance under outer
-`Scheduler`'s run queue lock.
+Embedded directly in per-CPU `Scheduler`; queue mutations execute under outer
+`Scheduler`'s run queue lock through global `FairDiscipline`.
 
 ## ours::task::sched::FairRunQueue::enqueue_object
 
@@ -210,26 +210,7 @@ auto dec_queued() -> void;
 
 Decrements the count of logically queued waiting entities.
 
-## ours::task::sched::FairScheduler
-
-```cpp
-class FairScheduler final: public ISchedule
-```
-
-Per-CPU EEVDF scheduler for `DisciplineKind::Normal`, owning its `FairRunQueue`,
-nomination slot, atomic weight hints, and hierarchical `SchedDomain` balancing
-policy directly.
-
-## ours::task::sched::FairScheduler::init
-
-```cpp
-auto init(CpuNum const cpu) -> void;
-```
-
-Binds this per-CPU schedule instance to |cpu| and publishes it in the peer-hint
-table.
-
-## ours::task::sched::FairScheduler::num_runnable
+## ours::task::sched::FairRunQueue::num_runnable
 
 ```cpp
 [[nodiscard]]
@@ -243,7 +224,7 @@ The number of active Normal threads on this CPU, running thread included.
 
 exact under this CPU's run queue lock, and a relaxed hint when read unlocked.
 
-## ours::task::sched::FairScheduler::load
+## ours::task::sched::FairRunQueue::load
 
 ```cpp
 [[nodiscard]]

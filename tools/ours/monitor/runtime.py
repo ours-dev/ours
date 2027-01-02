@@ -33,11 +33,9 @@ STRUCT_SPECS = (
     ("Scheduler", "Scheduler", "ours/task/scheduler.hpp",
      ("m_canary", "m_rqlock", "m_which_cpu", "m_curr_thread", "m_fair", "m_deadline",
       "m_num_runnable", "m_idle_thread")),
-    ("FairScheduler", "FairScheduler", "ours/task/fair.hpp",
-     ("m_queue", "m_load", "m_num_runnable")),
     ("FairRunQueue", "FairRunQueue", "ours/task/fair.hpp",
-     ("m_num_queued",)),
-    ("DeadlineScheduler", "DeadlineScheduler", "ours/task/deadline.hpp",
+     ("m_num_queued", "m_load", "m_num_runnable")),
+    ("DeadlineRunQueue", "DeadlineRunQueue", "ours/task/deadline.hpp",
      ("m_num_queued", "m_utilization", "m_num_runnable")),
     ("Thread", "Thread", "ours/task/thread.hpp",
      ("m_canary", "m_arch_thread", "m_name", "m_aspace", "m_user_callbacks", "m_stack", "m_tid",
@@ -439,15 +437,14 @@ class RuntimeReader:
         runnable = _u64(sbuf, sm["m_num_runnable"])
 
         fair_off = sm["m_fair"]
-        fm = self._s("FairScheduler").members
         fqm = self._s("FairRunQueue").members
-        fair_queued = _u64(sbuf, fair_off + fm["m_queue"] + fqm["m_num_queued"])
-        fair_runnable = _u64(sbuf, fair_off + fm["m_num_runnable"])
-        raw_load = _i64(sbuf, fair_off + fm["m_load"])
+        fair_queued = _u64(sbuf, fair_off + fqm["m_num_queued"])
+        fair_runnable = _u64(sbuf, fair_off + fqm["m_num_runnable"])
+        raw_load = _i64(sbuf, fair_off + fqm["m_load"])
         fair_load = round(raw_load / (1 << self._layout.dwarf.weight_bits), 4)
 
         dl_off = sm["m_deadline"]
-        dm = self._s("DeadlineScheduler").members
+        dm = self._s("DeadlineRunQueue").members
         dl_queued = _u64(sbuf, dl_off + dm["m_num_queued"])
         dl_runnable = _u64(sbuf, dl_off + dm["m_num_runnable"])
         raw_dl_util = _i64(sbuf, dl_off + dm["m_utilization"])

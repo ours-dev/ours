@@ -6,74 +6,45 @@
 #include <ours/assert.hpp>
 #include <ours/chrono.hpp>
 #include <ours/compiler.hpp>
-#include <ours/cpu_mask.hpp>
-#include <ours/task/schedule.hpp>
 #include <ours/task/scheduler_common.hpp>
 #include <ours/task/scheduler_profiles.hpp>
 #include <ours/task/scheduler_state.hpp>
 
-#include <array>
 #include <atomic>
 
 #include <gktl/canary.hpp>
 #include <ustl/collections/intrusive/set.hpp>
-#include <ustl/function/function.hpp>
-#include <ustl/option.hpp>
 
 namespace ours::task::sched {
 
-/// Per-CPU non-throttling CBS/EDF scheduler for `DisciplineKind::Deadline`, owning its
-/// finish-time-ordered waiting tree, running slot, atomic utilization hints, and placement policy
-/// under outer `Scheduler`.
-class DeadlineScheduler final: public ISchedule {
-    using Self = DeadlineScheduler;
+/// Per-CPU non-throttling CBS/EDF run queue for `DisciplineKind::Deadline`, owning its
+/// finish-time-ordered waiting tree, running slot, and relaxed utilization hints.
+///
+/// Embedded directly in per-CPU `Scheduler`; queue mutations execute under outer `Scheduler`'s
+/// run queue lock through global `DeadlineDiscipline`.
+class DeadlineRunQueue {
+    using Self = DeadlineRunQueue;
+    friend class DeadlineDiscipline;
     friend struct task::SchedulerTestAccess;
 
   public:
-    /// Binds this per-CPU schedule instance to |cpu| and publishes it in the peer-hint table.
-    auto init(CpuNum const cpu) -> void {
-        DEBUG_ASSERT(cpu < MAX_CPU);
-        m_cpu = cpu;
-        INSTANCES[cpu] = this;
+    /// The number of active Deadline threads on this CPU, running thread included.
+    ///
+    /// Behavior: exact under this CPU's run queue lock, and a relaxed hint when read unlocked.
+    [[nodiscard]]
+    FORCE_INLINE
+    auto num_runnable() const -> usize {
+        return m_num_runnable.load(std::memory_order_relaxed);
     }
 
-    auto enqueue_thread(Thread &thread, EnqueueOptions options) -> void override;
+    /// The combined effective utilization of active Deadline threads counted by `num_runnable()`.
+    ///
+    /// Behavior: exact under this CPU's run queue lock, and an independent relaxed hint without it.
     [[nodiscard]]
-    auto dequeue_thread(Thread &thread, DequeueOptions options) -> bool override;
-
-    auto yield_thread(Thread &curr) -> void override;
-
-    [[nodiscard]]
-    auto pick_thread(Thread &curr) -> Thread * override;
-    auto put_prev_thread(Thread &prev) -> void override;
-    auto set_next_thread(Thread &next) -> void override;
-
-    [[nodiscard]]
-    auto update_thread(Thread &curr, SchedDuration elapsed) -> bool override;
-    [[nodiscard]]
-    auto next_event(SchedTime at) -> ustl::Option<SchedTime> override;
-    [[nodiscard]]
-    auto unpark_preempt(Thread &curr, Thread &thread) -> bool override;
-
-    [[nodiscard]]
-    auto profile_changed(Thread &curr, Thread &target, EffectiveProfile const &old_ep)
-        -> bool override;
-    auto switched_from(Thread &target) -> void override;
-    [[nodiscard]]
-    auto switched_to(Thread &curr, Thread &target) -> bool override;
-
-    [[nodiscard]]
-    auto on_thread_unpark(Thread &curr, Thread &thread, bool preempted, CpuMask const &pending)
-        -> CpuMask override;
-    [[nodiscard]]
-    auto on_thread_affinity_changed(Thread &thread) -> CpuMask override;
-
-    [[nodiscard]]
-    auto select_thread_cpu(Thread &thread, CpuNum prev_cpu, UnparkOptions options)
-        -> CpuNum override;
-    [[nodiscard]]
-    auto balance(BalanceMode mode, Puller &puller) -> usize override;
-    auto for_each_waiting(ustl::function::Function<bool(Thread &)> const &visit) -> void override;
+    FORCE_INLINE
+    auto utilization() const -> Utilization {
+        return m_utilization.load(std::memory_order_relaxed);
+    }
 
   private:
     using Lesser = decltype([](SchedulerState const &x, SchedulerState const &y) noexcept {
@@ -95,9 +66,6 @@ class DeadlineScheduler final: public ISchedule {
     static_assert(decltype(m_utilization)::is_always_lock_free);
     static_assert(decltype(m_num_runnable)::is_always_lock_free);
     TimePoint<> m_next_balance{};
-    CpuNum m_cpu = 0;
-
-    static inline std::array<DeadlineScheduler *, MAX_CPU> INSTANCES{};
 };
 
 } // namespace ours::task::sched

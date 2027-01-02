@@ -7,7 +7,6 @@
 #include <ours/cpu.hpp>
 #include <ours/cpu_mask.hpp>
 #include <ours/task/auto_preempt_disabler.hpp>
-#include <ours/task/schedule.hpp>
 #include <ours/task/scheduler.hpp>
 #include <ours/task/thread.hpp>
 #include <ours/time/clock.hpp>
@@ -24,7 +23,6 @@ namespace {
     using task::Scheduler;
     using task::SchedulerTestAccess;
     using task::Thread;
-    using task::sched::ISchedule;
 
     constexpr auto LOST_AFTER = Seconds(5);
 

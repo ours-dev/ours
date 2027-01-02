@@ -261,7 +261,7 @@ class Timeslice {
   private:
     friend class Scheduler;
     friend class sched::Discipline;
-    friend class sched::FairScheduler;
+    friend class sched::FairDiscipline;
     friend struct SchedulerTestAccess;
 
     u32 m_base;
@@ -401,8 +401,10 @@ class SchedulerState {
   private:
     friend class Scheduler;
     friend class sched::Discipline;
-    friend class sched::FairScheduler;
-    friend class sched::DeadlineScheduler;
+    friend class sched::FairRunQueue;
+    friend class sched::FairDiscipline;
+    friend class sched::DeadlineRunQueue;
+    friend class sched::DeadlineDiscipline;
     friend class WaitQueueBase;
     friend class OwnedWaitQueue;
     friend struct SchedulerTestAccess;

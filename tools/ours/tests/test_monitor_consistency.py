@@ -127,30 +127,22 @@ vmours: file format elf64-x86-64
                 DW_AT_name\t("m_idle_thread")
                 DW_AT_data_member_location\t(0x0158)
 
-0x00000110: DW_TAG_class_type
-              DW_AT_name\t("FairScheduler")
-              DW_AT_byte_size\t(0x90)
-              DW_AT_decl_file\t("./kernel/include/ours/task/fair.hpp")
-0x00000111:   DW_TAG_member
-                DW_AT_name\t("m_queue")
-                DW_AT_data_member_location\t(0x08)
-0x00000112:   DW_TAG_member
-                DW_AT_name\t("m_load")
-                DW_AT_data_member_location\t(0x70)
-0x00000113:   DW_TAG_member
-                DW_AT_name\t("m_num_runnable")
-                DW_AT_data_member_location\t(0x78)
-
 0x00000120: DW_TAG_class_type
               DW_AT_name\t("FairRunQueue")
-              DW_AT_byte_size\t(0x60)
+              DW_AT_byte_size\t(0x90)
               DW_AT_decl_file\t("./kernel/include/ours/task/fair.hpp")
 0x00000121:   DW_TAG_member
                 DW_AT_name\t("m_num_queued")
-                DW_AT_data_member_location\t(0x58)
+                DW_AT_data_member_location\t(0x60)
+0x00000122:   DW_TAG_member
+                DW_AT_name\t("m_load")
+                DW_AT_data_member_location\t(0x70)
+0x00000123:   DW_TAG_member
+                DW_AT_name\t("m_num_runnable")
+                DW_AT_data_member_location\t(0x78)
 
 0x00000130: DW_TAG_class_type
-              DW_AT_name\t("DeadlineScheduler")
+              DW_AT_name\t("DeadlineRunQueue")
               DW_AT_byte_size\t(0x70)
               DW_AT_decl_file\t("./kernel/include/ours/task/deadline.hpp")
 0x00000131:   DW_TAG_member

@@ -11,7 +11,6 @@
 #include <ours/sync/event.hpp>
 #include <ours/sync/spin_lock.hpp>
 #include <ours/task/fair.hpp>
-#include <ours/task/schedule.hpp>
 #include <ours/task/scheduler.hpp>
 #include <ours/task/thread.hpp>
 
@@ -20,6 +19,7 @@
 #include <utility>
 
 #include <arch/auto_interrupt_disabler.hpp>
+#include <kernel/kernel/task/sched/discipline.hpp>
 #include <kernel/kernel/task/scheduler_impl.hpp>
 
 namespace ours::task {
@@ -61,7 +61,8 @@ struct SchedulerTestAccess {
         auto &scheduler = Scheduler::of(cpu);
         Guard guard{scheduler.get_lock(), IrqSave};
         scheduler.update_runtime();
-        return scheduler.m_deadline.next_event(scheduler.m_clock);
+        return sched::Discipline::of(DisciplineKind::Deadline)
+            .next_event(scheduler, scheduler.m_clock);
     }
 
     static auto deadline_next_event_delta(CpuNum const cpu) -> ustl::Option<SchedDuration> {
@@ -69,7 +70,8 @@ struct SchedulerTestAccess {
         Guard guard{scheduler.get_lock(), IrqSave};
         scheduler.update_runtime();
         auto const at = scheduler.m_clock;
-        if (auto const when = scheduler.m_deadline.next_event(at)) {
+        if (auto const when =
+                sched::Discipline::of(DisciplineKind::Deadline).next_event(scheduler, at)) {
             return ustl::Option<SchedDuration>(*when - at);
         }
         return ustl::none();
@@ -107,7 +109,7 @@ struct SchedulerTestAccess {
         auto &scheduler = Scheduler::of(cpu);
         Guard guard{scheduler.get_lock(), IrqSave};
         scheduler.update_runtime();
-        return scheduler.m_fair.yield_to_thread(curr, next);
+        return sched::Discipline::of(DisciplineKind::Normal).yield_thread(scheduler, curr, &next);
     }
 
     static auto fair_nominee(CpuNum const cpu) -> Thread * {
@@ -120,7 +122,8 @@ struct SchedulerTestAccess {
         auto &scheduler = Scheduler::of(cpu);
         Guard guard{scheduler.get_lock(), IrqSave};
         scheduler.update_runtime();
-        return scheduler.m_fair.next_event(scheduler.m_clock);
+        return sched::Discipline::of(DisciplineKind::Normal)
+            .next_event(scheduler, scheduler.m_clock);
     }
 
     static auto fair_next_event_delta(CpuNum const cpu) -> ustl::Option<SchedDuration> {
@@ -128,7 +131,8 @@ struct SchedulerTestAccess {
         Guard guard{scheduler.get_lock(), IrqSave};
         scheduler.update_runtime();
         auto const now = scheduler.m_clock;
-        if (auto const when = scheduler.m_fair.next_event(now)) {
+        if (auto const when =
+                sched::Discipline::of(DisciplineKind::Normal).next_event(scheduler, now)) {
             return ustl::Option<SchedDuration>(*when - now);
         }
         return ustl::none();
@@ -202,7 +206,7 @@ struct SchedulerTestAccess {
         auto &scheduler = Scheduler::of(cpu);
         Requests requests;
         Guard guard{scheduler.get_lock(), IrqSave};
-        auto &queue = scheduler.m_fair.m_queue;
+        auto &queue = scheduler.m_fair;
         queue.for_each([&queue, &requests](SchedulerState &ctx) -> bool {
             if (requests.count == CAPACITY) {
                 return false;
@@ -230,7 +234,7 @@ struct SchedulerTestAccess {
     static auto running(CpuNum const cpu) -> Running {
         auto &scheduler = Scheduler::of(cpu);
         Guard guard{scheduler.get_lock(), IrqSave};
-        return running_locked(scheduler, scheduler.m_fair.m_queue);
+        return running_locked(scheduler, scheduler.m_fair);
     }
 
     static auto fair_load(CpuNum const cpu) -> Weight {
@@ -246,7 +250,7 @@ struct SchedulerTestAccess {
         Guard guard{scheduler.get_lock(), IrqSave};
         usize fair_count = 0;
         Weight fair_total{};
-        scheduler.m_fair.m_queue.for_each([&](SchedulerState &ctx) -> bool {
+        scheduler.m_fair.for_each([&](SchedulerState &ctx) -> bool {
             ++fair_count;
             fair_total += ctx.weight();
             return true;
@@ -285,7 +289,7 @@ struct SchedulerTestAccess {
         Guard guard{scheduler.get_lock(), IrqSave};
         shot.switches = Scheduler::num_switches(cpu);
         shot.current = scheduler.m_curr_thread;
-        scheduler.m_fair.m_queue.for_each([&shot](SchedulerState &ctx) -> bool {
+        scheduler.m_fair.for_each([&shot](SchedulerState &ctx) -> bool {
             if (shot.num_queued == Snapshot::CAPACITY) {
                 return false;
             }
@@ -329,7 +333,7 @@ struct SchedulerTestAccess {
         auto &scheduler = Scheduler::of(cpu);
         Guard guard{scheduler.get_lock(), IrqSave};
         scheduler.update_runtime();
-        return place_again_locked(scheduler, scheduler.m_fair.m_queue);
+        return place_again_locked(scheduler, scheduler.m_fair);
     }
 
   private:

@@ -64,11 +64,51 @@ constexpr auto to_time_point(SchedTime when) -> TimePoint<> {
 }
 
 namespace sched {
-    enum class EnqueueOptions;
-    enum class DequeueOptions;
-    class ISchedule;
-    class FairScheduler;
-    class DeadlineScheduler;
+    /// [[=bits::Enumask]]
+    enum class EnqueueOptions {
+        None,
+
+        /// Paired with DequeueOptions::Sleep. Marks a thread joining the runnable set on wakeup.
+        WakeUp = 1_bit,
+
+        /// The thread arrives from another run queue. Scheduler::attach_thread() adds it for one that
+        /// is Migrating.
+        Migrated = 2_bit,
+
+        /// Paired with DequeueOptions::Save.
+        Restore = 3_bit,
+
+        Initial = 11_bit,
+    };
+    USTL_ENABLE_ENUM_BITMASK(EnqueueOptions);
+
+    /// [[=bits::Enumask]]
+    enum class DequeueOptions {
+        None,
+
+        /// Paired with EnqueueOptions::WakeUp. Marks a thread leaving the runnable set to block.
+        Sleep = 1_bit,
+
+        /// Paired with EnqueueOptions::Restore.
+        Save = 3_bit,
+
+        /// The thread leaves the queue without delay.
+        Delayed = 10_bit,
+    };
+    USTL_ENABLE_ENUM_BITMASK(DequeueOptions);
+
+    /// Trigger context for a cross-CPU discipline balance pass.
+    enum class BalanceMode : u8 {
+        Idle,
+        Periodic,
+    };
+
+    class Discipline;
+    class Puller;
+    class FairRunQueue;
+    class FairDiscipline;
+    class DeadlineRunQueue;
+    class DeadlineDiscipline;
 } // namespace sched
 
 struct SchedulerTestAccess;
