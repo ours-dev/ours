@@ -358,6 +358,18 @@ class Commit(Commands):
         self.assertEqual(self.commit("--full")[0], 0)
         self.assertEqual(self.names(), ["-m", "test"])
         self.assertIn("--all", self.invoked_test())
+        tree_oid = self.git("rev-parse", "HEAD^{tree}").strip()
+        self.assertIsNotNone(ledger.tree_covered(tree_oid, "all"))
+        self.assertIsNotNone(ledger.tree_tools_passed(tree_oid))
+
+    def test_base_integration_records_tree_oid_in_ledger(self):
+        self.write("kernel/mm/pmm.cpp", "int p = 2;\n")
+        self.git("add", "kernel/mm/pmm.cpp")
+        self.git("commit", "-qm", "change pmm")
+        self.assertEqual(self.commit("--base", "HEAD~1")[0], 0)
+        tree_oid = self.git("rev-parse", "HEAD^{tree}").strip()
+        self.assertIsNotNone(ledger.tree_covered(tree_oid, "suites", ("PageQueues", "VmoZero")))
+        self.assertIsNone(ledger.tree_covered(tree_oid, "all"))
 
     def test_nothing_changed_runs_nothing(self):
         status, output = self.commit()

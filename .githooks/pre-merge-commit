@@ -1,0 +1,15 @@
+#!/bin/sh
+# Block unverified merges into protected trunks (main, develop, baseline/*)
+# using the shared verification ledger recorded by `./ours commit` and
+# `./ours test`. Non-protected branches (such as task -> batch/<name>) pass
+# immediately without blocking.
+
+case "$(git symbolic-ref --quiet --short HEAD)" in
+main|develop|baseline/*) ;;
+*) exit 0 ;;
+esac
+
+# A checkout without merge-check cannot run the gate.
+[ -x ours ] && [ -f tools/ours/merge_check.py ] || exit 0
+
+exec ./ours merge-check --pre-merge-hook

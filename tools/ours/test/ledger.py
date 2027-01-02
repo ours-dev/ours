@@ -189,3 +189,81 @@ def record_ktest(name: str | None, suites: Sequence[str] | None, root: Path) -> 
         return
     merged = sorted(set(prior.get("suites", ())) | set(suites)) if prior else sorted(set(suites))
     _write(name, {"all": False, "suites": merged, "root": str(root), "when": _now()})
+
+
+def tree_key(tree_oid: str | None) -> str | None:
+    return f"tree-{tree_oid}" if tree_oid else None
+
+
+def record_tree(
+    tree_oid: str | None,
+    mode: str | None,
+    suites: Sequence[str],
+    root: Path,
+    *,
+    tools_ok: bool = False,
+) -> None:
+    """Records a verified pass for an exact git tree OID across worktrees.
+
+    Used by `./ours merge-check` and `.githooks/pre-merge-commit` to enforce
+    that code/tool changes passed verification before merging into protected
+    trunks (`develop`, `main`, `baseline/*`).
+    """
+    name = tree_key(tree_oid)
+    if name is None:
+        return
+    prior = read(name) or {}
+    has_tools = bool(prior.get("tools_ok") or tools_ok)
+    if mode is None:
+        _write(name, {
+            "mode": prior.get("mode"),
+            "all": bool(prior.get("all")),
+            "suites": list(prior.get("suites", ())),
+            "tools_ok": has_tools,
+            "root": str(root),
+            "when": _now(),
+        })
+        return
+    if prior.get("all") or mode == "all":
+        _write(name, {
+            "mode": "all",
+            "all": True,
+            "suites": [],
+            "tools_ok": has_tools,
+            "root": str(root),
+            "when": _now(),
+        })
+        return
+    prev_suites = set(prior.get("suites", ()))
+    merged = sorted(prev_suites | (set(suites) if mode == "suites" else set()))
+    final_mode = "suites" if merged else "none"
+    _write(name, {
+        "mode": final_mode,
+        "all": False,
+        "suites": merged,
+        "tools_ok": has_tools,
+        "root": str(root),
+        "when": _now(),
+    })
+
+
+def tree_covered(tree_oid: str | None, mode: str, suites: Sequence[str] = ()) -> dict | None:
+    """Whether git tree |tree_oid| has a recorded full-boot verification pass
+    covering |mode| ('none', 'suites', 'all') and |suites|."""
+    prior = read(tree_key(tree_oid)) if tree_oid else None
+    if not prior or prior.get("mode") is None:
+        return None
+    if prior.get("all"):
+        return prior
+    if mode == "all":
+        return None
+    if mode == "none":
+        return prior
+    done = set(prior.get("suites", ()))
+    return prior if set(suites) <= done else None
+
+
+def tree_tools_passed(tree_oid: str | None) -> dict | None:
+    """Whether git tree |tree_oid| has a recorded tool-tests pass."""
+    prior = read(tree_key(tree_oid)) if tree_oid else None
+    return prior if prior and prior.get("tools_ok") else None

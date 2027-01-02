@@ -87,8 +87,18 @@ entries would ride into your merge commit and dirty collisions block git.
        instead of popping.
      - *Untracked or ignored collisions:* ask the user before overwriting.
    - **`4` (stop):** staged work exists, > 5 files collide, live files changed
-     recently, or `<target>` is not yet in `<branch>`. Stop and follow the
-     printed reasons (never unstage another session's index).
+     recently, `<target>` is not yet in `<branch>`, or the branch's exact tree
+     has no recorded verification pass for a protected trunk (`develop`,
+     `main`, `baseline/*`). Stop and follow the printed reasons (never unstage
+     another session's index).
+1. **Hard verification gate (`.githooks/pre-merge-commit`):**
+   Merges into `develop`, `main`, or `baseline/*` are also enforced by the
+   `pre-merge-commit` git hook (which calls `./ours merge-check
+   --pre-merge-hook`). Code and tool merges cannot commit until `./ours commit
+   --base <trunk>` (or `./ours commit --full` for `main`) has passed on a clean
+   worktree and recorded the branch's git tree OID in the shared ledger.
+   Docs-only branches and task merges into `batch/<name>` pass without a boot
+   gate.
 1. After merging (and popping/dropping stashes), run the printed
    `./ours merge-check --after <branch> [--into <target>] --dirty N`.
    - Exit `0`: landed byte-identical to `<branch>`'s verified tree (no second

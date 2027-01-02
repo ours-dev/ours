@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import os
 import re
 import subprocess
@@ -18,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from ours import merge_check  # noqa: E402
 from ours.common.gitdiff import git_env  # noqa: E402
 from ours.merge_check import FEW, FEW_COLLIDE, LANDED, MERGE, NEW_TREE, NOTHING, QUIET, STOP, UNCHECKED  # noqa: E402
+from ours.test import ledger  # noqa: E402
 
 NOW = datetime(2026, 12, 31, 12, tzinfo=timezone.utc)
 BASELINE = "baseline/20261201"
@@ -28,9 +30,16 @@ CHINESE = "docs/索引.md"
 class Repository(unittest.TestCase):
     """The baseline in one checkout and feat/x, one commit ahead, in another."""
 
+    auto_verify = True
+
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
+        verified = tempfile.TemporaryDirectory()
+        self.addCleanup(verified.cleanup)
+        patch = mock.patch.dict(os.environ, {"OURS_VERIFIED_DIR": verified.name})
+        patch.start()
+        self.addCleanup(patch.stop)
         self.root = Path(scratch.name).resolve() / "root"
         self.branch = self.root.parent / "branch"
         self.root.mkdir()
@@ -62,6 +71,21 @@ class Repository(unittest.TestCase):
     def commit(self, tree: Path) -> None:
         self.git("add", "-A", cwd=tree)
         self.git("commit", "-q", "-m", "change", cwd=tree)
+        if self.auto_verify and tree == self.branch:
+            self.mark_verified("HEAD", cwd_tree=tree)
+
+    def mark_verified(
+        self,
+        rev: str = "feat/x",
+        mode: str | None = "all",
+        suites: tuple[str, ...] = (),
+        *,
+        tools_ok: bool = True,
+        cwd_tree: Path | None = None,
+    ) -> str:
+        tree_oid = self.git("rev-parse", f"{rev}^{{tree}}", cwd=cwd_tree)
+        ledger.record_tree(tree_oid, mode, suites, cwd_tree or self.branch, tools_ok=tools_ok)
+        return tree_oid
 
     def land(self) -> None:
         self.git("merge", "-q", "--no-ff", "-m", "land", "feat/x")
@@ -341,6 +365,7 @@ class Targets(Repository):
         dev = self.root.parent / "dev"
         self.git("worktree", "add", "-q", "-b", "develop", str(dev))
         self.git("merge", "-q", "develop", cwd=self.branch)
+        self.mark_verified("feat/x")
         status, out = self.check("feat/x")
         self.assertEqual(status, MERGE, out)
         self.assertIn("into develop", out)
@@ -356,6 +381,105 @@ class Targets(Repository):
         self.git("merge", "-q", "--no-ff", "-m", "land", "feat/x", cwd=batch)
         status2, out2 = self.check("--after", "feat/x", "--into", "batch/sched", "--dirty", "0")
         self.assertEqual(status2, LANDED, out2)
+
+
+class VerificationGate(Repository):
+    """Hard verification gating for protected trunks (`develop`, `main`, `baseline/*`)."""
+
+    auto_verify = False
+
+    def setUp(self):
+        super().setUp()
+        self.write(self.root, "build/test_scopes.json", json.dumps({
+            "smoke": ["Ktest", "Port"],
+            "userspace_only_paths": ["system/driver/"],
+            "scopes": [
+                {"name": "mm", "paths": ["kernel/mm/"], "suites": ["PageQueues", "VmoZero"]},
+            ],
+        }))
+        self.commit(self.root)
+        self.git("merge", "-q", BASELINE, cwd=self.branch)
+
+    def test_unverified_code_branch_is_stopped(self):
+        status, out = self.check("feat/x")
+        self.assertEqual(status, STOP, out)
+        self.assertIn(f"./ours commit --base {BASELINE}", out)
+
+    def test_docs_only_branch_passes_without_ledger(self):
+        docs_wt = self.root.parent / "docs"
+        self.git("worktree", "add", "-q", "-b", "docs/note", str(docs_wt))
+        self.write(docs_wt, "docs/guide.md", "# guide\n")
+        self.commit(docs_wt)
+        status, out = self.check("docs/note")
+        self.assertEqual(status, MERGE, out)
+        self.assertIn("docs/inert changes only", out)
+
+    def test_scoped_verification_passes_develop_but_not_main(self):
+        mm_wt = self.root.parent / "mm"
+        self.git("worktree", "add", "-q", "-b", "batch/mm", str(mm_wt))
+        self.write(mm_wt, "kernel/mm/pmm.cpp", "int p = 2;\n")
+        self.commit(mm_wt)
+        # Missing one suite: still stopped.
+        self.mark_verified("batch/mm", "suites", ("PageQueues",), tools_ok=False)
+        self.assertEqual(self.check("batch/mm")[0], STOP)
+        # Full mm scope recorded: allowed into baseline/*.
+        self.mark_verified("batch/mm", "suites", ("VmoZero",), tools_ok=False)
+        status, out = self.check("batch/mm")
+        self.assertEqual(status, MERGE, out)
+        self.assertIn("verify: passed", out)
+        # Merging into main still requires --full (mode="all"), even for a pure kernel diff.
+        main_wt = self.root.parent / "main_wt"
+        self.git("worktree", "add", "-q", str(main_wt), "main")
+        self.git("merge", "-q", BASELINE, cwd=main_wt)
+        self.git("merge", "-q", "main", cwd=mm_wt)
+        self.mark_verified("batch/mm", "suites", ("PageQueues", "VmoZero"), tools_ok=False)
+        status_main, out_main = self.check("batch/mm", "--into", "main")
+        self.assertEqual(status_main, STOP, out_main)
+        self.assertIn("./ours commit --full", out_main)
+        # Recording an "all" pass satisfies main.
+        self.mark_verified("batch/mm", "all", (), tools_ok=False)
+        self.assertEqual(self.check("batch/mm", "--into", "main")[0], MERGE)
+
+    def test_tools_only_branch_requires_tools_pass(self):
+        tools_wt = self.root.parent / "tools"
+        self.git("worktree", "add", "-q", "-b", "chore/ci", str(tools_wt))
+        self.write(tools_wt, "tools/ours/ci.py", "x = 1\n")
+        self.commit(tools_wt)
+        status, out = self.check("chore/ci")
+        self.assertEqual(status, STOP, out)
+        self.assertIn("tool tests have not passed", out)
+        self.mark_verified("chore/ci", None, (), tools_ok=True)
+        self.assertEqual(self.check("chore/ci")[0], MERGE)
+
+    def test_batch_target_skips_protected_trunk_gate(self):
+        batch = self.root.parent / "batch"
+        self.git("worktree", "add", "-q", "-b", "batch/work", str(batch))
+        self.git("merge", "-q", "batch/work", cwd=self.branch)
+        status, out = self.check("feat/x", "--into", "batch/work")
+        self.assertEqual(status, MERGE, out)
+        self.assertIn("not a protected trunk", out)
+
+    def test_pre_merge_hook_blocks_unverified_and_allows_verified(self):
+        # Stage a merge without committing so MERGE_HEAD is populated.
+        self.git("merge", "--no-ff", "--no-commit", "feat/x")
+        status, out = self.check("--pre-merge-hook")
+        self.assertEqual(status, STOP, out)
+        self.assertIn("blocked merge into", out)
+
+        # Record verification for feat/x's tree; hook now passes.
+        self.mark_verified("feat/x", "all", (), tools_ok=True)
+        status_ok, out_ok = self.check("--pre-merge-hook")
+        self.assertEqual(status_ok, MERGE, out_ok)
+        self.git("merge", "--abort")
+
+    def test_pre_merge_hook_ignores_non_protected_branch(self):
+        batch = self.root.parent / "batch"
+        self.git("worktree", "add", "-q", "-b", "batch/work", str(batch))
+        self.git("merge", "-q", "batch/work", cwd=self.branch)
+        self.git("merge", "--no-ff", "--no-commit", "feat/x", cwd=batch)
+        status, out = self.check("--pre-merge-hook", cwd=batch)
+        self.assertEqual(status, MERGE, out)
+        self.git("merge", "--abort", cwd=batch)
 
 
 if __name__ == "__main__":

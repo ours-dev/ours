@@ -45,6 +45,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from ours.common.gitdiff import git_env
+from ours.test import ledger, plan, scopes
 
 MERGE = LANDED = 0
 UNCHECKED = 2  # argparse's own status for a bad command line
@@ -259,6 +260,100 @@ def conflicts(ours: str, theirs: str, cwd: Path) -> list[str]:
     return [path for path in done.stdout.split("\0")[1:] if path]
 
 
+def is_protected_trunk(target: str) -> bool:
+    """Whether |target| requires a recorded verification pass before merging."""
+    return target in ("main", "develop") or target.startswith("baseline/")
+
+
+def _unchanged_code_between(base: str, theirs: str, path: str, cwd: Path) -> bool:
+    if not path.endswith(plan.C_FAMILY) or plan.compiler() is None:
+        return False
+    old = subprocess.run(["git", "show", f"{base}:{path}"], cwd=cwd,
+                         capture_output=True, env=git_env())
+    new = subprocess.run(["git", "show", f"{theirs}:{path}"], cwd=cwd,
+                         capture_output=True, env=git_env())
+    return old.returncode == 0 and new.returncode == 0 and plan.same_code(old.stdout, new.stdout)
+
+
+def verify_gate(
+    branch: str,
+    target: str,
+    base: str,
+    theirs: str,
+    written: dict[str, Entry],
+    cwd: Path,
+    resolve_root: Path | None = None,
+) -> list[str]:
+    """Checks the shared verification ledger before merging into a protected
+    trunk (`develop`, `main`, or `baseline/*`). Returns STOP reasons, or []."""
+    if not is_protected_trunk(target):
+        print(f"verify: {target} is not a protected trunk (gate skipped)")
+        return []
+
+    boot_changed: list[str] = []
+    tools_needed = False
+    for path in sorted(written):
+        need = plan.needs(path)
+        if plan.TOOLS in need:
+            tools_needed = True
+        if plan.BOOT in need and not _unchanged_code_between(base, theirs, path, cwd):
+            boot_changed.append(path)
+
+    if not tools_needed and not boot_changed:
+        print("verify: docs/inert changes only, no test gate required")
+        return []
+
+    tree_oid = git("rev-parse", f"{theirs}^{{tree}}", cwd=cwd).strip()
+    reasons: list[str] = []
+    cmd = "./ours commit --full" if target == "main" else f"./ours commit --base {target}"
+
+    tools_pass = None
+    if tools_needed:
+        tools_pass = ledger.tree_tools_passed(tree_oid)
+        if not tools_pass:
+            reasons.append(
+                f"tool tests have not passed for {branch} ({tree_oid[:12]}): "
+                f"run `{cmd}` in {branch}'s worktree"
+            )
+
+    boot_pass = None
+    if boot_changed:
+        if target == "main":
+            boot_pass = ledger.tree_covered(tree_oid, "all", ())
+            if not boot_pass:
+                reasons.append(
+                    f"full verification has not passed for {branch} ({tree_oid[:12]}): "
+                    f"run `./ours commit --full` before merging into main"
+                )
+        else:
+            root_for_scopes = (
+                resolve_root
+                if resolve_root and (resolve_root / scopes.FILE).is_file()
+                else cwd
+            )
+            if (root_for_scopes / scopes.FILE).is_file():
+                req = scopes.resolve(root_for_scopes, boot_changed, integration=True)
+            else:
+                req = scopes.KtestPlan("all", (), ("all",))
+            boot_pass = ledger.tree_covered(tree_oid, req.mode, req.suites)
+            if not boot_pass:
+                if req.mode == "all":
+                    scope_desc = "all suites"
+                elif req.mode == "none":
+                    scope_desc = "boots + host tests"
+                else:
+                    scope_desc = f"suites {', '.join(req.suites)}"
+                reasons.append(
+                    f"verification ({scope_desc}) has not passed for {branch} ({tree_oid[:12]}): "
+                    f"run `{cmd}` in {branch}'s worktree"
+                )
+
+    if not reasons:
+        evidence = boot_pass or tools_pass
+        print(f"verify: passed for {tree_oid[:12]} at {evidence['when']}")
+    return reasons
+
+
 def before(branch: str, now: datetime, cwd: Path, into: str | None = None) -> int:
     baseline, tree = target_checkout(cwd, into)
     ours, theirs = tip_of(baseline, cwd), tip_of(branch, cwd)
@@ -315,6 +410,7 @@ def before(branch: str, now: datetime, cwd: Path, into: str | None = None) -> in
     if live := [each for each in real if each.age < QUIET]:
         reasons.append(f"{counted(len(live), 'file')} in the way changed less than {ago(QUIET)}, "
                        "so a session is at work: ask the user")
+    reasons.extend(verify_gate(branch, baseline, base, theirs, written, cwd, resolve_root=own))
 
     if reasons:
         print("verdict: stop", *(f"  - {reason}" for reason in reasons), sep="\n")
@@ -391,20 +487,64 @@ def baseline_checkout(cwd: Path) -> tuple[str, Path]:
     return target_checkout(cwd)
 
 
+def pre_merge_hook(cwd: Path) -> int:
+    """Enforces the verification gate from `.githooks/pre-merge-commit` when
+    merging into a protected trunk (`main`, `develop`, `baseline/*`)."""
+    head_ref = run_git("symbolic-ref", "--quiet", "--short", "HEAD", cwd=cwd)
+    if head_ref.returncode != 0:
+        return MERGE
+    target = head_ref.stdout.strip()
+    if not is_protected_trunk(target):
+        return MERGE
+    merge_ref = run_git("rev-parse", "--verify", "--quiet", "MERGE_HEAD", cwd=cwd)
+    if merge_ref.returncode != 0 or not merge_ref.stdout.strip():
+        return MERGE
+    ours = git("rev-parse", "HEAD", cwd=cwd).strip()
+    theirs = merge_ref.stdout.strip().splitlines()[0]
+
+    reasons: list[str] = []
+    if is_ancestor(ours, theirs, cwd):
+        base = ours
+    else:
+        reasons.append(
+            f"{target} is not in the merged branch ({theirs[:9]}): "
+            f"merge {target} into the branch first and verify there"
+        )
+        done = run_git("merge-base", ours, theirs, cwd=cwd)
+        base = done.stdout.strip() if done.returncode == 0 else ours
+
+    written = written_by(base, theirs, cwd)
+    reasons.extend(verify_gate(theirs[:9], target, base, theirs, written, cwd, resolve_root=cwd))
+    if reasons:
+        print(f"pre-merge-commit: blocked merge into {target}:", file=sys.stderr)
+        for reason in reasons:
+            print(f"  - {reason}", file=sys.stderr)
+        return STOP
+    return MERGE
+
+
 def main(argv: list[str], now: datetime | None = None, cwd: Path | None = None) -> int:
     parser = argparse.ArgumentParser(prog="ours merge-check", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("branch", metavar="BRANCH", help="a local branch")
+    parser.add_argument("branch", nargs="?", metavar="BRANCH", help="a local branch")
     parser.add_argument("--into", metavar="TARGET",
                         help="target branch to merge into (default: develop, else newest baseline/*)")
     parser.add_argument("--after", action="store_true", help="check a merge that was made")
     parser.add_argument("--dirty", type=int, metavar="N",
                         help="with --after: the count of dirty paths there should be")
+    parser.add_argument("--pre-merge-hook", action="store_true",
+                        help="enforce the protected-trunk verification gate in pre-merge-commit")
     args = parser.parse_args(argv)
     if args.dirty is not None and not args.after:
         parser.error("--dirty goes with --after")
+    if args.pre_merge_hook and (args.branch or args.after or args.into):
+        parser.error("--pre-merge-hook does not take BRANCH, --after, or --into")
+    if not args.pre_merge_hook and not args.branch:
+        parser.error("the following arguments are required: BRANCH")
     cwd = cwd or Path.cwd()
     try:
+        if args.pre_merge_hook:
+            return pre_merge_hook(cwd)
         if args.after:
             return after(args.branch, args.dirty, cwd, into=args.into)
         return before(args.branch, now or datetime.now().astimezone(), cwd, into=args.into)

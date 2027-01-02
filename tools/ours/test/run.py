@@ -28,6 +28,7 @@ from typing import Callable
 
 from ours import ROOT
 from ours.common import host_gate, jobs
+from ours.common.gitdiff import git_env
 from ours.emu import instances as emu_instances, qemu as qemu_boot
 from ours.emu.logdir import log_directory
 from ours.test import host as host_tests_mod, ledger, plan, profiles, scopes, selection as named_tests
@@ -491,4 +492,15 @@ def main(argv: list[str]) -> int:
     if status == 0 and before and ledger.digest(root) == before:
         ledger.record_plan(ledger.key(before, root, out, os.environ),
                            args.ktest_plan.mode, args.ktest_plan.suites, root)
+        try:
+            dirty = plan.changed_files(root)
+            if not dirty:
+                tree_oid = subprocess.run(
+                    ["git", "rev-parse", "--verify", "--quiet", "HEAD^{tree}"],
+                    cwd=root, capture_output=True, text=True, env=git_env(),
+                ).stdout.strip()
+                if tree_oid:
+                    ledger.record_tree(tree_oid, args.ktest_plan.mode, args.ktest_plan.suites, root)
+        except (subprocess.CalledProcessError, OSError):
+            pass
     return status

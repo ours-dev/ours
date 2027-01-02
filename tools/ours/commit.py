@@ -152,6 +152,41 @@ def commit(root: Path, messages: list[str], message_file: str | None, paths: lis
     return True
 
 
+def _head_tree(root: Path) -> str | None:
+    done = git(root, "rev-parse", "--verify", "--quiet", "HEAD^{tree}")
+    return done.stdout.strip() if done.returncode == 0 and done.stdout.strip() else None
+
+
+def _is_clean(root: Path) -> bool:
+    done = git(root, "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all",
+               "--ignore-submodules=none")
+    return done.returncode == 0 and not done.stdout
+
+
+def _record_verified_tree(
+    root: Path,
+    needed: frozenset[str],
+    ktest_plan: scopes.KtestPlan | None,
+) -> None:
+    """Records a tree-OID pass in the shared ledger when the verified HEAD tree
+    matches the tested working tree."""
+    if not _is_clean(root):
+        return
+    tree_oid = _head_tree(root)
+    if not tree_oid:
+        return
+    full_boot = (
+        ktest_plan is not None
+        and ktest_plan.boots == scopes.ALL_BOOTS
+        and ktest_plan.host_prefixes is None
+    )
+    mode = ktest_plan.mode if full_boot else None
+    suites = ktest_plan.suites if full_boot else ()
+    tools_ok = plan.TOOLS in needed
+    if mode is not None or tools_ok:
+        ledger.record_tree(tree_oid, mode, suites, root, tools_ok=tools_ok)
+
+
 def main(argv: list[str], root: Path = ROOT,
          run: Callable[[list[str]], int] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="ours commit", description=__doc__,
@@ -240,5 +275,8 @@ def main(argv: list[str], root: Path = ROOT,
     if committing:
         with jobs.stage("commit") as stage:
             stage.ok = commit(root, args.messages, args.message_file, args.paths)
+        if stage.ok:
+            _record_verified_tree(root, needed, ktest_plan)
         return int(not stage.ok)
+    _record_verified_tree(root, needed, ktest_plan)
     return 0

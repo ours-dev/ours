@@ -67,8 +67,11 @@ TEST_FLAGS = """\
 with a profile that boots or runs plain host tests (not a set), also:
   NAME ...             only these tests: Suite.Case, or a host program's //label
   --all                run every kernel test and bypass artifact-hash skips
+  --integration        use batch/integration tier (subsystem scopes, both boots, all host)
   --ktest Suite        run only this kernel test suite after boots (repeatable)
   --no-ktest           skip kernel tests after boots
+  --host-prefix //dir/ run only host tests under this GN label prefix (repeatable)
+  --no-boot            skip QEMU boots and debugger checks (host-only runs)
   --force              bypass artifact-hash skips
   --repeat N           up to N runs, stopping at the first that fails
   --smp CPUS  --mem MB  --disk FILE
