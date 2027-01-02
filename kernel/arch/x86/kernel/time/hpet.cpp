@@ -9,7 +9,7 @@
 #include <ours/mm/vm_area.hpp>
 #include <ours/mm/vm_aspace.hpp>
 #include <ours/mm/vm_mapping.hpp>
-#include <ours/platform/isa.hpp>
+#include <ours/platform/pc/isa.hpp>
 #include <ours/sync/spin_lock.hpp>
 #include <ours/time/cfg.hpp>
 #include <ours/time/clock_event_device.hpp>
@@ -336,7 +336,7 @@ static auto hpet_init_internal() -> Status {
     // to the IO-APIC under its register lock; the PIT's line is in the line
     // table, made at InitLevel::Irq, before this runs at ReferenceTimer.
     if (mmio->general_caps.support_legacy()) {
-        auto const line = platform::isa_irq_line(ISA_IRQ_PIT);
+        auto const line = platform::pc::isa_irq_line(platform::pc::ISA_IRQ_PIT);
         auto const masked = irq::mask(line);
         if (Status::Ok != masked) {
             log::error("HPET: masking the legacy timer's line {}: {}", static_cast<u32>(line),

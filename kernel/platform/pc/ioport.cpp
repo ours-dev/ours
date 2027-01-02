@@ -1,10 +1,10 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
-#include <ours/platform/ioport.hpp>
+#include <ours/platform/pc/ioport.hpp>
 
 #include <array>
 
-namespace ours::platform {
+namespace ours::platform::pc {
 namespace {
     /// The PC's ports the kernel drives, each beside the code that drives it.
     ///
@@ -55,4 +55,4 @@ namespace {
 auto kernel_ioports() -> ustl::views::Span<IoPortRange const> {
     return KERNEL_IOPORTS;
 }
-} // namespace ours::platform
+} // namespace ours::platform::pc

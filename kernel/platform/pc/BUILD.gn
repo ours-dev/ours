@@ -1,10 +1,21 @@
+cpp_interface("headers") {
+  public = [
+    "include/ours/platform/pc/ioport.hpp",
+    "include/ours/platform/pc/isa.hpp",
+  ]
+  public_deps = [
+    "//system/lib/ustl:headers",
+    "//system/public",
+  ]
+  visibility = [ "*" ]
+}
+
 source_set("pc") {
   sources = [
     # acpi.cpp was absent from this list, so g_acpi_parser had no definition and
     # the AcpiInit hook that fills it never got linked in.
     "acpi.cpp",
     "cpu_topology.cpp",
-    "debug_console.cpp",
     "hpet.cpp",
     "init.cpp",
     "interrupt.cpp",
@@ -13,10 +24,11 @@ source_set("pc") {
     "pic.cpp",
     "power.cpp",
   ]
-  public_deps = [ "//kernel/platform:headers" ]
+  public_deps = [
+    ":headers",
+    "//kernel/platform:headers",
+  ]
 
-  # This target declared no deps at all, so every source in it failed at "file
-  # not found" long before the stale API names inside them could be reported.
   deps = [
     "//kernel/arch/x86/kernel:headers",
     "//kernel/lib/acpi",
@@ -25,6 +37,7 @@ source_set("pc") {
     "//kernel/lib/ktl:headers",
     "//kernel/mm:headers",
     "//kernel/object:headers",
+    "//kernel/phys:handoff",
     "//system/lib/logz4:headers",
   ]
 }

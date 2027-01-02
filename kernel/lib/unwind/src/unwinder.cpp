@@ -33,7 +33,7 @@ namespace {
     constexpr std::uint8_t DW_CFA_ADVANCE_MASK = 0xC0;
     constexpr std::uint8_t DW_CFA_ADVANCE_LOC = 0x40;
 
-    constexpr std::size_t RULE_COUNT = 17;
+    constexpr std::size_t RULE_COUNT = DwarfArch::MAX_RULES;
     constexpr std::size_t REMEMBER_DEPTH = 4;
     constexpr std::uint64_t MAX_FRAME_DELTA = 0x10'0000;
     constexpr std::uint64_t LOCATION_END = ~std::uint64_t{0};
@@ -54,8 +54,8 @@ namespace {
     };
 
     struct EvalState final {
-        std::uint64_t cfa_reg = Registers::RSP;
-        std::int64_t cfa_offset = 8;
+        std::uint64_t cfa_reg = 0;
+        std::int64_t cfa_offset = 0;
         Rule rules[RULE_COUNT] = {};
     };
 
@@ -365,11 +365,15 @@ auto Unwinder::step(Registers *regs, MemoryReader const &memory) const -> StepRe
     // The CIE's initial program holds at the function's first address, and the FDE's rows follow
     // from there up to the PC.
     //
-    // rbp starts as "same value", not undefined: it is callee-saved, so a function whose CFI never
-    // mentions it never changed it, and the caller's rbp is the one in the registers now. Only
-    // DW_CFA_undefined makes it unrecoverable.
+    // The frame pointer starts as "same value", not undefined: it is callee-saved across supported
+    // ABIs, so a function whose CFI never mentions it never changed it, and the caller's frame
+    // pointer is the one in the registers now. Only DW_CFA_undefined makes it unrecoverable.
     EvalState state = {};
-    state.rules[Registers::RBP] = Rule{RuleKind::Same, 0, 0};
+    state.cfa_reg = m_arch.sp_reg;
+    state.cfa_offset = m_arch.initial_cfa_offset;
+    if (m_arch.fp_reg < RULE_COUNT) {
+        state.rules[m_arch.fp_reg] = Rule{RuleKind::Same, 0, 0};
+    }
     if (!evaluate(section, cie.instructions_begin, cie.instructions_end, fde.pc_begin, LOCATION_END,
                   cie, &state)) {
         return StepResult::BadCfi;
@@ -380,19 +384,20 @@ auto Unwinder::step(Registers *regs, MemoryReader const &memory) const -> StepRe
     }
 
     std::uint64_t cfa = 0;
-    if (state.cfa_reg == Registers::RSP) {
+    if (state.cfa_reg == m_arch.sp_reg) {
         cfa = regs->sp + static_cast<std::uint64_t>(state.cfa_offset);
-    } else if (state.cfa_reg == Registers::RBP) {
+    } else if (state.cfa_reg == m_arch.fp_reg) {
         cfa = regs->bp + static_cast<std::uint64_t>(state.cfa_offset);
     } else {
         return StepResult::BadCfi;
     }
 
-    Rule const &sp_rule = state.rules[Registers::RSP];
+    Rule const &sp_rule =
+        (m_arch.sp_reg < RULE_COUNT) ? state.rules[m_arch.sp_reg] : Rule{RuleKind::Undefined, 0, 0};
     std::uint64_t new_sp = 0;
     switch (sp_rule.kind) {
         case RuleKind::Undefined:
-            // The caller's SP is the CFA itself on the SysV x86-64 ABI.
+            // The caller's SP is the CFA itself across SysV x86-64, AAPCS64, and RISC-V psABI.
             new_sp = cfa;
             break;
         case RuleKind::Same:
@@ -410,11 +415,12 @@ auto Unwinder::step(Registers *regs, MemoryReader const &memory) const -> StepRe
             return StepResult::BadCfi;
     }
 
-    std::uint64_t ra_column = static_cast<std::uint64_t>(Registers::RIP);
+    std::uint64_t ra_column = m_arch.ra_reg;
     if (cie.ra_column < RULE_COUNT) {
         ra_column = cie.ra_column;
     }
-    Rule const &ra_rule = state.rules[ra_column];
+    Rule const &ra_rule =
+        (ra_column < RULE_COUNT) ? state.rules[ra_column] : Rule{RuleKind::Undefined, 0, 0};
     std::uint64_t new_pc = 0;
     switch (ra_rule.kind) {
         case RuleKind::Offset:
@@ -435,7 +441,8 @@ auto Unwinder::step(Registers *regs, MemoryReader const &memory) const -> StepRe
             return StepResult::BadFrame;
     }
 
-    Rule const &bp_rule = state.rules[Registers::RBP];
+    Rule const &bp_rule =
+        (m_arch.fp_reg < RULE_COUNT) ? state.rules[m_arch.fp_reg] : Rule{RuleKind::Same, 0, 0};
     std::uint64_t new_bp = 0;
     switch (bp_rule.kind) {
         case RuleKind::Same:

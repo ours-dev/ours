@@ -231,6 +231,7 @@ class ProcessDispatcher final: public ProcessDispatcherBase {
         return m_aspace->vdso_contains(addr, len);
     }
 
+#if defined(ARCH_X86)
     /// Lets every thread of this process use the I/O ports [base, base +
     /// count) from ring 3, on every CPU it runs on, once this returns: what
     /// ioports_request does after checking its resource. The ports are the
@@ -243,6 +244,7 @@ class ProcessDispatcher final: public ProcessDispatcherBase {
     /// ioports_release does.
     [[nodiscard]]
     auto close_ioports(u32 base, u32 count) -> Status;
+#endif
 
     /// The address space every thread of this process runs in.
     ///

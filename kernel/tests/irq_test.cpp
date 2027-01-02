@@ -74,7 +74,7 @@
 #include <ours/irq/mod.hpp>
 #include <ours/irq/registration.hpp>
 #include <ours/mm/alloc_flags.hpp>
-#include <ours/platform/isa.hpp>
+#include <ours/platform/pc/isa.hpp>
 #include <ours/task/auto_preempt_disabler.hpp>
 #include <ours/task/thread.hpp>
 #include <ours/time/clock.hpp>
@@ -88,6 +88,7 @@
 #include <heap/new.hpp>
 #include <kernel/kernel/irq/domain.hpp>
 #include <kernel/kernel/irq/line.hpp>
+#include <kernel/kernel/irq/mod_test_access.hpp>
 #include <ktest/ktest.hpp>
 #include <logz4/log.hpp>
 
@@ -97,7 +98,7 @@ namespace {
     /// every line is named. On q35 the MADT sends ISA 0 to GSI 2, and the line
     /// is the one made for that GSI.
     auto pit_line() -> VIrqNum {
-        return platform::isa_irq_line(ISA_IRQ_PIT);
+        return platform::pc::isa_irq_line(platform::pc::ISA_IRQ_PIT);
     }
 
     /// COM2's line, ISA 3. QEMU has no COM2 with a single -serial, the
@@ -105,7 +106,7 @@ namespace {
     /// it, so it is free. q35 has no override for it: it is GSI 3, and the
     /// line is the one made for that GSI.
     auto idle_line() -> VIrqNum {
-        return platform::isa_irq_line(ISA_IRQ_SERIAL2);
+        return platform::pc::isa_irq_line(platform::pc::ISA_IRQ_SERIAL2);
     }
 
     /// The number of the test's own Permanent line, which the line table

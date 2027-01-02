@@ -24,7 +24,7 @@ class DomainRegistry final {
   public:
     static constexpr usize CAPACITY = 8;
 
-    DomainRegistry();
+    constexpr DomainRegistry() = default;
     DomainRegistry(DomainRegistry const &) = delete ("it owns its domains");
     auto operator=(DomainRegistry const &) -> DomainRegistry & = delete ("it owns its domains");
     ~DomainRegistry();
@@ -53,7 +53,11 @@ class DomainRegistry final {
         -> Domain *;
 
   private:
-    struct Entry;
+    struct Entry {
+        DomainId const id;
+        ustl::Box<Domain> domain;
+        DomainEndpoint *const endpoint;
+    };
 
     enum class State : u8 {
         Free,

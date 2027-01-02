@@ -31,7 +31,7 @@ class TscClockSource {
 
     auto read() -> u64 {
         m_canary.verify<Self>();
-        return ::arch::Tick::get().tsc;
+        return ::arch::Tick::get().value;
     }
 
     auto high_level_source() -> ClockSource & {

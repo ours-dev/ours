@@ -3,8 +3,10 @@
 #include <ours/mm/alloc_flags.hpp>
 #include <ours/mm/vmm.hpp>
 #include <ours/object/resource_dispatcher.hpp>
-#include <ours/platform/ioport.hpp>
 #include <ours/platform/mmio.hpp>
+#if defined(ARCH_X86)
+#include <ours/platform/pc/ioport.hpp>
+#endif
 
 #include <heap/new.hpp>
 
@@ -112,9 +114,16 @@ auto ResourceDispatcher::validate_range(Kind const kind, u64 const base, u64 con
     }
 
     // Checked for every IoPort resource, the root included, since the root
-    // is the one that covers these ports.
-    if (kind == Kind::IoPort && platform::touches_kernel_ioports(base, size)) {
-        return Status::AccessDenied;
+    // is the one that covers these ports. Non-x86 architectures have no I/O
+    // port space.
+    if (kind == Kind::IoPort) {
+#if defined(ARCH_X86)
+        if (platform::pc::touches_kernel_ioports(base, size)) {
+            return Status::AccessDenied;
+        }
+#else
+        return Status::NotSupported;
+#endif
     }
 
     // The same for MmIo, and for the same reason: the root covers all the

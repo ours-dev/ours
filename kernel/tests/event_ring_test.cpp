@@ -17,7 +17,7 @@
 #include <ours/object/timer_dispatcher.hpp>
 #include <ours/object/virtual_interrupt_dispatcher.hpp>
 #include <ours/object/vmo_dispatcher.hpp>
-#include <ours/platform/isa.hpp>
+#include <ours/platform/pc/isa.hpp>
 #include <ours/rights.hpp>
 #include <ours/signals.hpp>
 #include <ours/status.hpp>
@@ -35,6 +35,7 @@
 
 #include <arch/spin_hint.hpp>
 #include <heap/new.hpp>
+#include <kernel/kernel/irq/mod_test_access.hpp>
 #include <ktest/ktest.hpp>
 #include <ktest/thread_group.hpp>
 #include <logz4/log.hpp>
@@ -1055,8 +1056,8 @@ namespace {
 
         // 2. Physical InterruptEventDispatcher on ISA_IRQ_SERIAL2: Oneshot level-triggered IO-APIC
         // masking, Ack unmasking via finalize_oneshot, and restoration to Edge+Masked on close.
-        auto const timer_line = platform::isa_irq_line(ISA_IRQ_PIT);
-        auto const free_line = platform::isa_irq_line(ISA_IRQ_SERIAL2);
+        auto const timer_line = platform::pc::isa_irq_line(platform::pc::ISA_IRQ_PIT);
+        auto const free_line = platform::pc::isa_irq_line(platform::pc::ISA_IRQ_SERIAL2);
         ours::Uandle bad_hw = ours::Uandle::Invalid;
         EXPECT_EQ(Status::AccessDenied,
                   tables.make_physical_irq(SERVER_DOMAIN, timer_line, InterruptOptions::ModeDefault,
@@ -2130,7 +2131,7 @@ namespace {
 
         // Physical InterruptEventDispatcher claims exclusive line ownership at creation time
         // (AlreadyBound on concurrent claim, released on close).
-        auto const free_line = platform::isa_irq_line(ISA_IRQ_SERIAL2);
+        auto const free_line = platform::pc::isa_irq_line(platform::pc::ISA_IRQ_SERIAL2);
         if (free_line != VIrqNum::Invalid && !irq::is_kernel_owned(free_line)) {
             ours::Uandle hw1 = ours::Uandle::Invalid;
             ours::Uandle hw2 = ours::Uandle::Invalid;

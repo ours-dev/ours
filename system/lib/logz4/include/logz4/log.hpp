@@ -37,6 +37,9 @@ auto enter_panic_mode() -> void;
 [[nodiscard]]
 auto in_panic_mode() -> bool;
 
+/// Clears panic mode; test scaffolding only.
+auto reset_panic_mode_for_test() -> void;
+
 /// Installs `logger` as the global logger. Safe to call again to replace
 /// the current one; a null pointer is ignored, leaving the current logger
 /// installed.

@@ -153,6 +153,19 @@ auto vlog(Logger &logger, Level level, FormatString fmt, ustl::fmt::FormatArgs c
     *cursor++ = '\n';
     auto const total = static_cast<usize>(cursor - line);
 
+    if (in_panic_mode()) {
+        // Best-effort non-blocking ring append so a halted CPU holding
+        // SlotState::Writing can never deadlock panic output, then flush
+        // directly through the panic console path.
+        auto _ = ring::try_append(line, total, time, cpu_id, level, domain);
+        if (logger.is_null()) {
+            emergency_write(line, total);
+        } else {
+            logger.write_panic(line, total);
+        }
+        return;
+    }
+
     ring::append(line, total, time, cpu_id, level, domain);
 
     if (logger.is_null()) {

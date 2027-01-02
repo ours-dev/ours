@@ -16,22 +16,37 @@ using object::ProcessDispatcher;
 /// list of the kernel's own ports, is what it refuses by.
 ///
 /// The ports are the calling process's, not a process named by a handle: a
-/// driver opens ports for itself.
+/// driver opens ports for itself. Architectures without an x86 I/O port space
+/// answer NotSupported directly without dummy platform stubs.
 auto ioports_request(ours::Uandle const resource, u16 const io_addr, u32 const len) -> Status {
+#if defined(ARCH_X86)
     if (auto const status = check_resource_range(resource, RsrcKind::IoPort, io_addr, len);
         status != Status::Ok) {
         return status;
     }
     return ProcessDispatcher::current()->open_ioports(io_addr, len);
+#else
+    static_cast<void>(resource);
+    static_cast<void>(io_addr);
+    static_cast<void>(len);
+    return Status::NotSupported;
+#endif
 }
 
 /// Checked against a resource as the request is, so that the two calls
 /// mirror each other, though closing a port takes nothing from anyone.
 auto ioports_release(ours::Uandle const resource, u16 const io_addr, u32 const len) -> Status {
+#if defined(ARCH_X86)
     if (auto const status = check_resource_range(resource, RsrcKind::IoPort, io_addr, len);
         status != Status::Ok) {
         return status;
     }
     return ProcessDispatcher::current()->close_ioports(io_addr, len);
+#else
+    static_cast<void>(resource);
+    static_cast<void>(io_addr);
+    static_cast<void>(len);
+    return Status::NotSupported;
+#endif
 }
 } // namespace ours::syscall

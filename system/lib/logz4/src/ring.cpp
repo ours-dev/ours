@@ -1,5 +1,6 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
+#include <logz4/log.hpp>
 #include <logz4/ring.hpp>
 
 #include <atomic>
@@ -38,19 +39,95 @@ namespace {
     std::atomic<u64> NEXT_TICKET{0};
 
     Slot SLOTS[SLOT_COUNT];
+
+    /// Installed once during early boot (before SMP). Paired RAII scope in
+    /// AppendGuardScope disables local interrupts/preemption across the bounded
+    /// ticket-claim and Writing -> Committed copy window.
+    AppendGuardHooks APPEND_GUARD{};
+
+    class AppendGuardScope final {
+      public:
+        AppendGuardScope() : m_leave(APPEND_GUARD.leave) {
+            if (auto const enter = APPEND_GUARD.enter; enter != nullptr) {
+                m_state = enter();
+            }
+        }
+
+        AppendGuardScope(AppendGuardScope const &) = delete;
+        auto operator=(AppendGuardScope const &) -> AppendGuardScope & = delete;
+
+        ~AppendGuardScope() {
+            if (m_leave != nullptr) {
+                m_leave(m_state);
+            }
+        }
+
+      private:
+        AppendGuardHooks::LeaveFn m_leave = nullptr;
+        usize m_state = 0;
+    };
+
+    auto commit_slot(Slot &slot, u64 const ticket, char const *const line, usize const len,
+                     Time const time, u32 const cpu, Level const level, Domain const *const domain)
+        -> void {
+        slot.ticket.store(ticket, std::memory_order_relaxed);
+        slot.time = time;
+        slot.cpu = cpu;
+        slot.level = level;
+        slot.domain = domain;
+        auto stored_len = len;
+        if (stored_len > LINE_BYTES) {
+            stored_len = LINE_BYTES;
+        }
+        slot.len = static_cast<u16>(stored_len);
+        if (slot.len != 0) {
+            std::memcpy(slot.bytes, line, slot.len);
+        }
+        slot.state.store(static_cast<u32>(SlotState::Committed), std::memory_order_release);
+    }
 } // namespace
 
-auto append(char const *line, usize len, Time time, u32 cpu, Level level, Domain const *domain)
-    -> void {
+auto set_append_guard(AppendGuardHooks const hooks) -> void {
+    APPEND_GUARD = hooks;
+}
+
+auto try_append(char const *const line, usize const len, Time const time, u32 const cpu,
+                Level const level, Domain const *const domain) -> bool {
+    AppendGuardScope const guard;
     auto const ticket = NEXT_TICKET.fetch_add(1, std::memory_order_acq_rel);
     auto &slot = SLOTS[ticket % SLOT_COUNT];
 
-    // Claim the slot. Spinning on Writing is bounded in practice: it means
-    // another producer is mid-memcpy on this same slot, which requires
-    // SLOT_COUNT other lines to have been appended in the meantime.
+    auto observed = slot.state.load(std::memory_order_acquire);
+    while (observed != static_cast<u32>(SlotState::Writing)) {
+        if (slot.state.compare_exchange_weak(observed, static_cast<u32>(SlotState::Writing),
+                                             std::memory_order_acq_rel)) {
+            commit_slot(slot, ticket, line, len, time, cpu, level, domain);
+            return true;
+        }
+    }
+    return false;
+}
+
+auto append(char const *const line, usize const len, Time const time, u32 const cpu,
+            Level const level, Domain const *const domain) -> void {
+    if (in_panic_mode()) {
+        auto _ = try_append(line, len, time, cpu, level, domain);
+        return;
+    }
+
+    // Hold local interrupts/preemption off across ticket claim and the bounded
+    // Writing -> Committed memcpy so this CPU cannot be preempted or re-entered
+    // by an IRQ while owning SlotState::Writing.
+    AppendGuardScope const guard;
+    auto const ticket = NEXT_TICKET.fetch_add(1, std::memory_order_acq_rel);
+    auto &slot = SLOTS[ticket % SLOT_COUNT];
+
     auto observed = slot.state.load(std::memory_order_acquire);
     while (true) {
         while (observed == static_cast<u32>(SlotState::Writing)) {
+            if (in_panic_mode()) {
+                return;
+            }
             observed = slot.state.load(std::memory_order_acquire);
         }
         if (slot.state.compare_exchange_weak(observed, static_cast<u32>(SlotState::Writing),
@@ -59,21 +136,7 @@ auto append(char const *line, usize len, Time time, u32 cpu, Level level, Domain
         }
     }
 
-    slot.ticket.store(ticket, std::memory_order_relaxed);
-    slot.time = time;
-    slot.cpu = cpu;
-    slot.level = level;
-    slot.domain = domain;
-    auto stored_len = len;
-    if (stored_len > LINE_BYTES) {
-        stored_len = LINE_BYTES;
-    }
-    slot.len = static_cast<u16>(stored_len);
-    if (slot.len != 0) {
-        std::memcpy(slot.bytes, line, slot.len);
-    }
-
-    slot.state.store(static_cast<u32>(SlotState::Committed), std::memory_order_release);
+    commit_slot(slot, ticket, line, len, time, cpu, level, domain);
 }
 
 namespace {
@@ -155,5 +218,21 @@ auto reset_for_test() -> void {
         slot.len = 0;
     }
     NEXT_TICKET.store(0, std::memory_order_relaxed);
+}
+
+auto append_guard_for_test() -> AppendGuardHooks {
+    return APPEND_GUARD;
+}
+
+auto wedge_next_slot_for_test(usize const offset) -> usize {
+    auto const idx =
+        static_cast<usize>((NEXT_TICKET.load(std::memory_order_acquire) + offset) % SLOT_COUNT);
+    SLOTS[idx].state.store(static_cast<u32>(SlotState::Writing), std::memory_order_release);
+    return idx;
+}
+
+auto unwedge_slot_for_test(usize const slot_index) -> void {
+    SLOTS[slot_index % SLOT_COUNT].state.store(static_cast<u32>(SlotState::Free),
+                                               std::memory_order_release);
 }
 } // namespace logz4::ring

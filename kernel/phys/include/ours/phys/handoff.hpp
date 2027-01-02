@@ -84,13 +84,24 @@ enum class UartKind : u8 {
     /// traditional COM1 at 0x3F8, already activate()'d by whichever
     /// Console found it (kernel/arch/x86/phys/serial_console.cpp).
     X86Pio16550,
+
+    /// A 16550-compatible UART reached through memory-mapped I/O.
+    /// `reg_shift` gives the power-of-two byte stride between registers
+    /// (0 for 1-byte registers, 2 for 32-bit-aligned registers).
+    Mmio16550,
+
+    /// An ARM PrimeCell PL011 UART reached through memory-mapped I/O.
+    Pl011,
 };
 
 struct UartHandoff {
     UartKind kind{UartKind::None};
 
+    /// Power-of-two byte shift for MMIO register offsets (Mmio16550).
+    u8 reg_shift{0};
+
     /// The I/O port (X86Pio16550) or physical MMIO base, depending on
-    /// kind.  Meaningless when kind is None.
+    /// kind. Meaningless when kind is None.
     u64 base{};
 };
 

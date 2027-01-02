@@ -1,19 +1,19 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
-#ifndef OURS_PLATFORM_ISA_HPP
-#define OURS_PLATFORM_ISA_HPP 1
+#ifndef OURS_PLATFORM_PC_ISA_HPP
+#define OURS_PLATFORM_PC_ISA_HPP 1
 
 #include <ours/types.hpp>
 
-namespace ours {
+namespace ours::platform::pc {
 /// The fixed IRQ line assignments of the legacy PC/AT interrupt controllers.
 ///
 /// These are *ISA* numbers, the ones the ACPI interrupt source overrides are written in terms of;
 /// apic_io_isa_to_global() maps one to its global system interrupt, and the two often differ (IRQ 0
 /// is commonly delivered on GSI 2). Past the platform the GSI is the pin: it indexes the IO-APIC's
 /// redirection table and picks the vector. The irq layer names the line made for a pin by its own
-/// number, its virq, which is what irq::attach() takes; platform::isa_irq_line() below turns an ISA
-/// number into it.
+/// number, its virq, which is what irq::attach() takes; isa_irq_line() below turns an ISA number
+/// into it.
 ///
 /// Typed constants (IsaIrqNum) rather than macros, so they convert only where a conversion makes
 /// sense.
@@ -30,19 +30,16 @@ constexpr auto ISA_IRQ_PS2MOUSE = IsaIrqNum(12);
 constexpr auto ISA_IRQ_IDE0 = IsaIrqNum(14);
 constexpr auto ISA_IRQ_IDE1 = IsaIrqNum(15);
 
-namespace platform {
-    /// The interrupt line ISA IRQ `isa_irq` arrives on, by the number the irq layer names lines
-    /// with (its virq): on a PC, the line made for the pin the MADT's overrides send it to (q35
-    /// sends ISA 0 to GSI 2). VIrqNum::Invalid if `isa_irq` is no ISA IRQ of this platform (past
-    /// 15, or any number on a platform with no ISA interrupts), if it is the cascade between the
-    /// two legacy controllers (ISA 2, which carries no device), or if no line was made for its pin.
-    ///
-    /// For the kernel's own code (the timer's lines, the tests): no system call takes an ISA
-    /// number, since a program names a pin by the platform's number for it, which interrupt_map
-    /// resolves.
-    [[nodiscard]]
-    auto isa_irq_line(u32 isa_irq) -> VIrqNum;
-} // namespace platform
-} // namespace ours
+/// The interrupt line ISA IRQ `isa_irq` arrives on, by its virq.
+///
+/// Behavior: resolves through the MADT's overrides to the IO-APIC pin's virq.
+/// Used by kernel-only PC drivers and tests; syscalls take platform pin numbers.
+///
+/// Returns:
+///   - The line's virq, or VIrqNum::Invalid if `isa_irq` is past 15, is the
+///     cascade (ISA 2), or has no line.
+[[nodiscard]]
+auto isa_irq_line(u32 isa_irq) -> VIrqNum;
+} // namespace ours::platform::pc
 
-#endif // #ifndef OURS_PLATFORM_ISA_HPP
+#endif // #ifndef OURS_PLATFORM_PC_ISA_HPP

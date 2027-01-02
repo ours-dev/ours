@@ -1,35 +1,17 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
 //
-// IrqDomain.BuildsDomainsFromLayouts: irq::Domain on layouts of hardware
-// numbers this machine does not have (.agents/tasks/interrupt-system/PLAN.md,
-// step I3). dbg image only: it is the one with a kernel shell.
-//
-// pinlines.test shows the domain of the machine it runs on, whose GSIs are 0
-// to 23 in one run. A bug that needs a hole, a second run of pins, a
-// hardware number at a multiple of 32, or a list the domain refuses passes it
-// there. The domain is built here from lists of the test's own:
-//   - one number; numbers with holes, given out of order: the virqs follow
-//     the order of the hardware numbers, not of the list;
-//   - the highest hardware number at 32, which moves the first virq to 64;
-//     two runs of pins, as two IO-APICs would give, listed last run first;
-//     the layout of this machine, as the baseline;
-//   - a floor under the first virq (the first free one once another domain
-//     has taken the numbers below it): above the domain's own start, below
-//     it, at a multiple of 32 and between two, and at the end of the number
-//     space;
-//   - in every one, a number the domain does not hold answers INVALID both
-//     ways, around each end and far away;
-//   - refused: an empty list and HIrqNum::Invalid (InvArgs), a number given
-//     twice (AlreadyExists), a list the virq space cannot hold (InvArgs), also
-//     from a floor too high for it. A refusal keeps nothing: the same domain takes a good list after it. A
-//     built domain refuses a second build (BadState) and keeps its map.
-//
-// Why an in-kernel test: Domain allocates from the kernel's heap.
+// IrqDomain.*: irq::Domain on dense and sparse hardware source layouts,
+// including high sparse hardware numbers (e.g. GICv3 LPIs >= 8192, MSI-X,
+// RISC-V APLIC). dbg image only: it is the one with a kernel shell.
 #include <ours/irq/controller.hpp>
+#include <ours/irq/domain.hpp>
+#include <ours/irq/mod.hpp>
+#include <ours/irq/registration.hpp>
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <type_traits>
 
 #include <kernel/kernel/irq/domain.hpp>
@@ -63,12 +45,12 @@ namespace {
         return domain.init(sources, CONTROLLER, VIrqNum{minimum});
     }
 
-    /// Builds a domain from |list| and checks it against the rule written in
-    /// domain.hpp: consecutive virqs from |first_id|, in the order of the
-    /// hardware numbers, and INVALID for every number the list does not hold.
-    /// |min_first| is the floor given to init().
+    /// Builds a domain from |list| and checks consecutive virqs from |first_id|,
+    /// in ascending order of hardware numbers, with compact |list.size()| line
+    /// slots and INVALID for every number outside |list|.
     auto check_layout(char const *const name, ustl::views::Span<HIrqNum const> const list,
-                      u32 const first_id, u32 const min_first = 0) -> void {
+                      u32 const first_id, u32 const min_first = 0, bool const expect_dense = true)
+        -> void {
         Domain domain;
         auto const built = build_domain(domain, list, min_first);
         if (built != Status::Ok) {
@@ -80,6 +62,10 @@ namespace {
             highest = std::max(highest, hwirq);
         }
         auto const count = list.size();
+
+        EXPECT_EQ(domain.line_slots(), count, "{}: line storage is compact (sources.size())", name);
+        EXPECT_EQ(domain.num_lines(), count, "{}: num_lines matches sources.size()", name);
+        EXPECT_EQ(domain.is_dense(), expect_dense, "{}: expected dense/sparse lookup mode", name);
 
         // A listed number's rank is how many listed numbers are below it.
         auto wrong = usize{0};
@@ -93,16 +79,33 @@ namespace {
         }
         EXPECT_EQ(wrong, usize{0}, "{}", name);
 
-        // Every number around and past the list: held exactly when it is in it.
-        auto held_wrong = usize{0};
-        for (u32 raw = 0; raw <= static_cast<u32>(highest) + 40; ++raw) {
-            auto const hwirq = HIrqNum{raw};
-            auto const in_list = std::ranges::find(list, hwirq) != list.end();
-            if ((domain.irq_for_source(hwirq) != VIrqNum::Invalid) != in_list) {
-                held_wrong += 1;
+        if (static_cast<u32>(highest) <= 1024) {
+            auto held_wrong = usize{0};
+            for (u32 raw = 0; raw <= static_cast<u32>(highest) + 40; ++raw) {
+                auto const hwirq = HIrqNum{raw};
+                auto const in_list = std::ranges::find(list, hwirq) != list.end();
+                if ((domain.irq_for_source(hwirq) != VIrqNum::Invalid) != in_list) {
+                    held_wrong += 1;
+                }
+            }
+            EXPECT_EQ(held_wrong, usize{0}, "a hardware number is held exactly when it is listed");
+        } else {
+            for (auto const hwirq: list) {
+                auto const raw = static_cast<u32>(hwirq);
+                if (raw > 0) {
+                    auto const before = HIrqNum{raw - 1};
+                    auto const in_list = std::ranges::find(list, before) != list.end();
+                    EXPECT_EQ(domain.irq_for_source(before) != VIrqNum::Invalid, in_list,
+                              "neighbour below sparse source");
+                }
+                if (raw < static_cast<u32>(HIrqNum::Invalid) - 1) {
+                    auto const after = HIrqNum{raw + 1};
+                    auto const in_list = std::ranges::find(list, after) != list.end();
+                    EXPECT_EQ(domain.irq_for_source(after) != VIrqNum::Invalid, in_list,
+                              "neighbour above sparse source");
+                }
             }
         }
-        EXPECT_EQ(held_wrong, usize{0}, "a hardware number is held exactly when it is listed");
 
         auto virq_wrong = usize{0};
         auto const last_virq = first_id + count - 1;
@@ -114,14 +117,9 @@ namespace {
             }
         }
         EXPECT_EQ(virq_wrong, usize{0}, "a virq is held exactly when it is one of the domain's");
-        EXPECT_GT(first_id, static_cast<u32>(highest),
-                  "and every virq is past every hardware number");
-        EXPECT_TRUE(domain.irq_for_source(HIrqNum{0xFFFF'FFFE}) == VIrqNum::Invalid &&
-                        domain.source_for_irq(VIrqNum::Invalid) == HIrqNum::Invalid &&
+        EXPECT_TRUE(domain.source_for_irq(VIrqNum::Invalid) == HIrqNum::Invalid &&
                         domain.irq_for_source(HIrqNum::Invalid) == VIrqNum::Invalid,
-                    "a far number and the invalid ones are held by no layout");
-        EXPECT_EQ(domain.source_limit(), static_cast<usize>(highest) + 1,
-                  "the table size to index by hardware number is one past the highest");
+                    "invalid ids are held by no layout");
     }
 
     auto check_layouts() -> void {
@@ -133,8 +131,8 @@ namespace {
                      ustl::views::Span<HIrqNum const>(HOLES), 32);
 
         constexpr auto AT_32 = std::array<HIrqNum, 2>{HIrqNum{0}, HIrqNum{32}};
-        check_layout("the highest number at 32 moves the first virq to 64",
-                     ustl::views::Span<HIrqNum const>(AT_32), 64);
+        check_layout("two sources {0, 32} advance virq floor by sources.size() -> 32",
+                     ustl::views::Span<HIrqNum const>(AT_32), 32);
 
         std::array<HIrqNum, 48> two_runs{};
         for (auto i = usize{0}; i < 24; ++i) {
@@ -151,8 +149,19 @@ namespace {
         check_layout("pins 0 to 23, this machine's layout",
                      ustl::views::Span<HIrqNum const>(machine), 32);
 
-        // The floor: the first virq is the higher of the domain's own start
-        // (32 for these pins) and the floor rounded up to a multiple of 32.
+        // Sparse high hardware numbers: compact line storage (3 slots), compact
+        // virq block (32..34), and binary-search lookup mode.
+        constexpr auto SPARSE_HIGH =
+            std::array<HIrqNum, 3>{HIrqNum{65536}, HIrqNum{16}, HIrqNum{8192}};
+        check_layout("sparse high hardware numbers {65536, 16, 8192}",
+                     ustl::views::Span<HIrqNum const>(SPARSE_HIGH), 32, 0, false);
+
+        constexpr auto NEAR_MAX = std::array<HIrqNum, 1>{HIrqNum{0xFFFF'FFFE}};
+        check_layout("single hardware number near u32 max",
+                     ustl::views::Span<HIrqNum const>(NEAR_MAX), 32, 0, false);
+
+        // The floor: the first virq is the higher of sources.size() and the
+        // floor, rounded up to a multiple of 32.
         auto const pins = ustl::views::Span<HIrqNum const>(machine);
         check_layout("a floor above the domain's own start moves the first virq to it", pins, 128,
                      128);
@@ -161,15 +170,16 @@ namespace {
         check_layout("a floor at the domain's own start changes nothing", pins, 32, 32);
         check_layout("a floor below the domain's own start changes nothing", pins, 32, 10);
         check_layout("a floor of 0 is no floor", pins, 32, 0);
-        check_layout("a floor above a start that a high number already raised",
-                     ustl::views::Span<HIrqNum const>(AT_32), 96, 70);
+        check_layout("a floor above a sparse domain's start moves it cleanly",
+                     ustl::views::Span<HIrqNum const>(SPARSE_HIGH), 96, 70, false);
     }
 
     auto check_refusals() -> void {
         constexpr auto NONE = std::array<HIrqNum, 0>{};
         constexpr auto WITH_INVALID = std::array<HIrqNum, 2>{HIrqNum{1}, HIrqNum::Invalid};
         constexpr auto TWICE = std::array<HIrqNum, 2>{HIrqNum{3}, HIrqNum{3}};
-        constexpr auto TOO_BIG = std::array<HIrqNum, 1>{HIrqNum{0xFFFF'FFFE}};
+        constexpr auto SPARSE_TWICE =
+            std::array<HIrqNum, 3>{HIrqNum{8192}, HIrqNum{65536}, HIrqNum{8192}};
         constexpr auto GOOD = std::array<HIrqNum, 1>{HIrqNum{3}};
         constexpr auto OTHER = std::array<HIrqNum, 1>{HIrqNum{9}};
         auto const many = []() -> std::array<HIrqNum, 32> {
@@ -186,8 +196,6 @@ namespace {
                       "an empty list is refused");
             EXPECT_EQ(build_domain(domain, ustl::views::Span<HIrqNum const>(WITH_INVALID)),
                       Status::InvArgs, "HIrqNum::Invalid in the list is refused");
-            EXPECT_EQ(build_domain(domain, ustl::views::Span<HIrqNum const>(TOO_BIG)),
-                      Status::InvArgs, "a list the virq space cannot hold is refused");
             // VIrqNum::Invalid is the last number of the space and no virq.
             // The last multiple of 32 below it is u32{0xffff'ffe0}, and
             // the one line fits there; a floor past it rounds up out of the
@@ -202,8 +210,8 @@ namespace {
                 build_domain(domain, ustl::views::Span<HIrqNum const>(many), u32{0xffff'ffe0}),
                 Status::InvArgs, "a floor that leaves room for fewer virqs than lines is refused");
             EXPECT_TRUE(domain.irq_for_source(HIrqNum{3}) == VIrqNum::Invalid &&
-                            domain.source_limit() == 0,
-                        "and none of the three keeps anything");
+                            domain.line_slots() == 0,
+                        "and none of the refusals keeps anything");
             EXPECT_OK(
                 build_domain(domain, ustl::views::Span<HIrqNum const>(GOOD), u32{0xffff'ffe0}),
                 "the last multiple of 32 with room for the line is taken");
@@ -214,8 +222,10 @@ namespace {
             Domain domain;
             EXPECT_EQ(build_domain(domain, ustl::views::Span<HIrqNum const>(TWICE)),
                       Status::AlreadyExists, "a number given twice is refused");
+            EXPECT_EQ(build_domain(domain, ustl::views::Span<HIrqNum const>(SPARSE_TWICE)),
+                      Status::AlreadyExists, "a duplicate sparse high number is refused");
             EXPECT_TRUE(domain.irq_for_source(HIrqNum{3}) == VIrqNum::Invalid &&
-                            domain.source_limit() == 0,
+                            domain.line_slots() == 0,
                         "and the refusal keeps nothing");
             EXPECT_OK(build_domain(domain, ustl::views::Span<HIrqNum const>(GOOD)),
                       "so the same domain takes a good list after it");
@@ -231,9 +241,136 @@ namespace {
         }
     }
 
+    struct SparseControllerState {
+        std::atomic<u32> masks{0};
+        std::atomic<u32> unmasks{0};
+        std::atomic<u32> eois{0};
+        std::atomic<u32> handled{0};
+        std::atomic<u32> revoked{0};
+        HIrqNum last_masked = HIrqNum::Invalid;
+        HIrqNum last_unmasked = HIrqNum::Invalid;
+        HIrqNum last_eoi = HIrqNum::Invalid;
+        VIrqNum last_virq = VIrqNum::Invalid;
+    };
+
+    constexpr irq::ControllerOps SPARSE_OPS = {
+        .protocol = irq::DispatchProtocol::Eoi,
+        .masking = irq::Masking::Synchronous,
+        .mask =
+            [](irq::ControllerSource const &src) {
+                auto &s = *static_cast<SparseControllerState *>(src.context);
+                s.last_masked = src.source;
+                s.masks.fetch_add(1, std::memory_order_relaxed);
+            },
+        .unmask =
+            [](irq::ControllerSource const &src) {
+                auto &s = *static_cast<SparseControllerState *>(src.context);
+                s.last_unmasked = src.source;
+                s.unmasks.fetch_add(1, std::memory_order_relaxed);
+            },
+        .issue_eoi =
+            [](irq::ControllerSource const &src) {
+                auto &s = *static_cast<SparseControllerState *>(src.context);
+                s.last_eoi = src.source;
+                s.eois.fetch_add(1, std::memory_order_relaxed);
+            },
+    };
+
     KTEST(IrqDomain, BuildsDomainsFromLayouts) {
         check_layouts();
         check_refusals();
+    }
+
+    KTEST(IrqDomain, SparseHighSourcesDispatchMaskAndRevoke) {
+        constexpr auto DOMAIN_ID = irq::DomainId{0x7F42};
+        constexpr auto SOURCES = std::array<HIrqNum, 3>{HIrqNum{65536}, HIrqNum{16}, HIrqNum{8192}};
+
+        // Verify directly on a private Domain that only 3 slots are allocated.
+        {
+            Domain local;
+            EXPECT_OK(local.init(ustl::views::Span<HIrqNum const>(SOURCES), CONTROLLER),
+                      "sparse Domain::init succeeds");
+            EXPECT_EQ(local.line_slots(), usize{3}, "allocates only 3 line slots");
+            EXPECT_FALSE(local.is_dense(), "uses sparse binary-search map");
+            EXPECT_EQ(local.first_id(), VIrqNum{32}, "compact virq block starts at 32");
+        }
+
+        // End-to-end through the public registry: register, attach, dispatch,
+        // mask/unmask, and revoke on {16, 8192, 65536}.
+        SparseControllerState state;
+        irq::DomainEndpoint endpoint;
+        EXPECT_OK(irq::register_domain(DOMAIN_ID, ustl::views::Span<HIrqNum const>(SOURCES),
+                                       SPARSE_OPS, endpoint, &state),
+                  "register sparse domain");
+
+        auto const v16 = irq::irq_for_source(DOMAIN_ID, HIrqNum{16});
+        auto const v8192 = irq::irq_for_source(DOMAIN_ID, HIrqNum{8192});
+        auto const v65536 = irq::irq_for_source(DOMAIN_ID, HIrqNum{65536});
+        EXPECT_TRUE(v16 != VIrqNum::Invalid &&
+                        v8192 == static_cast<VIrqNum>(static_cast<u32>(v16) + 1) &&
+                        v65536 == static_cast<VIrqNum>(static_cast<u32>(v16) + 2),
+                    "sparse sources receive a compact consecutive 3-virq block");
+        EXPECT_EQ(irq::source_for_irq(v16), HIrqNum{16}, "source_for_irq(v16)");
+        EXPECT_EQ(irq::source_for_irq(v8192), HIrqNum{8192}, "source_for_irq(v8192)");
+        EXPECT_EQ(irq::source_for_irq(v65536), HIrqNum{65536}, "source_for_irq(v65536)");
+        EXPECT_EQ(irq::irq_for_source(DOMAIN_ID, HIrqNum{8191}), VIrqNum::Invalid,
+                  "absent neighbour below 8192 is invalid");
+        EXPECT_EQ(irq::irq_for_source(DOMAIN_ID, HIrqNum{8193}), VIrqNum::Invalid,
+                  "absent neighbour above 8192 is invalid");
+
+        constexpr auto ON_IRQ = [](VIrqNum const line, void *const ctx) -> irq::IrqReturn {
+            auto &s = *static_cast<SparseControllerState *>(ctx);
+            s.last_virq = line;
+            s.handled.fetch_add(1, std::memory_order_relaxed);
+            return irq::IrqReturn::Handled;
+        };
+        constexpr auto ON_REVOKE = [](VIrqNum, void *const ctx) -> void {
+            static_cast<SparseControllerState *>(ctx)->revoked.fetch_add(1,
+                                                                         std::memory_order_relaxed);
+        };
+
+        irq::Registration reg16({.handle = ON_IRQ, .revoke = ON_REVOKE}, &state,
+                                irq::RegistrationOptions::None);
+        irq::Registration reg8192({.handle = ON_IRQ, .revoke = ON_REVOKE}, &state,
+                                  irq::RegistrationOptions::None);
+        irq::Registration reg65536({.handle = ON_IRQ, .revoke = ON_REVOKE}, &state,
+                                   irq::RegistrationOptions::None);
+        EXPECT_OK(irq::attach(v16, reg16), "attach to sparse source 16");
+        EXPECT_OK(irq::attach(v8192, reg8192), "attach to sparse source 8192");
+        EXPECT_OK(irq::attach(v65536, reg65536), "attach to sparse source 65536");
+
+        // Mask & unmask reach the exact hardware source.
+        EXPECT_OK(irq::unmask(v8192), "unmask 8192");
+        EXPECT_EQ(state.last_unmasked, HIrqNum{8192}, "controller unmasked HIrqNum 8192");
+        EXPECT_OK(irq::mask(v65536), "mask 65536");
+        EXPECT_EQ(state.last_masked, HIrqNum{65536}, "controller masked HIrqNum 65536");
+
+        // Dispatch hits the right handler and EOIs the exact hardware source.
+        auto const r16 = endpoint.dispatch(HIrqNum{16});
+        EXPECT_TRUE(r16.is_some() && *r16 == irq::IrqReturn::Handled && state.last_virq == v16 &&
+                        state.last_eoi == HIrqNum{16},
+                    "dispatch 16");
+        auto const r8192 = endpoint.dispatch(HIrqNum{8192});
+        EXPECT_TRUE(r8192.is_some() && *r8192 == irq::IrqReturn::Handled &&
+                        state.last_virq == v8192 && state.last_eoi == HIrqNum{8192},
+                    "dispatch 8192");
+        auto const r65536 = endpoint.dispatch(HIrqNum{65536});
+        EXPECT_TRUE(r65536.is_some() && *r65536 == irq::IrqReturn::Handled &&
+                        state.last_virq == v65536 && state.last_eoi == HIrqNum{65536},
+                    "dispatch 65536");
+        EXPECT_TRUE(endpoint.dispatch(HIrqNum{1000}).is_none(),
+                    "unknown sparse source returns none");
+        EXPECT_EQ(state.handled.load(), u32{3}, "all three sparse sources handled");
+        EXPECT_EQ(state.eois.load(), u32{3}, "all three sparse sources EOI'd");
+
+        // Unregistering revokes all three registrations and retracts endpoint.
+        EXPECT_OK(irq::unregister_domain(DOMAIN_ID), "unregister sparse domain");
+        EXPECT_EQ(state.revoked.load(), u32{3}, "all three registrations revoked");
+        EXPECT_TRUE(!reg16.is_attached() && !reg8192.is_attached() && !reg65536.is_attached(),
+                    "registrations detached on revocation");
+        EXPECT_TRUE(endpoint.dispatch(HIrqNum{8192}).is_none(),
+                    "retracted endpoint dispatches nothing");
+        EXPECT_EQ(irq::mask(v8192), Status::NoResource, "revoked virq returns NoResource");
     }
 
 } // namespace

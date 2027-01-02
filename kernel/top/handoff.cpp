@@ -4,6 +4,7 @@
 #include <ours/mm/init.hpp>
 #include <ours/mm/physmap.hpp>
 #include <ours/panic.hpp>
+#include <ours/platform/debug_console.hpp>
 
 #include <ustl/option.hpp>
 
@@ -71,6 +72,7 @@ auto setup_handoff(PhysAddr const handoff_phys) -> void {
     if (value == nullptr || !value->verify()) {
         panic("Kernel handoff is invalid");
     }
+    platform::debug_console_init(value->uart);
     if (!value->boot_package.fits_within(mm::PhysMap::PHYS_BASE, mm::PhysMap::SIZE)) {
         panic("Boot package is outside the physmap");
     }

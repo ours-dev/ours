@@ -1,3 +1,5 @@
+import("//build/ours/cpu.gni")
+
 if (toolchain_environment == "kernel") {
   source_set("object") {
     sources = [
@@ -37,15 +39,17 @@ if (toolchain_environment == "kernel") {
     ]
     public_deps = [ ":headers" ]
 
-    # resource_dispatcher.cpp refuses the ports the platform says the kernel
-    # drives (<ours/platform/ioport.hpp>), and interrupt_event_dispatcher.cpp
-    # asks it which line an ISA IRQ arrives on (<ours/platform/isa.hpp>);
+    # resource_dispatcher.cpp checks platform kernel-reserved ranges
+    # (<ours/platform/mmio.hpp>, and on x86 <ours/platform/pc/ioport.hpp>);
     # SamplerDispatcher owns a sampler::Session and calls into it.
     deps = [
       "//kernel/lib/sampler",
       "//kernel/platform:headers",
       "//system/public:kernel_version($default_toolchain)",
     ]
+    if (ours_cpu == "x86") {
+      deps += [ "//kernel/platform/pc:headers" ]
+    }
   }
 }
 
