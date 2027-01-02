@@ -14,7 +14,7 @@ Daily workflow:
 
 Workspace & tools:
   wt        Create worktrees with shared build cache and hooks (new, ls, hooks, rm)
-  ticket    Manage shared tickets and task docs (list, new, claim, done, tasks, nightly, landed)
+  ticket    Manage shared tickets and task docs (list, new, claim, done, sync, tasks, nightly, landed)
   perf      Kernel benchmarks and profiling (ab, stats, flamegraph, size, steps)
   setup     Install toolchains, hooks and global `ours` command (prebuilt, ccache, llvm-*, artifacts, hooks, link)
 
@@ -155,6 +155,7 @@ FORWARDS = {
     # ticket & tasks
     ("ticket", "nightly"): ("ticket.nightly", ()),
     ("ticket", "landed"): ("ticket.landed", ()),
+    ("ticket", "sync"): ("ticket.sync", ()),
     ("ticket", "tasks"): ("tasks", ()),
     ("ticket",): ("ticket.run", ()),
     # perf
