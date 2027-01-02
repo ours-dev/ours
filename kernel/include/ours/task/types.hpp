@@ -56,8 +56,10 @@ USTL_ENABLE_ENUM_BITMASK(ThreadSignals);
 enum class ThreadSlot : u8 {
     /// object::PendingDeletions.
     PendingDeletions,
+    /// object::ThreadDispatcher.
+    ThreadDispatcher,
 };
-constexpr inline usize NUM_THREAD_SLOTS = 1;
+constexpr inline usize NUM_THREAD_SLOTS = 2;
 
 } // namespace ours::task
 

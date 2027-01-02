@@ -118,9 +118,9 @@ struct HandleTransferDesc
 Unified in-band handle delegation descriptor carried in the 32-byte payload slot
 when `PayloadMode::HandleTransfer` is selected.
 
-Transfers `1..4` `Uandle`s of any kind (EventRing, Endpoint, event sources, Vmo,
-Vma, Process, Thread, Job, Resource, Iommu, Bti, Pmt, Sampler), rejecting
-Channel, Port, and Interrupt handles.
+Transfers `1..4` `Uandle`s of any kind (EventRing, Endpoint, Interrupt, Timer,
+event sources, Vmo, Vma, Process, Thread, Job, Resource, Iommu, Bti, Pmt,
+Sampler), rejecting Channel and Port handles.
 
 ## ours::HandleTransferDesc::single
 

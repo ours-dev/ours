@@ -262,8 +262,13 @@ auto InterruptDispatcher::deliver_locked() -> void {
     }
     if (is_bound_to_ring()) {
         if (m_state != State::NeedAck) {
-            auto _ = deliver_ring_locked();
-            m_state = State::NeedAck;
+            if (deliver_ring_locked()) {
+                m_state = State::NeedAck;
+            } else {
+                // Delivery failed (ring closed or spoilt): keep the interrupt pending rather than
+                // sticking in NeedAck.
+                m_state = State::Triggered;
+            }
         }
         return;
     }
@@ -306,12 +311,14 @@ auto InterruptDispatcher::deliver_ring_locked() -> bool {
         .reply = ours::Uandle::Invalid,
         .ordinal = 0,
     };
-    std::memcpy(cqe.payload.data(), &*m_timestamp, sizeof(Instant));
+    auto const timestamp = *m_timestamp;
+    std::memcpy(cqe.payload.data(), &timestamp, sizeof(Instant));
     auto const position = m_ring.slot.post_and_keep(cqe);
     if (!position) {
         return false;
     }
     m_ring.last_position = position;
+    m_ring.last_timestamp = timestamp;
     m_timestamp.reset();
     return true;
 }
@@ -498,11 +505,13 @@ auto InterruptDispatcher::bind_ring(EventRingReservation slot, u64 const key) ->
     m_ring.slot = std::move(slot);
     m_ring.key = key;
     m_ring.last_position.reset();
+    m_ring.last_timestamp = 0;
     m_event.unsignal();
 
     if (m_state == State::Triggered) {
-        auto _ = deliver_ring_locked();
-        m_state = State::NeedAck;
+        if (deliver_ring_locked()) {
+            m_state = State::NeedAck;
+        }
     }
     return Status::Ok;
 }
@@ -519,7 +528,15 @@ auto InterruptDispatcher::unbind_ring() -> Status {
     if (m_state == State::Destroyed) {
         return Status::Cancelled;
     }
+    auto const unread = m_ring.last_position && m_ring.slot.is_unread(*m_ring.last_position);
     unbound = std::exchange(m_ring, {});
+
+    // A completion nobody read yet was not acknowledged, so restore the interrupt as pending for
+    // the next wait or bind, matching unbind(port). A completion already read stays in NeedAck.
+    if (m_state == State::NeedAck && unread) {
+        m_state = State::Triggered;
+        m_timestamp = unbound.last_timestamp;
+    }
     return Status::Ok;
 }
 

@@ -248,12 +248,18 @@ class EventRingDispatcher final: public EventRingDispatcherBase {
 
     /// Queues one message in |room|, a slot of this ring's, which is used up if it succeeds.
     ///
+    /// Behavior: when |expected_receiver| is non-null, requires it to be this ring's current
+    /// receiver under m_ring_lock.
+    ///
     /// Returns:
     ///   - Ok: it is on the queue.
-    ///   - BadHandle: its badge is revoked. PeerClosed, BadState: as post().
+    ///   - BadHandle: its badge is revoked.
+    ///   - ShouldWait: |expected_receiver| does not match this ring's receiver.
+    ///   - PeerClosed, BadState: as post().
     [[nodiscard]]
     auto deliver_reserved(EventRingReservation &room, Message &message,
-                          EventRingReservation &answer) -> Status;
+                          EventRingReservation &answer,
+                          HandleTable const *expected_receiver = nullptr) -> Status;
 
     /// Queues |answers|, one for each of |calls|, whose slots are all on this ring.
     ///
@@ -273,6 +279,10 @@ class EventRingDispatcher final: public EventRingDispatcherBase {
     /// The table a handle sent to this ring goes into; empty once it has closed.
     [[nodiscard]]
     auto receiver() -> ustl::Arc<HandleTable>;
+
+    /// Whether |table| is currently this ring's receiver, without copying an Arc.
+    [[nodiscard]]
+    auto is_receiver(HandleTable const &table) const -> bool;
 
     /// Waits until this ring may have room for a message, or for a call.
     ///
@@ -356,6 +366,9 @@ class EventRingDispatcher final: public EventRingDispatcherBase {
     std::atomic<bool> m_is_open{true};
 
     lockdep::Lock<sync::Mutex> m_submit_lock{lockdep::lock_class<struct EventRingSubmitLock>};
+    /// True while discarding the unread tail of a rejected over-length SQE chain until its
+    /// terminating unchained entry is consumed.
+    bool m_discarding_chain TA_GUARDED(m_submit_lock) = false;
 
     mutable lockdep::Lock<sync::SpinLock> m_ring_lock{lockdep::lock_class<struct EventRingLock>};
     /// Counts the completions queued so far; the shared tail is a copy of it.

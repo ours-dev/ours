@@ -65,15 +65,7 @@ auto ThreadDispatcher::related_koid() const -> KoId {
 
 auto ThreadDispatcher::current() -> Self * {
     auto *const thread = task::Thread::Current::get();
-    if (thread == nullptr) {
-        return nullptr;
-    }
-    auto *const callbacks = thread->user_callbacks();
-    if (callbacks == nullptr) {
-        return nullptr;
-    }
-    // Only run_as() gives a kernel thread callbacks.
-    return static_cast<KernelThreadCallbacks *>(callbacks)->thread();
+    return thread != nullptr ? thread->slot<Self>() : nullptr;
 }
 
 auto ThreadDispatcher::KernelThreadCallbacks::bind(ThreadDispatcher &thread) -> void {
@@ -247,6 +239,7 @@ auto ThreadDispatcher::run_as(task::Thread &kernel_thread, TaskState const &entr
     m_starts_process = starts_process;
 
     m_callbacks.bind(*this);
+    m_kernel_thread->set_slot(*this);
     m_kernel_thread->attach_user_thread(m_callbacks, *m_process->aspace());
     m_state = State::Running;
     // Under the lock this function holds: the signal follows the state, and
@@ -404,11 +397,11 @@ auto ThreadDispatcher::offer_exception(Exceptionate &slot, KernelHandle<Exceptio
     if (is_leaving_locked() || response == ExceptionDispatcher::Response::Killed) {
         return Offer::Killed;
     }
-    // The handler has let go, so this thread holds the exception again.
-    held = adopt_new(std::move(exception));
     if (response == ExceptionDispatcher::Response::Handled) {
         return Offer::Handled;
     }
+    // The handler passed it on, so this thread holds the exception again for the next slot.
+    held = adopt_new(std::move(exception));
     return Offer::PassedOn;
 }
 

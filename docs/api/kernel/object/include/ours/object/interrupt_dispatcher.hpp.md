@@ -184,6 +184,12 @@ auto unbind_ring() -> Status;
 
 Unbinds the interrupt from its EventRing and releases the ring's reserved slot.
 
+**Behavior**
+
+a completion still unread on the ring restores the interrupt as pending
+(Triggered) for the next wait or bind, matching unbind(port). One already read
+stays in NeedAck, owed its ack.
+
 **Returns**
 
 - `Status::Ok` on unbind.
