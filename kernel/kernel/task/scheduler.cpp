@@ -399,10 +399,10 @@ auto Scheduler::Impl::reschedule_mask(CpuMask const &mask) -> void {
 CPU_LOCAL_OBJECT(Scheduler, Scheduler::PER_CPU, cpu);
 
 INIT_CODE
-Scheduler::Scheduler(CpuNum const cpu)
-    : m_which_cpu(cpu) {
-    m_fair.init(cpu);
-    m_deadline.init(cpu);
+Scheduler::Scheduler(CpuNum const cpunum)
+    : m_which_cpu(cpunum) {
+    m_fair.init(cpunum);
+    m_deadline.init(cpunum);
 }
 
 auto Scheduler::balance(BalanceMode const mode, CpuMask const &victims) -> usize {

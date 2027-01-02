@@ -381,10 +381,11 @@ Nanoseconds spent in the single longest balance look for |cpu|.
 
 ```cpp
 INIT_CODE
-explicit Scheduler(CpuNum cpu);
+explicit Scheduler(CpuNum cpunum);
 ```
 
-|cpu|'s scheduler, with no thread to run until init_first_thread().
+Sets up the scheduler of |cpunum|, which need not be the CPU running this: the
+boot CPU does it for every possible CPU.
 
 ## ours::task::Scheduler::balance
 

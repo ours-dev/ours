@@ -272,13 +272,14 @@ class Scheduler {
     [[nodiscard]]
     static auto longest_steal_nanoseconds(CpuNum cpu) -> u64;
 
+    /// Sets up the scheduler of |cpunum|, which need not be the CPU running this: the boot CPU does
+    /// it for every possible CPU.
+    INIT_CODE
+    explicit Scheduler(CpuNum cpunum);
+
     /// One for each CPU. Public for CPU_LOCAL_OBJECT, which defines it; the rest goes through
     /// current() and of().
     static mm::CpuLocal::Object<Scheduler> PER_CPU;
-
-    /// |cpu|'s scheduler, with no thread to run until init_first_thread().
-    INIT_CODE
-    explicit Scheduler(CpuNum cpu);
 
     /// Runs a cross-CPU balance pass in rank order under |mode|, pulling only from |victims|: every
     /// online CPU unless the caller narrows it.
