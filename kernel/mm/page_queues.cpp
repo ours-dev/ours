@@ -433,6 +433,10 @@ auto PageQueues::set_reclaimable(VmPage *page, VmCowPages *object, PgOff pgoff) 
                        true);
 }
 
+auto PageQueues::set_pager_dirty(VmPage *page, VmCowPages *object, PgOff pgoff) -> void {
+    set_queue_backlink(page, object, pgoff, QueueType::PagerDirty, PageKind::PagerDirty, false);
+}
+
 auto PageQueues::set_owner(VmPage *page, VmCowPages *object, PgOff pgoff) -> void {
     auto &vmm = page->as<page::VmmBody>();
     auto const shard_tag = vmm.list_shard_plus_one;
@@ -472,6 +476,8 @@ auto PageQueues::count(PageKind const kind) const -> usize {
             return sum_slot(queue_index(QueueType::Anonymous));
         case PageKind::AnonymousZeroFork:
             return sum_slot(queue_index(QueueType::AnonymousZeroFork));
+        case PageKind::PagerDirty:
+            return sum_slot(queue_index(QueueType::PagerDirty));
         case PageKind::Reclaimable:
             break;
     }

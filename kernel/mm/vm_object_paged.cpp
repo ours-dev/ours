@@ -411,7 +411,7 @@ auto VmObjectPaged::zero(usize const offset, usize const size) -> Status {
     if (size == 0) {
         return Status::Ok;
     }
-    if (m_cow_pages->has_page_source()) {
+    if (m_cow_pages->has_root_page_source()) {
         return Status::NotSupported;
     }
 
@@ -678,7 +678,7 @@ auto VmObjectPaged::copy_page_by_page(usize const offset, usize const size, bool
         return Status::Ok;
     }
 
-    bool const anonymous_read = !will_write && !m_cow_pages->has_page_source();
+    bool const anonymous_read = !will_write && !m_cow_pages->has_root_page_source();
 
     usize done = 0;
     // The last fault resolved, and how far the copy had got when it was taken;

@@ -66,21 +66,20 @@ class PageQueues final {
         Anonymous = 2,
         AnonymousZeroFork = 3,
         Reclaimable = 4,
+        PagerDirty = 5,
     };
 
-    /// Files |page|, the one at |pgoff| of |object|, on the queue for its
-    /// kind, with that backlink. A page already on a queue moves.
+    /// Files |page| at |pgoff| of |object| on the queue for its kind, moving it if already queued.
     ///
-    /// Pinned: never reclaimed. Anonymous: content of the VMO's own, a copy
-    /// or what was supplied. Anonymous zero-fork: committed in place of zero
-    /// content, by a write to a hole or a zero marker, so the one kind of
-    /// anonymous page likely to be all zero again. Reclaimable: content a
-    /// page source supplied, which it can supply again; filed in the newest
-    /// generation.
+    /// Behavior: Pinned pages are never reclaimed, Anonymous holds owned private pages,
+    /// AnonymousZeroFork holds freshly zeroed pages eligible for zero deduplication, Reclaimable
+    /// holds clean source-supplied pages in the newest generation, and PagerDirty holds modified
+    /// or unpinned source-backed pages (non-evictable while remaining distinct from Anonymous).
     auto set_pinned(VmPage *, VmCowPages *, PgOff) -> void;
     auto set_anonymous(VmPage *, VmCowPages *, PgOff) -> void;
     auto set_anonymous_zero_fork(VmPage *, VmCowPages *, PgOff) -> void;
     auto set_reclaimable(VmPage *, VmCowPages *, PgOff) -> void;
+    auto set_pager_dirty(VmPage *, VmCowPages *, PgOff) -> void;
 
     /// |page| now belongs to |object|, at |pgoff|, on the queue it is on: for
     /// a page that moves from one node to another (a clone's pages to the new
@@ -162,7 +161,7 @@ class PageQueues final {
   private:
     static constexpr u32 LOGICAL_KIND_BITS = 4;
     static constexpr u64 LOGICAL_KIND_MASK = (u64{1} << LOGICAL_KIND_BITS) - 1;
-    static_assert(std::to_underlying(PageKind::Reclaimable) <= LOGICAL_KIND_MASK,
+    static_assert(std::to_underlying(PageKind::PagerDirty) <= LOGICAL_KIND_MASK,
                   "PageKind must fit in LOGICAL_KIND_BITS");
 
     [[nodiscard]]
@@ -197,6 +196,7 @@ class PageQueues final {
         Anonymous,
         AnonymousZeroFork,
         Pinned,
+        PagerDirty,
         ReclaimableStart,
         ReclaimableEnd = ReclaimableStart + NUM_RECLAIMABLE - 1,
         NumTypes,
