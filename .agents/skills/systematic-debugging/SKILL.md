@@ -1,295 +1,108 @@
 ---
 name: systematic-debugging
-description: Use when encountering any bug, test failure, or unexpected behavior, before proposing fixes
+description: Root-cause debugging workflow and kernel defect triage tree for ours. Use when encountering any kernel panic, lockup, page fault, test failure, flaky race, build error, or unexpected behavior, before proposing any fix.
 ---
 
 # Systematic Debugging
 
-## Overview
-
-**Core principle:** ALWAYS find root cause before attempting fixes. Symptom
-fixes are failure.
-
-**Violating the letter of this process is violating the spirit of debugging.**
-
-## The Iron Law
-
-```text
-NO FIXES WITHOUT ROOT CAUSE INVESTIGATION FIRST
-```
-
-If you haven't completed Phase 1, you cannot propose fixes.
-
-## When to Use
-
-Use for ANY technical issue:
-- Test failures
-- Bugs in production
-- Unexpected behavior
-- Performance problems
-- Build failures
-- Integration issues
-
-**Use this ESPECIALLY when:**
-- Under time pressure (emergencies make guessing tempting)
-- "Just one quick fix" seems obvious
-- You've already tried multiple fixes
-- Previous fix didn't work
-- You don't fully understand the issue
-
-**Don't skip when:**
-- Issue seems simple (simple bugs have root causes too)
-- You're in a hurry (rushing guarantees rework)
-- Manager wants it fixed NOW (systematic is faster than thrashing)
-
-## The Four Phases
-
-You MUST complete each phase before proceeding to the next.
-
-### Phase 1: Root Cause Investigation
-
-**BEFORE attempting ANY fix:**
-
-In this repository, first build a command that fails on the bug:
-[references/feedback-loop.md](references/feedback-loop.md).
-
-1. **Read Error Messages Carefully**
-   - Don't skip past errors or warnings
-   - They often contain the exact solution
-   - Read stack traces completely
-   - Note line numbers, file paths, error codes
-
-2. **Reproduce Consistently**
-   - Can you trigger it reliably?
-   - What are the exact steps?
-   - Does it happen every time?
-   - If not reproducible → gather more data, don't guess
-
-3. **Check Recent Changes**
-   - What changed that could cause this?
-   - Git diff, recent commits
-   - New dependencies, config changes
-   - Environmental differences
-
-4. **Gather Evidence in Multi-Component Systems**
-
-   **WHEN system has multiple components (CI → build → signing, API → service →
-   database):**
-
-   **BEFORE proposing fixes, add diagnostic instrumentation:**
-   ```text
-   For EACH component boundary:
-     - Log what data enters component
-     - Log what data exits component
-     - Verify environment/config propagation
-     - Check state at each layer
-
-   Run once to gather evidence showing WHERE it breaks
-   THEN analyze evidence to identify failing component
-   THEN investigate that specific component
-   ```
-
-   **Example (multi-layer system):**
-   ```bash
-   # Layer 1: Workflow
-   echo "=== Secrets available in workflow: ==="
-   echo "IDENTITY: $([ -n "${IDENTITY:-}" ] && echo SET || echo UNSET)"
-
-   # Layer 2: Build script
-   echo "=== Env vars in build script: ==="
-   printenv IDENTITY >/dev/null 2>&1 && echo "IDENTITY in environment" || echo "IDENTITY not in environment"
-
-   # Layer 3: Signing script
-   echo "=== Keychain state: ==="
-   security list-keychains
-   security find-identity -v
-
-   # Layer 4: Actual signing
-   codesign --sign "$IDENTITY" --verbose=4 "$APP"
-   ```
-
-   **This reveals:** Which layer fails (secrets → workflow ✓, workflow → build
-   ✗)
-
-5. **Trace Data Flow**
-
-   **WHEN error is deep in call stack:**
-
-   See `root-cause-tracing.md` in this directory for the complete backward
-   tracing technique.
-
-   **Quick version:**
-   - Where does bad value originate?
-   - What called this with bad value?
-   - Keep tracing up until you find the source
-   - Fix at source, not at symptom
-
-### Phase 2: Pattern Analysis
-
-**Find the pattern before fixing:**
-
-1. **Find Working Examples**
-   - Locate similar working code in same codebase
-   - What works that's similar to what's broken?
-
-2. **Compare Against References**
-   - If implementing pattern, read reference implementation COMPLETELY
-   - Don't skim - read every line
-   - Understand the pattern fully before applying
-
-3. **Identify Differences**
-   - What's different between working and broken?
-   - List every difference, however small
-   - Don't assume "that can't matter"
-
-4. **Understand Dependencies**
-   - What other components does this need?
-   - What settings, config, environment?
-   - What assumptions does it make?
-
-### Phase 3: Hypothesis and Testing
-
-**Scientific method:**
-
-1. **Form Single Hypothesis**
-   - State clearly: "I think X is the root cause because Y"
-   - Write it down
-   - Be specific, not vague
-
-2. **Test Minimally**
-   - Make the SMALLEST possible change to test hypothesis
-   - One variable at a time
-   - Don't fix multiple things at once
-
-3. **Verify Before Continuing**
-   - Did it work? Yes → Phase 4
-   - Didn't work? Form NEW hypothesis
-   - DON'T add more fixes on top
-
-4. **When You Don't Know**
-   - Say "I don't understand X"
-   - Don't pretend to know
-   - Ask for help
-   - Research more
-
-### Phase 4: Implementation
-
-**Fix the root cause, not the symptom:**
-
-1. **Create Failing Test Case**
-   - Simplest possible reproduction
-   - Automated test if possible
-   - One-off test script if no framework
-   - MUST have before fixing
-   - Use the `test-driven-development` skill for writing proper failing tests
-
-2. **Implement Single Fix**
-   - Address the root cause identified
-   - ONE change at a time
-   - No "while I'm here" improvements
-   - No bundled refactoring
-
-3. **Verify Fix**
-   - Test passes now?
-   - No other tests broken?
-   - Issue actually resolved?
-   - Use the `verify` skill before claiming success
-
-4. **If Fix Doesn't Work**
-   - STOP
-   - Count: How many fixes have you tried?
-   - If < 3: Return to Phase 1, re-analyze with new information
-   - **If ≥ 3: STOP and question the architecture (step 5 below)**
-   - DON'T attempt Fix #4 without architectural discussion
-
-5. **If 3+ Fixes Failed: Question Architecture**
-
-   **Pattern indicating architectural problem:**
-   - Each fix reveals new shared state/coupling/problem in different place
-   - Fixes require "massive refactoring" to implement
-   - Each fix creates new symptoms elsewhere
-
-   **STOP and question fundamentals:**
-   - Is this pattern fundamentally sound?
-   - Are we "sticking with it through sheer inertia"?
-   - Should we refactor architecture vs. continue fixing symptoms?
-
-   **Discuss with your human partner before attempting more fixes**
-
-   This is NOT a failed hypothesis - this is a wrong architecture.
-
-## Red Flags - STOP and Follow Process
-
-If you catch yourself thinking:
-- "Quick fix for now, investigate later"
-- "Just try changing X and see if it works"
-- "Add multiple changes, run tests"
-- "Skip the test, I'll manually verify"
-- "It's probably X, let me fix that"
-- "I don't fully understand but this might work"
-- "Pattern says X but I'll adapt it differently"
-- "Here are the main problems: [lists fixes without investigation]"
-- Proposing solutions before tracing data flow
-- **"One more fix attempt" (when already tried 2+)**
-- **Each fix reveals new problem in different place**
-
-**ALL of these mean: STOP. Return to Phase 1.**
-
-**If 3+ fixes failed:** Question the architecture (see Phase 4, step 5)
-
-## your human partner's Signals You're Doing It Wrong
-
-**Watch for these redirections:**
-- "Is that not happening?" - You assumed without verifying
-- "Will it show us...?" - You should have added evidence gathering
-- "Stop guessing" - You're proposing fixes without understanding
-- "Ultra-think this" - Question fundamentals, not just symptoms
-- "We're stuck?" (frustrated) - Your approach isn't working
-
-**When you see these:** STOP. Return to Phase 1.
-
-## Common Rationalizations
-
-| Excuse | Reality |
-|--------|---------|
-| "Issue is simple, don't need process" | Simple issues have root causes too. Process is fast for simple bugs. |
-| "Emergency, no time for process" | Systematic debugging is FASTER than guess-and-check thrashing. |
-| "Just try this first, then investigate" | First fix sets the pattern. Do it right from the start. |
-| "I'll write test after confirming fix works" | Untested fixes don't stick. Test first proves it. |
-| "Multiple fixes at once saves time" | Can't isolate what worked. Causes new bugs. |
-| "Reference too long, I'll adapt the pattern" | Partial understanding guarantees bugs. Read it completely. |
-| "I see the problem, let me fix it" | Seeing symptoms ≠ understanding root cause. |
-| "One more fix attempt" (after 2+ failures) | 3+ failures = architectural problem. Question pattern, don't fix again. |
-
-## Quick Reference
-
-| Phase | Key Activities | Success Criteria |
-|-------|---------------|------------------|
-| **1. Root Cause** | Read errors, reproduce, check changes, gather evidence | Understand WHAT and WHY |
-| **2. Pattern** | Find working examples, compare | Identify differences |
-| **3. Hypothesis** | Form theory, test minimally | Confirmed or new hypothesis |
-| **4. Implementation** | Create test, fix, verify | Bug resolved, tests pass |
-
-## When Process Reveals "No Root Cause"
-
-If systematic investigation reveals issue is truly environmental,
-timing-dependent, or external:
-
-1. You've completed the process
-2. Document what you investigated
-3. Implement appropriate handling (retry, timeout, error message)
-4. Add monitoring/logging for future investigation
-
-**But:** 95% of "no root cause" cases are incomplete investigation.
-
-## Supporting Techniques
-
-These techniques are part of systematic debugging and available in this
-directory:
-
-- **`root-cause-tracing.md`** - Trace bugs backward through call stack to find
-  original trigger
-- **`defense-in-depth.md`** - Add validation at multiple layers after finding
-  root cause
-- **`condition-based-waiting.md`** - Replace arbitrary timeouts with condition
-  polling
+**Iron Law:** never propose or apply a fix before reproducing the failure and
+identifying its root cause. A symptom patch that hides an invariant violation
+or shifts where a race lands is a failure.
+
+## Kernel defect triage tree
+
+Before guessing, classify the failure mode and grab the highest-signal probe
+first (see [references/feedback-loop.md](references/feedback-loop.md) and the
+`verify` skill):
+
+| Failure class | First evidence to collect | Likely root-cause domain |
+|---------------|---------------------------|--------------------------|
+| **Panic / `ASSERT` / `DEBUG_ASSERT`** | Run the printed `look:` command (`./ours debug --break vpanic --run kthread`); inspect faulting caller and arguments | Broken precondition, invalid state transition, or missing validation at edge |
+| **Hang / lockup / NMI dump** | Read lockup report (`interrupts off`, `spin locks held`, `ticks taken`, backtraces); symbolise `+0x...` with `llvm-objdump` | Lock-order inversion, IRQ-enabled spinlock self-deadlock, lost wakeup, or livelock |
+| **Page fault / GPF / triple fault** | Inspect faulting VA (`%cr2`), error code, `%rip`, and whether under `*_capture_faults`; attach `./ours debug` | Null/unmapped deref, freed `.init*` pointer, missing TLB shootdown, stack overflow, or user-copy under lock |
+| **Heap / object corruption or UAF** | Check `gktl::Canary` failure, run host `:core` tests under `--profile asan` and `--profile lsan`, boot `--profile kernel-ubsan` | Missing `Arc`/holder/RCU grace period, `[[no_unique_address]]` `memcpy`, wrong `Disposer`, or lifetime escape |
+| **Flaky / SMP-only failure** | Rerun with `--smp 1` (if it disappears, it is a race); amplify with `./ours test 'Suite.*' --repeat 50` and `--profile numa` / `--profile tsan` | Data race, wrong memory ordering, torn read, `on_cpu` / teardown race, or timing assumption in test |
+| **Userspace / component / IPC failure** | Search `rel.log` with `grep -a` for `init:`, `routing_checks:`, `pc-ps2:`, `volume-manager:` | Capability routing mismatch, missing Execute right, revoked badge, or protocol framing bug |
+| **Works in `dbg`, fails in `rel` (or vice versa)** | Compare disassembly with `llvm-objdump`; boot `--profile kernel-ubsan`; inspect `-O2` assumptions | Missing `ASSERT` vs `DEBUG_ASSERT` side effect, UB (aliasing, signed overflow, uninitialized read), or timing window |
+| **Stale / ghostly build error** | Rebuild into a fresh `--out` with `compiler_launcher=""` | Orphaned `.o` after rename, or poisoned `ccache` entry |
+
+## The four phases
+
+Complete each phase before advancing.
+
+### Phase 1: Reproduce and isolate
+
+1. **Build a deterministic feedback loop first:** follow
+   [references/feedback-loop.md](references/feedback-loop.md) to get one
+   command that fails on the bug without manual interpretation.
+1. **Read the full failure output:** full panic/lockup block, register dump,
+   `reached:` line, and every error line (use `grep -a` on serial logs).
+1. **Check recent changes:** `git diff`, `git log -n 10`, or `git bisect run`
+   in a separate worktree (`./ours worktree`).
+1. **Instrument cross-layer boundaries when the fault spans layers** (e.g.
+   `syscall -> object -> mm -> arch`, or `init -> fshost -> memfs`): log or
+   break at each boundary with one unique temporary prefix so you prove *which*
+   seam first emits bad state before inspecting internals.
+1. **Trace backward to the source:** do not stop at the crashing line; ask who
+   supplied the invalid pointer, handle, state, or lock context, and keep
+   tracing up the call chain until you reach the origin of the invariant break.
+
+### Phase 2: Pattern and invariant analysis
+
+1. **Compare against working siblings and settled decisions:** check similar
+   paths in the tree and the relevant ADR in `kernel-design` (especially the
+   Global Lock-Order DAG and Execution Context Matrix in
+   `kernel-design/references/contexts-and-locking.md`).
+1. **Identify the violated invariant:** state it as one falsifiable sentence
+   ("X must hold whenever Y"). If you cannot state it, you have not found the
+   root cause yet.
+1. **Check concurrency interleavings:** for lock/wait-queue/RCU/switch races,
+   draw the two-CPU timeline or model it with `formal-verify` before guessing
+   at barriers or extra locks.
+
+### Phase 3: Single hypothesis and minimal probe
+
+1. **Rank 2 to 4 concrete hypotheses**, each with a falsifiable prediction:
+   "if cause is X, then observing/changing Y will produce Z." Drop any
+   hypothesis that predicts nothing.
+1. **Test one variable at a time** — prefer `./ours debug` breakpoints and
+   register/field inspection (`$current`, `$sched`, `$cpu`, `cl <var>`) over
+   sprinkling printfs that change timing.
+1. **If the prediction fails**, discard the hypothesis and return to Phase 1
+   with the new data. Never stack speculative edits on top of each other.
+
+### Phase 4: Root-cause fix, defense, and siblings
+
+1. **Lock in a failing reproduction test first** (`test-driven-development`):
+   host test if the logic is pure/host-buildable, `KTEST` if kernel-only.
+   Replace arbitrary `sleep` waits in tests with deterministic condition waits
+   (events, counters, barriers) unless explicitly testing a timer interval.
+1. **Fix at the source, once:** change only what closes the violated
+   invariant; no bundled refactors.
+1. **Harden the invariant (defense in depth):** ask via
+   `modern-cpp-development` (`references/techniques.md`) whether a type,
+   `requires`, `TA_GUARDED`, or `ASSERT` at the owning boundary can rule out
+   the whole defect class rather than patching one caller.
+1. **Verify:** run the `verify` skill (`./ours test`, `--repeat N` for races,
+   relevant profiles such as `numa` or `kernel-ubsan`).
+1. **Hunt siblings:** run `variant-analysis` across `kernel/` and `system/` to
+   check where else the same broken assumption was made.
+
+## The 3-fix architectural stop rule
+
+Count how many fix attempts have failed on the same bug:
+- **< 3:** return to Phase 1 with the new evidence.
+- **>= 3:** **STOP.** Repeated fixes that move the symptom or expose new
+  coupling signal a flawed ownership, state, or locking model — not a local
+  bug. Escalate to the user and revisit the mechanism with `kernel-design`
+  (and `formal-verify` for concurrency protocols) before trying fix #4.
+
+## Red flags (stop and return to Phase 1)
+
+- Proposing a fix before reproducing the bug with a failing command
+- "Adding a sleep / retry / lock should stop the race" without a timeline proof
+- Silencing or weakening an `ASSERT` / `DEBUG_ASSERT` instead of fixing its
+  cause
+- Combining multiple hypotheses into one edit
+- Believing an empty plain `grep` result on a QEMU serial log (always `grep -a`)
+- Treating a clean compile or a single-image boot as verification

@@ -1,245 +1,91 @@
 ---
 name: incremental-implementation
-description: Delivers changes incrementally. Use when implementing any feature or change that touches more than one file. Use when you're about to write a large amount of code at once, or when a task feels too big to land in one step.
+description: Delivers multi-file kernel and system changes in verified vertical slices. Use when implementing a feature or refactor spanning multiple files, when turning a PLAN.md into commits, or whenever a change feels too large to land safely in one step.
 ---
 
 # Incremental Implementation
 
-## Overview
+Deliver multi-file work in thin, compilable, verified slices: one slice, one
+focused test pass, one atomic commit. Never accumulate hundreds of lines of
+unverified kernel edits before booting QEMU.
 
-Build in thin vertical slices — implement one piece, test it, verify it, then expand. Avoid implementing an entire feature in one pass. Each increment should leave the system in a working, testable state. This is the execution discipline that makes large features manageable.
+Skip this skill for trivial single-file edits whose scope is already minimal.
 
-## When to Use
+## The slice loop
 
-- Implementing any multi-file change
-- Building a new feature from a task breakdown
-- Refactoring existing code
-- Any time you're tempted to write more than ~100 lines before testing
-
-**When NOT to use:** Single-file, single-function changes where the scope is already minimal.
-
-## The Increment Cycle
-
-```
-┌──────────────────────────────────────┐
-│                                      │
-│   Implement ──→ Test ──→ Verify ──┐  │
-│       ▲                           │  │
-│       └───── Commit ◄─────────────┘  │
-│              │                       │
-│              ▼                       │
-│          Next slice                  │
-│                                      │
-└──────────────────────────────────────┘
+```text
+  Plan slice -> Write failing test (TDD) -> Implement -> Check & Verify -> Commit -> Next slice
 ```
 
 For each slice:
+1. **Define the exact scope and non-goals** (typically one numbered step of
+   `.agents/tasks/<topic>/PLAN.md`).
+1. **Pin invariants first:** add `static_assert`s (size, offsets, concepts) or
+   a failing host/`KTEST` reproduction (`test-driven-development`).
+1. **Implement only this slice** following `modern-cpp-development` and
+   `kernel-design`.
+1. **Verify:** run `./ours check` (`cpp-write-and-verify`) and scoped
+   `./ours test` (`verify`), plus `llvm-objdump` before/after on hot-path
+   refactors.
+1. **Commit atomically** via `./ours commit -m MSG PATH...`
+   (`git-workflow-and-versioning`) before starting the next slice.
 
-1. **Implement** the smallest complete piece of functionality
-2. **Test** — run the test suite (or write a test if none exists)
-3. **Verify** — confirm the slice works as expected (tests pass, build succeeds, manual check)
-4. **Commit** -- save your progress with a descriptive message (see `git-workflow-and-versioning` for atomic commit guidance)
-5. **Move to the next slice** — carry forward, don't restart
+## Slicing strategies for `ours`
 
-## Slicing Strategies
+### 1. Vertical slice through real seams (preferred)
 
-### Vertical Slices (Preferred)
+Build the minimal real path end to end across layers before adding options or
+optimizations:
+- Example: add minimal `VmoDispatcher` operation -> declare syscall in
+  `system/public/ours/syscalls/*.gni` -> wire `ours::syscall::<name>()` ->
+  exercise with one `KTEST` / shell check -> then add flags, edge cases, and
+  batching in follow-up slices.
+- Never route around a missing layer interface with an unrelated syscall
+  (`kernel-design/references/layering.md` ADR-L6).
 
-Build one complete path through the stack:
+### 2. Risk-first slice
 
-```
-Slice 1: Create a task (DB + API + basic UI)
-    → Tests pass, user can create a task via the UI
+Prove the hardest kernel invariant first (locking protocol, memory layout, or
+hardware handshake) before building plumbing on top:
+- Example: model and verify a `ChainLock` transition (`formal-verify`) and its
+  unit/stress test before migrating all callers.
 
-Slice 2: List tasks (query + API + UI)
-    → Tests pass, user can see their tasks
+### 3. Safe migration slice (for refactors)
 
-Slice 3: Edit a task (update + API + UI)
-    → Tests pass, user can modify tasks
+When replacing a mechanism or type across many files:
+- Slice 1: pin behavior and layout with tests/`static_assert`s.
+- Slice 2: introduce the new mechanism beside the old (or migrate one library
+  per commit, keeping both builds green at every step).
+- Slice 3: remove the old helper once `git grep` finds zero callers — never
+  leave two parallel mechanisms alive permanently.
 
-Slice 4: Delete a task (delete + API + UI + confirmation)
-    → Tests pass, full CRUD complete
-```
+## Core discipline
 
-Each slice delivers working end-to-end functionality.
+- **Simplicity first:** do not invent an abstraction for a single caller; three
+  clear lines beat a premature framework.
+- **Strict scope discipline:** do not reformat untouched lines, rename
+  unrelated symbols, or fold opportunistic cleanups into a feature commit. File
+  unrelated defects with `./ours ticket new`.
+- **Naming first:** when a multi-step repair includes fixing misleading names,
+  land the naming commit early rather than dropping it at the end.
+- **Always green between slices:** every committed slice must compile cleanly
+  and boot both dev images (unless explicitly a doc-only slice).
+- **Separate refactors from behavior changes:** preparatory refactoring lands
+  in its own commit before the behavioral change so diffs stay readable and
+  bisectable.
 
-### Contract-First Slicing
+## Red flags
 
-When backend and frontend need to develop in parallel:
-
-```
-Slice 0: Define the API contract (types, interfaces, OpenAPI spec)
-Slice 1a: Implement backend against the contract + API tests
-Slice 1b: Implement frontend against mock data matching the contract
-Slice 2: Integrate and test end-to-end
-```
-
-### Risk-First Slicing
-
-Tackle the riskiest or most uncertain piece first:
-
-```
-Slice 1: Prove the WebSocket connection works (highest risk)
-Slice 2: Build real-time task updates on the proven connection
-Slice 3: Add offline support and reconnection
-```
-
-If Slice 1 fails, you discover it before investing in Slices 2 and 3.
-
-## Implementation Rules
-
-### Rule 0: Simplicity First
-
-Before writing any code, ask: "What is the simplest thing that could work?"
-
-After writing code, review it against these checks:
-- Can this be done in fewer lines?
-- Are these abstractions earning their complexity?
-- Would a staff engineer look at this and say "why didn't you just..."?
-- Am I building for hypothetical future requirements, or the current task?
-
-```
-SIMPLICITY CHECK:
-✗ Generic EventBus with middleware pipeline for one notification
-✓ Simple function call
-
-✗ Abstract factory pattern for two similar components
-✓ Two straightforward components with shared utilities
-
-✗ Config-driven form builder for three forms
-✓ Three form components
-```
-
-Three similar lines of code is better than a premature abstraction. Implement the naive, obviously-correct version first. Optimize only after correctness is proven with tests.
-
-### Rule 0.5: Scope Discipline
-
-Touch only what the task requires.
-
-Do NOT:
-- "Clean up" code adjacent to your change
-- Refactor imports in files you're not modifying
-- Remove comments you don't fully understand
-- Add features not in the spec because they "seem useful"
-- Modernize syntax in files you're only reading
-
-If you notice something worth improving outside your task scope, note it — don't fix it:
-
-```
-NOTICED BUT NOT TOUCHING:
-- src/utils/format.ts has an unused import (unrelated to this task)
-- The auth middleware could use better error messages (separate task)
-→ Want me to create tasks for these?
-```
-
-### Rule 1: One Thing at a Time
-
-Each increment changes one logical thing. Don't mix concerns:
-
-**Bad:** One commit that adds a new component, refactors an existing one, and updates the build config.
-
-**Good:** Three separate commits — one for each change.
-
-### Rule 2: Keep It Compilable
-
-After each increment, the project must build and existing tests must pass. Don't leave the codebase in a broken state between slices.
-
-### Rule 3: Feature Flags for Incomplete Features
-
-If a feature isn't ready for users but you need to merge increments:
-
-```typescript
-// Feature flag for work-in-progress
-const ENABLE_TASK_SHARING = process.env.FEATURE_TASK_SHARING === 'true';
-
-if (ENABLE_TASK_SHARING) {
-  // New sharing UI
-}
-```
-
-This lets you merge small increments to the main branch without exposing incomplete work.
-
-### Rule 4: Safe Defaults
-
-New code should default to safe, conservative behavior:
-
-```typescript
-// Safe: disabled by default, opt-in
-export function createTask(data: TaskInput, options?: { notify?: boolean }) {
-  const shouldNotify = options?.notify ?? false;
-  // ...
-}
-```
-
-### Rule 5: Rollback-Friendly
-
-Each increment should be independently revertable:
-
-- Additive changes (new files, new functions) are easy to revert
-- Modifications to existing code should be minimal and focused
-- Database migrations should have corresponding rollback migrations
-- Avoid deleting something in one commit and replacing it in the same commit — separate them
-
-## Working with Agents
-
-When directing an agent to implement incrementally:
-
-```
-"Let's implement Task 3 from the plan.
-
-Start with just the database schema change and the API endpoint.
-Don't touch the UI yet — we'll do that in the next increment.
-
-After implementing, run `npm test` and `npm run build` to verify
-nothing is broken."
-```
-
-Be explicit about what's in scope and what's NOT in scope for each increment.
-
-## Increment Checklist
-
-After each increment, verify:
-
-- [ ] The change does one thing and does it completely
-- [ ] All existing tests still pass (`npm test`)
-- [ ] The build succeeds (`npm run build`)
-- [ ] Type checking passes (`npx tsc --noEmit`)
-- [ ] Linting passes (`npm run lint`)
-- [ ] The new functionality works as expected
-- [ ] The change is committed with a descriptive message
-
-**Note:** Run each verification command after a change that could affect it. After a successful run, don't repeat the same command unless the code has changed since — re-running on unchanged code adds no information.
-
-## Common Rationalizations
-
-| Rationalization | Reality |
-|---|---|
-| "I'll test it all at the end" | Bugs compound. A bug in Slice 1 makes Slices 2-5 wrong. Test each slice. |
-| "It's faster to do it all at once" | It *feels* faster until something breaks and you can't find which of 500 changed lines caused it. |
-| "These changes are too small to commit separately" | Small commits are free. Large commits hide bugs and make rollbacks painful. |
-| "I'll add the feature flag later" | If the feature isn't complete, it shouldn't be user-visible. Add the flag now. |
-| "This refactor is small enough to include" | Refactors mixed with features make both harder to review and debug. Separate them. |
-| "Let me run the build command again just to be sure" | After a successful run, repeating the same command adds nothing unless the code has changed since. Run it again after subsequent edits, not as reassurance. |
-
-## Red Flags
-
-- More than 100 lines of code written without running tests
-- Multiple unrelated changes in a single increment
-- "Let me just quickly add this too" scope expansion
-- Skipping the test/verify step to move faster
-- Build or tests broken between increments
-- Large uncommitted changes accumulating
-- Building abstractions before the third use case demands it
-- Touching files outside the task scope "while I'm here"
-- Creating new utility files for one-time operations
-- Running the same build/test command twice in a row without any intervening code change
+- Editing 5+ files before running a single build or focused test
+- Mixing preparatory refactors, bug fixes, and new features into one commit
+- Leaving dead parallel code paths after a migration slice
+- Touching unrelated files "while I'm here"
+- Re-running the exact same test command twice with no intervening edit
 
 ## Verification
 
-After completing all increments for a task:
-
-- [ ] Each increment was individually tested and committed
-- [ ] The full test suite passes
-- [ ] The build is clean
-- [ ] The feature works end-to-end as specified
-- [ ] No uncommitted changes remain
+- [ ] Every slice left the tree compiling and passing its scoped tests
+- [ ] Refactors and behavioral changes landed in separate atomic commits
+- [ ] No partial migration or unused old helper was left behind
+- [ ] Final `./ours commit` (or `./ours commit --base baseline/20260824` before
+      merging) passed cleanly
