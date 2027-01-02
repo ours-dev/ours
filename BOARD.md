@@ -128,3 +128,4 @@ Written by `./ours ticket`; do not edit.
 | T-0122 | Low | open | 2027-03-02 | - | kernel/lib | [V2-01/12] Delete broken gktl/dyn.hpp and ktl/xarray, unify container_of, and clean bare bool APIs and dead helpers |
 | T-0123 | Medium | open | 2027-01-15 | - | kernel | [V2-02/12] Enforce compile-time RAII guard, RCU proof-token, Box::make, TSA, and no_destroy safety rails across kernel/ |
 | T-0124 | High | open | 2027-01-04 | - | kernel/time | [V2-03/12] Fix broken SeqLock protocols in VdsoTimeState, Clock, and logz4::ring, and fix HpetClockSource NMI deadlock |
+| T-0125 | High | open | 2027-01-04 | - | kernel/sync | [V2-04/12] Fix RwLock last-reader acquire barrier, CpuAffinity pointer race, Timer callback SBO UAF, and ustl Arc/Rc/Weak UAF |
