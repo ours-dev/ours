@@ -38,9 +38,8 @@ enum class State : u8
 Where a thread is in its life, in the order it goes through it; Ready, Running,
 Parked and Suspended repeat.
 
-Initial ---> Ready &lt;--> Running ---> Dying ---> Dead |           ^
-|                     ^ |           +--- Parked / Suspended           |
-+---------------------------------------------+  killed before it was started
+Initial ---> Ready &lt;--> Running ---> Dying ---> Dead ^           | +---
+Parked / Suspended
 
 From Dying on it does not come back: no wait queue is given to it, and no signal
 reaches it.
@@ -166,8 +165,8 @@ Ends the thread at the next place where it looks at its signals.
 **Behavior**
 
 the places are suspend()'s, and a suspended thread ends where it stopped. A
-thread not yet started is Dead at once and never runs: its joiner is told, and a
-detached one is freed.
+thread not yet started is started, and ends ahead of its entry, which never
+runs.
 
 **Returns**
 
@@ -196,7 +195,7 @@ detaches it, as its end is the callbacks' to learn and nobody's to join.
 
 **Preconditions**
 
-- The thread is Initial, and the caller starts it before anyone can kill it.
+- The thread is Initial, and nobody else can start or kill it yet.
 - |callbacks| and |aspace| live until UserThreadCallbacks::on_destroy().
 
 ## ours::task::Thread::user_callbacks
