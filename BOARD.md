@@ -111,4 +111,4 @@ Written by `./ours ticket`; do not edit.
 | T-0105 | Low | done | 2027-03-03 | agents/claude/guard-option-values | kernel/task | Every thread carries the Dpc that frees a detached one, and a thread can end without exit() |
 | T-0106 | Low | claimed | 2027-03-02 | agents/claude/cpp26-refactor | kernel | Write operator== alone, without the operator!= that negates it |
 | T-0107 | Low | claimed | 2027-03-02 | agents/claude/cpp26-refactor | system/lib/ustl | Write type traits with requires, concepts and static_assert(false) |
-| T-0108 | Low | open | 2027-03-02 | - | system/lib/ustl | Search and index packs instead of recursing over them |
+| T-0108 | Low | claimed | 2027-03-02 | agents/claude/cpp26-refactor | system/lib/ustl | Search and index packs instead of recursing over them |
