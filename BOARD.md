@@ -121,4 +121,4 @@ Written by `./ours ticket`; do not edit.
 | T-0115 | Low | open | 2027-03-02 | - | system/lib/lockdep | lockdep still uses the USTL_NOCOPYABLE macros, which keeps their header |
 | T-0116 | Low | done | 2027-03-02 | agents/claude/cpp26-refactor | system/lib/ustl | Write a member function once for const and non-const when its body does something |
 | T-0117 | Medium | done | 2027-01-15 | agents/claude/thread-exit-wait | kernel/task | The context switch wakes the joiner of an exited thread; whoever frees a thread should wait for on_cpu instead |
-| T-0118 | Low | claimed | 2027-03-02 | agents/claude/cpp26-refactor | kernel/lib/gktl | gktl/batch.hpp is used by nobody and does not compile |
+| T-0118 | Low | done | 2027-03-02 | agents/claude/cpp26-refactor | kernel/lib/gktl | gktl/batch.hpp is used by nobody and does not compile |
