@@ -9,13 +9,13 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"$CLAUDE_PROJECT_DIR/ours\" fmt cpp --claude-hook",
+            "command": "\"$CLAUDE_PROJECT_DIR/ours\" check fmt cpp --claude-hook",
             "timeout": 30,
             "statusMessage": "clang-format"
           },
           {
             "type": "command",
-            "command": "\"$CLAUDE_PROJECT_DIR/ours\" fmt gn --claude-hook",
+            "command": "\"$CLAUDE_PROJECT_DIR/ours\" check fmt gn --claude-hook",
             "timeout": 30,
             "statusMessage": "gn format"
           },

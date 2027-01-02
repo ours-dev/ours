@@ -63,8 +63,8 @@ class Layout(unittest.TestCase):
         # Run by its path, the module cannot import the package it is in.
         with mock.patch.object(configure.subprocess, "run") as run:
             configure._refresh_debug_menu()
-        self.assertEqual(run.call_args.args[0], command("debug-menu", "--quiet"))
-        self.assertEqual(subprocess.run(command("debug-menu", "--check"), capture_output=True).returncode, 0)
+        self.assertEqual(run.call_args.args[0], command("build", "ide", "--quiet"))
+        self.assertEqual(subprocess.run(command("build", "ide", "--check"), capture_output=True).returncode, 0)
 
     def test_build_scripts_are_named_with_underscores(self):
         self.assertEqual([path for path in tracked()

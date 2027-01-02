@@ -12,7 +12,7 @@ Agent-facing resources live under `.agents/`:
 - `.agents/tasks/` — Per-task working records under `<topic>/`. Follow
   `.agents/tasks/TEMPLATE.md` for document names and structure; accepted
   designs that outlive a task graduate to `docs/design/`. List them with
-  `./ours tasks`.
+  `./ours ticket tasks`.
 - `.agents/evals/` — Skill-trigger evaluation cases and harness; see
   `.agents/evals/README.md` for how to run them.
 - `.agents/TOOLS.md` — Catalog of ready-made repository tools

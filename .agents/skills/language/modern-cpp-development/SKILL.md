@@ -153,8 +153,8 @@ signatures to out-parameters; see
 "Zero-cost" is a claim about one compiler on one target, so look before relying
 on it where it matters. Compile a `[[gnu::noinline]]` probe with the kernel's
 flags and read it with `prebuilt/clang/llvm-23/bin/llvm-objdump`: that is how
-`Result` was found to take a hidden pointer. `./ours perf code-size` sizes what
-an operation runs through, and `./ours perf step-count` counts its instructions.
+`Result` was found to take a hidden pointer. `./ours perf size` sizes what
+an operation runs through, and `./ours perf steps` counts its instructions.
 Bring numbers to the user before trading clarity for speed.
 
 ## Finishing

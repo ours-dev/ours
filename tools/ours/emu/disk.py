@@ -256,7 +256,7 @@ def main(argv: list[str]) -> int:
     gpt = kinds.add_parser("gpt", help="a GPT disk with one btreefs partition")
     gpt.add_argument("image", type=Path, help="the raw file to write")
     gpt.add_argument("size_mib", nargs="?", type=int, default=64)
-    group = kinds.add_parser("volume-group", help="one or two physical volumes")
+    group = kinds.add_parser("vg", aliases=["volume-group"], help="one or two physical volumes")
     group.add_argument("images", type=Path, nargs="+", metavar="image", help="one or two raw files to write")
     args = parser.parse_args(argv)
 

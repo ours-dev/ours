@@ -7,7 +7,7 @@ live debugger and returns the output. The debugger already has
 `kthread` and the names below work from the first command. `./ours test` runs
 each of them against the booted dbg image (`tools/ours/test/debugger.py`), so a
 renamed kernel field fails there; a `?` in their output means a field they could
-not read. `./ours debug`
+not read. `./ours run debug`
 and `tools/ours/emu/lldb_ours.py` document themselves; read their docstrings
 for detail.
 
@@ -16,11 +16,11 @@ for detail.
 For one look at one place, no server and no second terminal:
 
 ```bash
-./ours debug --break vpanic --run cpus --run kthread
-./ours debug --run nodes
-./ours debug --type 'ktest sel=Steal.*' --break vpanic
-./ours debug --type 'crash how=panic' --break vpanic --run kthread
-./ours debug bringup x86 dbg.0 --break start_kernel --run 'p $rip'
+./ours run debug --break vpanic --run cpus --run kthread
+./ours run debug --run nodes
+./ours run debug --type 'ktest sel=Steal.*' --break vpanic
+./ours run debug --type 'crash how=panic' --break vpanic --run kthread
+./ours run debug bringup x86 dbg.0 --break start_kernel --run 'p $rip'
 ```
 
 It boots, attaches with the kernel commands loaded, stops at the first
@@ -48,7 +48,7 @@ In any expression, `$current` is the `Thread *`, `$sched` the `Scheduler *` and
 worked out each time they are used:
 
 ```bash
-./ours debug --break vpanic --run 'p $current->m_tid' --run 'p $sched->m_fair.m_load'
+./ours run debug --break vpanic --run 'p $current->m_tid' --run 'p $sched->m_fair.m_load'
 ```
 
 `cpu 2` selects CPU 2's thread, so that the names, `bt` and the registers are
@@ -58,12 +58,12 @@ unit, `$cpu` is -1 and a field read through the other two is an error.
 
 ## Attach and stop where you want
 
-1. Start `./ours debug` in the background. It boots the image halted
+1. Start `./ours run debug` in the background. It boots the image halted
    before its first instruction, links the matching ELF to
    `out/.debug/kernel.elf`, and prints `gdbstub ready on localhost:<port>` when
    it can be attached. It never exits on its own.
    - A private build: `OUT=out/<dir>` (relative to the repo root is fine;
-     `./ours debug` resolves it before publishing the symlink).
+     `./ours run debug` resolves it before publishing the symlink).
    - Another session may be debugging too: pick your own `PORT`.
 2. Through the `command` tool, one command per call:
    `target create out/.debug/kernel.elf`, then
@@ -85,12 +85,12 @@ unit, `$cpu` is -1 and a field read through the other two is an error.
   stopped".
 - The server handles one request at a time, so a command that blocks holds up
   every call after it.
-- Finish with `process kill`, then stop `./ours debug`. The link it wrote
+- Finish with `process kill`, then stop `./ours run debug`. The link it wrote
   belongs to whoever booted last; leave it.
 
 ## Without the MCP server
 
-`/usr/bin/lldb --batch` with the attach line `./ours debug` prints, plus
+`/usr/bin/lldb --batch` with the attach line `./ours run debug` prints, plus
 `-o 'breakpoint set -n vpanic' -o 'continue' -o 'bt all'`. Boot under the
 gdbstub is far slower than the ~3 seconds of a normal boot; allow over a minute.
 

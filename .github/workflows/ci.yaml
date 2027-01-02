@@ -120,9 +120,9 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before || inputs.base || 'HEAD~1' }}
         run: |
           if [ "$MODE" = release ]; then
-            ./ours ci release --arch "$ARCH"
+            ./ours test ci release --arch "$ARCH"
           else
-            ./ours ci all --arch "$ARCH" --base "$BASE"
+            ./ours test ci all --arch "$ARCH" --base "$BASE"
           fi
 
       - if: always() && github.event_name == 'push'

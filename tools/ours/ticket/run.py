@@ -366,7 +366,7 @@ def parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str], now: datetime | None = None, cwd: Path | None = None) -> int:
-    args = parser().parse_args(argv)
+    args = parser().parse_args(argv or ["list"])
     args.now = now or datetime.now().astimezone().replace(microsecond=0)
     args.cwd = cwd or Path.cwd()
     try:

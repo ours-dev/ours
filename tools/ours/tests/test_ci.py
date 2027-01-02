@@ -126,7 +126,7 @@ class CheckTest(Repo):
         self.assertEqual(by_name["format-gn"][0][-1], "y.gni")
         self.assertEqual(by_name["lint-docs"][0][-2:], ["--changed", "z.md"])
         self.assertEqual(by_name["format-cpp"][1], self.first)
-        self.assertEqual(by_name["api-docs"][0][-2:], ["docs", "--check"])
+        self.assertEqual(by_name["api-docs"][0][-3:], ["check", "api", "--check"])
         self.assertEqual(by_name["api-docs"][1], self.first)
         self.assertEqual(by_name["verify-comments"][0][-2:], ["check", "comments"])
         self.assertIn("script-tests", by_name)

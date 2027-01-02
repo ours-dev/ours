@@ -69,15 +69,15 @@ read what it reports and how to run one tool on one file.
 ## Step 1 — clang-format
 
 Formatting is automatic and covers only the lines you changed. In Claude Code
-a PostToolUse hook (`.claude/settings.json`) runs `./ours fmt cpp` after
+a PostToolUse hook (`.claude/settings.json`) runs `./ours check fmt cpp` after
 every Edit and Write, so there is nothing to remember; it tells you when it
 reformatted something, and then you Read the file again before editing it
 further. Any other agent, or a change made through Bash, runs it by hand
 (the pre-commit hook refuses the commit otherwise):
 
 ```bash
-./ours fmt cpp <path-to-file>          # format your changes
-./ours fmt cpp --check <path-to-file>  # only report
+./ours check fmt cpp <path-to-file>          # format your changes
+./ours check fmt cpp --check <path-to-file>  # only report
 ```
 
 It formats the lines that differ from HEAD, and a new file whole, using the
@@ -122,15 +122,16 @@ changing a header, and when a feature is done, regenerate the documents of the
 headers it touched, and fix each comment the script reports:
 
 ```bash
-./ours docs <path-to-header>...
+./ours check api <path-to-header>...
 ```
 
 For a header that already has a document under `docs/api/`, forgetting this is
-caught: the pre-commit hook, `./ours check` and CI run `./ours docs --check`,
-which refuses a document that is not what the header generates, or that is left
-behind by a deleted or renamed header, and prints the commands that fix it. It
-does not judge the comments, and says nothing about a header that has no
-document yet, so running the generator is still your step for those.
+caught: the pre-commit hook, `./ours check` and CI run
+`./ours check api --check`, which refuses a document that is not what the header
+generates, or that is left behind by a deleted or renamed header, and prints the
+commands that fix it. It does not judge the comments, and says nothing about a
+header that has no document yet, so running the generator is still your step for
+those.
 
 ## Verification
 
@@ -142,13 +143,13 @@ Before considering a C++ change complete, confirm:
 - [ ] No loop, callback, table or guard was written by hand where
       `references/vocabulary.md` or the View table of `techniques.md` has one
 - [ ] The lines you changed in every `.hpp`/`.h`/`.cpp`/`.cc`/`.cxx` file are
-      formatted (the hook did it, or `./ours fmt cpp --check` is quiet),
+      formatted (the hook did it, or `./ours check fmt cpp --check` is quiet),
       and the diff shows no formatting-only hunks on lines you did not change
 - [ ] `clang-tidy` was run on every touched file against a build directory
       that actually covers it
 - [ ] Every diagnostic clang-tidy reported on changed lines is either fixed
       or has a narrow `// NOLINT(<check>)` with a stated reason
-- [ ] `./ours docs` exited 0 on every header touched, and the
+- [ ] `./ours check api` exited 0 on every header touched, and the
       documents under `docs/api/` are in the change (the hook checks the
       second half for a header that already had one)
 - [ ] Nothing was suppressed repo-wide (`.clang-tidy` itself) just to make a

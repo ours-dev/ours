@@ -1,8 +1,9 @@
 """Formats what you changed, with the repository's own tools.
 
-    ./ours fmt cpp|gn PATH...       format in place
-    ./ours fmt cpp|gn --check PATH...  report only; exit 1 if it would change
-    ./ours fmt cpp|gn --claude-hook    Claude Code PostToolUse payload on stdin
+    ./ours check fmt [PATH...]             format changed C/C++ and GN files
+    ./ours check fmt cpp|gn PATH...        format one language in place
+    ./ours check fmt cpp|gn --check PATH... report only; exit 1 if it would change
+    ./ours check fmt cpp|gn --claude-hook  Claude Code PostToolUse payload on stdin
 
 cpp formats only the lines that differ from HEAD, the way `git clang-format`
 does it, and a file that is new (not tracked yet) is formatted whole. That is
@@ -361,8 +362,58 @@ LANGUAGES = {"cpp": Language(format_cpp, cpp_hook, ()),
              "gn": Language(format_gn_file, gn_hook, ("invalid",))}
 
 
+def changed_repo_files(top: Path) -> list[str]:
+    """Changed and untracked files relative to HEAD in |top|."""
+    diff = run(["git", "diff", "-z", "--name-only", "--diff-filter=ACMR", "HEAD"], cwd=top, check=False).stdout
+    untracked = run(["git", "ls-files", "-z", "--others", "--exclude-standard"], cwd=top, check=False).stdout
+    return sorted({p for p in (diff + untracked).split("\0") if p and (top / p).is_file()})
+
+
+def format_auto(paths: list[str], check_only: bool) -> int:
+    """Format C/C++ and GN files together; with no |paths|, format all changed
+    files in the current worktree."""
+    top = repo_top(Path.cwd() / ".")
+    if not paths:
+        if top is None:
+            print("fmt: not in a git repository", file=sys.stderr)
+            return 2
+        paths = [str(top / rel) for rel in changed_repo_files(top)
+                 if Path(rel).suffix in CPP_SUFFIXES or is_gn_file(rel)]
+        if not paths:
+            print("fmt: no changed C/C++ or GN files")
+            return 0
+    needs_attention = False
+    diff_cache: dict = {}
+    for p in paths:
+        path = Path(p)
+        if path.suffix in CPP_SUFFIXES:
+            status, detail = format_cpp(path, check_only=check_only, diff_cache=diff_cache)
+            failing: tuple[str, ...] = ()
+        elif is_gn_file(path.name):
+            status, detail = format_gn_file(path, check_only=check_only)
+            failing = ("invalid",)
+        else:
+            status, detail = "skipped", "not C/C++ or GN"
+            failing = ()
+        print(f"{p}: {status}: {detail}")
+        needs_attention |= status in failing or (status == "formatted" and check_only)
+    return 1 if needs_attention else 0
+
+
 def main(argv: list[str]) -> int:
-    parser = argparse.ArgumentParser(description=__doc__,
+    if not argv or argv[0] not in LANGUAGES:
+        parser = argparse.ArgumentParser(prog="ours check fmt", description=__doc__,
+                                         formatter_class=argparse.RawDescriptionHelpFormatter)
+        parser.add_argument("paths", nargs="*", help="files to format (default: changed C/C++ and GN files)")
+        parser.add_argument("--check", action="store_true", help="report what would change, change nothing")
+        args = parser.parse_intermixed_args(argv)
+        try:
+            return format_auto(args.paths, check_only=args.check)
+        except FormatError as err:
+            print(f"fmt: {err}", file=sys.stderr)
+            return 2
+
+    parser = argparse.ArgumentParser(prog=f"ours check fmt {argv[0]}", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("language", choices=sorted(LANGUAGES))
     parser.add_argument("paths", nargs="*")

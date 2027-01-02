@@ -153,20 +153,20 @@ class Run(Repository):
         status, said = self.run_check()
         self.assertEqual(status, 0, said)
         self.assertEqual(self.ran, [
-            ["fmt cpp --check", "kernel/x.cpp"],
-            ["fmt gn --check", "BUILD.gn"],
+            ["check fmt cpp --check", "kernel/x.cpp"],
+            ["check fmt gn --check", "BUILD.gn"],
             ["check docs --changed", "note.md"],
-            ["docs --check"],
-            ["check eyesight", "BUILD.gn", "kernel/x.cpp"],
+            ["check api --check"],
+            ["check comments eyesight", "BUILD.gn", "kernel/x.cpp"],
             ["check comments"]])
         self.assertEqual(self.tidied, [["kernel/x.cpp"]])
 
     def test_one_failure_shows_its_output_and_does_not_hide_the_others(self):
         self.write("kernel/x.cpp", "int x;\n")
-        self.failing = {"fmt cpp --check"}
+        self.failing = {"check fmt cpp --check"}
         status, said = self.run_check()
         self.assertEqual(status, 1)
-        self.assertIn("fmt cpp --check found something", said)
+        self.assertIn("check fmt cpp --check found something", said)
         self.assertRegex(said, r"format-cpp\s+FAIL")
         self.assertRegex(said, r"tidy\s+PASS")
 
@@ -174,9 +174,9 @@ class Run(Repository):
         self.write("kernel/x.cpp", "int x;\n")
         self.write("BUILD.gn", "\n")
         self.run_check("--fix")
-        self.assertIn(["fmt cpp", "kernel/x.cpp"], self.ran)
-        self.assertIn(["fmt gn", "BUILD.gn"], self.ran)
-        self.assertIn(["check eyesight", "--fix", "BUILD.gn", "kernel/x.cpp"], self.ran)
+        self.assertIn(["check fmt cpp", "kernel/x.cpp"], self.ran)
+        self.assertIn(["check fmt gn", "BUILD.gn"], self.ran)
+        self.assertIn(["check comments eyesight", "--fix", "BUILD.gn", "kernel/x.cpp"], self.ran)
 
     def stages(self) -> list[tuple[str, str]]:
         """What the check says of itself, less what the stand-in for tidy()
@@ -193,7 +193,7 @@ class Run(Repository):
         self.write("note.md", "# n\n")
         self.assertEqual(self.stages(), [("lint", "passed")])
         self.write("kernel/x.cpp", "int x;\n")
-        self.failing = {"fmt cpp --check"}
+        self.failing = {"check fmt cpp --check"}
         self.assertEqual(self.stages(), [("lint", "failed"), ("build", "unreached"),
                                          ("tidy", "unreached")])
 
@@ -210,10 +210,10 @@ class Run(Repository):
 
     def test_a_change_that_only_deletes_still_has_its_api_documents_checked(self):
         (self.root / "gone.cpp").unlink()
-        self.failing = {"docs --check"}
+        self.failing = {"check api --check"}
         status, said = self.run_check()
         self.assertEqual(status, 1)
-        self.assertIn(["docs --check"], self.ran)
+        self.assertIn(["check api --check"], self.ran)
         self.assertRegex(said, r"api-docs\s+FAIL")
 
     def test_vendored_code_is_not_judged(self):

@@ -388,7 +388,7 @@ def main(argv: list[str] | None = None) -> int:
     # Waited for before the deadline for the gdbstub starts.
     slots = emu_instances.acquire()
     qemu = subprocess.Popen(
-        [*command("qemu"),
+        [*command("run", "qemu"),
          "-S", "-gdb", f"tcp::{port}"],
         cwd=str(ROOT),
         env=emu_instances.child_env(dict(os.environ, IMAGE=str(image), OUT=str(out)), slots),

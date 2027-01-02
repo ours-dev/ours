@@ -66,4 +66,4 @@ jobs:
       # RAM above the 4 GiB PCI hole (boot shim, physload, AP trampoline), then
       # a four-node NUMA boot with its kernel tests.
       - name: ci
-        run: ./ours ci nightly
+        run: ./ours test ci nightly

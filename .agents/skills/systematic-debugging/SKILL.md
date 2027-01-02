@@ -17,9 +17,9 @@ first (see [references/feedback-loop.md](references/feedback-loop.md) and the
 
 | Failure class | First evidence to collect | Likely root-cause domain |
 |---------------|---------------------------|--------------------------|
-| **Panic / `ASSERT` / `DEBUG_ASSERT`** | Run the printed `look:` command (`./ours debug --break vpanic --run kthread`); inspect faulting caller and arguments | Broken precondition, invalid state transition, or missing validation at edge |
+| **Panic / `ASSERT` / `DEBUG_ASSERT`** | Run the printed `look:` command (`./ours run debug --break vpanic --run kthread`); inspect faulting caller and arguments | Broken precondition, invalid state transition, or missing validation at edge |
 | **Hang / lockup / NMI dump** | Read lockup report (`interrupts off`, `spin locks held`, `ticks taken`, backtraces); symbolise `+0x...` with `llvm-objdump` | Lock-order inversion, IRQ-enabled spinlock self-deadlock, lost wakeup, or livelock |
-| **Page fault / GPF / triple fault** | Inspect faulting VA (`%cr2`), error code, `%rip`, and whether under `*_capture_faults`; attach `./ours debug` | Null/unmapped deref, freed `.init*` pointer, missing TLB shootdown, stack overflow, or user-copy under lock |
+| **Page fault / GPF / triple fault** | Inspect faulting VA (`%cr2`), error code, `%rip`, and whether under `*_capture_faults`; attach `./ours run debug` | Null/unmapped deref, freed `.init*` pointer, missing TLB shootdown, stack overflow, or user-copy under lock |
 | **Heap / object corruption or UAF** | Check `gktl::Canary` failure, run host `:core` tests under `--profile asan` and `--profile lsan`, boot `--profile kernel-ubsan` | Missing `Arc`/holder/RCU grace period, `[[no_unique_address]]` `memcpy`, wrong `Disposer`, or lifetime escape |
 | **Flaky / SMP-only failure** | Rerun with `--smp 1` (if it disappears, it is a race); amplify with `./ours test 'Suite.*' --repeat 50` and `--profile numa` / `--profile tsan` | Data race, wrong memory ordering, torn read, `on_cpu` / teardown race, or timing assumption in test |
 | **Userspace / component / IPC failure** | Search `rel.log` with `grep -a` for `init:`, `routing_checks:`, `pc-ps2:`, `volume-manager:` | Capability routing mismatch, missing Execute right, revoked badge, or protocol framing bug |
@@ -38,7 +38,7 @@ Complete each phase before advancing.
 1. **Read the full failure output:** full panic/lockup block, register dump,
    `reached:` line, and every error line (use `grep -a` on serial logs).
 1. **Check recent changes:** `git diff`, `git log -n 10`, or `git bisect run`
-   in a separate worktree (`./ours worktree`).
+   in a separate worktree (`./ours wt`).
 1. **Instrument cross-layer boundaries when the fault spans layers** (e.g.
    `syscall -> object -> mm -> arch`, or `init -> fshost -> memfs`): log or
    break at each boundary with one unique temporary prefix so you prove *which*
@@ -65,7 +65,7 @@ Complete each phase before advancing.
 1. **Rank 2 to 4 concrete hypotheses**, each with a falsifiable prediction:
    "if cause is X, then observing/changing Y will produce Z." Drop any
    hypothesis that predicts nothing.
-1. **Test one variable at a time** — prefer `./ours debug` breakpoints and
+1. **Test one variable at a time** — prefer `./ours run debug` breakpoints and
    register/field inspection (`$current`, `$sched`, `$cpu`, `cl <var>`) over
    sprinkling printfs that change timing.
 1. **If the prediction fails**, discard the hypothesis and return to Phase 1

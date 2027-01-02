@@ -696,7 +696,12 @@ MODES = {"eyesight": eyesight, "external-refs": external_refs, "production": pro
 
 
 def main(argv: list[str]) -> int:
-    if not argv or argv[0] not in MODES:
-        print(f"ours: comments needs one of: {', '.join(MODES)}", file=sys.stderr)
+    if not argv:
+        return production([])
+    if argv[0] in ("-h", "--help"):
+        print(__doc__.strip())
+        return 0
+    if argv[0] not in MODES:
+        print(f"ours: check comments takes one of: {', '.join(MODES)}", file=sys.stderr)
         return 2
     return MODES[argv[0]](argv[1:])

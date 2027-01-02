@@ -209,7 +209,7 @@ class CheckDocuments(unittest.TestCase):
         status, said = self.check()
         self.assertEqual(status, 1)
         self.assertIn("docs/api/k/a.hpp.md", said)
-        self.assertIn("  ./ours docs k/a.hpp\n", said)
+        self.assertIn("  ./ours check api k/a.hpp\n", said)
         self.assertNotIn("old.hpp", said)
         self.assertEqual(document.read_text(), before)  # it reports, it never writes
         gen.generate(self.root, "k/a.hpp", changed=set())
@@ -234,7 +234,7 @@ class CheckDocuments(unittest.TestCase):
             document.write("More.\n")
         status, said = self.check()
         self.assertEqual(status, 1)
-        self.assertIn("  ./ours docs k/a.hpp\n", said)
+        self.assertIn("  ./ours check api k/a.hpp\n", said)
 
     def test_a_document_whose_header_has_nothing_left_to_document_is_refused(self):
         self.write("k/a.hpp", "#pragma once\n")
@@ -255,7 +255,7 @@ class CheckDocuments(unittest.TestCase):
         status, said = self.check()
         self.assertEqual(status, 1)
         self.assertIn("  git rm docs/api/k/a.hpp.md\n", said)
-        self.assertIn("  ./ours docs k/moved.hpp\n", said)
+        self.assertIn("  ./ours check api k/moved.hpp\n", said)
         # Moving the document by hand leaves the old path inside it.
         self.git("mv", "docs/api/k/a.hpp.md", "docs/api/k/moved.hpp.md")
         self.assertEqual(self.check()[0], 1)
@@ -289,7 +289,7 @@ class CheckDocuments(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertIn("not staged", said)
         self.assertIn("  git add docs/api/k/a.hpp.md\n", said)
-        self.assertNotIn("./ours docs", said.split("\n", 1)[1])
+        self.assertNotIn("./ours check api", said.split("\n", 1)[1])
         self.git("add", "docs/api/k/a.hpp.md")
         self.assertEqual(self.check("--staged")[0], 0)
 

@@ -12,4 +12,4 @@ esac
 # A checkout without merge-check cannot run the gate.
 [ -x ours ] && [ -f tools/ours/merge_check.py ] || exit 0
 
-exec ./ours merge-check --pre-merge-hook
+exec ./ours merge --pre-merge-hook

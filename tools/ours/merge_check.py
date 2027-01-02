@@ -421,7 +421,7 @@ def before(branch: str, now: datetime, cwd: Path, into: str | None = None) -> in
               + " ".join(shown(each.path) for each in refused), sep="\n")
     # What was identical is clean once the branch's commit has it.
     into_flag = f" --into {shown(into)}" if into else ""
-    print(f"after the merge: ./ours merge-check --after {shown(branch)}{into_flag} --dirty {len(status.entries) - len(refused)}")
+    print(f"after the merge: ./ours merge --after {shown(branch)}{into_flag} --dirty {len(status.entries) - len(refused)}")
     if real or refused:
         what = [f"{counted(len(real), 'quiet file')} in the way"] if real else []
         what += [f"{counted(len(refused), 'identical file')} to set aside"] if refused else []
@@ -524,7 +524,7 @@ def pre_merge_hook(cwd: Path) -> int:
 
 
 def main(argv: list[str], now: datetime | None = None, cwd: Path | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="ours merge-check", description=__doc__,
+    parser = argparse.ArgumentParser(prog="ours merge", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("branch", nargs="?", metavar="BRANCH", help="a local branch")
     parser.add_argument("--into", metavar="TARGET",

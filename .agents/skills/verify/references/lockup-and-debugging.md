@@ -1,6 +1,6 @@
 # Reading lockup reports and symbolising addresses
 
-For interactive or scripted breakpoints (`./ours debug`, `lldb` MCP server,
+For interactive or scripted breakpoints (`./ours run debug`, `lldb` MCP server,
 `$current`/`$sched`/`$cpu`), see [debugging.md](debugging.md).
 
 ## Anatomy of a lockup report

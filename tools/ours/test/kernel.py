@@ -70,7 +70,7 @@ def run_kernel_tests(root: Path, out: Path, logdir: Path, timeout: float,
     slots = emu_instances.acquire()
     with jobs.stage("ktest") as stage:
         done = subprocess.run(
-            [*command("ktest", root=root), "--out", str(out),
+            [*command("test", "ktest", root=root), "--out", str(out),
              "--boot-timeout", str(timeout), "--command-timeout", str(4 * timeout),
              *(commands or ["ktest all"])],
             cwd=root, env=emu_instances.child_env(os.environ, slots),
