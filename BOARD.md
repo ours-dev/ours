@@ -123,3 +123,4 @@ Written by `./ours ticket`; do not edit.
 | T-0117 | Medium | done | 2027-01-15 | agents/claude/thread-exit-wait | kernel/task | The context switch wakes the joiner of an exited thread; whoever frees a thread should wait for on_cpu instead |
 | T-0118 | Low | done | 2027-03-02 | agents/claude/cpp26-refactor | kernel/lib/gktl | gktl/batch.hpp is used by nobody and does not compile |
 | T-0119 | High | open | 2027-01-04 | - | kernel/kernel/task | [Review Fix 1/3] Fix IRQ-off preemption in preempt_if_due/IpiService/PmZone, hotplug wait deadlock, Dpc queue race, and multi-zone PMM drain |
+| T-0120 | High | open | 2027-01-04 | - | kernel/object | [Review Fix 2/3] Fix EventRing commit TOCTOU rights escalation and stale receiver, malformed chain tail execution, InterruptDispatcher NeedAck, and ThreadDispatcher::current UB |
