@@ -286,7 +286,7 @@ auto test_rejects_malformed_dynamic_images() -> int {
     auto no_dynamic = make_dynamic_image();
     std::memcpy(&dynamic, no_dynamic.data() + PROGRAM_HEADERS_OFFSET + sizeof(Segment),
                 sizeof(dynamic));
-    dynamic.p_type = static_cast<u32>(eftl::elf::SegType::Note);
+    dynamic.p_type = static_cast<u32>(eftl::elf::SegType::Null);
     std::memcpy(no_dynamic.data() + PROGRAM_HEADERS_OFFSET + sizeof(Segment), &dynamic,
                 sizeof(dynamic));
     auto const no_dynamic_parsed = Binary::from_raw(no_dynamic.data(), no_dynamic.size());
@@ -321,8 +321,8 @@ auto main() -> int {
     if (auto const result = test_observes_elf32_sectionless_dynamic_image(); result != 0) {
         return 20 + result;
     }
-    if (test_rejects_malformed_dynamic_images() == 0) {
-        return 0;
+    if (auto const result = test_rejects_malformed_dynamic_images(); result != 0) {
+        return 30 + result;
     }
-    return 30;
+    return 0;
 }

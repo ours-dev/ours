@@ -65,7 +65,7 @@ A suite whose tests share state declares a fixture instead, and each test takes
 `KTEST_F`:
 
 ```cpp
-class MyFixture : public ktest::Fixture<MyFixture> {
+class MyFixture : public ktest::Fixture {
   public:
     usize ready{};
 

@@ -18,7 +18,7 @@
 
 namespace eftl::elf {
 template <typename Traits>
-struct Relocations final: Observable<Traits, Relocations<Traits>> {
+struct Relocations final: Observable<Traits> {
     using Self = Relocations;
     using Addr = typename Traits::Addr;
     using Rel = typename Traits::Rel;
@@ -271,7 +271,7 @@ struct RelocationObserver final: public RelocationObserverBase<Traits> {
 };
 
 template <typename Traits>
-struct InitFiniInfo final: Observable<Traits, InitFiniInfo<Traits>> {
+struct InitFiniInfo final: Observable<Traits> {
     using Self = InitFiniInfo;
     using Addr = typename Traits::Addr;
     using InitFiniArray = ustl::views::Span<Addr>;
@@ -354,7 +354,7 @@ using DynFiniObserver =
     DynInitFiniObserver<Traits, DynTag::FiniArray, DynTag::FiniArraySz, DynTag::Fini>;
 
 template <typename Traits>
-struct StrTableInfo final: public Observable<Traits, StrTableInfo<Traits>> {
+struct StrTableInfo final: public Observable<Traits> {
     using Self = StrTableInfo;
     using StrTable = ustl::views::Span<u8 const>;
 

@@ -6,7 +6,6 @@
 ## ktest::Fixture
 
 ```cpp
-template <typename Derived>
 class Fixture
 ```
 
@@ -16,11 +15,12 @@ members through `this` and may shadow SetUp and TearDown to build and undo that
 state around each test. The fixture must be default constructible; its members
 the bodies touch are `protected:` or public,
 
-The base is CRTP, not polymorphic: the stages resolve statically to the derived
-class's SetUp/TearDown, and the test's instance is built and destroyed as its
-own type, never through the base — so there is no virtual table and no virtual
-destructor to pay for. Shadowing one stage and not the other is fine; shadowing
-neither keeps the no-op defaults.
+Nothing here is virtual: a test's instance is built, set up and destroyed as its
+own type (`internal::run_fixture()`), so SetUp is the nearest one that type has,
+and there is no virtual table and no virtual destructor to pay for. Shadowing
+one stage and not the other is fine; shadowing neither keeps the no-op defaults.
+A fixture made from another hides its stages, and calls them itself if it wants
+them.
 
 ## ktest::Fixture::SetUp
 
@@ -41,24 +41,6 @@ auto TearDown() -> void;
 Runs after each test's body, however far the test got: after a pass, after a
 failed check, after an ASSERT returned, and after a SetUp failure, which is what
 makes this the place to undo SetUp.
-
-## ktest::Fixture::run_set_up
-
-```cpp
-auto run_set_up() -> void;
-```
-
-The stage the generated test class's adapter calls before the body, resolved
-statically to the derived class's SetUp.
-
-## ktest::Fixture::run_tear_down
-
-```cpp
-auto run_tear_down() -> void;
-```
-
-The stage the generated test class's adapter calls after the body, resolved
-statically to the derived class's TearDown.
 
 ## ktest::internal::SuiteHookKind
 
