@@ -5,7 +5,6 @@
 
 #include <ours/sync/chain_lock.hpp>
 #include <ours/task/owned_wait_queue.hpp>
-#include <ours/task/pi_graph.hpp>
 #include <ours/task/thread.hpp>
 
 #include <kconcurrent/chain_lock_transaction.hpp>
@@ -29,37 +28,6 @@ struct OwnedWaitQueueTestAccess {
         queue.reset_owner();
     }
 
-    /// Parks |curr|, the running thread, on |queue| and nothing more: its edge is not added and
-    /// the owner is not touched, so a wake has nothing to take back but the thread itself. The
-    /// tests park this way to build a chain whose edges they add by hand. It takes its locks as
-    /// OwnedWaitQueue::park_and_assign_owner() does and gives way to an older walk the same way.
-    TA_NO_THREAD_SAFETY_ANALYSIS
-    static auto park_without_edge(OwnedWaitQueue &queue, Thread *curr,
-                                  time::Deadline const &deadline, Interruptible interruptible)
-        -> Status {
-        using Transaction = kconcurrent::ChainLockTransaction;
-        using sync::ChainGuard;
-
-        queue.verify_owned();
-        auto const attempt =
-            [&]() TA_NO_THREAD_SAFETY_ANALYSIS -> Transaction::Result<ustl::Option<Status>> {
-            ChainGuard const pi_guard{curr->get_pi_lock().lock()};
-            ChainGuard queue_guard{queue.get_lock().lock(), ChainGuard::DEFER};
-            if (!queue_guard.acquire_or_backoff()) {
-                return Transaction::Action::Backoff;
-            }
-            Transaction::finalize();
-
-            auto const status = queue.park_thread_preamble_locked(
-                curr, deadline, ThreadSignals::None, interruptible);
-            if (Status::Ok != status) {
-                return ustl::some(status);
-            }
-            return ustl::none();
-        };
-        return OwnedWaitQueue::park(curr, deadline, attempt);
-    }
-
     /// Whether `thread` waits in a queue, and the queue's owner has what it passes on.
     static auto has_parked(Thread &thread) -> bool {
         // A parking thread holds this lock from before it reads as parked
@@ -70,30 +38,19 @@ struct OwnedWaitQueueTestAccess {
 
     template <typename Node>
     static auto lock_refusing_cycles(Node *start) {
-        return PiGraph::lock_chain<PiGraph::LockingBehavior::RefuseCycle>(start);
+        return OwnedWaitQueue::lock_pi_chain_common<OwnedWaitQueue::LockingBehavior::RefuseCycle>(
+            start);
     }
 
     template <typename Node>
     static auto lock_stopping_at_cycles(Node *start) {
-        return PiGraph::lock_chain<PiGraph::LockingBehavior::StopAtCycle>(start);
+        return OwnedWaitQueue::lock_pi_chain_common<OwnedWaitQueue::LockingBehavior::StopAtCycle>(
+            start);
     }
 
     template <typename Node>
     static auto unlock(Node *start, void const *stop_point) -> void {
-        PiGraph::unlock_chain(start, stop_point);
-    }
-
-    /// The edge from |upstream| to |downstream| is added or removed; the
-    /// caller holds the chain, and |cycle_at| is what its walk reported.
-    template <typename Upstream, typename Downstream>
-    static auto add_edge(Upstream &upstream, Downstream &downstream, void const *cycle_at) -> void {
-        PiGraph::begin_propagate(upstream, downstream, PiGraph::ADD_SINGLE_EDGE_OP, cycle_at);
-    }
-
-    template <typename Upstream, typename Downstream>
-    static auto remove_edge(Upstream &upstream, Downstream &downstream, void const *cycle_at)
-        -> void {
-        PiGraph::begin_propagate(upstream, downstream, PiGraph::REMOVE_SINGLE_EDGE_OP, cycle_at);
+        OwnedWaitQueue::unlock_pi_chain_common(start, stop_point);
     }
 
     static auto ipv(OwnedWaitQueue &queue) -> Weight {
@@ -109,7 +66,7 @@ struct OwnedWaitQueueTestAccess {
     }
 
     static auto profile_of(Thread &thread) -> Profile const & {
-        return PiGraph::profile_of(thread);
+        return OwnedWaitQueue::profile_of(thread);
     }
 
     /// Read by a test after it has seen the change it made under the queue's
@@ -123,7 +80,7 @@ struct OwnedWaitQueueTestAccess {
     }
 
     static auto walks_ended_by_a_wake() -> u64 {
-        return PiGraph::walks_ended_by_a_wake();
+        return OwnedWaitQueue::walks_ended_by_a_wake();
     }
 };
 } // namespace ours::task

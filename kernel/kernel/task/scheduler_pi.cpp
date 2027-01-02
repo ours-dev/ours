@@ -236,7 +236,7 @@ auto Scheduler::thread_base_profile_changed(Thread &thread) -> void {
                [](Thread &, Thread &target, EffectiveProfile const &old_ep,
                   EffectiveProfile const &new_ep, SchedTime const at, bool const was_active) {
                    auto &dl = target.scheduler_state().m_deadline;
-                   if (target.pi_state().has_upstream_edge()) {
+                   if (target.waiter_state().is_queued_owned()) {
                        if (new_ep.discipline != Discipline::Deadline) {
                            dl = DeadlineDynamicState{};
                        } else if (old_ep.discipline == Discipline::Deadline &&
@@ -287,7 +287,7 @@ auto Scheduler::upstream_thread_base_profile_changed(Thread const &upstream, Tar
 
             if constexpr (std::is_same_v<Target, Thread>) {
                 auto &dl = dst.scheduler_state().m_deadline;
-                if (dst.pi_state().has_upstream_edge()) {
+                if (dst.waiter_state().is_queued_owned()) {
                     clamp_intermediate_finish(dl, new_ep, at, up_finish);
                     return;
                 }
@@ -348,7 +348,7 @@ auto Scheduler::join_node_to_pi_graph(Upstream const &upstream, Target &target) 
     if constexpr (std::is_same_v<Upstream, Thread>) {
         bool target_is_sink = false;
         if constexpr (std::is_same_v<Target, Thread>) {
-            target_is_sink = !target.pi_state().has_upstream_edge();
+            target_is_sink = !target.waiter_state().is_queued_owned();
         } else {
             target_is_sink = target.m_owner == nullptr;
         }
@@ -382,7 +382,7 @@ auto Scheduler::join_node_to_pi_graph(Upstream const &upstream, Target &target) 
 
                    if constexpr (std::is_same_v<Target, Thread>) {
                        auto &dl = dst.scheduler_state().m_deadline;
-                       if (dst.pi_state().has_upstream_edge()) {
+                       if (dst.waiter_state().is_queued_owned()) {
                            clamp_intermediate_finish(dl, new_ep, at, up_snap.finish);
                            return;
                        }
@@ -451,7 +451,7 @@ auto Scheduler::split_node_from_pi_graph(Upstream &upstream, Target &target) -> 
 
             if constexpr (std::is_same_v<Target, Thread>) {
                 auto &dl = dst.scheduler_state().m_deadline;
-                if (dst.pi_state().has_upstream_edge()) {
+                if (dst.waiter_state().is_queued_owned()) {
                     if (new_ep.discipline != Discipline::Deadline) {
                         dl = DeadlineDynamicState{};
                     }

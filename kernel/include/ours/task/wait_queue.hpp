@@ -30,14 +30,6 @@ class WaiterState {
     using Self = WaiterState;
 
   public:
-    /// Which wait path currently owns this waiter state, written under the thread's PI lock.
-    enum class WaitKind : u8 {
-        Idle = 0,
-        Sleeping,
-        QueuedPlain,
-        QueuedOwned,
-    };
-
     /// Where a waiter stood in its queue: what orders it among the others, less its weight.
     struct Place {
         SchedTime arrived;
@@ -55,8 +47,8 @@ class WaiterState {
     /// Writes what a sleep is woken by.
     ///
     /// Pre:
-    ///   - the caller holds the thread's PI lock. It lets it go, and then parks
-    ///     (Scheduler::park_thread()).
+    ///   - the caller holds the thread's PI lock and has marked it Sleeping. It lets the lock go,
+    ///     and then parks (Scheduler::park_thread()).
     auto prepare_sleep(Thread *, Interruptible, Status) -> void;
 
     /// Opaque caller tag recorded on the last park (e.g. RwLock reader/writer classification).
@@ -66,30 +58,10 @@ class WaiterState {
         return m_tag;
     }
 
-    /// Which wait path currently holds this thread.
-    ///
-    /// Pre:
-    ///   - The caller holds the thread's PI lock.
-    [[nodiscard]]
-    FORCE_INLINE
-    auto wait_kind() const -> WaitKind {
-        return m_kind;
-    }
-
-    /// Whether the thread sleeps: it is parked on no queue, and its timeout or a signal wakes it.
-    ///
-    /// Pre:
-    ///   - The caller holds the thread's PI lock.
-    [[nodiscard]]
-    FORCE_INLINE
-    auto is_asleep() const -> bool {
-        return m_kind == WaitKind::Sleeping;
-    }
-
     /// Ends a timer-only sleep and unparks |thread|, returning the CPU it was placed on.
     ///
     /// Pre:
-    ///   - The caller holds |thread|'s PI lock and wait_kind() == WaitKind::Sleeping.
+    ///   - The caller holds |thread|'s PI lock and |thread| is Sleeping.
     auto wake_from_sleep(Thread *thread, Status status) -> CpuNum;
 
     /// Ends a queue wait after dequeue and unparks |thread|, returning the CPU it was placed on.
@@ -107,6 +79,16 @@ class WaiterState {
     auto wait_queue() -> WaitQueueBase * {
         return m_waitqueue;
     }
+
+    [[nodiscard]]
+    auto wait_queue() const -> WaitQueueBase const * {
+        return m_waitqueue;
+    }
+
+    /// Whether this waiter is currently queued on an OwnedWaitQueue.
+    [[nodiscard]]
+    FORCE_INLINE
+    auto is_queued_owned() const noexcept -> bool;
 
     [[nodiscard]]
     auto is_interruptible() const -> bool {
@@ -166,11 +148,9 @@ class WaiterState {
     /// Beside the hook: a walk of the queue's tree reads these two of each waiter it passes.
     QueueKey m_queue_key{};
     ustl::collections::intrusive::SetMemberHook<> m_managed_hook{};
-    /// See wait_kind().
-    WaitKind m_kind = WaitKind::Idle;
     u8 m_tag = 0;
     [[maybe_unused]]
-    u8 m_padding0[6]{};
+    u8 m_padding0[7]{};
 
   public:
     USTL_DECLARE_HOOK_OPTION(Self, m_managed_hook, ManagedOption);
@@ -201,6 +181,37 @@ class WaitQueueBase {
     auto is_owned() const -> bool {
         return m_type == Type::Owned;
     }
+
+    /// Downcasts this queue to OwnedWaitQueue when is_owned() holds, or returns null.
+    [[nodiscard]]
+    auto as_owned() -> OwnedWaitQueue *;
+
+    /// Returns the owner of this queue, or null for a plain WaitQueue or an unowned queue.
+    ///
+    /// Pre:
+    ///   - The caller holds this queue's lock.
+    TA_REQUIRES(get_lock())
+    [[nodiscard]]
+    auto owner() -> Thread *;
+
+    /// Wakes |thread| out of the wait queue it is parked in, if it is still queued.
+    ///
+    /// Behavior: acquires the queue lock and (for an owned queue) its downstream PI chain under the
+    /// active transaction holding |thread|'s PI lock, removing the waiter's PI edge before waking.
+    ///
+    /// Returns:
+    ///   - true: |thread| was woken, or was already off its queue.
+    ///   - false: an older walk held a lock on the way; nothing changed and the caller backs off.
+    ///
+    /// Pre:
+    ///   - The caller holds |thread|'s PI lock in an active ChainLockTransaction with IRQs and
+    ///     preemption disabled.
+    [[nodiscard]]
+    static auto try_unpark_thread(Thread *thread, Status status = Status::Ok) -> bool;
+
+    /// Counts how many times try_unpark_thread() backed off for an older walk.
+    [[nodiscard]]
+    static auto unpark_give_ways() -> u64;
 
     FORCE_INLINE
     auto size() const -> usize {
@@ -271,18 +282,20 @@ class WaitQueueBase {
   private:
     friend class WaitQueue;
     friend class OwnedWaitQueue;
-    friend class PiGraph;
     friend struct WaitQueueTestAccess;
 
     explicit WaitQueueBase(Type type);
 
     /// The part of a park after its thread is queued: arms the deadline, leaves the CPU, and says
-    /// what woke it. Defined in pi_graph.cpp so WaitQueueBase stays independent of PI unpark logic.
+    /// what woke it.
     ///
     /// Pre:
     ///   - |curr| is the caller, Parked, with interrupts and preemption off.
     ///   - it holds no chain lock and is in no transaction.
     static auto park_queued(Thread *curr, time::Deadline deadline) -> Status;
+
+    /// Timer callback waking a waiter whose deadline has expired with Status::TimeOut.
+    static auto handle_timeout(time::Timer *timer, Thread *thread) -> void;
 
     /// Puts |waiter| in the queue. The caller holds |waiter|'s thread PI lock too.
     TA_REQUIRES(get_lock())
@@ -303,14 +316,19 @@ class WaitQueueBase {
                           WaiterState::ManagedOption);
     Queue m_waiters;
     /// Held with interrupts off, always: a timeout firing on this CPU takes it from its timer
-    /// callback (PiGraph::handle_timeout(), through PiGraph::try_unpark_waiter()) and would spin
-    /// for ever on a holder it had interrupted.
+    /// callback (handle_timeout(), through try_unpark_thread()) and would spin for ever on a holder
+    /// it had interrupted.
     lockdep::Lock<sync::ChainLock> m_lock{lockdep::lock_class<struct WaitQueueLock>};
     /// Hands out QueueKey::seq. Per-queue rather than global: it only has
     /// to order waiters against their own queue's peers.
     u64 m_next_seq;
 };
 #pragma clang diagnostic pop
+
+FORCE_INLINE
+inline auto WaiterState::is_queued_owned() const noexcept -> bool {
+    return m_waitqueue != nullptr && m_waitqueue->is_owned();
+}
 
 /// What a park looks at before it parks, under the queue's lock: the status the wait ends with
 /// when there is nothing to wait for, or nothing.

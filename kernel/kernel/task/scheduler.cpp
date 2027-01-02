@@ -900,7 +900,8 @@ auto Scheduler::park_thread(Thread *curr) -> void {
 
     DEBUG_ASSERT(self.m_which_cpu == mm::CpuLocal::current_cpu());
     DEBUG_ASSERT(curr == self.m_curr_thread);
-    DEBUG_ASSERT(curr->is_state_parked() || curr->is_state_suspended() || curr->is_state_dead());
+    DEBUG_ASSERT(curr->is_state_parked() || curr->is_state_sleeping() ||
+                 curr->is_state_suspended() || curr->is_state_dead());
 
     self.reschedule_common(curr, Mode::Block);
 }

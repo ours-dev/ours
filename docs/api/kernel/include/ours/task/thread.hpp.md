@@ -34,10 +34,10 @@ enum class State : u8
 ```
 
 Where a thread is in its life, in the order it goes through it; Ready, Running,
-Parked and Suspended repeat.
+Parked, Sleeping and Suspended repeat.
 
 Initial ---> Ready &lt;--> Running ---> Dying ---> Dead ^           | +---
-Parked / Suspended
+Parked / Sleeping / Suspended
 
 From Dying on it does not come back: no wait queue is given to it, and no signal
 reaches it.

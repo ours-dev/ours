@@ -106,9 +106,8 @@ namespace {
     auto parked_routine(void *arg) -> i32 {
         auto &slot = *static_cast<Slot *>(arg);
         auto &fixture = *slot.fixture;
-        auto _ = OwnedWaitQueueTestAccess::park_without_edge(
-            fixture.queue[slot.index], Thread::Current::get(), time::Deadline::infinite(),
-            task::Interruptible::No);
+        auto _ = fixture.queue[slot.index].park_and_assign_owner(
+            Thread::Current::get(), nullptr, time::Deadline::infinite(), task::Interruptible::No);
 
         fixture.woken.fetch_add(1, std::memory_order_release);
         return 0;
@@ -157,7 +156,9 @@ namespace {
         // Queue i is owned by thread i + 1: the chain runs through all of them.
         if (link_owners) {
             for (usize i = 0; i + 1 < LENGTH; ++i) {
-                OwnedWaitQueueTestAccess::set_owner(fixture.queue[i], fixture.thread[i + 1]);
+                if (fixture.queue[i].assign_owner(fixture.thread[i + 1]) != Status::Ok) {
+                    return false;
+                }
             }
         }
         return true;
@@ -167,7 +168,7 @@ namespace {
     /// came back; the fixture is not to be freed when they did not.
     auto tear_down(Fixture &fixture) -> bool {
         for (usize i = 0; i < LENGTH; ++i) {
-            OwnedWaitQueueTestAccess::reset_owner(fixture.queue[i]);
+            auto _ = fixture.queue[i].assign_owner(nullptr);
         }
 
         for (usize i = 0; i < LENGTH; ++i) {
@@ -231,13 +232,13 @@ namespace {
         task::WaitQueue plain;
         {
             Guard const guard{plain.get_lock(), IrqSave};
-            EXPECT_NULL(task::PiGraph::owner_of(plain), "a plain queue has none");
+            EXPECT_NULL(plain.owner(), "a plain queue has none");
         }
 
         OwnedWaitQueue owned;
         auto const owner_of = [&owned] {
             Guard const guard{owned.get_lock(), IrqSave};
-            return task::PiGraph::owner_of(owned);
+            return owned.owner();
         };
         EXPECT_NULL(owner_of(), "a new queue is given to nobody");
 
@@ -486,6 +487,7 @@ namespace {
             EXPECT_EQ(left, T0, "and leaves nothing held but the first lock");
         }
 
+        OwnedWaitQueueTestAccess::reset_owner(fixture->queue[LENGTH - 1]);
         EXPECT_TRUE(tear_down(*fixture), "the parked threads come back");
         delete fixture;
     }
@@ -673,14 +675,20 @@ namespace {
         bool owns[LENGTH - 1] = {};
         /// What T[i] inherits from queues outside the chain it owns.
         Weight extra[LENGTH] = {};
+
+        static constexpr auto all_waiting(bool const linked) -> Edges {
+            return Edges{
+                .waits = {true, true, true},
+                .owns = {linked, linked},
+            };
+        }
     };
 
-    /// Every figure of the chain, and the record of each waiter.
+    /// Every figure of the chain.
     struct Figures {
         Weight inherited[LENGTH] = {};
         Weight effective[LENGTH] = {};
         Weight ipv[LENGTH] = {};
-        Weight record[LENGTH] = {};
     };
 
     /// The figures worked out from nothing but the threads' base weights and
@@ -697,7 +705,6 @@ namespace {
                 figures.inherited[i];
             if (edges.waits[i]) {
                 figures.ipv[i] = figures.effective[i];
-                figures.record[i] = figures.effective[i];
             }
         }
         return figures;
@@ -710,7 +717,6 @@ namespace {
             figures.inherited[i] = profile.inherited.inherited_weight;
             figures.effective[i] = profile.effective.weight;
             figures.ipv[i] = OwnedWaitQueueTestAccess::ipv(fixture.queue[i]);
-            figures.record[i] = fixture.thread[i]->pi_state().contribution_weight();
         }
         return figures;
     }
@@ -723,127 +729,16 @@ namespace {
         bool agrees = true;
         for (usize i = 0; i < LENGTH; ++i) {
             if (want.inherited[i] != have.inherited[i] || want.effective[i] != have.effective[i] ||
-                want.ipv[i] != have.ipv[i] || want.record[i] != have.record[i]) {
+                want.ipv[i] != have.ipv[i]) {
                 agrees = false;
                 log::error("pipropagate: after {}: node {} inherited {}/{} effective {}/{} "
-                           "queue {}/{} record {}/{} (written/worked out, raw)",
+                           "queue {}/{} (written/worked out, raw)",
                            after, i, have.inherited[i].raw(), want.inherited[i].raw(),
                            have.effective[i].raw(), want.effective[i].raw(), have.ipv[i].raw(),
-                           want.ipv[i].raw(), have.record[i].raw(), want.record[i].raw());
+                           want.ipv[i].raw());
             }
         }
         return agrees;
-    }
-
-    /// Takes |first| and then |second|, or neither. A CPU that switches to a thread, or reschedules
-    /// the one it runs, holds the thread's PI lock for a moment, and an older holder answers "back
-    /// off": the attempt then starts again under the same token, as the kernel's do.
-    TA_NO_THREAD_SAFETY_ANALYSIS
-    auto take_both(sync::ChainLock &first, sync::ChainLock &second) -> bool {
-        first.acquire_first_in_chain();
-        if (second.acquire_in_chain() != Result::Ok) {
-            first.release();
-            return false;
-        }
-        return true;
-    }
-
-    /// Adds or removes the edge from thread |i| to the queue it waits in, with
-    /// the chain after it held under the token of its lock, as the park path
-    /// will hold it. False if the walk refused the chain.
-    template <bool Add>
-    TA_NO_THREAD_SAFETY_ANALYSIS auto change_waiter_edge(Fixture &fixture, usize const i) -> bool {
-        auto const attempt = [&]() TA_NO_THREAD_SAFETY_ANALYSIS -> Transaction::Result<bool> {
-            auto &start = node_lock(fixture, 2 * i);
-            start.acquire_first_in_chain();
-            auto walk = OwnedWaitQueueTestAccess::lock_stopping_at_cycles(fixture.thread[i]);
-            if (walk.result == Result::Backoff) {
-                release(start);
-                return Transaction::Action::Backoff;
-            }
-
-            bool const held = walk.result == Result::Ok;
-            if (held) {
-                if constexpr (Add) {
-                    OwnedWaitQueueTestAccess::add_edge(*fixture.thread[i], fixture.queue[i],
-                                                       walk.cycle_at);
-                } else {
-                    OwnedWaitQueueTestAccess::remove_edge(*fixture.thread[i], fixture.queue[i],
-                                                          walk.cycle_at);
-                }
-                OwnedWaitQueueTestAccess::unlock(fixture.thread[i], nullptr);
-            }
-            release(start);
-            return held;
-        };
-        return Transaction::until_done(lockdep::IrqSaveAndPreemptDisable, attempt);
-    }
-
-    /// The same for the edge from queue |q| to its owner, thread |t|. The
-    /// queue's lock is the caller's, then the owner's under the same token,
-    /// then the chain after the owner.
-    template <bool Add>
-    TA_NO_THREAD_SAFETY_ANALYSIS auto change_owner_edge(Fixture &fixture, usize const q,
-                                                        usize const t) -> bool {
-        auto const attempt = [&]() TA_NO_THREAD_SAFETY_ANALYSIS -> Transaction::Result<bool> {
-            auto &queue_lock = node_lock(fixture, 2 * q + 1);
-            auto &owner_lock = node_lock(fixture, 2 * t);
-            if (!take_both(queue_lock, owner_lock)) {
-                return Transaction::Action::Backoff;
-            }
-            auto walk = OwnedWaitQueueTestAccess::lock_stopping_at_cycles(fixture.thread[t]);
-            if (walk.result == Result::Backoff) {
-                release(owner_lock);
-                release(queue_lock);
-                return Transaction::Action::Backoff;
-            }
-
-            bool const held = walk.result == Result::Ok;
-            if (held) {
-                if constexpr (Add) {
-                    OwnedWaitQueueTestAccess::add_edge(fixture.queue[q], *fixture.thread[t],
-                                                       walk.cycle_at);
-                } else {
-                    OwnedWaitQueueTestAccess::remove_edge(fixture.queue[q], *fixture.thread[t],
-                                                          walk.cycle_at);
-                }
-                // A loop that closes on the queue the caller started from
-                // comes back to a lock the walk did not take, which the walk
-                // says, and which stays held.
-                OwnedWaitQueueTestAccess::unlock(fixture.thread[t], walk.stop_point());
-            }
-            release(owner_lock);
-            release(queue_lock);
-            return held;
-        };
-        return Transaction::until_done(lockdep::IrqSaveAndPreemptDisable, attempt);
-    }
-
-    struct Step {
-        bool owner;
-        bool add;
-        usize index;
-        char const *label;
-    };
-
-    auto apply(Fixture &fixture, Edges &edges, Step const &step) -> bool {
-        bool held = false;
-        if (step.owner) {
-            if (step.add) {
-                held = change_owner_edge<true>(fixture, step.index, step.index + 1);
-            } else {
-                held = change_owner_edge<false>(fixture, step.index, step.index + 1);
-            }
-            edges.owns[step.index] = step.add;
-        } else {
-            if (step.add) {
-                held = change_waiter_edge<true>(fixture, step.index);
-            } else {
-                held = change_waiter_edge<false>(fixture, step.index);
-            }
-            edges.waits[step.index] = step.add;
-        }
-        return held && agrees(fixture, edges, step.label);
     }
 
     /// Weights that differ at every thread: the head of the chain is the
@@ -862,49 +757,44 @@ namespace {
             FAIL("three threads park on three queues; leaking the fixture");
         }
 
-        // Owners first, so each waiter's weight meets a chain that is there;
-        // a waiter in the middle leaves first.
-        constexpr Step OWNERS_FIRST[] = {
-            {true, true, 0, "owner of Q0 added"},
-            {true, true, 1, "owner of Q1 added"},
-            {false, true, 0, "T0 waits"},
-            {false, true, 1, "T1 waits"},
-            {false, true, 2, "T2 waits"},
-            {false, false, 1, "T1 stops waiting"},
-            {false, false, 2, "T2 stops waiting"},
-            {false, false, 0, "T0 stops waiting"},
-            {true, false, 1, "owner of Q1 removed"},
-            {true, false, 0, "owner of Q0 removed"},
-        };
-        // Waiters first, from the tail, so the owners that come after find
-        // queues with weight in them, and take it along.
-        constexpr Step WAITERS_FIRST[] = {
-            {false, true, 2, "T2 waits"},
-            {false, true, 1, "T1 waits"},
-            {false, true, 0, "T0 waits"},
-            {true, true, 1, "owner of Q1 added with weight in it"},
-            {true, true, 0, "owner of Q0 added with weight in it"},
-            {true, false, 0, "owner of Q0 removed with weight in it"},
-            {true, false, 1, "owner of Q1 removed with weight in it"},
-            {false, false, 0, "T0 stops waiting"},
-            {false, false, 1, "T1 stops waiting"},
-            {false, false, 2, "T2 stops waiting"},
-        };
+        auto edges = Edges::all_waiting(false);
+        bool every_step_agrees = agrees(*fixture, edges, "three threads parked unowned");
 
-        Edges edges;
-        bool every_step_agrees = true;
-        for (auto const &step: OWNERS_FIRST) {
-            every_step_agrees = apply(*fixture, edges, step) && every_step_agrees;
-        }
-        for (auto const &step: WAITERS_FIRST) {
-            every_step_agrees = apply(*fixture, edges, step) && every_step_agrees;
-        }
+        // Link owners from head to tail, then unlink head first and tail first.
+        EXPECT_EQ(fixture->queue[0].assign_owner(fixture->thread[1]), Status::Ok, "Q0 -> T1");
+        edges.owns[0] = true;
+        every_step_agrees = agrees(*fixture, edges, "owner of Q0 added") && every_step_agrees;
+
+        EXPECT_EQ(fixture->queue[1].assign_owner(fixture->thread[2]), Status::Ok, "Q1 -> T2");
+        edges.owns[1] = true;
+        every_step_agrees = agrees(*fixture, edges, "owner of Q1 added") && every_step_agrees;
+
+        EXPECT_EQ(fixture->queue[0].assign_owner(nullptr), Status::Ok, "Q0 unowned");
+        edges.owns[0] = false;
+        every_step_agrees = agrees(*fixture, edges, "owner of Q0 removed") && every_step_agrees;
+
+        EXPECT_EQ(fixture->queue[1].assign_owner(nullptr), Status::Ok, "Q1 unowned");
+        edges.owns[1] = false;
+        every_step_agrees = agrees(*fixture, edges, "owner of Q1 removed") && every_step_agrees;
+
+        // Link from tail to head, then wake the middle waiter and verify propagation drops cleanly.
+        EXPECT_EQ(fixture->queue[1].assign_owner(fixture->thread[2]), Status::Ok, "Q1 -> T2");
+        edges.owns[1] = true;
+        every_step_agrees = agrees(*fixture, edges, "owner of Q1 re-added") && every_step_agrees;
+
+        EXPECT_EQ(fixture->queue[0].assign_owner(fixture->thread[1]), Status::Ok, "Q0 -> T1");
+        edges.owns[0] = true;
+        every_step_agrees = agrees(*fixture, edges, "owner of Q0 re-added") && every_step_agrees;
+
+        auto &hook = OwnedWaitQueue::default_wake_hook();
+        EXPECT_EQ(fixture->queue[1].wake_threads(1, hook, OwnedWaitQueue::WakeOption::None), 1u,
+                  "wake middle waiter T1");
+        edges.waits[1] = false;
+        edges.owns[1] = false;
+        every_step_agrees = agrees(*fixture, edges, "T1 woken from Q1") && every_step_agrees;
+
         EXPECT_TRUE(every_step_agrees,
                     "after every edge the figures are the ones worked out from the edges");
-
-        // The wake path removes an edge that was never added: it takes nothing.
-        EXPECT_TRUE(fixture->thread[0]->pi_state().contribution_weight() == Weight{},
-                    "with every edge removed no waiter holds a record");
 
         EXPECT_TRUE(tear_down(*fixture), "the parked threads come back");
         delete fixture;
@@ -914,22 +804,14 @@ namespace {
         auto *const fixture = new (mm::ALLOC_KERNEL) Fixture{};
         ASSERT_NONNULL(fixture, "allocate the fixture");
         weigh_unevenly(*fixture);
-        if (!build(*fixture, false)) {
+        if (!build(*fixture, true)) {
             FAIL("three threads park on three queues; leaking the fixture");
         }
 
-        constexpr Step LINK[] = {
-            {true, true, 0, "owner of Q0 added"}, {true, true, 1, "owner of Q1 added"},
-            {false, true, 0, "T0 waits"},         {false, true, 1, "T1 waits"},
-            {false, true, 2, "T2 waits"},
-        };
-        Edges edges;
-        bool every_step_agrees = true;
-        for (auto const &step: LINK) {
-            every_step_agrees = apply(*fixture, edges, step) && every_step_agrees;
-        }
+        auto edges = Edges::all_waiting(true);
+        bool every_step_agrees = agrees(*fixture, edges, "linked chain");
 
-        // The head, then the middle, then a thread that has added nothing.
+        // The head, then the middle, then a thread that waits for nobody.
         fixture->thread[0]->override_base_profile(
             task::BaseProfile{static_cast<i32>(task::DEFAULT_PRIORITY + 2)});
         every_step_agrees =
@@ -940,8 +822,11 @@ namespace {
         every_step_agrees =
             agrees(*fixture, edges, "the middle's base replaced") && every_step_agrees;
 
-        every_step_agrees =
-            apply(*fixture, edges, {false, false, 1, "T1 stops waiting"}) && every_step_agrees;
+        auto &hook = OwnedWaitQueue::default_wake_hook();
+        EXPECT_EQ(fixture->queue[1].wake_threads(1, hook, OwnedWaitQueue::WakeOption::None), 1u,
+                  "wake T1");
+        edges.waits[1] = false;
+        edges.owns[1] = false;
         fixture->thread[1]->override_base_profile(
             task::BaseProfile{static_cast<i32>(task::DEFAULT_PRIORITY)});
         every_step_agrees =
@@ -950,70 +835,26 @@ namespace {
         EXPECT_TRUE(every_step_agrees,
                     "a replaced base weight reaches exactly what waits behind it");
 
-        constexpr Step UNLINK[] = {
-            {false, false, 0, "T0 stops waiting"},
-            {false, false, 2, "T2 stops waiting"},
-            {true, false, 1, "owner of Q1 removed"},
-            {true, false, 0, "owner of Q0 removed"},
-        };
-        for (auto const &step: UNLINK) {
-            every_step_agrees = apply(*fixture, edges, step) && every_step_agrees;
-        }
-        EXPECT_TRUE(every_step_agrees, "and it comes back out");
-
         EXPECT_TRUE(tear_down(*fixture), "the parked threads come back");
         delete fixture;
     }
 
-    KTEST(PiPropagate, AWeightGoesRoundALoopOnce) {
+    KTEST(PiPropagate, AClosingLoopOwnerIsRefusedAndLeavesWeightsUnchanged) {
         auto *const fixture = new (mm::ALLOC_KERNEL) Fixture{};
         ASSERT_NONNULL(fixture, "allocate the fixture");
         weigh_unevenly(*fixture);
-        if (!build(*fixture, false)) {
+        if (!build(*fixture, true)) {
             FAIL("three threads park on three queues; leaking the fixture");
         }
 
-        constexpr Step LINK[] = {
-            {true, true, 0, "owner of Q0 added"}, {true, true, 1, "owner of Q1 added"},
-            {false, true, 0, "T0 waits"},         {false, true, 1, "T1 waits"},
-            {false, true, 2, "T2 waits"},
-        };
-        Edges edges;
-        bool every_step_agrees = true;
-        for (auto const &step: LINK) {
-            every_step_agrees = apply(*fixture, edges, step) && every_step_agrees;
-        }
-        auto const before = written(*fixture);
-        auto const lap = before.ipv[2];
-
-        // Q2 owned by T0 closes the chain on itself. The walk reports the
-        // loop, the propagation goes once round it and stops.
-        EXPECT_TRUE(change_owner_edge<true>(*fixture, 2, 0), "the loop's edge is added");
-        auto const looped = written(*fixture);
-        auto const base1 = OwnedWaitQueueTestAccess::profile_of(*fixture->thread[1]).base.weight;
-        auto const base2 = OwnedWaitQueueTestAccess::profile_of(*fixture->thread[2]).base.weight;
-        EXPECT_TRUE(looped.inherited[0] == lap, "the head inherits the loop's weight once");
-        EXPECT_TRUE(looped.inherited[1] == before.ipv[0] + lap,
-                    "and passes that, with its own, on");
-        EXPECT_TRUE(looped.inherited[2] == before.ipv[1] + lap, "and so on");
-        EXPECT_TRUE(looped.record[2] == base2 + looped.inherited[2],
-                    "the tail has added what it weighs now");
-        EXPECT_TRUE(looped.ipv[2] == lap, "the queue the loop closes on is not written again");
-        static_cast<void>(base1);
-
-        EXPECT_TRUE(change_owner_edge<false>(*fixture, 2, 0), "the loop's edge is removed");
-        every_step_agrees = agrees(*fixture, edges, "the loop's edge removed") && every_step_agrees;
-        EXPECT_TRUE(every_step_agrees, "and the chain is as it was");
-
-        constexpr Step UNLINK[] = {
-            {false, false, 0, "T0 stops waiting"},   {false, false, 1, "T1 stops waiting"},
-            {false, false, 2, "T2 stops waiting"},   {true, false, 1, "owner of Q1 removed"},
-            {true, false, 0, "owner of Q0 removed"},
-        };
-        for (auto const &step: UNLINK) {
-            every_step_agrees = apply(*fixture, edges, step) && every_step_agrees;
-        }
-        EXPECT_TRUE(every_step_agrees, "and comes apart");
+        auto const edges = Edges::all_waiting(true);
+        EXPECT_TRUE(agrees(*fixture, edges, "linked chain"), "chain starts consistent");
+        EXPECT_EQ(fixture->queue[LENGTH - 1].assign_owner(fixture->thread[0]), Status::BadState,
+                  "closing a loop is refused");
+        EXPECT_TRUE(OwnedWaitQueueTestAccess::owner(fixture->queue[LENGTH - 1]) == nullptr,
+                    "tail queue remains unowned");
+        EXPECT_TRUE(agrees(*fixture, edges, "after refused loop"),
+                    "every weight in the chain is unchanged");
 
         EXPECT_TRUE(tear_down(*fixture), "the parked threads come back");
         delete fixture;
@@ -1047,7 +888,7 @@ namespace {
         auto *const runner = new (mm::ALLOC_KERNEL) RunnerCase{};
         ASSERT_NONNULL(runner, "allocate the runner");
         weigh_unevenly(*fixture);
-        if (!build(*fixture, false)) {
+        if (!build(*fixture, true)) {
             FAIL("three threads park on three queues; leaking the fixture");
         }
 
@@ -1058,36 +899,15 @@ namespace {
         auto _ = thread->detach();
         auto _ = thread->resume();
 
-        constexpr Step LINK[] = {
-            {true, true, 0, "owner of Q0 added"}, {true, true, 1, "owner of Q1 added"},
-            {false, true, 0, "T0 waits"},         {false, true, 1, "T1 waits"},
-            {false, true, 2, "T2 waits"},
-        };
-        Edges edges;
-        bool every_step_agrees = true;
-        for (auto const &step: LINK) {
-            every_step_agrees = apply(*fixture, edges, step) && every_step_agrees;
-        }
+        auto const edges = Edges::all_waiting(true);
+        EXPECT_TRUE(agrees(*fixture, edges, "linked chain"), "chain starts consistent");
 
         // Beside the runner, where a request to reschedule is for the CPU this runs on.
         Thread::Current::get()->set_cpu_affinity_hard(CpuMask::of(1));
 
         // The runner owns the last queue: the whole chain's weight lands on it.
-        auto &last_queue_lock = node_lock(*fixture, 2 * (LENGTH - 1) + 1);
-        auto &runner_lock = thread->get_pi_lock().lock();
-        auto const take_runner = [&]() TA_NO_THREAD_SAFETY_ANALYSIS -> Transaction::Result<> {
-            if (!take_both(last_queue_lock, runner_lock)) {
-                return Transaction::Action::Backoff;
-            }
-            auto const walk = OwnedWaitQueueTestAccess::lock_stopping_at_cycles(thread);
-            EXPECT_TRUE(walk.result == Result::Ok, "a thread that waits for nobody ends the chain");
-            OwnedWaitQueueTestAccess::add_edge(fixture->queue[LENGTH - 1], *thread, walk.cycle_at);
-            OwnedWaitQueueTestAccess::unlock(thread, nullptr);
-            release(runner_lock);
-            release(last_queue_lock);
-            return Transaction::Done{};
-        };
-        Transaction::until_done(lockdep::IrqSaveAndPreemptDisable, take_runner);
+        EXPECT_EQ(fixture->queue[LENGTH - 1].assign_owner(thread), Status::Ok,
+                  "runner owns tail queue");
 
         auto const want = worked_out(*fixture, edges);
         auto const &profile = OwnedWaitQueueTestAccess::profile_of(*thread);
@@ -1096,29 +916,12 @@ namespace {
         EXPECT_TRUE(profile.effective.weight == profile.base.weight + want.ipv[LENGTH - 1],
                     "and runs at its own weight and that");
 
-        auto const let_runner_go = [&]() TA_NO_THREAD_SAFETY_ANALYSIS -> Transaction::Result<> {
-            if (!take_both(last_queue_lock, runner_lock)) {
-                return Transaction::Action::Backoff;
-            }
-            OwnedWaitQueueTestAccess::remove_edge(fixture->queue[LENGTH - 1], *thread, nullptr);
-            release(runner_lock);
-            release(last_queue_lock);
-            return Transaction::Done{};
-        };
-        Transaction::until_done(lockdep::IrqSaveAndPreemptDisable, let_runner_go);
+        EXPECT_EQ(fixture->queue[LENGTH - 1].assign_owner(nullptr), Status::Ok,
+                  "runner releases tail queue");
         EXPECT_TRUE(profile.inherited.inherited_weight == Weight{},
                     "the runner gives it back when the queue is let go");
         EXPECT_TRUE(profile.effective.weight == profile.base.weight, "and runs at its own again");
-
-        constexpr Step UNLINK[] = {
-            {false, false, 0, "T0 stops waiting"},   {false, false, 1, "T1 stops waiting"},
-            {false, false, 2, "T2 stops waiting"},   {true, false, 1, "owner of Q1 removed"},
-            {true, false, 0, "owner of Q0 removed"},
-        };
-        for (auto const &step: UNLINK) {
-            every_step_agrees = apply(*fixture, edges, step) && every_step_agrees;
-        }
-        EXPECT_TRUE(every_step_agrees, "every other node agrees at every step");
+        EXPECT_TRUE(agrees(*fixture, edges, "after runner released"), "every other node agrees");
 
         runner->stop.store(true, std::memory_order_release);
         auto const started = time::SteadyClock::now();
@@ -1451,18 +1254,6 @@ namespace {
         return 0;
     }
 
-    constexpr Step LINK_ALL[] = {
-        {true, true, 0, "owner of Q0 added"}, {true, true, 1, "owner of Q1 added"},
-        {false, true, 0, "T0 waits"},         {false, true, 1, "T1 waits"},
-        {false, true, 2, "T2 waits"},
-    };
-
-    constexpr Step UNLINK_ALL[] = {
-        {false, false, 0, "T0 stops waiting"},   {false, false, 1, "T1 stops waiting"},
-        {false, false, 2, "T2 stops waiting"},   {true, false, 1, "owner of Q1 removed"},
-        {true, false, 0, "owner of Q0 removed"},
-    };
-
     TA_NO_THREAD_SAFETY_ANALYSIS
     auto weight_of(Thread &thread) -> Weight {
         return OwnedWaitQueueTestAccess::profile_of(thread).effective.weight;
@@ -1474,15 +1265,12 @@ namespace {
         auto *const outside = new (mm::ALLOC_KERNEL) Outside{};
         ASSERT_NONNULL(outside, "allocate the queue outside");
         weigh_unevenly(*fixture);
-        if (!build(*fixture, false)) {
+        if (!build(*fixture, true)) {
             FAIL("three threads park on three queues; leaking the fixture");
         }
 
-        Edges edges;
-        bool agreed = true;
-        for (auto const &step: LINK_ALL) {
-            agreed = apply(*fixture, edges, step) && agreed;
-        }
+        auto edges = Edges::all_waiting(true);
+        bool agreed = agrees(*fixture, edges, "linked chain");
 
         auto &queue = outside->queue;
         auto &a = outside->parker[0];
@@ -1501,8 +1289,6 @@ namespace {
                     "the queue is owned by the thread the parker named");
         EXPECT_TRUE(OwnedWaitQueueTestAccess::ipv(queue) == weight_of(*a.thread),
                     "the queue weighs what the parker does");
-        EXPECT_TRUE(a.thread->pi_state().contribution_weight() == weight_of(*a.thread),
-                    "and the parker has recorded adding it");
         edges.extra[0] = OwnedWaitQueueTestAccess::ipv(queue);
         agreed = agrees(*fixture, edges, "a parker named the head its owner") && agreed;
 
@@ -1540,9 +1326,6 @@ namespace {
         EXPECT_TRUE(OwnedWaitQueueTestAccess::ipv(queue) == Weight{},
                     "and the queue weighs nothing");
 
-        for (auto const &step: UNLINK_ALL) {
-            agreed = apply(*fixture, edges, step) && agreed;
-        }
         EXPECT_TRUE(agreed, "every figure of the chain is what its edges add up to, every step");
 
         auto const all_back = tear_down(*fixture);
@@ -1562,15 +1345,12 @@ namespace {
         auto *const outside = new (mm::ALLOC_KERNEL) Outside{};
         ASSERT_NONNULL(outside, "allocate the queue outside");
         weigh_unevenly(*fixture);
-        if (!build(*fixture, false)) {
+        if (!build(*fixture, true)) {
             FAIL("three threads park on three queues; leaking the fixture");
         }
 
-        Edges edges;
-        bool agreed = true;
-        for (auto const &step: LINK_ALL) {
-            agreed = apply(*fixture, edges, step) && agreed;
-        }
+        auto edges = Edges::all_waiting(true);
+        bool agreed = agrees(*fixture, edges, "linked chain");
 
         auto &queue = outside->queue;
         auto &a = outside->parker[0];
@@ -1619,9 +1399,6 @@ namespace {
         bool const parkers_back = unpark(queue, outside->parker, 2);
         EXPECT_TRUE(parkers_back, "the parkers come back");
 
-        for (auto const &step: UNLINK_ALL) {
-            agreed = apply(*fixture, edges, step) && agreed;
-        }
         EXPECT_TRUE(agreed, "the chain itself is never touched");
 
         auto const all_back = tear_down(*fixture);
@@ -2037,15 +1814,12 @@ namespace {
         auto *const outside = new (mm::ALLOC_KERNEL) Outside{};
         ASSERT_NONNULL(outside, "allocate the queue outside");
         weigh_unevenly(*fixture);
-        if (!build(*fixture, false)) {
+        if (!build(*fixture, true)) {
             FAIL("three threads park on three queues; leaking the fixture");
         }
 
-        Edges edges;
-        bool agreed = true;
-        for (auto const &step: LINK_ALL) {
-            agreed = apply(*fixture, edges, step) && agreed;
-        }
+        auto edges = Edges::all_waiting(true);
+        bool agreed = agrees(*fixture, edges, "linked chain");
 
         auto &queue = outside->queue;
         auto &suspended = outside->parker[0];
@@ -2071,8 +1845,6 @@ namespace {
             FAIL("the timed parker times out; leaking the fixture");
         }
         EXPECT_EQ(timed.status, Status::TimeOut, "the timed park ends at its deadline");
-        EXPECT_TRUE(timed.thread->pi_state().contribution_weight() == Weight{},
-                    "and its record is taken back");
         EXPECT_TRUE(OwnedWaitQueueTestAccess::ipv(queue) == weight_of(*suspended.thread),
                     "so the queue weighs the other parker alone");
         EXPECT_TRUE(OwnedWaitQueueTestAccess::owner(queue) == fixture->thread[0],
@@ -2084,8 +1856,6 @@ namespace {
             FAIL("the suspend wakes the parker; leaking the fixture");
         }
         EXPECT_EQ(suspended.status, Status::InternalIrqRetry, "the park ends in the suspend");
-        EXPECT_TRUE(suspended.thread->pi_state().contribution_weight() == Weight{},
-                    "and its record is taken back");
         EXPECT_TRUE(OwnedWaitQueueTestAccess::ipv(queue) == Weight{}, "the queue weighs nothing");
         agreed = queue_agrees(*fixture, edges, queue, "a suspend") && agreed;
 
@@ -2097,9 +1867,6 @@ namespace {
                           parkers_back(&timed, 1, Status::TimeOut);
         EXPECT_TRUE(back, "the parkers come back");
 
-        for (auto const &step: UNLINK_ALL) {
-            agreed = apply(*fixture, edges, step) && agreed;
-        }
         EXPECT_TRUE(agreed, "every figure of the chain is what its edges add up to, every step");
 
         auto const all_back = tear_down(*fixture);
@@ -2152,7 +1919,7 @@ namespace {
             arch::spin_hint();
         }
         race.disowning.store(true, std::memory_order_release);
-        task::PiGraph::disown_all_queues(Thread::Current::get());
+        OwnedWaitQueue::disown_all_queues(Thread::Current::get());
         race.disowned.store(true, std::memory_order_release);
         return 0;
     }
@@ -2280,15 +2047,12 @@ namespace {
         auto *const outside = new (mm::ALLOC_KERNEL) Outside{};
         ASSERT_NONNULL(outside, "allocate the queue outside");
         weigh_unevenly(*fixture);
-        if (!build(*fixture, false)) {
+        if (!build(*fixture, true)) {
             FAIL("three threads park on three queues; leaking the fixture");
         }
 
-        Edges edges;
-        bool agreed = true;
-        for (auto const &step: LINK_ALL) {
-            agreed = apply(*fixture, edges, step) && agreed;
-        }
+        auto edges = Edges::all_waiting(true);
+        bool agreed = agrees(*fixture, edges, "linked chain");
 
         auto &queue = outside->queue;
         auto &a = outside->parker[0];
@@ -2343,9 +2107,6 @@ namespace {
         bool const back = parkers_back(outside->parker, 2);
         EXPECT_TRUE(back, "the parkers come back");
 
-        for (auto const &step: UNLINK_ALL) {
-            agreed = apply(*fixture, edges, step) && agreed;
-        }
         EXPECT_TRUE(agreed, "every figure of the chain is what its edges add up to, every step");
 
         auto const all_back = tear_down(*fixture);
