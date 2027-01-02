@@ -149,15 +149,16 @@ up in |out|, whatever the answer.
 ```cpp
 template <typename T>
 [[nodiscard]]
-auto remove_as(ours::Uandle const value, ustl::Box<Handle> *const out) -> Status;
+auto remove_as(ours::Uandle const value) -> ktl::Result<ustl::Box<Handle>>;
 ```
 
-Takes the handle named |value| out of this table, provided it names a T, and
-puts it in |out|, which has to be empty: BadHandle for a value that names
-nothing, BadType for one that names something else, and then the table is as it
-was. The kind is looked at and the handle taken in one hold of the lock, so that
-what was looked at is what is taken. For a call that consumes a handle only when
-it is the right one.
+Removes and returns the handle named |value| if it names a T.
+
+**Returns**
+
+- the removed handle on success.
+- BadHandle if |value| names nothing, or BadType if it names another dispatcher
+  kind (leaving the table unchanged).
 
 ## ours::object::HandleTable::get_dispatcher
 

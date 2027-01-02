@@ -7,7 +7,8 @@
 
 ```cpp
 template <typename LockType>
-class SharedGuard final
+class [[nodiscard("name the guard so the lock stays held for the scope")]]
+    SharedGuard final
 ```
 
 Scoped shared (reader) guard for reader-writer locks; recorded under the same

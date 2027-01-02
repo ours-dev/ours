@@ -15,6 +15,7 @@
 #include <optional>
 #include <span>
 
+#include <ktl/result.hpp>
 #include <ustl/box.hpp>
 #include <ustl/rc.hpp>
 
@@ -115,26 +116,24 @@ class HandleTable: public ustl::RefCounted<HandleTable, ustl::sync::ThreadSafePo
     auto remove_for_transfer(ours::Uandle const *values, u32 count, Dispatcher const *channel,
                              ustl::Box<Handle> *out) -> Status;
 
-    /// Takes the handle named |value| out of this table, provided it names a T,
-    /// and puts it in |out|, which has to be empty: BadHandle for a value that
-    /// names nothing, BadType for one that names something else, and then the
-    /// table is as it was. The kind is looked at and the handle taken in one
-    /// hold of the lock, so that what was looked at is what is taken. For a call
-    /// that consumes a handle only when it is the right one.
+    /// Removes and returns the handle named |value| if it names a T.
+    ///
+    /// Returns:
+    ///   - the removed handle on success.
+    ///   - BadHandle if |value| names nothing, or BadType if it names another dispatcher kind
+    ///     (leaving the table unchanged).
     template <typename T>
     [[nodiscard]]
-    auto remove_as(ours::Uandle const value, ustl::Box<Handle> *const out) -> Status {
-        DEBUG_ASSERT(!*out, "remove_as() would drop a handle under the table's lock");
+    auto remove_as(ours::Uandle const value) -> ktl::Result<ustl::Box<Handle>> {
         Guard guard{m_lock};
         auto *const handle = lookup_locked(value);
         if (handle == nullptr) {
-            return Status::BadHandle;
+            return ktl::err(Status::BadHandle);
         }
         if (!handle->dispatcher()->template is<T>()) {
-            return Status::BadType;
+            return ktl::err(Status::BadType);
         }
-        *out = unlink_locked(handle);
-        return Status::Ok;
+        return ktl::ok(unlink_locked(handle));
     }
 
     /// The object |value| names, as a T, provided the handle grants every

@@ -115,6 +115,7 @@ cpp_interface("headers") {
     "include/ustl/util/nonconstructible.hpp",
     "include/ustl/util/noncopyable.hpp",
     "include/ustl/util/pair.hpp",
+    "include/ustl/util/passkey.hpp",
     "include/ustl/util/tuple.hpp",
     "include/ustl/util/type_list.hpp",
     "include/ustl/util/type_map.hpp",
@@ -517,6 +518,11 @@ if (is_host_toolchain) {
     deps = [ ":headers" ]
   }
 
+  host_test("passkey-test") {
+    sources = [ "test/passkey_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
   host_test("pmr-btree-test") {
     sources = [ "test/pmr_btree_test.cpp" ]
     deps = [ ":headers" ]
@@ -698,6 +704,7 @@ if (is_host_toolchain) {
       ":memory-resource-test",
       ":option-test",
       ":parent-from-member-test",
+      ":passkey-test",
       ":pmr-btree-test",
       ":rbtree-algorithms-headers-test",
       ":rbtree-algorithms-test",

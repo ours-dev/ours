@@ -58,6 +58,15 @@ namespace {
     using sync::IrqRcuReadGuard;
     using task::Thread;
 
+    template <typename Ptr>
+    concept CanReadWithLvalueGuard =
+        requires(Ptr const &ptr, IrqRcuReadGuard const &guard) { ptr.read(guard); };
+    template <typename Ptr>
+    concept CanReadWithTemporaryGuard = requires(Ptr const &ptr) { ptr.read(IrqRcuReadGuard{}); };
+    static_assert(CanReadWithLvalueGuard<IrqRcuPointer<int>>);
+    static_assert(!CanReadWithTemporaryGuard<IrqRcuPointer<int>>,
+                  "IrqRcuPointer::read() must reject temporary IrqRcuReadGuard{}");
+
     constexpr auto LOST_AFTER = Seconds(5);
     /// How long a reader holds its section after the writer has said it is
     /// about to call synchronize().

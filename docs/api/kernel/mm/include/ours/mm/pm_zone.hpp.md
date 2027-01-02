@@ -316,7 +316,7 @@ never counted at two orders, or at none.
 
 ```cpp
 FORCE_INLINE
-constexpr auto num_free_frames() const -> usize;
+auto num_free_frames() const -> usize;
 ```
 
 Snapshot of this zone's buddy free-frame counter, read without the zone lock.
@@ -362,7 +362,7 @@ does not decide, or by the watchdog and diagnostics.
 
 ```cpp
 FORCE_INLINE
-constexpr auto managed_frames() const -> usize;
+auto managed_frames() const -> usize;
 ```
 
 How many frames the buddy owns in this zone: everything present except what the

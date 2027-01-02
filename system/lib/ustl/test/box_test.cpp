@@ -189,6 +189,13 @@ struct Cached {
         Cached::DESTROYED_AT = ++Cached::SEQ;
     }
 };
+
+template <typename T>
+concept CanBoxMake = requires { ustl::Box<T>::make(); };
+template <typename T>
+concept CanBoxClone = requires(ustl::Box<T> const &b) { b.clone(); };
+static_assert(!CanBoxMake<Cached>, "types with a custom Disposer must not use Box::make()");
+static_assert(!CanBoxClone<Cached>, "types with a custom Disposer must not use Box::clone()");
 int Cached::FREED = 0;
 int Cached::SEQ = 0;
 int Cached::DESTROYED_AT = 0;

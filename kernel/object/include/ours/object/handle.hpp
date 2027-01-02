@@ -15,6 +15,7 @@
 #include <ustl/collections/intrusive/list.hpp>
 #include <ustl/option.hpp>
 #include <ustl/rc.hpp>
+#include <ustl/util/passkey.hpp>
 
 namespace ours::object {
 /// How a handle's base value is laid out (docs/architecture/object/handle-lookup.md).
@@ -119,21 +120,19 @@ class Handle final {
     static auto make_from_existing(ustl::Arc<Dispatcher> dispatcher, Rights rights,
                                    Charge charge = Charge::CurrentProcess) -> ustl::Box<Self>;
 
-    /// A second handle to the object |source| names, with |rights|, which the caller has already
-    /// checked are no more than |source| grants, charged to the current process. Empty when that
-    /// process is at its quota or the arena is exhausted. |source| must still be in its table,
-    /// under that table's lock, for the whole call: the clone takes its reference to the object
-    /// from |source|, and a close in between would give its slot back to the arena, where a new
-    /// handle (possibly to another object) may already live, and would have run on_zero_handles()
-    /// had |source| been the last handle. HandleTable::duplicate() is the caller that honours this.
-    static auto clone(Self const &source, Rights rights) -> ustl::Box<Self>;
+    /// Creates a second handle to |source|'s object with |rights|, gated by HandleTable's passkey.
+    ///
+    /// Behavior: charged to the current process, returning an empty box when quota or arena space
+    /// is exhausted. |source| must remain live under its table's lock for the entire call.
+    static auto clone(ustl::util::Key<HandleTable>, Self const &source, Rights rights)
+        -> ustl::Box<Self>;
 
     /// Makes a derived handle from |source| pointing to |target| with |rights| and |badge|.
     ///
     /// Behavior: charged to the current process, so objects whose mint yields another object (an
     /// EventRing yielding its endpoint) keep the same quota and badge rules.
-    static auto mint(Self const &source, ustl::Arc<Dispatcher> target, Rights rights,
-                     ustl::Arc<Badge> badge) -> ustl::Box<Self>;
+    static auto mint(ustl::util::Key<HandleTable>, Self const &source, ustl::Arc<Dispatcher> target,
+                     Rights rights, ustl::Arc<Badge> badge) -> ustl::Box<Self>;
 
     /// The handle that takes |source|'s place, with rights the kernel chooses, which may be more
     /// than |source| grants: the same object under the same badge. |source| is the caller's, out
@@ -185,7 +184,7 @@ class Handle final {
     ///
     /// Pre:
     ///   - the handle is in no table, and grants |rights|.
-    auto narrow(Rights rights) -> void;
+    auto narrow(ustl::util::Key<HandleTable>, Rights rights) -> void;
 
     /// Empty for a handle no badged mint made.
     [[nodiscard]]

@@ -75,6 +75,7 @@ struct KernelServices {
 
 /// One run for the image. Static because the shuffle buffer must not sit on
 /// the kernel stack the test bodies share with this command.
+[[clang::no_destroy]]
 Run<KernelServices> ACTIVE{KernelServices{}};
 
 /// The suite hook section (kernel/lib/ktest's SuiteHook, emitted by

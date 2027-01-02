@@ -2286,7 +2286,8 @@ namespace {
         auto const payload =
             Handle::make(std::move(pair.server_vmo), RIGHTS_OF_A_PAYLOAD, Handle::Charge::Nobody);
         ASSERT_TRUE(static_cast<bool>(payload));
-        ustl::Box<Handle> copy = Handle::clone(*payload, RIGHTS_OF_A_PAYLOAD);
+        ustl::Box<Handle> copy =
+            Handle::make_from_existing(payload->dispatcher(), RIGHTS_OF_A_PAYLOAD);
         ASSERT_TRUE(static_cast<bool>(copy));
         auto const payload_value = tables.server->add(std::move(copy));
         HandleTransferDesc const gift{.op = HandleTransferOp::Duplicate,

@@ -572,6 +572,7 @@ namespace {
         irq::Registration m_registration;
     };
 
+    [[clang::no_destroy]]
     DebugConsole CONSOLE;
 
     auto init_debug_console_irq() -> void {

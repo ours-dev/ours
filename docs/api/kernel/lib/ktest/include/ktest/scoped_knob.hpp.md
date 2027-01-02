@@ -6,7 +6,7 @@
 ## ktest::ScopedKnob
 
 ```cpp
-class ScopedKnob final
+class [[nodiscard("name the ScopedKnob so the value is restored at scope exit")]] ScopedKnob final
 ```
 
 A knob of the scheduler at a value of the test's, for as long as this lives. The

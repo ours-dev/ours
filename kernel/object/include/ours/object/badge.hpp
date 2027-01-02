@@ -12,8 +12,10 @@
 #include <span>
 
 #include <ustl/rc.hpp>
+#include <ustl/util/passkey.hpp>
 
 namespace ours::object {
+class EventRingDispatcher;
 /// What a badged mint stamps on a handle, shared by every handle that descends from it: a handle
 /// duplicated, copied or transferred keeps its badge. Revoking the badge cuts all of them off at
 /// once. One flag is enough, with no tree of descendants, because a badged handle cannot be badged
@@ -56,13 +58,14 @@ class Badge: public ustl::RefCounted<Badge, ustl::sync::ThreadSafePolicy> {
     /// Pre:
     ///   - the lock of the slots' ring is held, with interrupts off, and their serials are set.
     [[nodiscard]]
-    auto add_calls(std::span<CallSlot *const> slots) -> bool;
+    auto add_calls(ustl::util::Key<EventRingDispatcher>, std::span<CallSlot *const> slots) -> bool;
 
     /// Takes the calls at |slots| off the list.
     ///
     /// Pre:
     ///   - the lock of the slots' ring is held, with interrupts off, and the calls are listed here.
-    auto remove_calls(std::span<CallSlot *const> slots) -> void;
+    auto remove_calls(ustl::util::Key<EventRingDispatcher>, std::span<CallSlot *const> slots)
+        -> void;
 
   private:
     u64 const m_value;

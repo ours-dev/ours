@@ -6,7 +6,7 @@
 ## ours::task::AutoPreemptDisabler
 
 ```cpp
-class AutoPreemptDisabler
+class [[nodiscard("name the guard so preemption stays off for the scope")]] AutoPreemptDisabler
 ```
 
 Holds off preemption of the current thread on this CPU for a scope. While one is
@@ -32,7 +32,8 @@ disable() turns it on.
 ## ours::task::AutoEagerReschedDisabler
 
 ```cpp
-class AutoEagerReschedDisabler
+class [[nodiscard("name the guard so eager rescheduling stays off for the scope")]]
+AutoEagerReschedDisabler
 ```
 
 The stronger form of AutoPreemptDisabler: holds off delivering reschedules to
