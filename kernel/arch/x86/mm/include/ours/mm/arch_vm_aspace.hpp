@@ -13,7 +13,6 @@
 
 #include <gktl/canary.hpp>
 #include <gktl/range.hpp>
-#include <ustl/util/noncopyable.hpp>
 
 namespace ours::mm {
 class TlbShootdownBatch;
@@ -122,7 +121,9 @@ class ArchVmAspace {
 
   private:
     friend class TlbShootdownBatch;
-    USTL_NO_MOVEABLE_AND_COPYABLE(ArchVmAspace);
+    ArchVmAspace(ArchVmAspace const &) = delete ("it owns a page table that CPUs run on");
+    auto operator=(ArchVmAspace const &)
+        -> ArchVmAspace & = delete ("it owns a page table that CPUs run on");
 
     /// Drops every cached translation of the |n| pages at |va| that a CPU
     /// running this address space may hold, and returns once they all have:
@@ -161,7 +162,9 @@ class TlbShootdownBatch final {
         flush();
     }
 
-    USTL_NO_MOVEABLE_AND_COPYABLE(TlbShootdownBatch);
+    TlbShootdownBatch(TlbShootdownBatch const &) = delete ("what it gathered is flushed once");
+    auto operator=(TlbShootdownBatch const &)
+        -> TlbShootdownBatch & = delete ("what it gathered is flushed once");
 
     /// Flushes all pending invalidations gathered so far. Must run with
     /// interrupts enabled and outside any page-table spin lock.

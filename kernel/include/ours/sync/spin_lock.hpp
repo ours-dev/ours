@@ -17,7 +17,6 @@
 #include <arch/interrupt.hpp>
 #include <lockdep/lock_traits.hpp>
 #include <ustl/util/enum_bits.hpp>
-#include <ustl/util/noncopyable.hpp>
 
 namespace ours::sync {
 namespace spinlock {
@@ -99,7 +98,9 @@ namespace spinlock {
         /// lock it cannot prove it holds.
         TA_ASSERT() auto assert_held() const -> void;
 
-        USTL_NO_MOVEABLE_AND_COPYABLE(SpinLock);
+        SpinLock(SpinLock const &) = delete ("a lock is the one object all its users share");
+        auto operator=(SpinLock const &)
+            -> SpinLock & = delete ("a lock is the one object all its users share");
 
       private:
         /// The bare exchange, with no bookkeeping: acquire() and try_acquire() differ only in what

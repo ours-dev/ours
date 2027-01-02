@@ -195,11 +195,13 @@ auto make_dynamic_relocation_image(bool big_endian = false, bool plt_rel = false
     if (plt_rel) {
         entries[15] = Dynamic{.d_tag = static_cast<Traits::Sword>(eftl::elf::DynTag::PltRelSz),
                               .d_val = sizeof(Rel)};
-        entries[16] = Dynamic{.d_tag = static_cast<u64>(eftl::elf::DynTag::Rel)};
+        entries[16] = Dynamic{.d_tag = static_cast<Traits::Sword>(eftl::elf::DynTag::PltRel),
+                              .d_val = static_cast<u64>(eftl::elf::DynTag::Rel)};
     } else {
         entries[15] = Dynamic{.d_tag = static_cast<Traits::Sword>(eftl::elf::DynTag::PltRelSz),
                               .d_val = sizeof(Rela)};
-        entries[16] = Dynamic{.d_tag = static_cast<u64>(eftl::elf::DynTag::Rela)};
+        entries[16] = Dynamic{.d_tag = static_cast<Traits::Sword>(eftl::elf::DynTag::PltRel),
+                              .d_val = static_cast<u64>(eftl::elf::DynTag::Rela)};
     }
     for (usize index = 0; index < entries.size(); ++index) {
         put_dynamic(image, DYNAMIC_OFFSET + index * sizeof(Dynamic), entries[index], big_endian);

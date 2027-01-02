@@ -12,7 +12,6 @@
 #include <kernel/kernel/irq/domain.hpp>
 #include <lockdep/lock_class.hpp>
 #include <ustl/box.hpp>
-#include <ustl/util/noncopyable.hpp>
 #include <ustl/views/span.hpp>
 
 namespace ours::irq {
@@ -26,7 +25,8 @@ class DomainRegistry final {
     static constexpr usize CAPACITY = 8;
 
     DomainRegistry();
-    USTL_NO_MOVEABLE_AND_COPYABLE(DomainRegistry);
+    DomainRegistry(DomainRegistry const &) = delete ("it owns its domains");
+    auto operator=(DomainRegistry const &) -> DomainRegistry & = delete ("it owns its domains");
     ~DomainRegistry();
 
     [[nodiscard]]

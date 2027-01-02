@@ -161,6 +161,16 @@ SchedulerState(BaseProfile profile);
 Every member, in declaration order, so a fresh context carries no indeterminate
 values.
 
+## ours::task::SchedulerState::operator==
+
+```cpp
+FORCE_INLINE
+friend auto operator==(Self const &x, Self const &y) -> bool;
+```
+
+A state belongs to one thread, so two are equal only when they are the same
+object.
+
 ## ours::task::SchedulerState::virtual_deadline
 
 ```cpp

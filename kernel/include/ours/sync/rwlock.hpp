@@ -15,7 +15,6 @@
 #include <gktl/canary.hpp>
 #include <lockdep/lock_class.hpp>
 #include <lockdep/lock_traits.hpp>
-#include <ustl/util/noncopyable.hpp>
 
 namespace ours::sync {
 /// Sleepable, writer-fair reader-writer lock. Readers share it through `SharedGuard`
@@ -41,7 +40,9 @@ class TA_CAPABILITY("RwLock") RwLock final {
     /// Pre:
     ///   - nobody holds the lock or waits for it.
     ~RwLock();
-    USTL_NO_MOVEABLE_AND_COPYABLE(RwLock);
+    RwLock(RwLock const &) = delete ("a lock is the one object all its users share");
+    auto operator=(RwLock const &)
+        -> RwLock & = delete ("a lock is the one object all its users share");
 
     TA_ACQUIRE() auto acquire() -> void;
 

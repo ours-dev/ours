@@ -17,7 +17,6 @@
 
 #include <ustl/box.hpp>
 #include <ustl/rc.hpp>
-#include <ustl/util/noncopyable.hpp>
 
 namespace ours::object {
 /// What revoking a badge acts on, taken from a handle that may revoke it
@@ -264,7 +263,9 @@ class HandleTable: public ustl::RefCounted<HandleTable, ustl::sync::ThreadSafePo
     /// Takes |handle|, which is in this table, out of it; see the definition.
     TA_REQUIRES(m_lock) auto unlink_locked(Handle *handle) -> ustl::Box<Handle>;
 
-    USTL_NO_MOVEABLE_AND_COPYABLE(HandleTable);
+    HandleTable(HandleTable const &) = delete ("its handles are linked into it");
+    auto operator=(HandleTable const &)
+        -> HandleTable & = delete ("its handles are linked into it");
 
     /// What every handle in this table carries as its table koid -- the fifth
     /// check, which keeps one process's values from resolving in another.

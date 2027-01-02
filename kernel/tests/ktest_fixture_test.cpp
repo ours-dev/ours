@@ -49,7 +49,7 @@ KtestFixtureEnvironment ENVIRONMENT;
 // reports, and what the first test below asserts on.
 auto const REGISTERED = ktest::add_environment(ENVIRONMENT);
 
-class KtestFixture: public ktest::Fixture<KtestFixture> {
+class KtestFixture: public ktest::Fixture {
   public:
     usize written_in_setup{};
 
@@ -107,7 +107,7 @@ KTEST_F(KtestFixture, GetsAFreshSetUp) {
 }
 
 /// Counts its own objects: one exists at a time, and every run has its own.
-class KtestFreshFixture: public ktest::Fixture<KtestFreshFixture> {
+class KtestFreshFixture: public ktest::Fixture {
   public:
     static inline usize CONSTRUCTED = 0;
     static inline usize DESTROYED = 0;

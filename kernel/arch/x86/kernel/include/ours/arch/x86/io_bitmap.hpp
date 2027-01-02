@@ -13,7 +13,6 @@
 
 #include <lockdep/lock_class.hpp>
 #include <ustl/collections/intrusive/list.hpp>
-#include <ustl/util/noncopyable.hpp>
 
 namespace ours {
 struct X86Tss;
@@ -116,7 +115,8 @@ class IoBitmap {
     static auto stale_here() -> bool;
 
   private:
-    USTL_NO_MOVEABLE_AND_COPYABLE(IoBitmap);
+    IoBitmap(IoBitmap const &) = delete ("the CPUs that loaded it point to it");
+    auto operator=(IoBitmap const &) -> IoBitmap & = delete ("the CPUs that loaded it point to it");
 
     /// The ports [base, end), all open. Runs never overlap or touch, and are
     /// kept in order of base: a run that would touch another is merged into

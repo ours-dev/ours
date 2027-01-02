@@ -41,12 +41,12 @@ namespace ktest {
 /// build and undo that state around each test. The fixture must be default
 /// constructible; its members the bodies touch are `protected:` or public,
 ///
-/// The base is CRTP, not polymorphic: the stages resolve statically to the
-/// derived class's SetUp/TearDown, and the test's instance is built and
-/// destroyed as its own type, never through the base — so there is no virtual
-/// table and no virtual destructor to pay for. Shadowing one stage and not
-/// the other is fine; shadowing neither keeps the no-op defaults.
-template <typename Derived>
+/// Nothing here is virtual: a test's instance is built, set up and destroyed
+/// as its own type (`internal::run_fixture()`), so SetUp is the nearest one
+/// that type has, and there is no virtual table and no virtual destructor to
+/// pay for. Shadowing one stage and not the other is fine; shadowing neither
+/// keeps the no-op defaults. A fixture made from another hides its stages, and
+/// calls them itself if it wants them.
 class Fixture {
   public:
     /// Runs before each test's body. A failure recorded here — an assertion
@@ -58,18 +58,6 @@ class Fixture {
     /// after a failed check, after an ASSERT returned, and after a SetUp
     /// failure, which is what makes this the place to undo SetUp.
     auto TearDown() -> void {}
-
-    /// The stage the generated test class's adapter calls before the body,
-    /// resolved statically to the derived class's SetUp.
-    auto run_set_up() -> void {
-        static_cast<Derived *>(this)->SetUp();
-    }
-
-    /// The stage the generated test class's adapter calls after the body,
-    /// resolved statically to the derived class's TearDown.
-    auto run_tear_down() -> void {
-        static_cast<Derived *>(this)->TearDown();
-    }
 };
 
 namespace internal {
@@ -289,11 +277,11 @@ namespace internal {
     auto run_fixture(Args &&...args) -> void {
         auto *const test = std::construct_at(reinterpret_cast<Test *>(FIXTURE_STORAGE<Test>),
                                              std::forward<Args>(args)...);
-        test->run_set_up();
+        test->SetUp();
         if (!ACTIVE_TEST.skipped() && ACTIVE_TEST.failed_checks() == 0) {
             test->ktest_body();
         }
-        test->run_tear_down();
+        test->TearDown();
         std::destroy_at(test);
     }
 

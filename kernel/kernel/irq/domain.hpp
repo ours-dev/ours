@@ -13,7 +13,6 @@
 #include <ktl/vec.hpp>
 #include <ustl/box.hpp>
 #include <ustl/option.hpp>
-#include <ustl/util/noncopyable.hpp>
 #include <ustl/views/span.hpp>
 
 namespace ours::irq {
@@ -27,7 +26,8 @@ struct ControllerOps;
 class Domain final {
   public:
     Domain();
-    USTL_NO_MOVEABLE_AND_COPYABLE(Domain);
+    Domain(Domain const &) = delete ("its lines are reached through pointers");
+    auto operator=(Domain const &) -> Domain & = delete ("its lines are reached through pointers");
     ~Domain();
 
     [[nodiscard]]
