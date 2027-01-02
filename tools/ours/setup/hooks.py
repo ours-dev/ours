@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Turn on the repo's git hooks in this worktree.
 
-    ./ours setup hooks                 # enable (changes nothing if already on)
-    ./ours setup hooks --all-worktrees # enable in every ready worktree
-    ./ours setup hooks --check         # report only; exit 1 if not enabled
-    ./ours setup hooks --claude-hook   # Claude Code SessionStart
+    ./ours setup hooks                   # enable in current worktree
+    ./ours setup hooks PATH|BRANCH ...   # enable in specific worktree(s)
+    ./ours setup hooks --all-worktrees   # enable in every ready worktree
+    ./ours setup hooks --check           # report only; exit 1 if not enabled
+    ./ours setup hooks --claude-hook     # Claude Code SessionStart
 
 The hooks live in .githooks/ and are switched on by core.hooksPath. That is set
 per worktree, not repository-wide, on purpose: the worktrees of one repository
@@ -92,18 +93,61 @@ def ensure_protected_no_ff(top: Path) -> None:
         git(top, "config", "--worktree", key, "--no-ff")
 
 
-def all_worktrees(top: Path) -> list[Path]:
-    """Every existing worktree directory belonging to the same repository."""
+def worktree_entries(top: Path) -> list[tuple[Path, Optional[str]]]:
+    """Every existing worktree `(path, branch_or_None)` belonging to this repository."""
     result = git(top, "worktree", "list", "--porcelain", "-z")
     if result.returncode != 0:
-        return [top]
-    paths: list[Path] = []
-    for entry in result.stdout.split("\0"):
-        if entry.startswith("worktree "):
-            candidate = Path(entry[len("worktree "):]).resolve()
-            if candidate.is_dir() and candidate not in paths:
-                paths.append(candidate)
-    return paths or [top]
+        return [(top, None)]
+    entries: list[tuple[Path, Optional[str]]] = []
+    current_path: Optional[Path] = None
+    current_branch: Optional[str] = None
+
+    def flush() -> None:
+        if current_path is not None and current_path.is_dir():
+            entries.append((current_path, current_branch))
+
+    for field in result.stdout.split("\0"):
+        if field.startswith("worktree "):
+            flush()
+            current_path = Path(field[len("worktree "):]).resolve()
+            current_branch = None
+        elif field.startswith("branch refs/heads/"):
+            current_branch = field[len("branch refs/heads/"):]
+        elif field == "":
+            flush()
+            current_path = None
+            current_branch = None
+    flush()
+    return entries or [(top, None)]
+
+
+def all_worktrees(top: Path) -> list[Path]:
+    """Every existing worktree directory belonging to the same repository."""
+    seen: list[Path] = []
+    for path, _ in worktree_entries(top):
+        if path not in seen:
+            seen.append(path)
+    return seen or [top]
+
+
+def resolve_worktree(target: str, top: Optional[Path]) -> Optional[Path]:
+    """Resolves |target| as a worktree directory path, a checked-out branch name,
+    or a worktree folder basename under the current repository."""
+    candidate = Path(target).expanduser()
+    if candidate.is_dir():
+        resolved = worktree_top(candidate)
+        if resolved is not None:
+            return resolved
+    if top is None:
+        return None
+    entries = worktree_entries(top)
+    for path, branch in entries:
+        if branch == target:
+            return path
+    matches = [path for path, _ in entries if path.name == target]
+    if len(matches) == 1:
+        return matches[0]
+    return None
 
 
 def predates_the_hook(top: Path) -> Optional[str]:
@@ -165,18 +209,24 @@ def claude_hook() -> int:
 
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("worktrees", nargs="*", metavar="WORKTREE",
+                        help="worktree path, directory name, or checked-out branch (default: current)")
     parser.add_argument("--check", action="store_true", help="report only; exit 1 if the hooks are not enabled")
     parser.add_argument("--all-worktrees", action="store_true",
                         help="enable (or check) hooks in every ready worktree of this repository")
     parser.add_argument("--claude-hook", action="store_true", help="Claude Code SessionStart")
     args = parser.parse_args(argv)
     if args.claude_hook:
+        if args.worktrees or args.all_worktrees:
+            parser.error("--claude-hook does not take WORKTREE or --all-worktrees")
         return claude_hook()
+    if args.all_worktrees and args.worktrees:
+        parser.error("cannot combine --all-worktrees with explicit WORKTREE arguments")
     top = worktree_top(Path.cwd())
-    if top is None:
-        print("install_hooks: not in a git worktree", file=sys.stderr)
-        return 1
     if args.all_worktrees:
+        if top is None:
+            print("install_hooks: not in a git worktree", file=sys.stderr)
+            return 1
         failed = False
         for wt in all_worktrees(top):
             status, detail = enable(wt, check_only=args.check)
@@ -184,6 +234,22 @@ def main(argv: list[str]) -> int:
             if status == "conflict" or (args.check and detail == "not enabled"):
                 failed = True
         return 1 if failed else 0
+    if args.worktrees:
+        failed = False
+        for target in args.worktrees:
+            wt = resolve_worktree(target, top)
+            if wt is None:
+                print(f"install_hooks: not a worktree or checked-out branch: {target}", file=sys.stderr)
+                failed = True
+                continue
+            status, detail = enable(wt, check_only=args.check)
+            print(f"{wt}: {status}: {detail}")
+            if status not in ("enabled", "already"):
+                failed = True
+        return 1 if failed else 0
+    if top is None:
+        print("install_hooks: not in a git worktree", file=sys.stderr)
+        return 1
     status, detail = enable(top, check_only=args.check)
     print(f"{status}: {detail}")
     return 0 if status in ("enabled", "already") else 1

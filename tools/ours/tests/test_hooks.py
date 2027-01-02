@@ -189,6 +189,30 @@ class InstallHooks(unittest.TestCase):
         check_code, _ = self.run_cli(self.main, "--all-worktrees", "--check")
         self.assertEqual(check_code, 0)
 
+    def test_targeting_specific_worktrees_by_path_or_branch(self):
+        by_path = self.worktree("by-path")
+        by_branch = self.base / "wt-branch"
+        self.git(self.main, "worktree", "add", "-q", str(by_branch), "-b", "feat/targeted")
+        untouched = self.worktree("untouched")
+
+        code, out = self.run_cli(self.main, str(by_path), "feat/targeted")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.effective(by_path), ".githooks")
+        self.assertEqual(self.effective(by_branch), ".githooks")
+        self.assertIsNone(self.effective(untouched))
+        self.assertIsNone(self.effective(self.main))
+
+        # Check mode on targeted worktrees.
+        self.assertEqual(self.run_cli(self.main, "--check", "feat/targeted")[0], 0)
+        self.assertEqual(self.run_cli(self.main, "--check", "untouched")[0], 1)
+
+        # Unknown target fails without crashing.
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            bad_code, _ = self.run_cli(self.main, "no-such-worktree")
+        self.assertEqual(bad_code, 1)
+        self.assertIn("no-such-worktree", err.getvalue())
+
 
 @contextlib.contextmanager
 def _chdir(path):
