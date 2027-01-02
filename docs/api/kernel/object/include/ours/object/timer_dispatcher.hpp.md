@@ -11,8 +11,8 @@ class TimerDispatcher final: public TimerDispatcherBase
 
 A monotonic oneshot timer exposed as a kernel object.
 
-The dispatcher owns a `time::Timer` and an optional opaque `RingSink` delivery
-target. Thread-context arm, cancel, and teardown operations serialize on
+The dispatcher owns a `time::Timer` and, while armed, a slot on the ring its
+expiry goes to. Thread-context arm, cancel, and teardown operations serialize on
 `m_op_lock` so `time::Timer::cancel()` always runs with `m_state_lock` dropped,
 preventing deadlocks with expiration callbacks running in interrupt context.
 
@@ -23,17 +23,6 @@ raises it in a thread. Whoever holds `m_op_lock` settles what is owed: the Dpc,
 or an arm or a cancel that came before it, which raises the signal for the
 observers and then clears it, so no expiry goes untold and none shows after a
 cancel.
-
-## ours::object::TimerDispatcher::RingSink
-
-```cpp
-struct RingSink
-```
-
-Opaque EventRing delivery target armed on this timer. `deliver` runs in
-interrupt context upon expiration after releasing `m_state_lock`, taking
-ownership of the ring's reserved completion slot; `release` returns that slot
-when the timer is cancelled, re-armed, or closed before firing.
 
 ## ours::object::TimerDispatcher::create
 
@@ -55,24 +44,25 @@ rights in |rights|.
 
 ```cpp
 [[nodiscard]]
-auto arm_ring(time::Deadline deadline, RingSink sink) -> Status;
+auto arm_ring(time::Deadline deadline, EventRingReservation slot, u64 key) -> Status;
 ```
 
-Arms this timer for |deadline|, replacing any prior arming and delivering
-expiration to |sink|.
+Arms this timer for |deadline|, in place of any arming before it, to deliver its
+expiry as a completion with |key| in |slot|.
 
 **Behavior**
 
-cancels any prior arming and invokes its `release` callback before installing
-|sink|. `Signals::Signaled` is raised after the completion is delivered, by a
-Dpc, so a reader of the completion may not see it yet.
+`Signals::Signaled` is raised after the completion is delivered, by a Dpc, so a
+reader of the completion may not see it yet.
 
 **Returns**
 
-- `Status::Ok`: timer armed; ownership of |sink|'s reserved slot transfers to
-  the timer.
-- `Status::InvArgs`: |sink| lacks a valid `deliver` or `release` callback.
-- `Status::Cancelled`: the timer's last handle has already closed.
+- Ok: armed.
+- Cancelled: the timer's last handle has closed. The slot is given back.
+
+**Preconditions**
+
+- |slot| holds one.
 
 ## ours::object::TimerDispatcher::cancel
 
@@ -81,8 +71,8 @@ auto cancel() -> void;
 ```
 
 Cancels any pending arming, waits for any in-flight expiration handler to
-finish, clears `Signals::Signaled`, and releases any still-unconsumed `RingSink`
-credit.
+finish, clears `Signals::Signaled`, and gives back the slot of an arming that
+did not expire.
 
 ## ours::object::TimerDispatcher::on_zero_handles
 
@@ -90,5 +80,5 @@ credit.
 auto on_zero_handles() -> void;
 ```
 
-Marks the timer closed, cancels any armed timer, and releases any unconsumed
-`RingSink` credit when the last user handle closes.
+Marks the timer closed, and cancels any arming, when the last user handle
+closes.

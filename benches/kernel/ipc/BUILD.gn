@@ -4,8 +4,7 @@ if (is_kernel) {
   kernel_bench("ipc-bench") {
     sources = [ "ipc_bench.cpp" ]
     deps = [
-      "//kernel/lib/ecs_cap:headers",
-      "//kernel/lib/event_ring_k",
+      "//system/lib/ecs_cap:headers",
       "//kernel/lib/user_copy",
       "//system/lib/svc_coro:headers",
     ]

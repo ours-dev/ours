@@ -244,8 +244,11 @@
     {
       "name": "event_ring",
       "paths": [
-        "kernel/lib/ecs_cap/",
-        "kernel/lib/event_ring_k/",
+        "system/lib/ecs_cap/",
+        "kernel/object/badge.cpp",
+        "kernel/object/event_ring_dispatcher.cpp",
+        "kernel/object/event_ring_entry.cpp",
+        "kernel/object/ring_waiters.cpp",
         "system/lib/event_ring/"
       ],
       "suites": [

@@ -246,3 +246,43 @@ object; InvArgs for |options|; NoMemory; NoResource when the port already has
 PORT_MAX_OBSERVERS live observers. Nothing is attached until all of them pass,
 because a wait attached and then taken back could already have queued its
 packet; an observer the port refuses is freed here.
+
+## ours::object::HandleTable::Exchange
+
+```cpp
+class Exchange final
+```
+
+Several tables held at once, for handles that go from one to others in a single
+step: whoever looks a value up in one of them comes wholly before the step or
+wholly after it.
+
+The tables are locked in address order, each once however often it is given.
+Nothing is closed under them: what the caller has left over it drops when this
+has gone.
+
+## ours::object::HandleTable::Exchange::find
+
+```cpp
+[[nodiscard]]
+auto find(HandleTable &table, ours::Uandle value) const -> Handle *;
+```
+
+The handle |value| names in |table|, if it can be used; null otherwise.
+
+## ours::object::HandleTable::Exchange::move
+
+```cpp
+auto move(HandleTable &from, Handle &handle, HandleTable &to, Rights rights) -> void;
+```
+
+Takes |handle| out of |from|, which ends the waits made through it, and puts it
+into |to| with |rights| of those it has.
+
+## ours::object::HandleTable::Exchange::give
+
+```cpp
+auto give(HandleTable &to, ustl::Box<Handle> handle) -> void;
+```
+
+Puts |handle|, which is in no table, into |to|.

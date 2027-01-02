@@ -5,7 +5,6 @@
 
 #include <ours/types.hpp>
 
-#include <expected>
 #include <span>
 #include <type_traits>
 
@@ -13,6 +12,7 @@
 #include <cstdint>
 
 #include <svc_coro/contract.hpp>
+#include <ustl/result.hpp>
 
 namespace svc_coro {
 enum class VaultErr : u8 {
@@ -39,13 +39,13 @@ class StateVault final {
 
     [[nodiscard]]
     static auto attach_or_init(std::span<std::byte> const backing_pages) noexcept
-        -> std::expected<StateVault, VaultErr> {
+        -> ustl::Result<StateVault, VaultErr> {
         if (backing_pages.size() < sizeof(Layout)) {
-            return std::unexpected(VaultErr::BufferTooSmall);
+            return ustl::err(VaultErr::BufferTooSmall);
         }
         auto const addr = reinterpret_cast<std::uintptr_t>(backing_pages.data());
         if ((addr % alignof(Layout)) != 0u) {
-            return std::unexpected(VaultErr::Misaligned);
+            return ustl::err(VaultErr::Misaligned);
         }
 
         auto *const header = reinterpret_cast<Layout *>(backing_pages.data());
@@ -60,7 +60,7 @@ class StateVault final {
         } else {
             header->boot_generation += 1u;
         }
-        return StateVault{header};
+        return ustl::ok(StateVault{header});
     }
 
     [[nodiscard]]

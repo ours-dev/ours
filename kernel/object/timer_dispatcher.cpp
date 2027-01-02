@@ -4,6 +4,8 @@
 #include <ours/object/timer_dispatcher.hpp>
 #include <ours/time/clock.hpp>
 
+#include <cstring>
+
 #include <heap/new.hpp>
 
 namespace ours::object {
@@ -25,34 +27,26 @@ auto TimerDispatcher::create(KernelHandle<TimerDispatcher> *const out, Rights *c
     return Status::Ok;
 }
 
-auto TimerDispatcher::arm_ring(time::Deadline const deadline, RingSink const sink) -> Status {
-    if (!sink.bound()) {
-        return Status::InvArgs;
-    }
+auto TimerDispatcher::arm_ring(time::Deadline const deadline, EventRingReservation slot,
+                               u64 const key) -> Status {
+    DEBUG_ASSERT(slot.num_slots() == 1, "a timer armed without a slot for its expiry");
 
     Guard op_guard{m_op_lock};
     auto _ = m_timer.cancel();
     raise_owed_signal();
-
-    RingSink old_sink{};
-    bool closed = false;
+    auto const last = take_slot();
     {
         Guard const guard{m_state_lock, IrqSaveAndPreemptDisable};
-        old_sink = m_sink;
-        m_sink = {};
-        closed = !!(m_flags & Flags::Closed);
-    }
-    if (old_sink.release != nullptr) {
-        old_sink.release(old_sink.context, old_sink.ring_id);
-    }
-    if (closed) {
-        return Status::Cancelled;
+        if (!!(m_flags & Flags::Closed)) {
+            return Status::Cancelled;
+        }
     }
 
     update_state(Signals::Signaled, Signals::None);
     {
         Guard const guard{m_state_lock, IrqSaveAndPreemptDisable};
-        m_sink = sink;
+        m_slot = ustl::move(slot);
+        m_key = key;
     }
     m_timer.activate(deadline, &Self::on_timer_expired, this);
     return Status::Ok;
@@ -62,17 +56,8 @@ auto TimerDispatcher::cancel() -> void {
     Guard op_guard{m_op_lock};
     auto _ = m_timer.cancel();
     raise_owed_signal();
-
-    RingSink old_sink{};
-    {
-        Guard const guard{m_state_lock, IrqSaveAndPreemptDisable};
-        old_sink = m_sink;
-        m_sink = {};
-    }
+    auto const last = take_slot();
     update_state(Signals::Signaled, Signals::None);
-    if (old_sink.release != nullptr) {
-        old_sink.release(old_sink.context, old_sink.ring_id);
-    }
 }
 
 auto TimerDispatcher::on_zero_handles() -> void {
@@ -83,16 +68,12 @@ auto TimerDispatcher::on_zero_handles() -> void {
         m_flags &= ~Flags::SignalOwed;
     }
     auto _ = m_timer.cancel();
+    auto const last = take_slot();
+}
 
-    RingSink old_sink{};
-    {
-        Guard const guard{m_state_lock, IrqSaveAndPreemptDisable};
-        old_sink = m_sink;
-        m_sink = {};
-    }
-    if (old_sink.release != nullptr) {
-        old_sink.release(old_sink.context, old_sink.ring_id);
-    }
+auto TimerDispatcher::take_slot() -> EventRingReservation {
+    Guard const guard{m_state_lock, IrqSaveAndPreemptDisable};
+    return ustl::move(m_slot);
 }
 
 auto TimerDispatcher::on_timer_expired(Self *const self, time::Timer *const /*timer*/)
@@ -100,12 +81,24 @@ auto TimerDispatcher::on_timer_expired(Self *const self, time::Timer *const /*ti
     if (self == nullptr) {
         return time::Timer::HandlerResult::Handled;
     }
-    RingSink sink{};
     bool queue_dpc = false;
     {
         Guard const guard{self->m_state_lock, IrqSaveAndPreemptDisable};
-        sink = self->m_sink;
-        self->m_sink = {};
+        if (self->m_slot) {
+            auto const now = time::SteadyClock::now().time_since_epoch().count();
+            CompletionEntry cqe{
+                .kind = CompletionKind::TimerExpired,
+                .mode = PayloadMode::Inline,
+                .inline_size = sizeof(now),
+                .status = 0,
+                .correlation_id = 0,
+                .sender_badge = self->m_key,
+                .reply = ours::Uandle::Invalid,
+                .ordinal = 0,
+            };
+            std::memcpy(cqe.payload.data(), &now, sizeof(now));
+            auto _ = self->m_slot.post(cqe);
+        }
         if (!(self->m_flags & Flags::Closed)) {
             if (!self->m_signal_dpc_ref) {
                 // Empty when the destructor is running and waits for this handler in cancel():
@@ -117,10 +110,6 @@ auto TimerDispatcher::on_timer_expired(Self *const self, time::Timer *const /*ti
                 self->m_flags |= Flags::SignalOwed;
             }
         }
-    }
-    if (sink.deliver != nullptr) {
-        auto const now = static_cast<Instant>(time::SteadyClock::now().time_since_epoch().count());
-        sink.deliver(sink.context, sink.ring_id, sink.key, now);
     }
     if (queue_dpc) {
         // High, because the Normal worker also frees the threads that exit.
@@ -142,6 +131,14 @@ auto TimerDispatcher::on_signal_dpc(Dpc *const dpc) -> void {
     }
     Guard op_guard{self.m_op_lock};
     self.raise_owed_signal();
+    // The slot this expiry spent, unless the timer is armed again.
+    auto const spent = [&self]() -> EventRingReservation {
+        Guard const guard{self.m_state_lock, IrqSaveAndPreemptDisable};
+        if (self.m_slot) {
+            return {};
+        }
+        return ustl::move(self.m_slot);
+    }();
 }
 
 auto TimerDispatcher::raise_owed_signal() -> void {

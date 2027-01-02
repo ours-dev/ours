@@ -189,6 +189,23 @@ auto has_rights(Rights const desired) const -> bool;
 
 Whether this handle grants every right in |desired|.
 
+## ours::object::Handle::narrow
+
+```cpp
+auto narrow(Rights rights) -> void;
+```
+
+Takes away every right |rights| does not name.
+
+**Behavior**
+
+the handle stays what it was otherwise: the same object, badge, account and
+slot.
+
+**Preconditions**
+
+- the handle is in no table, and grants |rights|.
+
 ## ours::object::Handle::badge
 
 ```cpp

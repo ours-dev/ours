@@ -13,7 +13,10 @@
 #include <ours/cpu.hpp>
 #include <ours/cpu_mask.hpp>
 #include <ours/lockdep.hpp>
+#include <ours/mm/alloc_flags.hpp>
+#include <ours/object/event_ring_dispatcher.hpp>
 #include <ours/object/handle.hpp>
+#include <ours/object/handle_table.hpp>
 #include <ours/object/observer.hpp>
 #include <ours/object/timer_dispatcher.hpp>
 #include <ours/signals.hpp>
@@ -25,12 +28,15 @@
 #include <atomic>
 
 #include <arch/spin_hint.hpp>
+#include <heap/new.hpp>
 #include <ktest/ktest.hpp>
 #include <ustl/option.hpp>
 
 namespace ours {
 namespace {
+    using object::EventRingDispatcher;
     using object::Handle;
+    using object::HandleTable;
     using object::KernelHandle;
     using object::SignalObserver;
     using object::TimerDispatcher;
@@ -114,7 +120,7 @@ namespace {
         std::atomic<u32> m_matches{0};
     };
 
-    /// A timer object with one handle, and a count of the completions it delivered.
+    /// A timer object with one handle, and a ring that gets its completions.
     class TestTimer final {
       public:
         [[nodiscard]]
@@ -124,6 +130,13 @@ namespace {
             if (auto const status = TimerDispatcher::create(&made, &rights); status != Status::Ok) {
                 return status;
             }
+            auto ring = EventRingDispatcher::create(
+                ustl::Arc<HandleTable>::adopt(new (mm::ALLOC_KERNEL) HandleTable()),
+                EventRingCreateOptions::None);
+            if (!ring) {
+                return ring.unwrap_err();
+            }
+            m_ring = ustl::move(ring->ring);
             m_timer = made.dispatcher();
             m_handle = Handle::make(ustl::move(made), rights, Handle::Charge::Nobody);
             return m_handle ? Status::Ok : Status::NoResource;
@@ -131,23 +144,17 @@ namespace {
 
         [[nodiscard]]
         auto arm() -> Status {
-            TimerDispatcher::RingSink const sink{
-                .deliver =
-                    [](void *const context, u64, u64, Instant) {
-                        static_cast<TestTimer *>(context)->m_delivered.fetch_add(
-                            1, std::memory_order_release);
-                    },
-                .release = [](void *, u64) {},
-                .context = this,
-            };
+            auto slot = EventRingDispatcher::reserve(m_ring.dispatcher(), 1,
+                                                     EventRingDispatcher::For::Answer);
             return m_timer->arm_ring(time::Deadline::at(time::SteadyClock::now() + EXPIRES_IN),
-                                     sink);
+                                     ustl::move(slot), 1);
         }
 
         /// Spins, so that it can be called with preemption off or a lock held.
         [[nodiscard]]
         auto expired_times(u32 const count, Duration const limit = LOST_AFTER) const -> bool {
-            return spin_until([&] { return m_delivered.load(std::memory_order_acquire) >= count; },
+            auto const &queue = m_ring.dispatcher()->view().cq_ctrl();
+            return spin_until([&] { return queue.tail.load(std::memory_order_acquire) >= count; },
                               limit);
         }
 
@@ -171,7 +178,8 @@ namespace {
         }
 
       private:
-        std::atomic<u32> m_delivered{0};
+        /// Where the expiries go. Nobody reads them, so there are no more than it holds.
+        KernelHandle<EventRingDispatcher> m_ring;
         ustl::Arc<TimerDispatcher> m_timer;
         ustl::Box<Handle> m_handle;
     };

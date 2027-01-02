@@ -7,8 +7,9 @@
 #include <ours/types.hpp>
 
 #include <array>
-#include <expected>
 #include <type_traits>
+
+#include <ustl/result.hpp>
 
 namespace svc_coro {
 /// Compile-time string literal used as a non-type template parameter to derive deterministic
@@ -86,7 +87,7 @@ namespace detail {
     template <ours::InlinePayload T>
     [[nodiscard]]
     inline auto decode_cqe_payload(ours::CompletionEntry const &cqe) noexcept
-        -> std::expected<T, ours::RingErr> {
+        -> ustl::Result<T, ours::RingErr> {
         if constexpr (std::is_same_v<T, ours::HandleTransferDesc>) {
             return cqe.read_handle_transfer();
         } else if constexpr (std::is_same_v<T, ours::FrameSliceDesc>) {

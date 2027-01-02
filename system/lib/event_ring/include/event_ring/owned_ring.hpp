@@ -9,8 +9,9 @@
 #include <ours/types.hpp>
 #include <ours/vma.hpp>
 
-#include <expected>
 #include <utility>
+
+#include <ustl/result.hpp>
 
 namespace event_ring {
 /// RAII owner of a mapped userspace `EventRing` managing creation, VMA mapping, and teardown.
@@ -57,17 +58,17 @@ class OwnedEventRing final {
     static auto
     create(ours::Uandle const vma_root,
            ours::EventRingCreateOptions const options = ours::EventRingCreateOptions::None) noexcept
-        -> std::expected<OwnedEventRing, ours::Status> {
+        -> ustl::Result<OwnedEventRing, ours::Status> {
         auto const cap_count = ours::event_ring_capacity_from_options(options);
         if (cap_count == 0u || vma_root == ours::Uandle::Invalid) {
-            return std::unexpected(ours::Status::InvArgs);
+            return ustl::err(ours::Status::InvArgs);
         }
         auto const map_bytes = ours::event_ring_vmo_bytes_for_capacity(cap_count);
         ours::Uandle ring = ours::Uandle::Invalid;
         ours::Uandle ring_vmo = ours::Uandle::Invalid;
         auto const st = ours::event_ring_create(options, &ring, &ring_vmo);
         if (st != ours::Status::Ok) {
-            return std::unexpected(st);
+            return ustl::err(st);
         }
 
         ours::VirtAddr addr{};
@@ -77,12 +78,12 @@ class OwnedEventRing final {
         auto _ = ours::uandle_close(ring_vmo);
         if (map_st != ours::Status::Ok) {
             auto _ = ours::uandle_close(ring);
-            return std::unexpected(map_st);
+            return ustl::err(map_st);
         }
 
         ours::EventRingView view{reinterpret_cast<void *>(std::to_underlying(addr)),
                                  static_cast<u32>(cap_count), ring};
-        return OwnedEventRing{vma_root, addr, map_bytes, view};
+        return ustl::ok(OwnedEventRing{vma_root, addr, map_bytes, view});
     }
 
     /// Reports whether this object owns a live mapped `EventRing`.
