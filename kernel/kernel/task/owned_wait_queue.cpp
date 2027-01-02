@@ -1214,7 +1214,7 @@ OwnedWaitQueue::unlock_pi_chain_common(Applicant *const start, void const *const
     unlock_chain_after(start, stop_point);
 }
 
-/// Exported to WaitQueueBase::wake_dequeued_thread_locked, and to the
+/// Exported to WaitQueueBase::try_unpark_thread(), and to the
 /// propagation tests, which add and remove the four kinds of edge.
 template auto OwnedWaitQueue::begin_propagate(Thread &, OwnedWaitQueue &,
                                               decltype(ADD_SINGLE_EDGE_OP), void const *) -> void;
