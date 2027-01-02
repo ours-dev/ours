@@ -141,3 +141,4 @@ Written by `./ours ticket`; do not edit.
 | T-0135 | Medium | done | 2027-01-15 | agents/antigravity/54e8bc40 | tools/ours/monitor | test_monitor_dwarf.py fails on develop: dwarf_fallback reports DWARF layout incomplete (Thread/ChainLock/WaiterState) |
 | T-0136 | Medium | done | 2027-01-16 | agents/antigravity/2eed1b20 | kernel/task | Decouple WaitQueueCore/OwnedWaitQueue/PiGraph and deepen OwnedWaitQueue transaction API |
 | T-0137 | Low | done | 2027-03-03 | agents/antigravity/owq-api | kernel/task | Replace OwnedWaitQueue::park_with/wake_with callbacks with direct two-phase API |
+| T-0138 | Low | open | 2027-03-03 | - | kernel/task | Extract Thread PI edge state out of WaiterState into PiNodeState and drop dead WaiterState::m_canary |
