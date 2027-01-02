@@ -136,3 +136,4 @@ Written by `./ours ticket`; do not edit.
 | T-0130 | High | open | 2027-01-04 | - | kernel/object | [V2-09/12] Close badged capability revocation escape on derived handles and fix ProcessDispatcher::start arg1 early publication |
 | T-0131 | High | open | 2027-01-04 | - | kernel/object | [V2-10/12] Fix EventRing SQ TOCTOU/shared-RAM UB, blocking retry overrun, Outcome::Again livelock, uandle_revoke loss, and InlinePayload padding proofs |
 | T-0132 | Medium | open | 2027-01-15 | - | system/lib/ustl | [V2-11/12] Recover register returns on ustl::Result/Option and handles (P0848 + trivial_abi) and cut unwind::EvalState IRQ stack from ~5 KiB to <400 B |
+| T-0133 | Medium | open | 2027-01-15 | - | kernel/phys | [V2-12/12] Fix start_lifetime_as raw-memory UB sweep, seal BootMem before arch_handoff, close ADR-L1 leaks, and extract host :core seams |
