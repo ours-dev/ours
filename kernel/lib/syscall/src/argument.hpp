@@ -10,10 +10,10 @@
 
 namespace ours::syscall {
 template <typename T>
-struct IsUserPtr: std::false_type {};
+inline constexpr bool IS_USER_PTR = false;
 
 template <typename T, user_copy::Direction D>
-struct IsUserPtr<user_copy::UserPtr<T, D>>: std::true_type {};
+inline constexpr bool IS_USER_PTR<user_copy::UserPtr<T, D>> = true;
 
 /// A system-call argument, turned from the register it arrived in into the type its handler
 /// declares.
@@ -35,7 +35,7 @@ struct IsUserPtr<user_copy::UserPtr<T, D>>: std::true_type {};
 template <typename T>
 [[nodiscard]]
 constexpr auto from_register(usize const value) -> T {
-    if constexpr (IsUserPtr<T>::value) {
+    if constexpr (IS_USER_PTR<T>) {
         return T(VirtAddr{value});
     } else if constexpr (std::is_enum_v<T>) {
         return static_cast<T>(static_cast<std::underlying_type_t<T>>(value));

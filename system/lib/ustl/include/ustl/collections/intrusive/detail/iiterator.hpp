@@ -21,14 +21,15 @@ consteval auto value_traits_are_stateful() -> bool {
     }
 }
 
-template <typename ValueTraits, typename = void>
+template <typename ValueTraits>
 struct ValueTraitsPointer final {
     using Type =
         typename PointerTraits<typename ValueTraits::NodePtr>::template Rebind<ValueTraits>;
 };
 
 template <typename ValueTraits>
-struct ValueTraitsPointer<ValueTraits, std::void_t<typename ValueTraits::ValueTraitsPtr>> final {
+    requires requires { typename ValueTraits::ValueTraitsPtr; }
+struct ValueTraitsPointer<ValueTraits> final {
     using Type = typename ValueTraits::ValueTraitsPtr;
 };
 

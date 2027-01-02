@@ -6,7 +6,11 @@
 
 #include <ustl/util/type_list.hpp>
 
+#include <array>
 #include <type_traits>
+#include <utility>
+
+#include <cstddef>
 
 namespace ustl {
 template <typename Key, typename Value>
@@ -22,48 +26,35 @@ struct TypeAlgos {
     struct NotFound {};
 
   private:
-    template <typename Accumulated, template <typename> class Predicate, typename... Rest>
-    struct FilterImpl;
+    /// The positions of the types that |Predicate| does not drop.
+    template <template <typename> class Predicate, typename... Types>
+    static consteval auto kept_indices() {
+        std::array<std::size_t, (std::size_t{!Predicate<Types>::value} + ... + 0)> kept{};
+        std::size_t num_kept = 0;
+        std::size_t index = 0;
+        template for (constexpr bool IS_DROPPED: {bool{Predicate<Types>::value}...}) {
+            if constexpr (!IS_DROPPED) {
+                kept[num_kept++] = index;
+            }
+            ++index;
+        }
+        return kept;
+    }
 
-    template <typename... Kept, template <typename> class Predicate>
-    struct FilterImpl<TypeList<Kept...>, Predicate> {
-        using type = TypeList<Kept...>;
-    };
-
-    template <typename... Kept, template <typename> class Predicate, typename Head,
-              typename... Tail>
-    struct FilterImpl<TypeList<Kept...>, Predicate, Head, Tail...> {
-        // Predicate selects what to *drop*, so a matching Head is left out of
-        // the accumulator; see Filter below.
-        using type = typename std::conditional_t<
-            Predicate<Head>::value, FilterImpl<TypeList<Kept...>, Predicate, Tail...>,
-            FilterImpl<TypeList<Kept..., Head>, Predicate, Tail...>>::type;
-    };
-
-    template <typename List, template <typename> class Predicate>
-    struct FilterList;
-
-    template <typename... Types, template <typename> class Predicate>
-    struct FilterList<TypeList<Types...>, Predicate> {
-        using type = typename FilterImpl<TypeList<>, Predicate, Types...>::type;
-    };
+    template <template <typename> class Predicate, typename... Types>
+    static consteval auto filter(TypeList<Types...>) {
+        constexpr auto KEPT = kept_indices<Predicate, Types...>();
+        constexpr auto [... INDEX] = std::make_index_sequence<KEPT.size()>{};
+        return TypeList<Types...[KEPT[INDEX]]...>{};
+    }
 
     template <typename Map, typename Key>
     struct FindImpl;
 
-    template <typename Key>
-    struct FindImpl<TypeMap<>, Key> {
-        using type = NotFound;
+    template <typename... Keys, typename... Values, typename Key>
+    struct FindImpl<TypeMap<TypeMapEntry<Keys, Values>...>, Key> {
+        using type = TypeAt<first_true({std::is_same_v<Keys, Key>...}), Values..., NotFound>;
     };
-
-    template <typename Key, typename Value, typename... Rest>
-    struct FindImpl<TypeMap<TypeMapEntry<Key, Value>, Rest...>, Key> {
-        using type = Value;
-    };
-
-    template <typename FirstKey, typename Value, typename... Rest, typename Key>
-    struct FindImpl<TypeMap<TypeMapEntry<FirstKey, Value>, Rest...>, Key>
-        : FindImpl<TypeMap<Rest...>, Key> {};
 
   public:
     template <typename Map, typename Key>
@@ -76,7 +67,7 @@ struct TypeAlgos {
     /// keep. That reads naturally at the call sites, which pass filters such
     /// as `DisabledZoneFilter` -- "drop the zones that are disabled".
     template <typename List, template <typename> class Predicate>
-    using Filter = typename FilterList<List, Predicate>::type;
+    using Filter = decltype(filter<Predicate>(List{}));
 };
 } // namespace ustl
 

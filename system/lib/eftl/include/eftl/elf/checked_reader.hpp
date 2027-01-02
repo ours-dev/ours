@@ -6,15 +6,13 @@
 
 #include <eftl/binary_stream.hpp>
 
+#include <concepts>
 #include <limits>
 #include <type_traits>
 
 #include <cstring>
 
 namespace eftl::elf {
-template <typename T>
-struct WireObjectTraits: std::false_type {};
-
 struct ElfSiginfo;
 
 struct Elf32Ehdr;
@@ -49,76 +47,23 @@ struct Elf64Prstatus;
 struct Elf64FileEntry;
 struct Elf64Timeval;
 
-template <>
-struct WireObjectTraits<ElfSiginfo>: std::true_type {};
+template <typename T, typename... Candidates>
+concept OneOf = (std::same_as<T, Candidates> || ...);
 
-template <>
-struct WireObjectTraits<Elf32Ehdr>: std::true_type {};
-template <>
-struct WireObjectTraits<Elf32Phdr>: std::true_type {};
-template <>
-struct WireObjectTraits<Elf32Shdr>: std::true_type {};
-template <>
-struct WireObjectTraits<Elf32Sym>: std::true_type {};
-template <>
-struct WireObjectTraits<Elf32Auxv>: std::true_type {};
-template <>
-struct WireObjectTraits<Elf32Dyn>: std::true_type {};
-template <>
-struct WireObjectTraits<Elf32Rel>: std::true_type {};
-template <>
-struct WireObjectTraits<Elf32Rela>: std::true_type {};
-template <>
-struct WireObjectTraits<Elf32Verneed>: std::true_type {};
-template <>
-struct WireObjectTraits<Elf32Verdef>: std::true_type {};
-template <>
-struct WireObjectTraits<Elf32Verdaux>: std::true_type {};
-template <>
-struct WireObjectTraits<Elf32Vernaux>: std::true_type {};
-template <>
-struct WireObjectTraits<Elf32Prstatus>: std::true_type {};
-template <>
-struct WireObjectTraits<Elf32FileEntry>: std::true_type {};
-template <>
-struct WireObjectTraits<Elf32Timeval>: std::true_type {};
-
-template <>
-struct WireObjectTraits<Elf64Ehdr>: std::true_type {};
-template <>
-struct WireObjectTraits<Elf64Phdr>: std::true_type {};
-template <>
-struct WireObjectTraits<Elf64Shdr>: std::true_type {};
-template <>
-struct WireObjectTraits<Elf64Sym>: std::true_type {};
-template <>
-struct WireObjectTraits<Elf64Auxv>: std::true_type {};
-template <>
-struct WireObjectTraits<Elf64Dyn>: std::true_type {};
-template <>
-struct WireObjectTraits<Elf64Rel>: std::true_type {};
-template <>
-struct WireObjectTraits<Elf64Rela>: std::true_type {};
-template <>
-struct WireObjectTraits<Elf64Verneed>: std::true_type {};
-template <>
-struct WireObjectTraits<Elf64Verdef>: std::true_type {};
-template <>
-struct WireObjectTraits<Elf64Verdaux>: std::true_type {};
-template <>
-struct WireObjectTraits<Elf64Vernaux>: std::true_type {};
-template <>
-struct WireObjectTraits<Elf64Prstatus>: std::true_type {};
-template <>
-struct WireObjectTraits<Elf64FileEntry>: std::true_type {};
-template <>
-struct WireObjectTraits<Elf64Timeval>: std::true_type {};
+/// The ELF structures a reader may copy out of a file's bytes as they are.
+template <typename T>
+concept ElfWireObject =
+    OneOf<T, ElfSiginfo, Elf32Ehdr, Elf32Phdr, Elf32Shdr, Elf32Sym, Elf32Auxv, Elf32Dyn, Elf32Rel,
+          Elf32Rela, Elf32Verneed, Elf32Verdef, Elf32Verdaux, Elf32Vernaux, Elf32Prstatus,
+          Elf32FileEntry, Elf32Timeval, Elf64Ehdr, Elf64Phdr, Elf64Shdr, Elf64Sym, Elf64Auxv,
+          Elf64Dyn, Elf64Rel, Elf64Rela, Elf64Verneed, Elf64Verdef, Elf64Verdaux, Elf64Vernaux,
+          Elf64Prstatus, Elf64FileEntry, Elf64Timeval>;
 
 template <typename T>
 concept WireObject = std::is_same_v<T, std::remove_cv_t<T>> && std::is_trivially_copyable_v<T> &&
                      ((std::is_integral_v<T> && std::is_unsigned_v<T> &&
                        !std::is_same_v<std::remove_cv_t<T>, bool>) ||
-                      WireObjectTraits<std::remove_cv_t<T>>::value);
+                      ElfWireObject<T>);
 
 enum class ReaderError {
     NullData,
