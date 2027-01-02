@@ -131,3 +131,4 @@ Written by `./ours ticket`; do not edit.
 | T-0125 | High | open | 2027-01-04 | - | kernel/sync | [V2-04/12] Fix RwLock last-reader acquire barrier, CpuAffinity pointer race, Timer callback SBO UAF, and ustl Arc/Rc/Weak UAF |
 | T-0126 | Medium | open | 2027-01-15 | - | kernel/task | [V2-05/12] Fix DPC hotplug stranding, inverted IRQ/preempt guard order, IdlePowerThread timeout drain, and Line::finalize_oneshot |
 | T-0127 | High | open | 2027-01-04 | - | kernel/arch/x86/mm | [V2-06/12] Fix missing paging-structure cache invalidation on empty-PT reclamation and deepen PageTable FlushPlan seam |
+| T-0128 | High | open | 2027-01-04 | - | kernel/mm | [V2-07/12] Fix PageSource unidirectional COW clone isolation break and concurrent cow_page memcpy race |
