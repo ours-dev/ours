@@ -94,8 +94,8 @@ Thread::Thread(KoId tid, char const *name, BaseProfile const &profile)
     , m_preemption_state()
     , m_task_state()
     , m_waiter_state()
+    , m_pi_state()
     , m_alloc_state()
-    , m_owned_wait_queues()
     , m_spawned_hook()
     , m_migrating_hook()
     , m_unpark_hook() {
@@ -459,7 +459,7 @@ auto Thread::destroy() -> void {
         Guard guard{get_pi_lock(), IrqSave};
         DEBUG_ASSERT(state() == State::Dead, "thread {} is freed in state {}", name(),
                      to_string(state()));
-        DEBUG_ASSERT(m_owned_wait_queues.empty(), "thread {} is freed while it owns a wait queue",
+        DEBUG_ASSERT(m_pi_state.owns_no_queues(), "thread {} is freed while it owns a wait queue",
                      name());
         nofree = !!(m_flags & Flags::NoFree);
     }
@@ -582,7 +582,7 @@ auto Thread::Current::become_idle() -> void {
     arch::local_irq_disable();
     {
         Guard const guard{boot_thread->get_pi_lock(), IrqSaveAndPreemptDisable};
-        DEBUG_ASSERT(boot_thread->m_owned_wait_queues.empty());
+        DEBUG_ASSERT(boot_thread->m_pi_state.owns_no_queues());
         boot_thread->set_state_dead();
         boot_thread->erase_from_global_list();
     }
@@ -889,7 +889,7 @@ auto Thread::Current::exit(i32 retcode) -> void {
         // Ends with this block: no lock goes into the scheduler. The disablers above keep
         // interrupts and preemption off from here to the switch.
         Guard guard{current_thread->get_pi_lock(), sync::NoIrqSave};
-        DEBUG_ASSERT(current_thread->m_owned_wait_queues.empty());
+        DEBUG_ASSERT(current_thread->m_pi_state.owns_no_queues());
         current_thread->set_state_dead();
         current_thread->m_task_state.set_retcode(retcode);
         // A joinable thread stays on the list until it is joined.

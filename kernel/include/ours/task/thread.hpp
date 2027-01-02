@@ -20,6 +20,7 @@
 #include <ours/sync/event.hpp>
 #include <ours/sync/spin_lock.hpp>
 #include <ours/task/owned_wait_queue.hpp>
+#include <ours/task/pi_graph.hpp>
 #include <ours/task/preemption_state.hpp>
 #include <ours/task/scheduler_state.hpp>
 #include <ours/task/types.hpp>
@@ -436,6 +437,18 @@ namespace task {
             return m_waiter_state;
         }
 
+        [[nodiscard]]
+        FORCE_INLINE
+        auto pi_state() -> PiNodeState & {
+            return m_pi_state;
+        }
+
+        [[nodiscard]]
+        FORCE_INLINE
+        auto pi_state() const -> PiNodeState const & {
+            return m_pi_state;
+        }
+
         FORCE_INLINE
         auto preemption_state() -> PreemptionState & {
             return m_preemption_state;
@@ -511,6 +524,11 @@ namespace task {
 
         FORCE_INLINE
         static auto of(WaiterState *waiter) -> Self * {
+            return ustl::mem::container_of(waiter, &Self::m_waiter_state);
+        }
+
+        FORCE_INLINE
+        static auto of(WaiterState const *waiter) -> Self const * {
             return ustl::mem::container_of(waiter, &Self::m_waiter_state);
         }
 
@@ -659,7 +677,7 @@ namespace task {
 
         /// Guards what the thread holds, such as its memory allocation policy, which may be
         /// replaced only under this lock, as opposed to its place in the PI graph, which is the PI
-        /// lock's (see m_owned_wait_queues). Taken IrqSave, like every spin lock in the tree: one
+        /// lock's (see m_pi_state). Taken IrqSave, like every spin lock in the tree: one
         /// of its holders, mm's thread_policy(), runs on the frame-allocation path, which the page
         /// fault path reaches with interrupts already off.
         lockdep::Lock<sync::SpinLock> m_resource_lock{
@@ -706,6 +724,9 @@ namespace task {
         /// it under.
         TaskState m_task_state;
         WaiterState m_waiter_state;
+        /// Incoming and outgoing PI graph edges; guarded by m_pi_lock (and the wait queue's lock
+        /// while mutating the upstream edge).
+        PiNodeState m_pi_state;
         mm::AllocState m_alloc_state;
 
         /// The logz4::LogDomain scope this thread is in, or null: what every line it logs through
@@ -715,16 +736,6 @@ namespace task {
         /// only reader; an interrupt that arrives meanwhile gets a slot of its own
         /// (kernel/lib/logz4/kernel.cpp).
         logz4::Domain const *m_log_domain = nullptr;
-
-        /// The wait queues this thread owns: the outgoing edges of its node in the profile
-        /// inheritance graph. Under the PI lock, not the resource lock: every walk of a PI chain
-        /// (thread, owned queue, that queue's owner, ...) arrives at a thread holding only its PI
-        /// lock, which OwnedWaitQueue::assign_owner asserts before it touches an owner. An edge set
-        /// under a second lock would make each hop take two locks of different classes, and the
-        /// back-off protocol orders a single lock class only. The PI lock covers the thread's edges
-        /// in the inheritance graph; the resource lock covers what the thread holds, and no PI walk
-        /// takes it.
-        OwnedWaitQueue::List m_owned_wait_queues TA_GUARDED(get_pi_lock());
 
         /// [Optional] Available on LockDep enabled.
         [[no_unique_address]]

@@ -190,7 +190,7 @@ auto OwnedWaitQueue::set_owner(Thread *new_owner) -> void {
     new_owner->get_pi_lock().assert_held();
     DEBUG_ASSERT(!new_owner->is_state_leaving(), "a wait queue is given to an exiting thread");
 
-    new_owner->m_owned_wait_queues.push_back(*this);
+    new_owner->pi_state().m_owned_wait_queues.push_back(*this);
     m_owner = new_owner;
 }
 
@@ -199,7 +199,8 @@ auto OwnedWaitQueue::reset_owner() -> void {
     DEBUG_ASSERT(m_owner != nullptr);
     m_owner->get_pi_lock().assert_held();
 
-    auto _ = m_owner->m_owned_wait_queues.erase(m_owner->m_owned_wait_queues.iterator_to(*this));
+    auto &owned = m_owner->pi_state().m_owned_wait_queues;
+    auto _ = owned.erase(owned.iterator_to(*this));
     m_owner = nullptr;
 }
 

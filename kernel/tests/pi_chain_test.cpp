@@ -710,7 +710,7 @@ namespace {
             figures.inherited[i] = profile.inherited.inherited_weight;
             figures.effective[i] = profile.effective.weight;
             figures.ipv[i] = OwnedWaitQueueTestAccess::ipv(fixture.queue[i]);
-            figures.record[i] = fixture.thread[i]->waiter_state().pi_contribution();
+            figures.record[i] = fixture.thread[i]->pi_state().contribution_weight();
         }
         return figures;
     }
@@ -903,7 +903,7 @@ namespace {
                     "after every edge the figures are the ones worked out from the edges");
 
         // The wake path removes an edge that was never added: it takes nothing.
-        EXPECT_TRUE(fixture->thread[0]->waiter_state().pi_contribution() == Weight{},
+        EXPECT_TRUE(fixture->thread[0]->pi_state().contribution_weight() == Weight{},
                     "with every edge removed no waiter holds a record");
 
         EXPECT_TRUE(tear_down(*fixture), "the parked threads come back");
@@ -1501,7 +1501,7 @@ namespace {
                     "the queue is owned by the thread the parker named");
         EXPECT_TRUE(OwnedWaitQueueTestAccess::ipv(queue) == weight_of(*a.thread),
                     "the queue weighs what the parker does");
-        EXPECT_TRUE(a.thread->waiter_state().pi_contribution() == weight_of(*a.thread),
+        EXPECT_TRUE(a.thread->pi_state().contribution_weight() == weight_of(*a.thread),
                     "and the parker has recorded adding it");
         edges.extra[0] = OwnedWaitQueueTestAccess::ipv(queue);
         agreed = agrees(*fixture, edges, "a parker named the head its owner") && agreed;
@@ -2071,7 +2071,7 @@ namespace {
             FAIL("the timed parker times out; leaking the fixture");
         }
         EXPECT_EQ(timed.status, Status::TimeOut, "the timed park ends at its deadline");
-        EXPECT_TRUE(timed.thread->waiter_state().pi_contribution() == Weight{},
+        EXPECT_TRUE(timed.thread->pi_state().contribution_weight() == Weight{},
                     "and its record is taken back");
         EXPECT_TRUE(OwnedWaitQueueTestAccess::ipv(queue) == weight_of(*suspended.thread),
                     "so the queue weighs the other parker alone");
@@ -2084,7 +2084,7 @@ namespace {
             FAIL("the suspend wakes the parker; leaking the fixture");
         }
         EXPECT_EQ(suspended.status, Status::InternalIrqRetry, "the park ends in the suspend");
-        EXPECT_TRUE(suspended.thread->waiter_state().pi_contribution() == Weight{},
+        EXPECT_TRUE(suspended.thread->pi_state().contribution_weight() == Weight{},
                     "and its record is taken back");
         EXPECT_TRUE(OwnedWaitQueueTestAccess::ipv(queue) == Weight{}, "the queue weighs nothing");
         agreed = queue_agrees(*fixture, edges, queue, "a suspend") && agreed;

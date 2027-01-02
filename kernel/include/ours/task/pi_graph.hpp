@@ -18,6 +18,49 @@ concept PropagatingStream =
     (std::is_same_v<Upstream, Thread> && std::is_same_v<Downstream, OwnedWaitQueue>) ||
     (std::is_same_v<Upstream, OwnedWaitQueue> && std::is_same_v<Downstream, Thread>);
 
+/// Per-thread node state in the priority-inheritance graph.
+///
+/// Consolidates both sides of a thread's PI graph edges: its outgoing owned wait queues and the
+/// upstream profile contribution recorded when it blocks on an owned wait queue. Guarded by the
+/// owning thread's PI lock (and the wait queue's lock while mutating the upstream edge).
+class PiNodeState final {
+  public:
+    PiNodeState() = default;
+
+    /// Whether this thread currently contributes its profile down an owned wait queue edge.
+    [[nodiscard]]
+    FORCE_INLINE
+    auto has_upstream_edge() const noexcept -> bool {
+        return m_has_upstream_edge;
+    }
+
+    /// The weight this thread has contributed to the owned queue it waits in, or zero.
+    [[nodiscard]]
+    FORCE_INLINE
+    auto contribution_weight() const noexcept -> Weight {
+        return m_contribution.inherited_weight;
+    }
+
+    /// Whether this thread owns no wait queues.
+    [[nodiscard]]
+    FORCE_INLINE
+    auto owns_no_queues() const noexcept -> bool {
+        return m_owned_wait_queues.empty();
+    }
+
+  private:
+    friend class OwnedWaitQueue;
+    friend class PiGraph;
+
+    /// The wait queues this thread owns: outgoing edges of this node in the PI graph. Guarded by
+    /// the thread's PI lock so chain walks take only one lock class per hop.
+    OwnedWaitQueue::List m_owned_wait_queues{};
+    /// What this thread has added to the inherited profile of the owned queue it waits in, kept
+    /// here so edge removal subtracts the exact profile that was added.
+    InheritedProfile m_contribution{};
+    bool m_has_upstream_edge = false;
+};
+
 /// Priority-inheritance graph engine over `Thread` and `WaitQueueBase` / `OwnedWaitQueue` nodes.
 ///
 /// Sits above both queue types so `WaitQueueBase` remains pure queue storage with no downward
