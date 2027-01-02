@@ -15,10 +15,9 @@ description: Integrating task, batch, and trunk branches across the 5-tier branc
 | 4 | `main` | Most qualified latest stable trunk | `./ours commit --full` + full CI green |
 | 5 | `baseline/<YYYYMMDD>` | Frozen milestone snapshot cut from `main` at stable stages | Cut from verified `main`; hotfixes only |
 
-In all commands below, `<trunk>` means `develop` once present locally, or the
-newest `baseline/*` branch (`baseline/20260824`) until `develop` is created.
-`./ours merge` detects `<trunk>` automatically unless `--into TARGET` is
-passed.
+In all commands below, `<trunk>` means `develop` (or the newest `baseline/*`
+branch in older checkouts without `develop`). `./ours merge` detects `<trunk>`
+automatically unless `--into TARGET` is passed.
 
 ## Batch integration protocol (mandatory for multi-task batches)
 

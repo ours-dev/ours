@@ -31,7 +31,7 @@ Load only what the current task needs:
 | Tight edit-test loop | `./ours test 'Steal.*'` or `./ours test //kernel/mm/tests:address-smoke` | Only that named suite or host target |
 | Flaky / race hunting | `./ours test 'Steal.*' --repeat 50` | Builds once, repeats until first failure |
 | **Task-level local check** (default) | `./ours test` or `./ours commit -m MSG PATH...` | Auto-scoped by changed files: host-only paths run only matching host tests (0 QEMU boots); internal kernel `.cpp` files matching `modules` in `build/test_scopes.json` boot `dbg` only + run only those 1–6 module `ktest` suites + matching host tests; public headers (`.hpp`/`.h`) or `BUILD.gn` automatically widen to subsystem scopes + both boots |
-| **Batch integration gate** (before merging `batch/<name>` -> `develop` / `baseline/*`) | `./ours commit --base develop` (or `--base baseline/20260824`) | Full affected subsystem `scopes`, **both** `dbg` + `rel` boots, and **all** host tests |
+| **Batch integration gate** (before merging `batch/<name>` -> `develop`) | `./ours commit --base develop` | Full affected subsystem `scopes`, **both** `dbg` + `rel` boots, and **all** host tests |
 | **Stable promotion** (`develop` -> `main`) | `./ours commit --full` (or `./ours test --all`) | Every host test, both boots, and every `ktest` suite |
 | Specific `ktest` on `dbg` | `./ours test ktest --out out/<dir> 'ktest sel=Sched.*:-Sched.Slow'` | Runs selected kernel suites on already-built `dbg` |
 

@@ -218,13 +218,15 @@ def same_item(one: str, other: str) -> bool:
 
 
 def opening(files: dict[str, str], title: str, module: str, severity: str, detail: str,
-            source: str | None, agent: str, now: datetime) -> tuple[dict[str, str], str, model.Ticket]:
+            source: str | None, agent: str, now: datetime,
+            github: int | None = None) -> tuple[dict[str, str], str, model.Ticket]:
     """The change that opens a ticket under the next number."""
     number = int(files.get("NEXT", "1"))
     if file_of(number) in files:
         raise model.Refused(f"NEXT says {number}, but {file_of(number)} exists; "
                             "a number is never used twice, so NEXT has to be put right")
-    ticket = model.open_ticket(number, title, module, severity, detail, source, agent, now)
+    ticket = model.open_ticket(number, title, module, severity, detail, source, agent, now,
+                               github=github)
     return {**written(files, ticket), "NEXT": f"{number + 1}\n"}, message(ticket), ticket
 
 

@@ -23,6 +23,7 @@ _OWNER = re.compile(r"agents/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+")
 # The header lines of a ticket file, in the order they are written.
 FIELDS = ("id", "title", "module", "severity", "state", "opened", "due", "owner",
           "worktree", "branch", "claimed", "closed", "commit", "source")
+OPTIONAL_FIELDS = ("github",)
 ABSENT = "-"
 _LOG_LINE = re.compile(r"- (\S+) (\S+) ([a-z-]+)(?:: (.*))?")
 
@@ -60,6 +61,7 @@ class Ticket:
     closed: datetime | None = None
     commit: str | None = None
     source: str | None = None
+    github: int | None = None
     detail: str = "None"
     log: tuple[Entry, ...] = ()
 
@@ -84,6 +86,8 @@ def render(ticket: Ticket) -> str:
     """The ticket's file."""
     values = {"id": ticket.name, **{key: getattr(ticket, key) for key in FIELDS[1:]}}
     lines = [f"{key}: {_text(values[key])}" for key in FIELDS]
+    if ticket.github is not None:
+        lines.append(f"github: #{ticket.github}")
     lines += ["", "## Detail", "", ticket.detail, "", "## Log", ""]
     for entry in ticket.log:
         note = f": {entry.note}" if entry.note else ""
@@ -99,10 +103,11 @@ def parse(text: str, where: str) -> Ticket:
     if not found or not log_found:
         raise RecordError(f"{where}: no '## Detail' and '## Log' sections")
 
+    allowed_fields = set(FIELDS) | set(OPTIONAL_FIELDS)
     values = {}
     for line in header.split("\n"):
         key, colon, value = line.partition(": ")
-        if not colon or key not in FIELDS or key in values:
+        if not colon or key not in allowed_fields or key in values:
             raise RecordError(f"{where}: not a header line: {line!r}")
         values[key] = None if value == ABSENT else value
     missing = [key for key in FIELDS if key not in values]
@@ -115,6 +120,14 @@ def parse(text: str, where: str) -> Ticket:
             if values[key] is not None:
                 values[key] = datetime.fromisoformat(values[key])
         values["due"] = date.fromisoformat(values["due"])
+        raw_github = values.get("github")
+        if raw_github is not None:
+            gh_match = re.fullmatch(r"#?([1-9]\d*)", raw_github)
+            if not gh_match:
+                raise ValueError(f"bad github issue number: {raw_github!r}")
+            values["github"] = int(gh_match.group(1))
+        else:
+            values["github"] = None
     except (AttributeError, TypeError, ValueError) as error:
         raise RecordError(f"{where}: bad id or date: {error}") from error
     for key, allowed in (("severity", SEVERITIES), ("state", STATES)):
@@ -204,17 +217,31 @@ def reopened_at(ticket: Ticket) -> datetime | None:
 
 
 def open_ticket(number: int, title: str, module: str, severity: str, detail: str,
-                source: str | None, agent: str, now: datetime) -> Ticket:
+                source: str | None, agent: str, now: datetime,
+                github: int | None = None) -> Ticket:
     if severity not in SEVERITIES:
         raise Refused(f"severity is one of {', '.join(SEVERITIES)}, not {severity!r}")
     # ABSENT would read back as no value at all.
     if _one_line(title) in ("", ABSENT) or _one_line(module) in ("", ABSENT):
         raise Refused("a ticket needs a title and a module")
+    if github is not None and github <= 0:
+        raise Refused(f"github issue number must be positive, not {github!r}")
     ticket = Ticket(number=number, title=_one_line(title), module=_one_line(module),
                     severity=severity, state="open", opened=now,
                     due=now.date() + timedelta(days=DEADLINE_DAYS[severity]),
-                    source=source, detail=detail.strip("\n") or "None")
+                    source=source, github=github, detail=detail.strip("\n") or "None")
     return _logged(ticket, agent, now, "opened")
+
+
+def link_github(ticket: Ticket, agent: str, now: datetime, number: int) -> Ticket:
+    """Associates |ticket| with GitHub Issue #|number|."""
+    if number <= 0:
+        raise Refused(f"github issue number must be positive, not {number!r}")
+    if ticket.github == number:
+        return ticket
+    if ticket.github is not None:
+        raise Refused(f"{ticket.name} is already linked to GitHub #{ticket.github}")
+    return _logged(ticket, agent, now, "linked-github", f"#{number}", github=number)
 
 
 def claim(ticket: Ticket, agent: str, now: datetime, *, worktree: str, branch: str) -> Ticket:

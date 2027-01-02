@@ -1,6 +1,6 @@
 ---
 name: incremental-implementation
-description: Delivers multi-file kernel and system changes in verified vertical slices. Use when implementing a feature or refactor spanning multiple files, when turning a PLAN.md into commits, or whenever a change feels too large to land safely in one step.
+description: Delivers multi-file kernel and system changes in verified vertical slices. Use when implementing a feature or refactor spanning multiple files, turning a PLAN.md into small atomic commits, or when a change feels too large to land in one step ("拆成小步", "分步实现", "按计划逐步落地", "break this refactor into incremental commits").
 ---
 
 # Incremental Implementation
@@ -88,6 +88,5 @@ When replacing a mechanism or type across many files:
 - [ ] Every slice left the tree compiling and passing its scoped tests
 - [ ] Refactors and behavioral changes landed in separate atomic commits
 - [ ] No partial migration or unused old helper was left behind
-- [ ] Final batch integration (`./ours commit --base develop`, or
-      `--base baseline/20260824` before `develop` exists) passed before merging
-      via `merge`
+- [ ] Final batch integration (`./ours commit --base develop`) passed before
+      merging via `merge`

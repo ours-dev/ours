@@ -92,6 +92,9 @@ type `ours <cmd>` from any subdirectory of any worktree.
   --dirty N`, `--pre-merge-hook`).
 - `./ours ticket` — Shared worktree problem tickets (defaults to
   `list`; `new`, `claim`, `done`, `show`, `block`, `due`, `wontfix`).
+- `./ours ticket sync` — Sync `refs/heads/tickets` with `origin/tickets`
+  and mirror/import GitHub Issues (`--dry-run`, `--include-closed`,
+  `--no-git`, `--no-github`, `--force-reopen`).
 - `./ours ticket nightly` — Sync tickets from nightly CI failures.
 - `./ours ticket landed` — Close claimed tickets whose fix landed on
   `develop` / `baseline/*` (run by git hooks).

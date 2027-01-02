@@ -1,6 +1,6 @@
 ---
 name: doubt-driven-development
-description: Subjects every non-trivial decision to a fresh-context adversarial review before it stands. Use when you want every assumption cross-examined before proceeding, when stress-testing a plan for hidden failure modes, when correctness matters more than speed, when working in unfamiliar code, when stakes are high (production auth, security-sensitive logic, a high-stakes migration, irreversible operations), or any time a confident output would be cheaper to verify now than to debug later.
+description: Subjects every non-trivial decision to a fresh-context adversarial review before it stands. Use when you want every assumption cross-examined before proceeding, stress-testing a plan for hidden failure modes, or challenging a risky design ("帮我挑刺", "找反例", "换干净视角质疑", "压测方案", "red-team this plan", "stress-test this decision"). Not for routine code review (cpp-code-review).
 ---
 
 # Doubt-Driven Development

@@ -1,6 +1,6 @@
 ---
 name: systematic-debugging
-description: Root-cause debugging workflow and kernel defect triage tree for ours. Use when encountering any kernel panic, lockup, page fault, test failure, flaky race, build error, or unexpected behavior, before proposing any fix.
+description: Root-cause debugging workflow and kernel defect triage tree for ours. Use when encountering any kernel panic, lockup, page fault, test failure, flaky race, build error, or unexpected behavior ("查根因", "排查 bug", "偶发失败", "挂死了", "为什么报错", "debug this failure"), before proposing any fix. Not for scanning the tree for similar bugs after root cause is known (variant-analysis).
 ---
 
 # Systematic Debugging

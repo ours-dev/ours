@@ -1,6 +1,6 @@
 ---
 name: git-workflow-and-versioning
-description: Git branching, worktree isolation, atomic commits, ticket trailers, and bisect workflow for ours. Use when branching, staging, committing, organizing parallel worktrees, or bisecting regressions. For merging branches with baseline/20260824, use the merge skill.
+description: Git branching, mandatory worktree isolation (`./ours wt`), atomic commits, ticket trailers, and bisect workflow for ours. Use when starting a new feature/fix in a fresh worktree, branching, staging, committing, or bisecting regressions ("开新工作树", "新建分支", "怎么提交", "git bisect 定位回归"). For merging branches with develop, main, or baseline/*, use the merge skill.
 ---
 
 # Git Workflow and Versioning
