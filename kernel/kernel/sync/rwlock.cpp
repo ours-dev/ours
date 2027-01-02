@@ -7,6 +7,8 @@
 #include <ours/task/thread.hpp>
 #include <ours/time/clock.hpp>
 
+#include <utility>
+
 #include <arch/spin_hint.hpp>
 #include <gktl/counter.hpp>
 #include <gktl/defer.hpp>
@@ -16,7 +18,6 @@ using task::Interruptible;
 using task::OwnedWaitQueue;
 using task::Thread;
 using task::WaiterState;
-using task::WaitMode;
 
 // The state word keeps a holder's address without its low three bits.
 static_assert(alignof(Thread) >= 8);
@@ -25,33 +26,38 @@ namespace {
     // Each acquire of either kind that did not get its RwLock at once, and how long it took.
     GKTL_COUNTER(RWLOCK_CONTENDED, "sync.rwlock.contended");
     GKTL_COUNTER_DEFINE_EX(RWLOCK_WAIT_NS, "sync.rwlock.wait_ns", Sum, Nanoseconds, Monotonic);
-
-    /// Which waiters a release wakes, by the mode they wait in. Shared instances: a hook is asked
-    /// under the queue's lock, where nothing may be constructed on first use.
-    OwnedWaitQueue::INotifyRequeueHook SHARED_HOOK{
-        .allow =
-            [](WaiterState const &waiter) {
-                if (waiter.wait_mode() == WaitMode::Shared) {
-                    return OwnedWaitQueue::WakeChoice::Take;
-                }
-                return OwnedWaitQueue::WakeChoice::Skip;
-            },
-        .on_notify = [] { return true; },
-        .on_requeue = [] { return false; },
-    };
-
-    OwnedWaitQueue::INotifyRequeueHook EXCLUSIVE_HOOK{
-        .allow =
-            [](WaiterState const &waiter) {
-                if (waiter.wait_mode() == WaitMode::Exclusive) {
-                    return OwnedWaitQueue::WakeChoice::Take;
-                }
-                return OwnedWaitQueue::WakeChoice::Skip;
-            },
-        .on_notify = [] { return true; },
-        .on_requeue = [] { return false; },
-    };
 } // namespace
+
+struct RwLock::Hooks {
+    /// Which waiters a release wakes, by the mode tag they parked with. Static instances: a hook is
+    /// asked under the queue's lock, where nothing may be constructed on first use.
+    static OwnedWaitQueue::INotifyRequeueHook SHARED;
+    static OwnedWaitQueue::INotifyRequeueHook EXCLUSIVE;
+};
+
+OwnedWaitQueue::INotifyRequeueHook RwLock::Hooks::SHARED{
+    .allow =
+        [](WaiterState const &waiter) {
+            if (waiter.tag() == std::to_underlying(RwLock::WaitMode::Shared)) {
+                return OwnedWaitQueue::WakeChoice::Take;
+            }
+            return OwnedWaitQueue::WakeChoice::Skip;
+        },
+    .on_notify = [] { return true; },
+    .on_requeue = [] { return false; },
+};
+
+OwnedWaitQueue::INotifyRequeueHook RwLock::Hooks::EXCLUSIVE{
+    .allow =
+        [](WaiterState const &waiter) {
+            if (waiter.tag() == std::to_underlying(RwLock::WaitMode::Exclusive)) {
+                return OwnedWaitQueue::WakeChoice::Take;
+            }
+            return OwnedWaitQueue::WakeChoice::Skip;
+        },
+    .on_notify = [] { return true; },
+    .on_requeue = [] { return false; },
+};
 
 /// A release wakes under the queue's lock, and the thread it wakes may release by the fast path,
 /// which never touches the queue, and destroy the lock: so the lock is not gone until its queue's
@@ -129,7 +135,7 @@ auto RwLock::acquire_slowpath(WaitMode const mode) -> void {
             writer = writer_of(state);
             DEBUG_ASSERT(writer != curr, "an RwLock is not recursive");
         }
-        return OwnedWaitQueue::ParkDecision::park(writer, nullptr, mode);
+        return OwnedWaitQueue::ParkDecision::park(writer, nullptr, std::to_underlying(mode));
     };
 
     auto const on_commit = [&]() TA_NO_THREAD_SAFETY_ANALYSIS -> void {
@@ -180,7 +186,7 @@ auto RwLock::serve_waiters(WaitMode const released) -> void {
             // Readers without a writer to prefer are also those that parked behind a writer that
             // had flagged itself and then backed off.
             to_readers = readers != 0 && (released == WaitMode::Exclusive || m_queued_writers == 0);
-            auto &hook = to_readers ? SHARED_HOOK : EXCLUSIVE_HOOK;
+            auto &hook = to_readers ? Hooks::SHARED : Hooks::EXCLUSIVE;
             return {.max_wake = to_readers ? readers : usize{1}, .hook = &hook};
         },
         [&](OwnedWaitQueue::WakeBatchView const &batch)

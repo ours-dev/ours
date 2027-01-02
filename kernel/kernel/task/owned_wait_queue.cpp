@@ -381,7 +381,7 @@ TA_NO_THREAD_SAFETY_ANALYSIS auto OwnedWaitQueue::wake_threads_locked(UnparkThre
             Self::begin_propagate(*this, *thread, ADD_SINGLE_EDGE_OP);
         }
 
-        woken_onto = thread->waiter_state().unsleep(thread, Status::Ok);
+        woken_onto = thread->waiter_state().wake_from_queue(thread, Status::Ok);
         node_lock(*thread).release();
     }
     return woken_onto;
@@ -845,7 +845,7 @@ auto OwnedWaitQueue::park_and_assign_owner_locked(Thread *const curr,
                                                   ParkAndAssignOwner const &locked,
                                                   Interruptible const interruptible,
                                                   WaiterState::Place const *const place,
-                                                  WaitMode const mode) -> ustl::Option<Status> {
+                                                  u8 const tag) -> ustl::Option<Status> {
     verify_owned();
     auto &queue_lock = node_lock(*this);
     DEBUG_ASSERT(queue_lock.is_held() && node_lock(*curr).is_held());
@@ -853,9 +853,8 @@ auto OwnedWaitQueue::park_and_assign_owner_locked(Thread *const curr,
     bool const owner_changes = m_owner != locked.new_owner;
     drop_old_owner_locked(locked, curr);
 
-    curr->waiter_state().m_wait_mode = mode;
     auto const status =
-        park_thread_preamble_locked(curr, deadline, ThreadSignals::None, interruptible, place);
+        park_thread_preamble_locked(curr, deadline, ThreadSignals::None, interruptible, place, tag);
     if (status == Status::Ok) {
         Self::begin_propagate(*curr, *this, ADD_SINGLE_EDGE_OP);
     }
@@ -930,7 +929,7 @@ auto OwnedWaitQueue::park_with(Thread *const curr, time::Deadline const &deadlin
                     on_commit();
                 }
                 return park_and_assign_owner_locked(curr, deadline, *locked, interruptible,
-                                                    decision.place, decision.mode);
+                                                    decision.place, decision.tag);
             }
         }
         unreachable();

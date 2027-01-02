@@ -302,7 +302,7 @@ auto Thread::suspend_or_kill(SuspendOrKillOp op) -> Status {
                     break;
                 }
                 if (m_waiter_state.is_asleep()) {
-                    m_waiter_state.unsleep(this, wakeup_status);
+                    m_waiter_state.wake_from_sleep(this, wakeup_status);
                     break;
                 }
 
@@ -627,7 +627,7 @@ auto Thread::Current::sleep_etc(time::Deadline const &deadline, Interruptible in
             }
 
             // The timeout wakes the thread under its PI lock, exactly as
-            // WaitQueueBase::handle_timeout() does: unsleep() requires the lock, and
+            // WaitQueueBase::handle_timeout() does: wake_from_sleep() requires the lock, and
             // trylock_or_cancel() stops trying as soon as cancel() has marked the
             // timer, when there is nothing left to time out. Interrupts are off
             // already: timer handlers run from the tick. Skip arming for an
@@ -650,7 +650,8 @@ auto Thread::Current::sleep_etc(time::Deadline const &deadline, Interruptible in
                         // cancels it. Unsleeping it again would put a Ready or Running thread on a
                         // run queue.
                         if (current_thread->m_waiter_state.is_asleep()) {
-                            current_thread->m_waiter_state.unsleep(current_thread, Status::Ok);
+                            current_thread->m_waiter_state.wake_from_sleep(current_thread,
+                                                                           Status::Ok);
                         }
                         return Transaction::Done{};
                     };

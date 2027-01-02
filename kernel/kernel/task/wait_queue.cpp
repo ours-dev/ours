@@ -44,13 +44,27 @@ namespace {
 auto WaiterState::prepare_sleep(Thread *thread, Interruptible interruptible, Status status)
     -> void {
     thread->get_pi_lock().assert_held();
+    DEBUG_ASSERT(m_kind == WaitKind::Idle && m_waitqueue == nullptr,
+                 "sleep entered while thread is already waiting");
     m_blocked_status = status;
     m_interruptible = interruptible;
-    m_asleep = true;
+    m_kind = WaitKind::Sleeping;
 }
 
-auto WaiterState::unsleep(Thread *thread, Status status) -> CpuNum {
+auto WaiterState::wake_from_sleep(Thread *thread, Status status) -> CpuNum {
     thread->get_pi_lock().assert_held();
+    DEBUG_ASSERT(m_kind == WaitKind::Sleeping && m_waitqueue == nullptr,
+                 "wake_from_sleep() called on a thread that is not sleeping");
+    m_blocked_status = status;
+    end_wait(thread);
+    return Scheduler::unpark_thread(thread);
+}
+
+auto WaiterState::wake_from_queue(Thread *thread, Status status) -> CpuNum {
+    thread->get_pi_lock().assert_held();
+    DEBUG_ASSERT((m_kind == WaitKind::QueuedPlain || m_kind == WaitKind::QueuedOwned) &&
+                     m_waitqueue == nullptr,
+                 "wake_from_queue() called on a thread not dequeued from a wait queue");
     m_blocked_status = status;
     end_wait(thread);
     return Scheduler::unpark_thread(thread);
@@ -59,7 +73,7 @@ auto WaiterState::unsleep(Thread *thread, Status status) -> CpuNum {
 auto WaiterState::end_wait(Thread *thread) -> void {
     thread->get_pi_lock().assert_held();
     m_interruptible = Interruptible::No;
-    m_asleep = false;
+    m_kind = WaitKind::Idle;
 }
 
 WaitQueueBase::WaitQueueBase(Type const type)
@@ -87,7 +101,8 @@ auto WaitQueueBase::owner() -> Thread * {
 
 auto WaitQueueBase::park_thread_preamble_locked(Thread *thread, time::Deadline deadline,
                                                 ThreadSignals sigmask, Interruptible interruptible,
-                                                WaiterState::Place const *const place) -> Status {
+                                                WaiterState::Place const *const place, u8 const tag)
+    -> Status {
     using namespace time;
     DEBUG_ASSERT(Thread::Current::get() == thread);
 
@@ -106,8 +121,14 @@ auto WaitQueueBase::park_thread_preamble_locked(Thread *thread, time::Deadline d
     thread->set_state_parked();
 
     auto &waiter_state = thread->waiter_state();
+    DEBUG_ASSERT(waiter_state.m_kind == WaiterState::WaitKind::Idle &&
+                     waiter_state.m_waitqueue == nullptr,
+                 "parking a thread that is already waiting");
+    waiter_state.m_kind = m_type == Type::Owned ? WaiterState::WaitKind::QueuedOwned
+                                                : WaiterState::WaitKind::QueuedPlain;
     waiter_state.m_waitqueue = this;
     waiter_state.m_interruptible = interruptible;
+    waiter_state.m_tag = tag;
 
     enqueue_waiter_locked(waiter_state, place);
     return Status::Ok;
@@ -185,7 +206,7 @@ auto WaitQueueBase::try_unpark_thread(Thread *thread, Status status) -> bool {
     // queue's lock is gone, and nothing of the chain may be written.
     DEBUG_ASSERT(!waiter.m_has_pi_edge,
                  "a waiter's edge is taken back under the chain before it is woken");
-    waiter.unsleep(thread, status);
+    waiter.wake_from_queue(thread, status);
     return true;
 }
 

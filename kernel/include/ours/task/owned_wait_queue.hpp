@@ -117,7 +117,7 @@ class OwnedWaitQueue final: public WaitQueueBase {
         Status status = Status::Ok;
         Thread *owner = nullptr;
         WaiterState::Place const *place = nullptr;
-        WaitMode mode = WaitMode::Exclusive;
+        u8 tag = 0;
 
         [[nodiscard]]
         static constexpr auto done(Status const status = Status::Ok) -> ParkDecision {
@@ -132,12 +132,12 @@ class OwnedWaitQueue final: public WaitQueueBase {
         [[nodiscard]]
         static constexpr auto park(Thread *const owner,
                                    WaiterState::Place const *const place = nullptr,
-                                   WaitMode const mode = WaitMode::Exclusive) -> ParkDecision {
+                                   u8 const tag = 0) -> ParkDecision {
             return ParkDecision{
                 .action = Action::Park,
                 .owner = owner,
                 .place = place,
-                .mode = mode,
+                .tag = tag,
             };
         }
     };
@@ -224,8 +224,8 @@ class OwnedWaitQueue final: public WaitQueueBase {
 
     auto park_and_assign_owner_locked(Thread *const curr, time::Deadline const &,
                                       ParkAndAssignOwner const &, Interruptible,
-                                      WaiterState::Place const *place = nullptr,
-                                      WaitMode mode = WaitMode::Exclusive) -> ustl::Option<Status>;
+                                      WaiterState::Place const *place = nullptr, u8 tag = 0)
+        -> ustl::Option<Status>;
 
     auto cancel_park_and_assign_owner_locked(Thread *const curr, ParkAndAssignOwner const &)
         -> void;

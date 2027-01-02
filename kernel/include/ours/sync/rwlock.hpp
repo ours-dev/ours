@@ -106,15 +106,24 @@ class TA_CAPABILITY("RwLock") RwLock final {
             static_cast<usize>((state & HOLDERS_MASK) << WRITER_SHIFT));
     }
 
+    /// Whether a waiter or releaser participates in shared (reader) or exclusive (writer) mode,
+    /// stored as an opaque tag in WaiterState.
+    enum class WaitMode : u8 {
+        Exclusive = 0,
+        Shared = 1,
+    };
+
     /// Takes the lock as |mode| says, or parks until a release hands it over, as one transaction.
     ///
     /// Post:
     ///   - the running thread holds the lock.
-    auto acquire_slowpath(task::WaitMode mode) -> void;
+    auto acquire_slowpath(WaitMode mode) -> void;
 
     /// By the release that left nobody holding a lock threads wait for: gives it to those the
     /// policy puts first. |released| is how the releaser held it.
-    auto serve_waiters(task::WaitMode released) -> void;
+    auto serve_waiters(WaitMode released) -> void;
+
+    struct Hooks;
 
     gktl::Canary m_canary{this};
     std::atomic<u64> m_state{0};
