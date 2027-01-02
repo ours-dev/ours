@@ -8,7 +8,7 @@ description: Mandatory workflow for writing or editing any C++ file in this repo
 Two things, every time you touch a `.hpp`/`.h`/`.cpp`/`.cc`/`.cxx` file in this
 repo:
 
-1. **Write it following `.agents/skills/language/modern-cpp-development`.**
+1. **Write it following `.agents/skills/modern-cpp-development`.**
    Its body says how to decide a design, and its `references/` hold the
    conventions and library vocabulary — load it and read what applies. Don't
    restate its rules here; this skill is the *enforcement* half, not a second
@@ -117,7 +117,7 @@ are.
 ## Step 3 — comments and documents
 
 A comment follows
-`.agents/skills/language/modern-cpp-development/references/comments.md`. After
+`.agents/skills/modern-cpp-development/references/comments.md`. After
 changing a header, and when a feature is done, regenerate the documents of the
 headers it touched, and fix each comment the script reports:
 

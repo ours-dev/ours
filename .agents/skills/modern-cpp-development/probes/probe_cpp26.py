@@ -6,7 +6,7 @@ Run from the repository root after a toolchain update to check whether the
 match what the compiler accepts with the kernel's flags.
 
 Usage:
-    python3 .agents/skills/language/modern-cpp-development/probes/probe_cpp26.py
+    python3 .agents/skills/modern-cpp-development/probes/probe_cpp26.py
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[5]
+ROOT = Path(__file__).resolve().parents[4]
 CLANG = ROOT / "prebuilt/clang/llvm-23/bin/clang++"
 LIBCXX = ROOT / "prebuilt/clang/llvm-23/include/c++/v1"
 LIBC = ROOT / "system/lib/libc/include"

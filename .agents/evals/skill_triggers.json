@@ -66,5 +66,11 @@
  {"id": "proto-ipc-ring", "expect": ["protocol-and-api-design"], "query": "block-server 和文件系统之间的 EventRing 异步 IPC 协议怎么设计？包括背压、取消、权限能力和防 TOCTOU"},
  {"id": "proto-abi-evolve", "expect": ["protocol-and-api-design"], "query": "Design a forward-compatible binary ABI and capability rights contract for our userspace device service."},
  {"id": "fail-budget-fmea", "expect": ["failure-and-budget-design"], "query": "btreefs 满盘和中途掉电怎么保证不死锁不丢数据？顺便算一下热路径的延迟和内存预算"},
- {"id": "fail-budget-overload", "expect": ["failure-and-budget-design"], "query": "Do an FMEA and hot-path latency/memory budget analysis for the new telemetry pipeline under slow-consumer overload."}
+ {"id": "fail-budget-overload", "expect": ["failure-and-budget-design"], "query": "Do an FMEA and hot-path latency/memory budget analysis for the new telemetry pipeline under slow-consumer overload."},
+ {"id": "perf-flamegraph-ab", "expect": ["performance-engineering"], "query": "调度器选核路径最近变慢了，帮我先抓火焰图和指令数，再做 A/B 对比优化"},
+ {"id": "perf-hotpath", "expect": ["performance-engineering"], "query": "Profile the IPC fast path with perf steps and prove whether reducing copies wins with paired A/B stats."},
+ {"id": "sec-audit-syscall", "expect": ["security-audit"], "query": "帮我做一次安全审计，查查 EventRing 和 syscall 用户态指针拷贝有没有 TOCTOU、整数溢出或内核内存泄漏"},
+ {"id": "sec-audit-cap", "expect": ["security-audit"], "query": "Audit ProcessDispatcher handle transfer and badge revocation for privilege escalation or confused-deputy bugs."},
+ {"id": "gn-build-core", "expect": ["gn-build-system"], "query": "给 kernel/lib/sampler 拆一个 host 可测的 :core 目标，顺便把 BUILD.gn 里的 gn check 报错修掉"},
+ {"id": "gn-fuzzer-wire", "expect": ["gn-build-system"], "query": "How do I wire a new ours_fuzzer() target in BUILD.gn and register its suite in build/test_scopes.json?"}
 ]
