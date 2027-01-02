@@ -180,7 +180,12 @@ auto WaitQueueBase::try_unpark_thread(Thread *thread, Status status) -> bool {
     }
     m_lock.release();
 
-    wake_dequeued_thread_locked(thread, status);
+    // What a waiter added to an owned queue is taken back with the queue and
+    // the chain after it held, before the queue's lock went: here only the
+    // queue's lock is gone, and nothing of the chain may be written.
+    DEBUG_ASSERT(!waiter.m_has_pi_edge,
+                 "a waiter's edge is taken back under the chain before it is woken");
+    waiter.unsleep(thread, status);
     return true;
 }
 
@@ -241,18 +246,6 @@ auto WaitQueueBase::dequeue_waiter_locked(WaiterState &waiter, Status status) ->
     waiter.m_waitqueue = nullptr;
     waiter.m_blocked_status = status;
     return true;
-}
-
-auto WaitQueueBase::wake_dequeued_thread_locked(Thread *thread, Status status) -> void {
-    thread->get_pi_lock().assert_held();
-
-    // What a waiter added to an owned queue is taken back with the queue and
-    // the chain after it held, before the queue's lock went: here only the
-    // queue's lock is gone, and nothing of the chain may be written.
-    DEBUG_ASSERT(!thread->waiter_state().m_has_pi_edge,
-                 "a waiter's edge is taken back under the chain before it is woken");
-
-    thread->waiter_state().unsleep(thread, status);
 }
 
 /// Wakes a waiter whose deadline has passed, with Status::TimeOut.
@@ -331,15 +324,6 @@ auto WaitQueue::park_thread(Thread *thread, time::Deadline deadline, ThreadSigna
     return park(thread, deadline, attempt);
 }
 
-auto WaitQueue::dequeue_front_locked(Status status) -> Thread * {
-    auto &waiter = *m_waiters.begin();
-
-    [[maybe_unused]]
-    auto const dequeued = dequeue_waiter_locked(waiter, status);
-    DEBUG_ASSERT(dequeued);
-    return Thread::of(&waiter);
-}
-
 auto WaitQueue::assert_may_notify() -> void {
     DEBUG_ASSERT(sync::SpinLock::num_held_cpu() == 0 ||
                      Thread::Current::preemption_state().is_held_off_by_scope(),
@@ -364,7 +348,11 @@ auto WaitQueue::notify_up_to(usize const max_wake, Status const status, NotifySt
             step();
         }
         for (usize i = 0; i < max_wake && !is_empty(); ++i) {
-            woken.push_back(*dequeue_front_locked(status));
+            auto &waiter = *m_waiters.begin();
+            [[maybe_unused]]
+            auto const dequeued = dequeue_waiter_locked(waiter, status);
+            DEBUG_ASSERT(dequeued);
+            woken.push_back(*Thread::of(&waiter));
         }
     }
     Scheduler::unpark_thread(std::move(woken));

@@ -236,114 +236,107 @@ auto Thread::resume() -> Status {
 auto Thread::suspend_or_kill(SuspendOrKillOp op) -> Status {
     m_canary.verify<Self>();
 
-    // A thread parked on a queue is woken through the queue's lock, which an
-    // older walk along the inheritance chain may hold while it waits for this
-    // thread's PI lock. try_suspend_or_kill() holds that lock, so it does not
-    // wait for the queue: it lets the lock go and says so, and the transaction
-    // tries again, under the same token, from what the thread is doing by then.
-    using Transaction = kconcurrent::ChainLockTransaction;
-    Transaction::until_done(lockdep::IrqSaveAndPreemptDisable, [&]() -> Transaction::Result<> {
-        if (!try_suspend_or_kill(op)) {
-            return Transaction::Action::Backoff;
-        }
-        return Transaction::Done{};
-    });
-    return Status::Ok;
-}
-
-/// Run in suspend_or_kill()'s transaction. False has done nothing to the thread
-/// beyond setting the signal, which is the same on every go.
-auto Thread::try_suspend_or_kill(SuspendOrKillOp op) -> bool {
     auto const is_to_kill = SuspendOrKillOp::Kill == op;
-
-    // The caller's transaction has interrupts and preemption off for as long as the PI lock is
-    // held, as for any spin lock that interrupt context takes: a sleep's timeout takes the
-    // sleeper's.
-    sync::ChainGuard const thread_guard{get_pi_lock().lock()};
-    get_pi_lock().assert_held();
-    if (is_state_leaving()) {
-        return true;
-    }
-
-    // Before any branch below wakes the thread: it must see the signal on its next run
-    // (process_pending_work()).
-    raise_signal(is_to_kill ? ThreadSignals::Kill : ThreadSignals::Suspend);
-
     // What a waiter this wakes reads from its wait: the same two answers the
     // wait's own preamble gives for a signal already pending when it parks
     // (check_kill_or_suspend_signal()), so every caller handles them
     // already.
     auto const wakeup_status = is_to_kill ? Status::InternalIrqKilled : Status::InternalIrqRetry;
 
-    switch (state()) {
-        case State::Ready:
-        case State::Running: {
-            // On this CPU, a Running thread is the caller itself -- a thread
-            // killing itself -- and it meets the signal on its own way back
-            // to ring 3. On another CPU, nothing guarantees it enters the
-            // kernel soon: a loop in ring 3 makes no system call, and takes an
-            // interrupt only if one happens to be due there. So interrupt it.
-            // IpiEvent::Interrupt has an empty handler; what it buys is the
-            // interrupt's tail, which runs process_pending_work() before
-            // returning to ring 3. If the IPI finds the thread in the kernel
-            // instead, the check on its way out of the kernel acts on it; if
-            // it finds interrupts off on that path, it stays pending until
-            // SYSRET or IRETQ turns them on, and is taken in ring 3.
-            //
-            // A preemption takes no lock of the thread's, so it may be switched
-            // out, or moved, at any time: where it runs is the scheduler's to
-            // say. A Ready thread is asked about too, as it may be Running by
-            // now.
-            Scheduler::kick_thread(*this);
-            break;
+    // A thread parked on a queue is woken through the queue's lock, which an
+    // older walk along the inheritance chain may hold while it waits for this
+    // thread's PI lock. Holding that lock, this attempt does not wait for the
+    // queue: it drops the lock and backs off, and the transaction tries again,
+    // under the same token, from what the thread is doing by then. Backing off
+    // has done nothing beyond setting the signal, which is the same on every
+    // attempt.
+    using Transaction = kconcurrent::ChainLockTransaction;
+    Transaction::until_done(lockdep::IrqSaveAndPreemptDisable, [&]() -> Transaction::Result<> {
+        // The transaction has interrupts and preemption off for as long as the PI lock is held,
+        // as for any spin lock that interrupt context takes: a sleep's timeout takes the
+        // sleeper's.
+        sync::ChainGuard const thread_guard{get_pi_lock().lock()};
+        get_pi_lock().assert_held();
+        if (is_state_leaving()) {
+            return Transaction::Done{};
         }
-        case State::Suspended: {
-            // |thread_guard| stays armed: unpark_thread() requires the PI lock
-            // and does not release it.
-            if (is_to_kill) {
-                Scheduler::unpark_thread(this);
-            }
-            break;
-        }
-        case State::Parked: {
-            // Not interruptible: the wait ends by itself and nowhere else, and
-            // the thread meets the signal when it does.
-            if (!m_waiter_state.is_interruptible()) {
+
+        // Before any branch below wakes the thread: it must see the signal on its next run
+        // (process_pending_work()).
+        raise_signal(is_to_kill ? ThreadSignals::Kill : ThreadSignals::Suspend);
+
+        switch (state()) {
+            case State::Ready:
+            case State::Running: {
+                // On this CPU, a Running thread is the caller itself -- a thread
+                // killing itself -- and it meets the signal on its own way back
+                // to ring 3. On another CPU, nothing guarantees it enters the
+                // kernel soon: a loop in ring 3 makes no system call, and takes an
+                // interrupt only if one happens to be due there. So interrupt it.
+                // IpiEvent::Interrupt has an empty handler; what it buys is the
+                // interrupt's tail, which runs process_pending_work() before
+                // returning to ring 3. If the IPI finds the thread in the kernel
+                // instead, the check on its way out of the kernel acts on it; if
+                // it finds interrupts off on that path, it stays pending until
+                // SYSRET or IRETQ turns them on, and is taken in ring 3.
+                //
+                // A preemption takes no lock of the thread's, so it may be switched
+                // out, or moved, at any time: where it runs is the scheduler's to
+                // say. A Ready thread is asked about too, as it may be Running by
+                // now.
+                Scheduler::kick_thread(*this);
                 break;
             }
-            if (m_waiter_state.is_asleep()) {
-                m_waiter_state.unsleep(this, wakeup_status);
+            case State::Suspended: {
+                // |thread_guard| stays armed: unpark_thread() requires the PI lock
+                // and does not release it.
+                if (is_to_kill) {
+                    Scheduler::unpark_thread(this);
+                }
                 break;
             }
+            case State::Parked: {
+                // Not interruptible: the wait ends by itself and nowhere else, and
+                // the thread meets the signal when it does.
+                if (!m_waiter_state.is_interruptible()) {
+                    break;
+                }
+                if (m_waiter_state.is_asleep()) {
+                    m_waiter_state.unsleep(this, wakeup_status);
+                    break;
+                }
 
-            // In no queue: a queue-driven wake has claimed it.
-            // Event::signal() dequeues under the queue lock -- which clears
-            // the waiter's queue -- and takes this PI lock only afterwards, to
-            // unpark it: it is waiting for us, or about to. Leave the wake to it:
-            // the signal is set already, and the thread meets it once it
-            // runs. WaitQueueBase::handle_timeout() returns on a null queue for
-            // the same reason.
-            auto const wq = m_waiter_state.wait_queue();
-            if (wq != nullptr && !wq->try_unpark_thread(this, wakeup_status)) {
-                return false;
+                // In no queue: a queue-driven wake has claimed it.
+                // Event::signal() dequeues under the queue lock -- which clears
+                // the waiter's queue -- and takes this PI lock only afterwards, to
+                // unpark it: it is waiting for us, or about to. Leave the wake to it:
+                // the signal is set already, and the thread meets it once it
+                // runs. WaitQueueBase::handle_timeout() returns on a null queue for
+                // the same reason.
+                auto const wq = m_waiter_state.wait_queue();
+                if (wq != nullptr && !wq->try_unpark_thread(this, wakeup_status)) {
+                    return Transaction::Action::Backoff;
+                }
+                break;
             }
-            break;
-        }
-        case State::Initial: {
-            // A suspend does not start it: whoever made it may not be done with it. A kill does,
-            // so that it ends as every thread does, in its own exit(). The trampoline meets the
-            // signal ahead of the entry, so what its maker had yet to set up for that is not read.
-            if (is_to_kill) {
-                Scheduler::unpark_thread(this, UnparkOptions::Initial);
+            case State::Initial: {
+                // A suspend does not start it: whoever made it may not be done with it. A kill
+                // does, so that it ends as every thread does, in its own exit(). The trampoline
+                // meets the signal ahead of the entry, so what its maker had yet to set up for
+                // that is not read.
+                if (is_to_kill) {
+                    Scheduler::unpark_thread(this, UnparkOptions::Initial);
+                }
+                break;
             }
-            break;
+            case State::Dying:
+            case State::Dead:
+                break;
         }
-        case State::Dying:
-        case State::Dead:
-            break;
-    }
 
-    return true;
+        return Transaction::Done{};
+    });
+    return Status::Ok;
 }
 
 /// The joiner side of option B in .agents/tasks/thread-join/DESIGN.md; the
@@ -510,16 +503,12 @@ auto Thread::trampoline() -> void {
 
 FORCE_INLINE
 auto Thread::erase_from_global_list() -> void {
+    m_canary.verify<Self>();
+
     // exit() calls this with interrupts already off, where saving and
     // restoring them is a no-op; the option is for the rule, not for this
     // caller -- see the lock's declaration.
     Guard guard{SPAWNED_THREADS_LOCK, IrqSave};
-    return erase_from_global_list_locked();
-}
-
-FORCE_INLINE
-auto Thread::erase_from_global_list_locked() -> void {
-    m_canary.verify<Self>();
     auto _ = SPAWNED_THREADS.erase(SPAWNED_THREADS.iterator_to(*this));
 }
 

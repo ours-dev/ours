@@ -317,11 +317,6 @@ class WaitQueueBase {
     TA_REQUIRES(get_lock())
     auto dequeue_waiter_locked(WaiterState &waiter, Status status) -> bool;
 
-    /// Resumes a thread taken off this queue, for a caller that holds its PI lock with interrupts
-    /// and preemption off: suspend_or_kill() takes it IrqSaveAndPreemptDisable, and
-    /// handle_timeout() runs in the timer interrupt.
-    auto wake_dequeued_thread_locked(Thread *thread, Status status) -> void;
-
     /// Handler for time counted tasks.
     static auto handle_timeout(time::Timer *timer, Thread *thread) -> void;
 
@@ -410,10 +405,6 @@ class WaitQueue final: public WaitQueueBase {
 
   private:
     auto notify_up_to(usize max_wake, Status status, NotifyStep step) -> void;
-
-    /// Takes the head waiter off the queue and returns its thread.
-    TA_REQUIRES(get_lock())
-    auto dequeue_front_locked(Status status) -> Thread *;
 };
 
 } // namespace ours::task

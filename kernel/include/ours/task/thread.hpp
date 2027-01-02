@@ -614,10 +614,6 @@ namespace task {
         };
         auto suspend_or_kill(SuspendOrKillOp) -> Status;
 
-        /// One go at suspend_or_kill(). False if a queue's lock on the way was held: go again from
-        /// what the thread does by then.
-        auto try_suspend_or_kill(SuspendOrKillOp) -> bool;
-
         /// Frees the thread, once it is off its stack.
         ///
         /// Behavior: spins until the last switch away from the thread is over.
@@ -628,8 +624,6 @@ namespace task {
         auto destroy() -> void;
 
         auto erase_from_global_list() -> void;
-
-        auto erase_from_global_list_locked() -> void;
 
         gktl::Canary m_canary{this};
 
