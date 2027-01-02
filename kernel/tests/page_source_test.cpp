@@ -907,8 +907,13 @@ namespace {
             ASSERT_OK(mm::VmObjectPaged::with_source(evict_rig.source, mm::ALLOC_USER, 2 * P,
                                                      mm::VmoFlags::Lazy, &evict_vmo),
                       "make a 2-page VMO with a source");
-            EXPECT_TRUE(mark_zero(*evict_vmo, 0),
-                        "page 0 is a zero marker (ZeroFork on commit), page 1 is unsupplied");
+            EXPECT_TRUE(mark_zero(*evict_vmo, 0), "page 0 is a zero marker, page 1 is unsupplied");
+            // Materialized zero markers on a direct PageSource VMO are filed as PagerDirty
+            // (non-dedupable), while a unidirectional COW clone materializes its private zero
+            // page as AnonymousZeroFork and still waits on the parent's PageSource for page 1.
+            ustl::Arc<mm::VmObjectPaged> evict_clone;
+            ASSERT_OK(evict_vmo->create_clone(0, 2 * P, &evict_clone),
+                      "create COW clone over the PageSource VMO");
 
             auto proc_aspace = process.dispatcher()->aspace();
             auto proc_vma = proc_aspace->root_vma();
@@ -928,7 +933,7 @@ namespace {
             };
 
             Commit committing{
-                .area = proc_vma, .vmo = evict_vmo, .where = proc_where, .size = 2 * P};
+                .area = proc_vma, .vmo = evict_clone, .where = proc_where, .size = 2 * P};
             auto *const thread = start(&committing);
             auto const waited = poll_until([&] { return evict_rig.source->nr_raised() == 1; }) &&
                                 is(evict_rig.provider->take(), P, P);
@@ -940,7 +945,7 @@ namespace {
             mm::MmuFlags flags0{};
             EXPECT_OK(proc_aspace->arch_aspace().query(proc_where, &pa0, &flags0),
                       "page 0 was mapped during pass 1");
-            auto const evicted = const_cast<ustl::Arc<mm::VmCowPages> &>(evict_vmo->cow_pages())
+            auto const evicted = const_cast<ustl::Arc<mm::VmCowPages> &>(evict_clone->cow_pages())
                                      ->dedup_zero_page(PgOff{0}, mm::phys_to_frame(pa0));
             EXPECT_EQ(evicted, mm::VmCowPages::ReclaimResult::Evicted,
                       "zero-dedup evicts page 0 while Commit sleeps on page 1");
