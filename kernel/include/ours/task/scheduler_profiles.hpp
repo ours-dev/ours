@@ -44,6 +44,11 @@ static_assert(
 /// Single-CPU effective bandwidth ceiling for one runnable deadline entity (`100%` of one core).
 inline constexpr Utilization MAX_DEADLINE_UTILIZATION{1};
 
+// Every byte a thread is made of has a name: a gap is a padding member, sized to be renamed into
+// the next field that needs the room.
+#pragma clang diagnostic push
+#pragma clang diagnostic error "-Wpadded"
+
 /// Constant-bandwidth reservation parameters (`capacity` of execution within each `deadline`
 /// period, and their fixed-point ratio `utilization`).
 struct DeadlineParams {
@@ -123,6 +128,8 @@ struct BaseProfile {
     DeadlineParams deadline{};
     Discipline discipline{Discipline::Normal};
     bool inheritable = true;
+    u8 padding0{};
+    u16 padding1{};
 };
 
 /// The profile used by the active scheduling discipline on a CPU.
@@ -144,6 +151,7 @@ struct EffectiveProfile {
     DeadlineParams deadline{};
     Utilization uncapped_utilization{};
     Discipline discipline{Discipline::Normal};
+    u32 padding0{};
 };
 
 /// Aggregated upstream priority-inheritance values accumulated across wait queues.
@@ -249,6 +257,7 @@ static_assert(
                profile.effective.deadline.capacity == P1.deadline;
     }(),
     "deadline profile recomputation caps effective bandwidth while keeping uncapped totals exact");
+#pragma clang diagnostic pop
 
 } // namespace ours::task
 

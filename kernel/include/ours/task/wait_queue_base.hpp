@@ -26,6 +26,11 @@ enum class WaitMode : u8 {
     Shared,
 };
 
+// Every byte a thread is made of has a name: a gap is a padding member, sized to be renamed into
+// the next field that needs the room.
+#pragma clang diagnostic push
+#pragma clang diagnostic error "-Wpadded"
+
 class WaiterState {
     using Self = WaiterState;
 
@@ -120,6 +125,7 @@ class WaiterState {
         SchedTime finish{};
         u64 seq = 0;
         Discipline discipline{Discipline::Normal};
+        u32 padding0{};
     };
 
     [[nodiscard]]
@@ -146,17 +152,20 @@ class WaiterState {
     friend class OwnedWaitQueue;
 
     gktl::Canary m_canary;
-    WaitQueueBase *m_waitqueue;
-    Status m_blocked_status;
-    Interruptible m_interruptible;
     /// See is_asleep().
     bool m_asleep = false;
-    QueueKey m_queue_key;
-    /// When the thread parked, which a change of its weight re-keys it from.
-    SchedTime m_arrived;
-    InheritedProfile m_pi_profile{};
     bool m_has_pi_edge = false;
     WaitMode m_wait_mode = WaitMode::Exclusive;
+    [[maybe_unused]]
+    u8 m_padding0{};
+    WaitQueueBase *m_waitqueue;
+    InheritedProfile m_pi_profile{};
+    Status m_blocked_status;
+    Interruptible m_interruptible;
+    /// When the thread parked, which a change of its weight re-keys it from.
+    SchedTime m_arrived;
+    /// Beside the hook: a walk of the queue's tree reads these two of each waiter it passes.
+    QueueKey m_queue_key;
     ustl::collections::intrusive::SetMemberHook<> m_managed_hook;
 
   public:
@@ -330,6 +339,7 @@ class WaitQueueBase {
     /// to order waiters against their own queue's peers.
     u64 m_next_seq;
 };
+#pragma clang diagnostic pop
 
 } // namespace ours::task
 
