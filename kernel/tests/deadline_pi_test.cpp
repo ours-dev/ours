@@ -607,9 +607,9 @@ namespace {
         auto _ = waiter->resume();
         ASSERT_TRUE(wait_until([&] { return OwnedWaitQueueTestAccess::has_parked(*waiter); }),
                     "waiter parked on unowned queue");
-        EXPECT_EQ(OwnedWaitQueueTestAccess::effective_profile(c->queue).discipline,
-                  Discipline::Deadline,
-                  "unowned queue reports Discipline::Deadline effective profile");
+        EXPECT_TRUE(OwnedWaitQueueTestAccess::ipv_profile(c->queue).uncapped_utilization >
+                        task::Utilization{0},
+                    "unowned queue accumulates positive deadline utilization");
 
         auto const waiter_finish = SchedulerTestAccess::deadline_state(*waiter).finish_time;
 

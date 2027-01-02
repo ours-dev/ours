@@ -778,13 +778,13 @@ auto OwnedWaitQueue::complete_propagate(Upstream &upstream, Downstream &downstre
         return;
     }
 
-    auto const notify_change = [&](auto &target) {
+    auto const notify_change = [&](auto &target, auto const &...extra) {
         if constexpr (Op == PropagateOp::AddSingleEdge) {
-            Scheduler::join_node_to_pi_graph(upstream, target);
+            Scheduler::join_node_to_pi_graph(upstream, target, extra...);
         } else if constexpr (Op == PropagateOp::RemoveSingleEdge) {
-            Scheduler::split_node_from_pi_graph(upstream, target);
+            Scheduler::split_node_from_pi_graph(upstream, target, extra...);
         } else {
-            Scheduler::upstream_thread_base_profile_changed(upstream, target);
+            Scheduler::upstream_thread_base_profile_changed(upstream, target, extra...);
         }
     };
 
@@ -802,12 +802,13 @@ auto OwnedWaitQueue::complete_propagate(Upstream &upstream, Downstream &downstre
             queue = nullptr;
             owq.get_lock().assert_held();
 
+            auto const old_ipv = owq.m_ipv;
             auto const waiter_profile = [](WaiterState const &waiter) -> InheritedProfile {
                 return inheritable_of(Thread::of(&waiter)->scheduler_state().m_profile);
             };
             apply_inherited_delta(owq.m_ipv, delta_weight, delta_util, added_min_deadline,
                                   lost_min_deadline, owq.m_waiters, waiter_profile);
-            notify_change(owq);
+            notify_change(owq, old_ipv);
             DEBUG_ASSERT(is_sum_of(owq.m_ipv, owq.m_waiters, waiter_profile),
                          "a queue's profile is its waiters' profiles");
 
