@@ -14,8 +14,10 @@
 namespace ours::task {
 /// A wait queue that may be owned by a thread for priority inheritance.
 ///
-/// Owns per-queue owner and PI profile state plus the deep transaction APIs (`park_with()`,
-/// `wake_with()`, `assign_owner()`). Whole-graph chain walking and propagation live in `PiGraph`.
+/// Owns per-queue owner and PI profile state, one-shot operations (`assign_owner()`,
+/// `park_and_assign_owner()`, `wake_threads()`), and two-phase locked primitives for sync types
+/// (`Mutex`, `RwLock`) that co-own a `ChainLockTransaction`. Whole-graph chain walking and
+/// propagation live in `PiGraph`.
 class OwnedWaitQueue final: public WaitQueueBase {
     using Base = WaitQueueBase;
     using Self = OwnedWaitQueue;
@@ -71,6 +73,16 @@ class OwnedWaitQueue final: public WaitQueueBase {
     ///     is past its exit (Thread::State::Dying).
     auto assign_owner(Thread *new_owner) -> Status;
 
+    /// Makes |curr|, the running thread, the owner of this unowned queue under the locks already
+    /// held by the active finalized transaction.
+    ///
+    /// Pre:
+    ///   - |curr| is the running thread and waits on no queue.
+    ///   - this queue has no owner.
+    ///   - the finalized transaction holds |curr|'s PI lock and this queue's lock.
+    TA_REQUIRES(get_lock())
+    auto claim_owner_locked(Thread *curr) -> void;
+
     /// Parks |curr|, the running thread, on this queue and makes |new_owner| the queue's owner as
     /// one step.
     ///
@@ -85,105 +97,8 @@ class OwnedWaitQueue final: public WaitQueueBase {
     auto park_and_assign_owner(Thread *const curr, Thread *new_owner, time::Deadline const &,
                                Interruptible) -> Status;
 
-    /// What a park_with() caller decides under |curr|'s PI lock and this queue's lock.
-    struct ParkDecision {
-        enum class Action : u8 {
-            /// End the attempt without parking and return |status|.
-            Done,
-            /// Assign the running thread as owner of this unowned queue, invoke |on_commit|, and
-            /// return Ok without parking.
-            ClaimOwner,
-            /// Lock |owner|'s chain, finalize the transaction, invoke |on_commit|, and park |curr|.
-            Park,
-        };
+    using WaitQueueBase::park;
 
-        Action action = Action::Done;
-        Status status = Status::Ok;
-        Thread *owner = nullptr;
-        WaiterState::Place const *place = nullptr;
-        u8 tag = 0;
-
-        [[nodiscard]]
-        static constexpr auto done(Status const status = Status::Ok) -> ParkDecision {
-            return ParkDecision{.action = Action::Done, .status = status};
-        }
-
-        [[nodiscard]]
-        static constexpr auto claim_owner() -> ParkDecision {
-            return ParkDecision{.action = Action::ClaimOwner};
-        }
-
-        [[nodiscard]]
-        static constexpr auto park(Thread *const owner,
-                                   WaiterState::Place const *const place = nullptr,
-                                   u8 const tag = 0) -> ParkDecision {
-            return ParkDecision{
-                .action = Action::Park,
-                .owner = owner,
-                .place = place,
-                .tag = tag,
-            };
-        }
-    };
-
-    using ParkDecide = ustl::function::FunctionRef<auto()->ParkDecision>;
-    using ParkCommit = ustl::function::FunctionRef<auto()->void>;
-    using OnBackoff = ustl::function::FunctionRef<auto()->void>;
-
-    /// Decides under |curr|'s PI lock and this queue's lock whether to finish, claim ownership of
-    /// an unowned queue, or park |curr| behind an owner, owning the entire ChainLockTransaction.
-    ///
-    /// Behavior: runs inside one transaction (PI lock then queue lock, backing off on contention
-    /// and calling |on_backoff|). |decide| runs before finalize() and must not mutate PI state;
-    /// |on_commit| runs after finalize() once every required chain lock is held.
-    ///
-    /// Returns:
-    ///   - the status from ParkDecision::done(), Ok for ClaimOwner, or what ended the wait.
-    auto park_with(Thread *curr, time::Deadline const &, Interruptible, ParkDecide decide,
-                   ParkCommit on_commit = {}, OnBackoff on_backoff = {}) -> Status;
-
-    /// What a wake_with() caller asks to wake under this queue's lock.
-    struct WakePlan {
-        usize max_wake = 0;
-        INotifyRequeueHook *hook = nullptr;
-    };
-
-    /// The locked waiters a wake_with() commit callback inspects before waking them.
-    struct WakeBatchView {
-        usize count = 0;
-        Thread *front = nullptr;
-
-        [[nodiscard]]
-        auto empty() const -> bool {
-            return count == 0;
-        }
-    };
-
-    using WakePlanFn = ustl::function::FunctionRef<auto()->WakePlan>;
-    using WakeCommitFn = ustl::function::FunctionRef<auto(WakeBatchView const &)->WakeOption>;
-    using AfterWakeFn = ustl::function::FunctionRef<auto(CpuNum)->void>;
-
-    /// Wakes waiters under one ChainLockTransaction without exposing lock acquisition, finalize(),
-    /// or internal waiter lists to callers.
-    ///
-    /// Behavior: acquires this queue's lock, calls |plan| to choose |max_wake| and the hook, locks
-    /// the owner's chain and up to |max_wake| eligible waiters (calling |on_backoff| on backoff),
-    /// finalizes the transaction, calls |commit| to publish caller state and pick |WakeOption|,
-    /// wakes the waiters, optionally calls |after_wake(woken_onto)| while the queue's lock is still
-    /// held, and releases the queue's lock as its final touch on |this|.
-    ///
-    /// Returns:
-    ///   - how many threads were woken.
-    auto wake_with(WakePlanFn plan, WakeCommitFn commit, AfterWakeFn after_wake = {},
-                   OnBackoff on_backoff = {}) -> usize;
-
-    /// Wakes up to |max_wake| eligible waiters without caller-side state publishing.
-    ///
-    /// Returns:
-    ///   - how many threads were woken.
-    auto wake_threads(usize max_wake, INotifyRequeueHook &, WakeOption) -> usize;
-
-  private:
     /// What a replacement of the queue's owner holds once it has every lock it writes under.
     struct OwnerReplacement {
         /// The owner the queue gets: the one asked for, or null when that one would have closed a
@@ -196,31 +111,84 @@ class OwnedWaitQueue final: public WaitQueueBase {
         void const *stop_point;
     };
 
+    /// The locking half of park_and_assign_owner(), in two forms, for a caller that decides between
+    /// parking and not under the queue's lock (a mutex or rwlock looks at its state word there).
     using ParkAndAssignOwner = OwnerReplacement;
 
+    /// Acquires this queue's lock and the chains of the old and new owners under |curr|'s PI lock.
+    ///
+    /// Returns:
+    ///   - the locked replacement if every lock was taken, or none on backoff (leaving only
+    ///     |curr|'s PI lock held).
+    ///
+    /// Pre:
+    ///   - |curr|'s PI lock is held as the active transaction's first lock.
     auto lock_for_park_and_assign_owner_or_backoff(Thread *const curr, Thread *new_owner)
         -> ustl::Option<ParkAndAssignOwner>;
 
+    /// Acquires the chains of the old and new owners when this queue's lock is already held.
+    ///
+    /// Returns:
+    ///   - the locked replacement if every chain lock was taken, or none on backoff (leaving
+    ///     |curr|'s PI lock and this queue's lock held for the caller to release).
+    ///
+    /// Pre:
+    ///   - |curr|'s PI lock and this queue's lock are held in the active transaction.
     auto lock_for_park_and_assign_owner_locked(Thread *const curr, Thread *new_owner)
         -> ustl::Option<ParkAndAssignOwner>;
 
+    /// Writes the owner change, enqueues |curr|, and releases the owner chains.
+    ///
+    /// Returns:
+    ///   - an immediate status when the wait could not start, or none once |curr| is queued.
+    ///
+    /// Pre:
+    ///   - the finalized transaction holds |curr|'s PI lock, this queue's lock, and |locked|'s
+    ///     chains.
     auto park_and_assign_owner_locked(Thread *const curr, time::Deadline const &,
-                                      ParkAndAssignOwner const &, Interruptible,
+                                      ParkAndAssignOwner const &locked, Interruptible,
                                       WaiterState::Place const *place = nullptr, u8 tag = 0)
         -> ustl::Option<Status>;
 
-    auto cancel_park_and_assign_owner_locked(Thread *const curr, ParkAndAssignOwner const &)
+    /// Releases the owner chains taken by lock_for_park_and_assign_owner_*() without parking.
+    ///
+    /// Pre:
+    ///   - |curr|'s PI lock, this queue's lock, and |locked|'s chains are held.
+    auto cancel_park_and_assign_owner_locked(Thread *const curr, ParkAndAssignOwner const &locked)
         -> void;
 
+    /// Locks the owner's chain and up to |max_wake| eligible waiters for a wake transaction.
+    ///
+    /// Returns:
+    ///   - the locked waiter list, or none on backoff (leaving only this queue's lock held).
+    ///
+    /// Pre:
+    ///   - this queue's lock is held in the active transaction.
     template <typename UnparkThreads>
     TA_REQUIRES(get_lock())
     auto lock_for_wake_operation_locked(usize max_wake, INotifyRequeueHook &)
         -> ustl::Option<UnparkThreads>;
 
+    /// Removes the old owner, dequeues and unparks |threads|, and optionally assigns the woken
+    /// thread as the new owner while releasing every lock taken by the locking half.
+    ///
+    /// Returns:
+    ///   - the CPU the last woken thread was placed on, or INVALID_CPU_NUM when nobody was woken.
+    ///
+    /// Pre:
+    ///   - the finalized transaction holds this queue's lock, the old owner's chain, and every
+    ///     thread's PI lock in |threads|.
     template <typename UnparkThreads>
     TA_REQUIRES(get_lock())
     auto wake_threads_locked(UnparkThreads threads, INotifyRequeueHook &, WakeOption) -> CpuNum;
 
+    /// Wakes up to |max_wake| eligible waiters without caller-side state publishing.
+    ///
+    /// Returns:
+    ///   - how many threads were woken.
+    auto wake_threads(usize max_wake, INotifyRequeueHook &, WakeOption) -> usize;
+
+  private:
     /// What lock_for_owner_replacement() does with a new owner that cannot own this queue.
     enum class UnfitOwner {
         /// Leaves the queue without an owner: a park goes on all the same.
