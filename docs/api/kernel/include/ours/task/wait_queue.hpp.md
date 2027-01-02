@@ -156,22 +156,6 @@ Higher-ranked disciplines wake ahead of lower-ranked ones; equal disciplines
 order by `finish`, falling back to arrival order so interchangeable waiters are
 served FIFO.
 
-## ours::task::WaiterState::pi_contribution
-
-```cpp
-[[nodiscard]]
-FORCE_INLINE
-auto pi_contribution() const noexcept -> Weight;
-```
-
-What this waiter has added to the inherited weight of the owned queue it waits
-in: its effective weight when it was added, plus every change of it a
-propagation carried to the queue. Zero when it has added nothing, which is every
-waiter until the park path adds its edge. It is the waiter's own record, not
-read off its effective weight when the edge is removed, because the queue is
-owed back exactly what it was given. Written under the waiter's PI lock and the
-queue's lock, which every edge change holds.
-
 ## ours::task::WaitQueueBase
 
 ```cpp

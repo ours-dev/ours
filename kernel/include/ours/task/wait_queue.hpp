@@ -155,39 +155,22 @@ class WaiterState {
         return m_queue_key;
     }
 
-    /// What this waiter has added to the inherited weight of the owned queue it waits in: its
-    /// effective weight when it was added, plus every change of it a propagation carried to the
-    /// queue. Zero when it has added nothing, which is every waiter until the park path adds its
-    /// edge. It is the waiter's own record, not read off its effective weight when the edge is
-    /// removed, because the queue is owed back exactly what it was given. Written under the
-    /// waiter's PI lock and the queue's lock, which every edge change holds.
-    [[nodiscard]]
-    FORCE_INLINE
-    auto pi_contribution() const noexcept -> Weight {
-        return m_pi_profile.inherited_weight;
-    }
-
   private:
-    friend class Scheduler;
     friend class WaitQueueBase;
-    friend class PiGraph;
 
-    gktl::Canary m_canary;
+    WaitQueueBase *m_waitqueue = nullptr;
+    Status m_blocked_status{};
+    Interruptible m_interruptible{};
+    /// When the thread parked, which a change of its weight re-keys it from.
+    SchedTime m_arrived{};
+    /// Beside the hook: a walk of the queue's tree reads these two of each waiter it passes.
+    QueueKey m_queue_key{};
+    ustl::collections::intrusive::SetMemberHook<> m_managed_hook{};
     /// See wait_kind().
     WaitKind m_kind = WaitKind::Idle;
-    bool m_has_pi_edge = false;
     u8 m_tag = 0;
     [[maybe_unused]]
-    u8 m_padding0{};
-    WaitQueueBase *m_waitqueue = nullptr;
-    InheritedProfile m_pi_profile{};
-    Status m_blocked_status;
-    Interruptible m_interruptible;
-    /// When the thread parked, which a change of its weight re-keys it from.
-    SchedTime m_arrived;
-    /// Beside the hook: a walk of the queue's tree reads these two of each waiter it passes.
-    QueueKey m_queue_key;
-    ustl::collections::intrusive::SetMemberHook<> m_managed_hook;
+    u8 m_padding0[6]{};
 
   public:
     USTL_DECLARE_HOOK_OPTION(Self, m_managed_hook, ManagedOption);

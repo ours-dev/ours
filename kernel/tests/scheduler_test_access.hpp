@@ -171,7 +171,7 @@ struct SchedulerTestAccess {
         return {.base = profile.base.weight,
                 .inherited = profile.inherited.inherited_weight,
                 .effective = profile.effective.weight,
-                .contribution = thread.waiter_state().pi_contribution(),
+                .contribution = thread.pi_state().contribution_weight(),
                 .parked = thread.is_state_parked()};
     }
 

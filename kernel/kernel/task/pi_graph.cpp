@@ -253,7 +253,7 @@ auto PiGraph::try_unpark_waiter(Thread *thread, Status status) -> bool {
     // What a waiter added to an owned queue is taken back with the queue and
     // the chain after it held, before the queue's lock went: here only the
     // queue's lock is gone, and nothing of the chain may be written.
-    DEBUG_ASSERT(!waiter.m_has_pi_edge,
+    DEBUG_ASSERT(!thread->pi_state().m_has_upstream_edge,
                  "a waiter's edge is taken back under the chain before it is woken");
     waiter.wake_from_queue(thread, status);
     return true;
@@ -300,11 +300,12 @@ TA_NO_THREAD_SAFETY_ANALYSIS
 auto PiGraph::disown_all_queues(Thread *thread) -> void {
     auto const disown_one = [thread]() TA_NO_THREAD_SAFETY_ANALYSIS -> Transaction::Result<bool> {
         ChainGuard const guard{node_lock(*thread)};
-        if (thread->m_owned_wait_queues.empty()) {
+        auto &owned = thread->pi_state().m_owned_wait_queues;
+        if (owned.empty()) {
             return false;
         }
 
-        auto &owq = *thread->m_owned_wait_queues.front();
+        auto &owq = *owned.front();
         ChainGuard queue_guard{node_lock(owq), ChainGuard::DEFER};
         if (!queue_guard.acquire_or_backoff()) {
             return Transaction::Action::Backoff;
@@ -324,8 +325,9 @@ auto PiGraph::override_thread_base_profile(Thread *thread, BaseProfile const &pr
         ChainGuard const guard{node_lock(*thread)};
 
         auto &waiter = thread->waiter_state();
+        auto &pi = thread->pi_state();
         auto *const owq = as_owned(waiter.wait_queue());
-        bool const passes_on = owq != nullptr && waiter.m_has_pi_edge;
+        bool const passes_on = owq != nullptr && pi.m_has_upstream_edge;
         bool const locks_chain = waiter.wait_queue() != nullptr;
 
         PiChainLock chain{sync::ChainLock::Result::Ok, nullptr, false};
@@ -347,8 +349,8 @@ auto PiGraph::override_thread_base_profile(Thread *thread, BaseProfile const &pr
 
         if (passes_on) {
             InheritedProfile const added = inheritable_of(context.m_profile);
-            InheritedProfile const lost = waiter.m_pi_profile;
-            waiter.m_pi_profile = added;
+            InheritedProfile const lost = pi.m_contribution;
+            pi.m_contribution = added;
             complete_propagate(*thread, *owq, &added, &lost, BASE_PROFILE_OVERRIDED_OP,
                                chain.cycle_at);
         }
@@ -371,19 +373,19 @@ auto PiGraph::begin_propagate(Upstream &upstream, Downstream &downstream, Propag
     InheritedProfile lost;
     if constexpr (THREAD_TO_OWQ<Upstream, Downstream>) {
         Thread &thread = upstream;
-        auto &waiter = thread.waiter_state();
+        auto &pi = thread.pi_state();
 
         if constexpr (Op == PropagateOp::AddSingleEdge) {
-            DEBUG_ASSERT(waiter.m_waitqueue == &downstream,
+            DEBUG_ASSERT(thread.waiter_state().wait_queue() == &downstream,
                          "an edge is added to the queue the thread waits in");
-            DEBUG_ASSERT(!waiter.m_has_pi_edge, "a waiter adds its profile once");
-            waiter.m_pi_profile = inheritable_of(thread.scheduler_state().m_profile);
-            waiter.m_has_pi_edge = true;
-            added = waiter.m_pi_profile;
+            DEBUG_ASSERT(!pi.m_has_upstream_edge, "a waiter adds its profile once");
+            pi.m_contribution = inheritable_of(thread.scheduler_state().m_profile);
+            pi.m_has_upstream_edge = true;
+            added = pi.m_contribution;
         } else {
-            lost = waiter.m_pi_profile;
-            waiter.m_pi_profile = InheritedProfile{};
-            waiter.m_has_pi_edge = false;
+            lost = pi.m_contribution;
+            pi.m_contribution = InheritedProfile{};
+            pi.m_has_upstream_edge = false;
         }
     } else {
         OwnedWaitQueue &owq = upstream;
@@ -454,7 +456,8 @@ auto PiGraph::complete_propagate(Upstream &upstream, Downstream &downstream,
             owq.get_lock().assert_held();
 
             auto const waiter_profile = [](WaiterState const &waiter) -> InheritedProfile {
-                return waiter.m_has_pi_edge ? waiter.m_pi_profile : InheritedProfile{};
+                auto const &pi = Thread::of(&waiter)->pi_state();
+                return pi.m_has_upstream_edge ? pi.m_contribution : InheritedProfile{};
             };
             apply_inherited_delta(owq.m_ipv, delta_weight, delta_util, added_min_deadline,
                                   lost_min_deadline, owq.m_waiters, waiter_profile);
@@ -471,11 +474,12 @@ auto PiGraph::complete_propagate(Upstream &upstream, Downstream &downstream,
         target.get_pi_lock().assert_held();
 
         auto &profile = target.scheduler_state().m_profile;
+        auto &pi = target.pi_state();
         auto const owned_profile = [](OwnedWaitQueue const &owned) -> InheritedProfile const & {
             return owned.m_ipv;
         };
         apply_inherited_delta(profile.inherited, delta_weight, delta_util, added_min_deadline,
-                              lost_min_deadline, target.m_owned_wait_queues, owned_profile);
+                              lost_min_deadline, pi.m_owned_wait_queues, owned_profile);
         notify_pi_graph_change<Op>(upstream, target);
         if (delta_util > Utilization{} ||
             (delta_util == Utilization{} && delta_weight > Weight{})) {
@@ -485,17 +489,17 @@ auto PiGraph::complete_propagate(Upstream &upstream, Downstream &downstream,
             PI_DEMOTIONS.add(1);
         }
         DEBUG_ASSERT(cycle_at != nullptr ||
-                         is_sum_of(profile.inherited, target.m_owned_wait_queues, owned_profile),
+                         is_sum_of(profile.inherited, pi.m_owned_wait_queues, owned_profile),
                      "a thread's inherited profile is its owned queues' profiles");
 
         auto &waiter = target.waiter_state();
         auto *const waits_in = as_owned(waiter.wait_queue());
-        if (waits_in == nullptr || !waiter.m_has_pi_edge) {
+        if (waits_in == nullptr || !pi.m_has_upstream_edge) {
             break;
         }
         auto const next_contrib = inheritable_of(profile);
-        auto const prev_contrib = waiter.m_pi_profile;
-        waiter.m_pi_profile = next_contrib;
+        auto const prev_contrib = pi.m_contribution;
+        pi.m_contribution = next_contrib;
         delta_weight = next_contrib.inherited_weight - prev_contrib.inherited_weight;
         delta_util = next_contrib.uncapped_utilization - prev_contrib.uncapped_utilization;
         added_min_deadline = next_contrib.min_deadline;
