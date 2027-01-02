@@ -46,7 +46,6 @@
 #include <ours/mm/alloc_flags.hpp>
 #include <ours/mm/cpu_node_map.hpp>
 #include <ours/task/auto_preempt_disabler.hpp>
-#include <ours/task/schedule.hpp>
 #include <ours/task/scheduler.hpp>
 #include <ours/task/scheduler_common.hpp>
 #include <ours/task/steal_policy.hpp>

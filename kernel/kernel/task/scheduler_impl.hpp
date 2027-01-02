@@ -5,8 +5,6 @@
 
 #include <ours/task/scheduler.hpp>
 
-#include <utility> // std::to_underlying
-
 #include <arch/spin_hint.hpp>
 
 namespace ours::task {
@@ -19,9 +17,6 @@ struct Scheduler::Impl {
     /// is between two run queues.
     template <auto Option = sync::NoIrqSave, typename F>
     static auto with_thread_rq(Thread &thread, F f) -> void;
-
-    TA_REQUIRES(self.get_lock())
-    static auto schedule_of(Scheduler &self, DisciplineKind discipline) -> sched::ISchedule &;
 
     static auto assert_thread_in_scheduler(Scheduler &self, Thread *thread) -> void;
 
@@ -36,15 +31,6 @@ struct Scheduler::Impl {
     [[nodiscard]]
     static auto num_profile_reschedules(CpuNum cpu) -> u64;
 };
-
-FORCE_INLINE
-inline auto Scheduler::Impl::schedule_of(Scheduler &self, DisciplineKind const discipline)
-    -> sched::ISchedule & {
-    auto *const schedule = self.m_schedules[std::to_underlying(discipline)];
-    DEBUG_ASSERT(schedule != nullptr, "No scheduler for discipline[{}]",
-                 std::to_underlying(discipline));
-    return *schedule;
-}
 
 template <auto Option, typename F>
 auto Scheduler::Impl::with_thread_rq(Thread &thread, F f) -> void {

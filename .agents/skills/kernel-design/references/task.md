@@ -4,16 +4,20 @@ Settled architectural decisions for `ours::task`, `ours::sync`, `ours::irq`,
 `ours::time`, CPU hotplug, idle, and profiling. Global lock hierarchy and
 context rules live in [contexts-and-locking.md](contexts-and-locking.md).
 
-## ADR-T1: Two-level scheduler tree and discipline boundary (2026-12-25)
+## ADR-T1: Global `sched::Discipline` policy and per-CPU run queues (2026-12-25, updated 2027-01-02)
 
-- **Decision:** Fixed two-level tree: per-CPU root `Scheduler` owns `m_rqlock`,
-  monotonic queue clock, running/idle slots, `SchedDomain` topology, and
-  two-lock migration transport (`ISchedule::Puller`); each discipline child
-  (`FairScheduler`, `DeadlineScheduler`) implements `ISchedule` and owns its
-  own run queue and policy (`select_thread_cpu`, wakeup/affinity kicks, domain
-  imbalance).
+- **Decision:** Linux `sched_class` + `rq->cfs/dl` split: per-CPU root
+  `Scheduler` owns `m_rqlock`, monotonic queue clock, running/idle slots,
+  `SchedDomain` topology, two-lock migration transport (`sched::Puller`), and
+  plain per-CPU run-queue data (`sched::FairRunQueue`,
+  `sched::DeadlineRunQueue`); global immutable `ours::task::sched::Discipline`
+  singletons (`FairDiscipline`, `DeadlineDiscipline`, accessed via
+  `Discipline::of(DisciplineKind)`) own all discipline scheduling, balancing,
+  placement, and PI policy. `ISchedule` is retired; scheduler internals live in
+  `ours::task::sched`.
 - **Locking invariant:** Every queue mutation runs under outer `Scheduler`'s
-  `m_rqlock`; `ISchedule` children never acquire locks or send IPIs.
+  `m_rqlock`; `sched::Discipline` methods hold no mutable state and never
+  acquire locks or send IPIs.
 - **Ranking & balancing:** `DISCIPLINES_BY_RANK` orders `Deadline` over
   `Normal`. Cross-CPU migration requires a load gap of at least `1.25x` the
   moved thread's weight (`PullBudget::fits_the_gap()`). Woken threads prefer
@@ -22,20 +26,19 @@ context rules live in [contexts-and-locking.md](contexts-and-locking.md).
 - **Deadline discipline:** Zircon-style non-throttling CBS/EDF using
   `ffl::Fixed` numerics (`SchedWeight` / `Utilization`), conserving dynamic CBS
   lag and urgent `finish_time` at `Thread` PI sinks across
-  `Normal <-> Deadline` transitions. Global stateless PI policy lives in
-  `ours::task::sched::Discipline` (`sched::DeadlineDiscipline` backed by
-  host-testable `sched/deadline_cbs.hpp`); `OwnedWaitQueue` carries only static
+  `Normal <-> Deadline` transitions. Pure CBS arithmetic lives in host-testable
+  `sched/deadline_cbs.hpp`; `OwnedWaitQueue` carries only static
   `InheritedProfile` (no `m_dynamic_deadline`), and root `Scheduler` exposes
   four non-template thread-only PI methods (`thread_base_profile_changed`,
   `upstream_thread_base_profile_changed`, `pi_edge_joined`, `pi_edge_split`)
   with zero discipline arithmetic.
 - **Fair/EEVDF protection:** `fair.cpp`/`fair.hpp` is user-owned (Hands Off).
   Slice period is `8 ms` (`scheduling_period()`). A contended lock owner's lag
-  debt is set aside while inheriting weight (`Fair::take_owed()` /
+  debt is set aside while inheriting weight (`FairDiscipline::take_owed()` /
   `collect_debt()`).
-- **Designs:** `docs/design/261225/ischedule.md`,
-  `docs/design/261225/deadline-pi.md`,
-  `.agents/tasks/sched-discipline/DESIGN.md`.
+- **Designs:** `.agents/tasks/sched-discipline/DESIGN.md`,
+  `docs/design/261225/ischedule.md` (superseded),
+  `docs/design/261225/deadline-pi.md`.
 
 ## ADR-T2: Per-object locking, `ChainLockTransaction`, and `on_cpu` switch (2026-12-15..25)
 

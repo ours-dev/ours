@@ -10,7 +10,6 @@
 #include <ours/sync/spin_lock.hpp>
 #include <ours/task/deadline.hpp>
 #include <ours/task/fair.hpp>
-#include <ours/task/schedule.hpp>
 #include <ours/task/scheduler_common.hpp>
 #include <ours/task/thread.hpp>
 #include <ours/time/clock.hpp>
@@ -38,8 +37,8 @@ namespace ours::task {
 /// The root of one CPU's scheduling.
 ///
 /// Owns the CPU's run queue lock, monotonic queue clock, running/idle thread slots, topology
-/// roots, and cross-CPU migration locks, dispatching discipline-local queue and balancing policy
-/// to `ISchedule` children in `DISCIPLINES_BY_RANK` order.
+/// roots, per-discipline run queues, and cross-CPU migration locks, dispatching scheduling policy
+/// to global `sched::Discipline` singletons in `DISCIPLINES_BY_RANK` order.
 class Scheduler {
     using Self = Scheduler;
 
@@ -49,7 +48,7 @@ class Scheduler {
     enum class Mode {
         Regular,
         Preempt,
-        /// The caller gives the CPU up and stays runnable (ISchedule::yield_thread).
+        /// The caller gives the CPU up and stays runnable (sched::Discipline::yield_thread).
         Yield,
         /// The caller has stopped being runnable (park_thread()).
         Block,
@@ -353,8 +352,8 @@ class Scheduler {
     }
 
   private:
-    friend class sched::DeadlineScheduler;
-    friend class sched::ISchedule::Puller;
+    friend class sched::Discipline;
+    friend class sched::Puller;
     friend class Thread::Current;
     friend class IdlePowerThread;
     friend struct SchedulerTestAccess;
@@ -480,11 +479,6 @@ class Scheduler {
     TA_REQUIRES(get_lock())
     auto set_next_thread(Thread *thread) -> void;
 
-    static_assert(std::to_underlying(DisciplineKind::Normal) == 0 &&
-                      std::to_underlying(DisciplineKind::Deadline) == 1,
-                  "m_schedules order matches DisciplineKind enumerators");
-    static constexpr auto NUM_DISCIPLINES = std::to_underlying(DisciplineKind::Count);
-
     gktl::Canary m_canary{this};
 
     /// Held with interrupts off by every holder because timer interrupt handlers also wake threads.
@@ -498,11 +492,8 @@ class Scheduler {
     // the owning CPU asserts against m_curr_thread with interrupts off prior to taking m_rqlock.
     Thread *m_curr_thread = nullptr;
 
-    sched::FairScheduler m_fair{};
-    sched::DeadlineScheduler m_deadline{};
-
-    /// Per-discipline schedule table indexed by `DisciplineKind`.
-    std::array<sched::ISchedule *, NUM_DISCIPLINES> m_schedules{&m_fair, &m_deadline};
+    sched::FairRunQueue m_fair{};
+    sched::DeadlineRunQueue m_deadline{};
 
     std::atomic<usize> m_num_runnable{};
     static_assert(decltype(m_num_runnable)::is_always_lock_free);

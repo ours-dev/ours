@@ -29,7 +29,6 @@ source_set("scheduler") {
   sources = [
     "deadline.cpp",
     "fair.cpp",
-    "sched/deadline_discipline.cpp",
     "sched/discipline.cpp",
     "scheduler.cpp",
     "steal_policy.cpp",
