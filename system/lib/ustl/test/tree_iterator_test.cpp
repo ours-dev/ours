@@ -65,5 +65,13 @@ auto main() -> int {
     }
 
     Iter const_iterator(root_iterator);
+
+    // A mutable and a const iterator compare in both orders, by the node alone.
+    const IterMut other(&left);
+    if (const_iterator != root_iterator || root_iterator != const_iterator ||
+        !(const_iterator != other) || !(other != const_iterator)) {
+        return 4;
+    }
+
     return const_iterator->m_value == 3 && const_iterator.unconst() == root_iterator ? 0 : 3;
 }

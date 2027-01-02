@@ -49,12 +49,13 @@ namespace detail {
 
     /// The threading policy of a `RefCounted`-derived type, or `void` when T is
     /// not ref-counted. Inherited by derived classes through the base alias.
-    template <typename T, typename = void>
+    template <typename T>
     struct ThreadPolicyOf {
         using Type = void;
     };
     template <typename T>
-    struct ThreadPolicyOf<T, std::void_t<typename T::ThreadPolicy>> {
+        requires requires { typename T::ThreadPolicy; }
+    struct ThreadPolicyOf<T> {
         using Type = typename T::ThreadPolicy;
     };
 } // namespace detail

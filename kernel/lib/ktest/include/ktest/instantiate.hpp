@@ -169,8 +169,7 @@ namespace internal {
 /// whole lifecycle of a `KTEST_F` — a fresh object per record, SetUp before
 /// the body, TearDown after it — comes free.
 #define KTEST_P(suite, name)                                                                       \
-    class suite##_##name##_Test final: public ::ktest::Fixture<suite##_##name##_Test>,             \
-                                       public suite##_ParamBase {                                  \
+    class suite##_##name##_Test final: public ::ktest::Fixture, public suite##_ParamBase {         \
       public:                                                                                      \
         using suite##_ParamBase::suite##_ParamBase;                                                \
         void ktest_body();                                                                         \

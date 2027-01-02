@@ -113,8 +113,8 @@ virtual-address range, machine type, and `apply_relocation()`.
   `ElfParser::parse()` auto-dispatches by `EI_CLASS` at runtime; the rest of
   the code is monomorphised at compile time.
 - **Observer-pipeline decoding.** Segment and dynamic-entry processing uses
-  a CRTP observer pattern (`Observable<Traits, Derived>`) so consumers can
-  hook into the decode pass without subclassing the core types.
+  observers, which a record can make for itself (`Observable<Traits>`), so
+  consumers can hook into the decode pass without subclassing the core types.
 - **Non-goal — no execution.** eftl validates, describes, and prepares ELF
   structures.  It never executes code, decompresses data, or resolves
   symbolic relocations.  Symbolic-relocation application is explicitly

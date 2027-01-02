@@ -5,8 +5,6 @@
 
 #include <arch/io/register_base.hpp>
 
-#include <type_traits>
-
 namespace arch {
 
 /// Each system register accessed via a dedicated CPU instruction (x86 `mov` to/from cr0-cr4,
@@ -22,14 +20,12 @@ namespace arch {
 template <typename Tag>
 struct SysRegIo {
     static auto read() -> usize {
-        static_assert(!std::is_same_v<Tag, Tag>,
-                      "missing ARCH_*_SYSREG(...) for this register tag");
+        static_assert(false, "missing ARCH_*_SYSREG(...) for this register tag");
         return {};
     }
 
     static auto write(usize) -> void {
-        static_assert(!std::is_same_v<Tag, Tag>,
-                      "missing ARCH_*_SYSREG(...) for this register tag");
+        static_assert(false, "missing ARCH_*_SYSREG(...) for this register tag");
     }
 };
 

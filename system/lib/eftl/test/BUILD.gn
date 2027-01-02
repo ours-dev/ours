@@ -2,14 +2,19 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-# Passing eftl host unit tests wired into //:host_tests.
+# Each name is a host test built from <name>_test.cpp.
 _eftl_tests = [
   "binary",
   "binary-stream",
   "checked-reader",
   "compressed-section",
+  "dynamic-image",
+  "dynamic-linkage",
+  "dynamic-relocation",
   "dynamic-section",
+  "elf-parser",
   "gnu-hash",
+  "gnu-property",
   "gnu-stack",
   "interpreter",
   "layout",
@@ -19,6 +24,7 @@ _eftl_tests = [
   "native-image",
   "note-section",
   "relocation-section",
+  "relocations",
   "relro",
   "section",
   "section-group",
@@ -32,21 +38,8 @@ _eftl_tests = [
   "view",
 ]
 
-# Pre-existing broken eftl tests (bitrot while unwired; tracked in T-0002 and
-# intentionally left out of :tests until their C++ code is fixed):
-#   compile failures: dynamic-linkage, dynamic-relocation, elf-parser
-#   runtime failures: dynamic-image (exit 30), gnu-property (exit 1), relocations (exit 51)
-_eftl_quarantined_tests = [
-  "dynamic-image",
-  "dynamic-linkage",
-  "dynamic-relocation",
-  "elf-parser",
-  "gnu-property",
-  "relocations",
-]
-
 if (is_host_toolchain) {
-  foreach(_name, _eftl_tests + _eftl_quarantined_tests) {
+  foreach(_name, _eftl_tests) {
     _stem = string_replace(_name, "-", "_")
     host_test(_name) {
       sources = [ "${_stem}_test.cpp" ]

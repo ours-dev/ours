@@ -154,6 +154,19 @@ class OkMatcher {
     }
 };
 
+/// Appends the description of each child, in order and with a comma between two.
+template <typename... Matchers>
+constexpr auto describe_children(Buffer &buffer, std::tuple<Matchers...> const &matchers) -> void {
+    auto first = true;
+    template for (auto const &matcher: matchers) {
+        if (!first) {
+            append(buffer, ", ");
+        }
+        first = false;
+        matcher.describe(buffer);
+    }
+}
+
 /// Matches when every child does. The children are evaluated in order and
 /// the first failure ends the check; the description names each child, so a
 /// failure shows the whole expectation beside the value that broke one of
@@ -170,36 +183,16 @@ class AllOfMatcher {
     template <typename Actual>
     [[nodiscard]]
     constexpr auto matches(Actual const &actual) const -> bool {
-        return matches_all(actual, std::index_sequence_for<Matchers...>{});
+        auto const &[... matcher] = m_matchers;
+        return (matcher.matches(actual) && ...);
     }
 
     constexpr auto describe(Buffer &buffer) const -> void {
         append(buffer, "all of: ");
-        describe_children(buffer, std::index_sequence_for<Matchers...>{});
+        describe_children(buffer, m_matchers);
     }
 
   private:
-    template <typename Actual, usize... Indices>
-    [[nodiscard]]
-    constexpr auto matches_all(Actual const &actual, std::index_sequence<Indices...>) const
-        -> bool {
-        return (std::get<Indices>(m_matchers).matches(actual) && ...);
-    }
-
-    template <usize... Indices>
-    constexpr auto describe_children(Buffer &buffer, std::index_sequence<Indices...>) const
-        -> void {
-        auto first = true;
-        auto const one = [&](auto const &matcher) {
-            if (!first) {
-                append(buffer, ", ");
-            }
-            first = false;
-            matcher.describe(buffer);
-        };
-        (one(std::get<Indices>(m_matchers)), ...);
-    }
-
     std::tuple<Matchers...> m_matchers;
 };
 
@@ -217,36 +210,16 @@ class AnyOfMatcher {
     template <typename Actual>
     [[nodiscard]]
     constexpr auto matches(Actual const &actual) const -> bool {
-        return matches_any(actual, std::index_sequence_for<Matchers...>{});
+        auto const &[... matcher] = m_matchers;
+        return (matcher.matches(actual) || ...);
     }
 
     constexpr auto describe(Buffer &buffer) const -> void {
         append(buffer, "any of: ");
-        describe_children(buffer, std::index_sequence_for<Matchers...>{});
+        describe_children(buffer, m_matchers);
     }
 
   private:
-    template <typename Actual, usize... Indices>
-    [[nodiscard]]
-    constexpr auto matches_any(Actual const &actual, std::index_sequence<Indices...>) const
-        -> bool {
-        return (std::get<Indices>(m_matchers).matches(actual) || ...);
-    }
-
-    template <usize... Indices>
-    constexpr auto describe_children(Buffer &buffer, std::index_sequence<Indices...>) const
-        -> void {
-        auto first = true;
-        auto const one = [&](auto const &matcher) {
-            if (!first) {
-                append(buffer, ", ");
-            }
-            first = false;
-            matcher.describe(buffer);
-        };
-        (one(std::get<Indices>(m_matchers)), ...);
-    }
-
     std::tuple<Matchers...> m_matchers;
 };
 
