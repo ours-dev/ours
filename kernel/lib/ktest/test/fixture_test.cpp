@@ -104,7 +104,7 @@ class FailingTearDownEnvironment: public ktest::Environment {
 
 /// The order case's fixture: SetUp writes the member the body reads, and
 /// both ends of the lifecycle leave a mark.
-class LifecycleFixture: public ktest::Fixture<LifecycleFixture> {
+class LifecycleFixture: public ktest::Fixture {
   public:
     usize value{};
 
@@ -151,7 +151,7 @@ KTEST_F(LifecycleFixture, GetsAFreshFixture) {
 
 /// A fixture whose SetUp cannot build its state, and one whose SetUp
 /// declares the machine unable to exercise the test at all.
-class SetupFailsFixture: public ktest::Fixture<SetupFailsFixture> {
+class SetupFailsFixture: public ktest::Fixture {
   public:
     void SetUp() {
         LOG.push_back("setup");
@@ -170,7 +170,7 @@ KTEST_F(SetupFailsFixture, BodyIsLeftOut) {
     SETUP_FAILS_BODY_RAN = true;
 }
 
-class SetupSkipsFixture: public ktest::Fixture<SetupSkipsFixture> {
+class SetupSkipsFixture: public ktest::Fixture {
   public:
     void SetUp() {
         LOG.push_back("setup");
@@ -191,7 +191,7 @@ KTEST_F(SetupSkipsFixture, BodyIsLeftOut) {
 
 /// A fixture whose TearDown fails after a passing body: the verdict the
 /// runner builds must say FAILED all the same.
-class TearDownFailsFixture: public ktest::Fixture<TearDownFailsFixture> {
+class TearDownFailsFixture: public ktest::Fixture {
   public:
     void TearDown() {
         LOG.push_back("teardown");
@@ -205,7 +205,7 @@ KTEST_F(TearDownFailsFixture, BodyPasses) {
 
 /// A fixture that overrides only SetUp: the base TearDown is the no-op it
 /// defaults to, which is what a fixture with nothing to undo gets.
-class SetUpOnlyFixture: public ktest::Fixture<SetUpOnlyFixture> {
+class SetUpOnlyFixture: public ktest::Fixture {
   public:
     void SetUp() {
         LOG.push_back("setup");
@@ -216,9 +216,22 @@ KTEST_F(SetUpOnlyFixture, DefaultTearDownIsSilent) {
     LOG.push_back("body");
 }
 
+/// A fixture made from another. Its SetUp is the one that runs, and it asks for the other's.
+class RefinedFixture: public SetUpOnlyFixture {
+  public:
+    void SetUp() {
+        SetUpOnlyFixture::SetUp();
+        LOG.push_back("refined-setup");
+    }
+};
+
+KTEST_F(RefinedFixture, RunsItsOwnSetUp) {
+    LOG.push_back("body");
+}
+
 /// A fixture whose body and TearDown both fail: the context counts both,
 /// which is what puts "2 of" in the runner's FAILED line.
-class TwoFailuresFixture: public ktest::Fixture<TwoFailuresFixture> {
+class TwoFailuresFixture: public ktest::Fixture {
   public:
     void TearDown() {
         KTEST_RECORD_MESSAGE("the teardown failed too");
@@ -230,7 +243,7 @@ KTEST_F(TwoFailuresFixture, BodyAndTearDownFail) {
 }
 
 /// A test whose threads check too.
-class WorkersFixture: public ktest::Fixture<WorkersFixture> {};
+class WorkersFixture: public ktest::Fixture {};
 
 constexpr usize WORKERS = 4;
 constexpr usize CHECKS_PER_WORKER = 250;
@@ -250,7 +263,7 @@ KTEST_F(WorkersFixture, EveryWorkerFails) {
 }
 
 /// Counts its own objects.
-class CountedFixture: public ktest::Fixture<CountedFixture> {
+class CountedFixture: public ktest::Fixture {
   public:
     static inline usize CONSTRUCTED = 0;
     static inline usize DESTROYED = 0;
@@ -276,7 +289,7 @@ KTEST_F(CountedFixture, IsNew) {
 
 usize HOOKED_SUITE_SETUPS = 0;
 
-class HookedFixture: public ktest::Fixture<HookedFixture> {
+class HookedFixture: public ktest::Fixture {
   public:
     void SetUp() {
         LOG.push_back("fixture-setup");
@@ -311,7 +324,7 @@ TEST(KtestFixtureMacro, ExpansionShape) {
     // The expansion's pieces, checked the only way a host can: by name.
     static_assert(std::is_base_of_v<LifecycleFixture, LifecycleFixture_Orderly_Test>,
                   "the macro derives the test's class from the fixture");
-    static_assert(std::is_base_of_v<ktest::Fixture<LifecycleFixture>, LifecycleFixture>,
+    static_assert(std::is_base_of_v<ktest::Fixture, LifecycleFixture>,
                   "the fixture class roots itself in its own Fixture base");
     auto const &record = LifecycleFixture_Orderly_Test::record;
     EXPECT_STREQ(record.name, "LifecycleFixture.Orderly");
@@ -437,6 +450,17 @@ TEST(KtestWorkers, EveryFailedCheckOfAWorkerIsTheTests) {
     EXPECT_EQ(outcome.failures, WORKERS * CHECKS_PER_WORKER);
     EXPECT_EQ(FAILURES.size(), WORKERS * CHECKS_PER_WORKER);
     EXPECT_EQ(FRAMEWORK_ERRORS, usize{0});
+}
+
+TEST(KtestFixtureLifecycle, AFixtureMadeFromAnotherRunsItsOwnSetUp) {
+    LOG.clear();
+    FAILURES.clear();
+    auto const outcome = run_record(RefinedFixture_RunsItsOwnSetUp_Test::record);
+    EXPECT_EQ(outcome.failures, usize{0});
+    ASSERT_EQ(LOG.size(), usize{3});
+    EXPECT_EQ(LOG[0], "setup");
+    EXPECT_EQ(LOG[1], "refined-setup");
+    EXPECT_EQ(LOG[2], "body");
 }
 
 TEST(KtestFixtureLifecycle, SetUpOnlyFixtureKeepsTheDefaultTearDown) {
