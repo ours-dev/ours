@@ -9,7 +9,6 @@
 #include <lockdep/lock_policy.hpp>
 #include <lockdep/state_saver.hpp>
 #include <lockdep/thread_lock_state.hpp>
-#include <ustl/util/noncopyable.hpp>
 
 namespace ours {
 /// Re-export lockdep's guard vocabulary and option tags into `namespace ours`
@@ -63,7 +62,9 @@ class TA_SCOPED_CAPABILITY SharedGuard final {
     }
 
   private:
-    USTL_NO_MOVEABLE_AND_COPYABLE(SharedGuard);
+    SharedGuard(SharedGuard const &) = delete ("one guard releases the lock once");
+    auto operator=(SharedGuard const &)
+        -> SharedGuard & = delete ("one guard releases the lock once");
 
     TA_NO_THREAD_SAFETY_ANALYSIS auto guard() -> void {
         if constexpr (lockdep::LOCK_VALIDATION_ENABLED) {

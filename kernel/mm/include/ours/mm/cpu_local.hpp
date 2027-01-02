@@ -19,7 +19,6 @@
 #include <arch/auto_interrupt_disabler.hpp>
 #include <ustl/function/invoke.hpp>
 #include <ustl/util/nonconstructible.hpp>
-#include <ustl/util/noncopyable.hpp>
 
 #define CPU_LOCAL LINK_SECTION(".init.data.cpu_local") USED
 #define CPU_LOCAL_SPECIAL(GROUP) LINK_SECTION(".init.data.cpu_local" GROUP) USED
@@ -324,7 +323,9 @@ class CpuLocal::ScopedInstall final {
     }
 
   private:
-    USTL_NO_MOVEABLE_AND_COPYABLE(ScopedInstall);
+    ScopedInstall(ScopedInstall const &) = delete ("the old base is put back once");
+    auto operator=(ScopedInstall const &)
+        -> ScopedInstall & = delete ("the old base is put back once");
 
     /// What the base register held when the object was made.
     isize m_saved;
@@ -451,7 +452,8 @@ class CpuLocal::PerCpu final {
   private:
     PerCpu(VirtAddr handle, usize count) : m_handle(handle), m_count(count) {}
 
-    USTL_NOCOPYABLE(PerCpu);
+    PerCpu(PerCpu const &) = delete ("one handle owns the allocation: move it");
+    auto operator=(PerCpu const &) -> PerCpu & = delete ("one handle owns the allocation: move it");
     VirtAddr m_handle;
     usize m_count;
 };
@@ -561,7 +563,9 @@ class CpuLocal::Pinned final {
     }
 
   private:
-    USTL_NO_MOVEABLE_AND_COPYABLE(Pinned);
+    Pinned(Pinned const &) = delete ("the pin ends with the scope that made it");
+    auto operator=(Pinned const &)
+        -> Pinned & = delete ("the pin ends with the scope that made it");
 
     /// Declared first because members are initialised in declaration order and destroyed in
     /// reverse: the saver is constructed before the resolve below and destroyed after everything

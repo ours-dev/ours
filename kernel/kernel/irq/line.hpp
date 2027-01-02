@@ -16,7 +16,6 @@
 #include <lockdep/lock_class.hpp>
 #include <ustl/option.hpp>
 #include <ustl/util/enum_bits.hpp>
-#include <ustl/util/noncopyable.hpp>
 
 namespace ours::irq {
 /// One interrupt line, its descriptor: its flags, its hardware data, its flow and the list of
@@ -39,7 +38,8 @@ namespace ours::irq {
 class Line final {
   public:
     Line(HIrqNum source, VIrqNum id);
-    USTL_NO_MOVEABLE_AND_COPYABLE(Line);
+    Line(Line const &) = delete ("its registrations are linked into it");
+    auto operator=(Line const &) -> Line & = delete ("its registrations are linked into it");
 
     /// Binds the line to the controller that drives its pin, and gives it the flow that suits how
     /// the controller says the pin signals now (edge if it cannot say). Called once, by the line

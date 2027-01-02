@@ -15,7 +15,6 @@
 #include <ustl/collections/intrusive/list.hpp>
 #include <ustl/option.hpp>
 #include <ustl/rc.hpp>
-#include <ustl/util/noncopyable.hpp>
 
 namespace ours::object {
 /// How a handle's base value is laid out (docs/architecture/object/handle-lookup.md).
@@ -216,7 +215,8 @@ class Handle final {
         m_table_koid.store(koid, std::memory_order_relaxed);
     }
 
-    USTL_NOCOPYABLE(Handle);
+    Handle(Handle const &) = delete ("a handle is its slot of the arena");
+    auto operator=(Handle const &) -> Handle & = delete ("a handle is its slot of the arena");
 
   private:
     Handle(ustl::Arc<Dispatcher> dispatcher, Rights rights, u32 base_value,
@@ -316,7 +316,10 @@ class KernelHandle final {
         }
     }
 
-    USTL_NOCOPYABLE(KernelHandle);
+    KernelHandle(KernelHandle const &) =
+        delete ("a copy would be a holder nobody counted: move it");
+    auto operator=(KernelHandle const &)
+        -> KernelHandle & = delete ("a copy would be a holder nobody counted: move it");
 
   private:
     friend class Dispatcher;
