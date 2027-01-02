@@ -64,6 +64,35 @@ When shaping an interface, ask:
 - **One adapter is a hypothetical seam; two adapters make a real one.** Do not
   introduce a seam or virtual interface for a single concrete user.
 
+## Five Shallow-Module Smells
+
+Refactor a boundary whenever you see two or more of these:
+1. **Pass-through layer:** wrapper methods forward arguments unchanged to an
+   inner object and add no invariant, translation, or lifetime guarantee.
+1. **Temporal coupling:** callers must call `init()`, `prepare()`, `arm()`, and
+   `commit()` in a secret order, or remember a paired `release()` manually.
+1. **Information leakage:** two modules both know the same wire layout, locking
+   order, bit encoding, or sentinel value so one change forces synchronized
+   edits in both.
+1. **Flag-driven branching:** a public function takes booleans or mode enums
+   just to behave differently for two callers that really want two focused
+   operations (or a deeper internal policy).
+1. **Friend-test backdoors:** tests must inspect private fields or call
+   internal helpers because the public seam cannot express the scenario.
+
+## The 4-Step Module Deepening Protocol
+
+1. **Map callers and invariants:** list every call site and write down the exact
+   invariant each caller currently maintains by hand.
+1. **Absorb invariants into types or the module:** move ordering rules into
+   RAII guards/proof tokens, move validation inside constructors/factories, and
+   collapse multi-step call sequences into one atomic operation.
+1. **Place the seam at the right abstraction boundary:** extract a pure `:core`
+   library (host-testable, injected clock/sink/storage) or a narrow ops table
+   only where two real implementations or a host-test seam justify it.
+1. **Run the deletion test:** delete every wrapper, adapter, or helper that no
+   longer hides an invariant, and verify tests now cross only the public seam.
+
 ## Designing for testability
 
 1. **Inject dependencies at the seam rather than hard-coding globals:**
@@ -91,9 +120,14 @@ When shaping an interface, ask:
 - **"Interface" as public method syntax alone:** ignores locking, lifetime,
   and ordering preconditions that callers must obey.
 
-## Going deeper
+## Going deeper & Companion Design Skills
 
 - **Deepening a cluster given its dependencies:** see
   [DEEPENING.md](DEEPENING.md).
 - **Exploring radically different interfaces in parallel:** see
   [DESIGN-IT-TWICE.md](DESIGN-IT-TWICE.md).
+- **Cross-subsystem architecture & service decomposition:**
+  `system-architecture`.
+- **IPC, wire ABI & capability contracts:** `protocol-and-api-design`.
+- **Resource budgets & fault-domain FMEA:** `failure-and-budget-design`.
+- **In-kernel execution contexts, locks & reclamation:** `kernel-design`.
