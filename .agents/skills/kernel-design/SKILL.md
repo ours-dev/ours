@@ -1,143 +1,189 @@
 ---
 name: kernel-design
-description: Design judgments and settled decisions for the ours kernel and system layers. Load before designing, changing or reviewing a mechanism or interface in kernel/ or system/ — where something goes, what its caller sees, its states, locking or lifetime, or Zircon vs Linux ("which layer should X go in", "how should X work", "X 该放哪一层", "X 怎么设计", "给个思路", "帮我 review 一下") — including syscalls and kernel objects, userabi, memory management, CpuLocal, scheduler and locking, timers, interrupts, phys and boot, userboot/init and filesystems. Not needed for a local fix that changes no interface, state, lock or lifetime.
+description: Kernel architecture and design decision framework for the ours microkernel and system layers. Load before designing, changing, or reviewing any mechanism, subsystem boundary, state machine, concurrency/locking protocol, lifetime/reclamation scheme, or architectural trade-off in kernel/ or system/ ("which layer should X go in", "how should X work", "X 该放哪一层", "X 怎么设计", "给个思路", "帮我 review 一下") — including syscalls and kernel objects, userabi, memory management, CpuLocal, scheduler and locking, timers, interrupts, CPU hotplug, phys and boot, userboot/init and namespaces. Not for local bug fixes that change no interface, state, lock, or lifetime, and not for C++ coding style or naming (use modern-cpp-development for those).
 ---
 
 # Kernel Design
 
-A design is made in seven steps. Each produces something the next one works
-on, and each has a test that fails it. Do them in order; a step that fails
-goes back to the one that fed it, not forward with a note.
+This skill supports **kernel architecture and mechanism decisions**: where a
+responsibility lives, who owns an invariant, which execution contexts and locks
+cover a transition, how concurrent teardown avoids use-after-free, what happens
+on fault or OOM reentrancy, and why one mechanism beats a structural
+alternative.
 
-Before step 1, read the matching reference below, the code, and how Zircon
-does it (Linux where the references say so).
+It is **not** a C++ style, naming, or coding-experience guide. Language idioms,
+type-level enforcement, ABI attributes, and naming live in
+`modern-cpp-development`.
 
-## 1. Requirements
+## Reference Map
 
-Produce: who calls, each operation they need, what they observe, and what the
-subsystem must support later. Say what every other view of the same data
-observes. A stub, an unused enum or an undefined declaration near the work is
-a requirement.
+Read the decision frameworks that match your problem, plus the ADR file for the
+subsystem you are touching (not all four at once):
 
-Fails when an operation has no caller you can name, now or planned.
+**Decision frameworks (how to make kernel choices)**
 
-## The user's design
+| Need | Reference |
+|------|-----------|
+| Execution context rules, sync primitive selection, global lock-order DAG | [references/contexts-and-locking.md](references/contexts-and-locking.md) |
+| Core OS trade-off playbooks (boundaries, reclamation, atomicity, scaling, OOM, Zircon vs Linux) | [references/design-playbooks.md](references/design-playbooks.md) |
+| Adversarial stress-testing against the 8 kernel killers and option comparison rubric | [references/adversarial-checklist.md](references/adversarial-checklist.md) |
 
-For a design that [docs/goals.md](../../../docs/goals.md) gives to the user
-first, stop here. Hand over the requirements and the current state: the
-callers, the code and the settled decisions that bind it. Leave out how
-Zircon or Linux does it and every design or leaning of your own, and wait.
+**Subsystem Architectural Decision Records (settled boundaries and invariants)**
 
-When theirs is in, run steps 2 to 7 yourself. Put each step's "fails when"
-to their design as well as to yours, say where the two differ in owner,
-states or lock, and add the row to the record in `docs/goals.md`.
+| Subsystem | Reference |
+|-----------|-----------|
+| Syscalls, kernel objects, handles/badges, IPC, vDSO, layering, trust boundaries | [references/layering.md](references/layering.md) |
+| PMM, MemMap, VMM, COW, reclaim, CpuLocal, kernel heap | [references/mm.md](references/mm.md) |
+| Scheduler, ChainLock/PI, thread lifetime, IRQ, time, CPU hotplug, idle, prof | [references/task.md](references/task.md) |
+| Boot chain, phys, image layout, userboot/init, capability namespaces | [references/boot.md](references/boot.md) |
 
-## 2. Objects
+## Mode A: User-First Design (`docs/goals.md`)
 
-Produce: for each object the design touches, what it owns, which invariants
-it keeps, and what it never does.
+For any `kernel/` design that changes an **interface, state machine, lock, or
+lifetime**, [docs/goals.md](../../../docs/goals.md) gives the first design to
+the user:
 
-Fails when an invariant needs two objects to keep it and neither is named as
-its owner, or when a new object owns no invariant.
+1. Produce **Stage 1 only** (requirements, current code state, and the relevant
+   hard constraints from `contexts-and-locking.md` and the subsystem ADR).
+1. Withhold your own design, leanings, and Zircon/Linux prescriptions, and wait
+   for the user's design (objects, states x operations, locks, one alternative).
+1. Once their design is in, run Stages 2 through 6 on **both** their design and
+   an independent design of your own. Stress-test both with
+   [adversarial-checklist.md](references/adversarial-checklist.md), compare
+   them on owner, state split, locking, and trade-offs, and add a row to the
+   record in `docs/goals.md`.
 
-## 3. States × operations
+## Mode B: The 6-Stage Kernel Design Protocol
 
-Produce: a table. Rows are the states that differ in what must happen, the
-columns are the operations, teardown included, and the argument cases that
-behave differently. Every cell says the result, an error by name, or "cannot
-happen" with what makes it so. Look for the one question that decides a whole
-column: it is often the invariant.
+Run all six stages in order for direct design or architecture review. Each
+stage has a failure gate; a failed gate sends the design back to the stage that
+fed it rather than forward with a caveat.
 
-Fails on an empty cell, or on "should not happen" with nothing enforcing it.
-Too many cells to fill is a finding: restrict which objects may take the
-operation, and run the step again.
+### 1. Frame Requirements and Decision Axes
 
-## 4. Concurrency
+Produce:
+- Callers (now and planned), observable semantics for every view of the data,
+  and any nearby stubs or unused enums (scaffolding is a requirement, not dead
+  code).
+- Which **kernel decision axes** are active (from
+  [design-playbooks.md](references/design-playbooks.md)): trust/layer boundary,
+  concurrent reclamation, execution context and locking, multi-object
+  atomicity, memory/fault reentrancy, or SMP scalability.
+- Applicable hard constraints from the subsystem ADR and the Global Lock DAG.
 
-Produce: for each cell that changes state, the context it runs in, the lock
-that covers it from the check to the change, and the lock order. Say what
-work is bounded and may run with interrupts off.
+**Fails when:** an operation has no named caller, an active decision axis is
+unidentified, or a settled ADR constraint is ignored without explicit grounds
+to reopen it.
 
-Fails when two operations can interleave on one object and you cannot say
-which wins and what the loser sees, or whether an operation over a range can
-be seen half done.
+### 2. Ownership, State Space, and Boundaries
 
-## 5. Failure and undo
+Produce:
+- **Object ownership:** for each object touched, what it owns, what invariants
+  it maintains, and what it explicitly never does. Dependency direction must
+  flow downward; lower layers notify upward only via registered signals,
+  callbacks, or hooks.
+- **States x Operations matrix:** rows are externally or concurrency-distinct
+  states (including transitional states like `Publishing`/`Dying`/`Inactive`),
+  columns are all operations including teardown, revocation, and boundary
+  inputs. Every cell states the outcome, exact `Status`, or "cannot happen"
+  with what prevents it.
 
-Produce: each step that can fail (allocation, a fault from a source, a copy
-to the user, being killed), and the state it leaves.
+**Fails when:** an invariant needs two objects with no single owner, a new
+object owns no invariant, any cell is empty or says "should not happen" without
+an enforcer, or too many cells exist (restrict which objects accept the
+operation first).
 
-Fails when that state is not a row of the step 3 table.
+### 3. Execution Context, Locking, and Safe Reclamation
 
-## 6. Alternatives and choice
+Consult [contexts-and-locking.md](references/contexts-and-locking.md) and
+[design-playbooks.md](references/design-playbooks.md):
+- Place every operation on the **Execution Context Matrix** (IRQ, preempt-off,
+  spinlock, thread, user-copy-faultable, early boot, hotplug) and verify every
+  call it makes (allocation flags, wakeups, IPIs, locks) is legal there.
+- Choose synchronization primitives using the decision tree and verify every
+  nesting edge against the **Global Lock-Order DAG**.
+- State the **safe reclamation protocol** proving concurrent readers (lockless,
+  RCU, IRQ, other CPUs) cannot observe a freed object during teardown.
+- State what work is bounded under spinlocks or with interrupts disabled.
 
-Produce: a second design that differs in structure — other owner, other
-states or other lock — and what each costs on the common path and on the
-others. When what already exists can be composed into the operation, that is
-one of the two. Recommend one. List separately the choices that are the
-user's.
+**Fails when:** any path may sleep in an atomic context, any lock edge inverts
+the Global Lock DAG, two concurrent operations on one object have an undefined
+winner/loser outcome, or teardown can race a concurrent reader.
 
-Fails when the second design is one nobody would build.
+### 4. Failure, Reentrancy, and Rollback Semantics
 
-## 7. What holds each rule
+Produce:
+- Every fallible or reentrant point: heap/PMM OOM, user-copy page fault, pager
+  wait, thread kill/suspend, revocation, or CPU offline.
+- The exact protocol at each point (prepare-then-commit, drop-lock-and-retry,
+  `ShouldWait`, undo-by-identity, or deferred release) and the resulting state.
 
-Produce: a table of the chosen design's rules. They are already written: the
-invariants of step 2, every "cannot happen" of step 3, the lock and context of
-step 4, the undo of step 5. For each, say what holds it, looked up by its
-question in
-[techniques.md](../language/modern-cpp-development/references/techniques.md):
+**Fails when:** a failure leaves a state absent from Stage 2's table, leaks a
+resource/reservation, holds a lock across a blocking fault or pager wait, or
+leaves a range half-modified in an unrecoverable or unobservable state.
 
-| Rule | Who could break it | Held by | If not the compiler, why not |
-|---|---|---|---|
+### 5. Adversarial Stress Test (The 8 Kernel Killers)
 
-Several rules on one object usually mean a combination:
-[combinations.md](../language/modern-cpp-development/references/combinations.md)
-has whole ones. For raw memory, ABI, or lifetime boundaries check
-[memory-abi-and-safety.md](../language/modern-cpp-development/references/memory-abi-and-safety.md);
-for atomics, fences, or lock annotations check
-[concurrency-and-locking.md](../language/modern-cpp-development/references/concurrency-and-locking.md).
-Only then write the interface in C++.
+Run every applicable item in
+[adversarial-checklist.md](references/adversarial-checklist.md):
+1. Interrupt / NMI / preemption reentrancy
+1. Cross-CPU concurrent teardown and UAF
+1. Lock-order inversion and sleeping-while-atomic
+1. User-copy fault, pager wait, and OOM reentrancy
+1. CPU hotplug and offline-target races
+1. User trust boundary, TOCTOU, and capability revocation
+1. Unbounded critical sections, livelock, and starvation
+1. Partial failure and cross-CPU observability
 
-Fails when a rule is held by an `ASSERT` or a comment and no technique is named
-that was looked at and why it does not fit. Fails also when a technique is in
-the interface and no rule in the table asks for it.
+For protocols with multi-lock backoff, lockless transitions, wait-queue/switch
+interleavings, or RCU reclamation races, model and check invariants with the
+`formal-verify` skill before writing code.
 
-## Writing it down
+**Fails when:** an applicable killer has no concrete mechanism or invariant
+closing it.
 
-A design that is not small goes in `.agents/tasks/<topic>/DESIGN.md`, with
-the step 3 table in it. For a risky interleaving in step 4, model it with
-`formal-verify`. To review a design or code, run the same seven against what is
-there, report what fails, and take the method from `cpp-code-review`.
+### 6. Structural Alternatives, Trade-offs, and Interface Encoding
 
-## Settled decisions
+Produce:
+- At least **two structurally distinct designs** (different owner, state split,
+  lock granularity, or reclamation scheme; composing existing mechanisms counts
+  as one).
+- A **trade-off comparison** across the six OS axes in
+  [adversarial-checklist.md](references/adversarial-checklist.md):
+  invariant simplicity, SMP contention/scaling, worst-case IRQ-off/tail
+  latency, memory/pin footprint, failure/rollback complexity, and evolution
+  headroom.
+- One concrete recommendation, with user-owned policy choices separated.
+- **Interface encoding (only after the mechanism is chosen):** map every rule
+  from Stages 2 to 5 to its strongest compile-time or runtime holder using
+  `modern-cpp-development` (`references/techniques.md`,
+  `references/memory-abi-and-safety.md`,
+  `references/concurrency-and-locking.md`, `references/combinations.md`):
 
-Read the matching reference before proposing a change in its domain; what is
-settled there is not reopened without a new reason. A new entry says what was
-decided and why not the alternative. How the mechanism works belongs in the
-code's comments or `docs/design/`.
+  | Rule | Who could break it | Held by | If not the compiler, why not |
+  |------|--------------------|---------|------------------------------|
 
-| Domain | Reference |
-|---|---|
-| syscalls, kernel objects, userabi, vDSO, layering, trust boundaries | [references/layering.md](references/layering.md) |
-| physical memory, MemMap, VmObject, user copies, CpuLocal, allocators | [references/mm.md](references/mm.md) |
-| scheduler, threads, locking, wait queues, interrupts, timers, prof | [references/task.md](references/task.md) |
-| phys, boot shim, physload, linker script, boot options, userboot/init, filesystems | [references/boot.md](references/boot.md) |
-| naming conventions across kernel and system | [references/naming.md](references/naming.md) |
+**Fails when:** the second option is a strawman, a rule is left to `ASSERT` or
+a comment without checking whether a type/annotation can hold it, or a C++
+technique is added with no rule demanding it.
 
-For C++ naming and language conventions, follow
-[modern-cpp-development](../language/modern-cpp-development/SKILL.md) and its
-[conventions](../language/modern-cpp-development/references/conventions.md),
-with Zircon as secondary reference.
+## Recording Decisions and ADR Hygiene
+
+- Non-trivial designs live in `.agents/tasks/<topic>/DESIGN.md` (with the
+  Stage 2 state table, Stage 3 lock/reclamation proofs, and Stage 6 trade-off
+  matrix), graduating to `docs/design/` once accepted.
+- Update a subsystem file in `references/` **only** for a settled architectural
+  decision: what boundary, invariant, or lock order was chosen, what
+  alternative was rejected and why, and a link to its design doc. Never append
+  implementation walkthroughs, superseded history, or naming/style trivia here.
 
 ## Hands Off
 
-- The Fair/EEVDF discipline (`kernel/kernel/task/fair.cpp` and
-  `kernel/include/ours/task/fair.hpp`) belongs to the user: make no
-  edits of any kind, including mechanical renames. Open a ticket for any
-  bug found instead (`./ours ticket new`).
-- An empty class, stub function, or uncalled init step is often
-  scaffolding for planned work. Never delete one as cleanup; ask or
-  leave it alone.
-- `WEAK_LINK` on a generic implementation (such as libc `mem*` or NUMA
-  stubs) is the hook for a later arch-optimised strong definition. Keep
-  it.
+- **Fair/EEVDF (`kernel/kernel/task/fair.cpp`, `fair.hpp`):** owned by the
+  user; make no edits of any kind. Open a ticket (`./ours ticket new`) for any
+  bug found.
+- **Intentional scaffolding:** empty classes, stub functions, undefined
+  declarations, or unused enums often encode planned requirements. Never delete
+  as cleanup without asking.
+- **`WEAK_LINK` generic implementations:** hooks for future arch-optimised
+  definitions; keep them.

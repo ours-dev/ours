@@ -9,11 +9,19 @@ ternaries and `#pragma once`.
 ## Naming
 
 1. Follow Rust naming conventions as the default for project interfaces (user
-   decision, 2026-11-04). Use `UpperCamelCase` for types and enum variants and
-   `snake_case` for functions. Treat Zircon as a secondary reference for domain
-   vocabulary where the interface semantics match. Preserve established local
-   spellings such as `VmObjectPaged::with_source()` and
-   `VmCowPages::with_source()`.
+   decision, 2026-11-04). Use short `UpperCamelCase` nouns for core types and
+   enum variants (`Channel`, `Vma`, `Mount`) and `snake_case` for methods
+   (`as_`/`into_`/`to_` conversions, `is_` predicates, `new` or the type's own
+   name for factories). Treat Zircon as a secondary reference where semantics
+   match, and preserve established local spellings (`with_source()`, `Vma`
+   rather than `Vmar`).
+   - Hardware and firmware nouns (`pin`, `line`, `GSI`, `INTID`, `NSID`) come
+     from their specs, not application-architecture suffixes (`DescTable` is
+     not a `Store`).
+   - Wire-protocol names keep the platform family prefix (`ours.block.Block`)
+     regardless of C++ namespace; C ABI vDSO symbols stay `ours_<name>`.
+   - **The delete test:** a helper abstraction earns its name only if deleting
+     it would force callers to duplicate an invariant or check.
 
 1. Naming first. When a change could improve naming, types, or interfaces, do
    the naming. A wrong name misleads every future reader and costs nothing to
