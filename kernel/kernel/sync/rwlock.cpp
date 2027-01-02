@@ -161,7 +161,8 @@ auto RwLock::acquire_slowpath(WaitMode const mode) -> void {
     };
 
     // Only serve_waiters() ends a wait here, and it has made this thread a holder.
-    auto const status = OwnedWaitQueue::park(curr, time::Deadline::infinite(), attempt);
+    auto const status =
+        task::WaitQueueBase::park_transaction(curr, time::Deadline::infinite(), attempt);
     ASSERT(status == Status::Ok, "a wait with no deadline failed to start");
 }
 

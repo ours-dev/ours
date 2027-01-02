@@ -307,7 +307,7 @@ auto WaitQueue::park_thread(Thread *thread, time::Deadline deadline, ThreadSigna
         }
         return ustl::none();
     };
-    return park(thread, deadline, attempt);
+    return park_transaction(thread, deadline, attempt);
 }
 
 auto WaitQueue::assert_may_notify() -> void {

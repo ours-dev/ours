@@ -21,15 +21,6 @@ struct WaitQueueTestAccess {
                                                  ThreadSignals::None, Interruptible::No);
     }
 
-    /// The park that holds nothing while it waits.
-    ///
-    /// Returns:
-    ///   - as WaitQueueBase::park().
-    template <typename Attempt>
-    static auto park(Thread *current, time::Deadline deadline, Attempt &&attempt) -> Status {
-        return WaitQueueBase::park(current, deadline, static_cast<Attempt &&>(attempt));
-    }
-
     /// The second half of a park by itself, for a test that keeps the CPU between the halves.
     ///
     /// Returns:

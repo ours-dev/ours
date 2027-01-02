@@ -111,8 +111,6 @@ class OwnedWaitQueue final: public WaitQueueBase {
     auto park_and_assign_owner(Thread *const curr, Thread *new_owner, time::Deadline const &,
                                Interruptible) -> Status;
 
-    using WaitQueueBase::park;
-
     /// What a replacement of the queue's owner holds once it has every lock it writes under.
     struct OwnerReplacement {
         /// The owner the queue gets: the one asked for, or null when that one would have closed a

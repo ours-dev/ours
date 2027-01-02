@@ -246,7 +246,8 @@ namespace {
             }
             return ustl::none();
         };
-        park.status = task::WaitQueueTestAccess::park(curr, time::Deadline::infinite(), enqueue);
+        park.status =
+            task::WaitQueueBase::park_transaction(curr, time::Deadline::infinite(), enqueue);
         {
             arch::AutoInterruptDisabler const no_interrupts;
             park.came_back_holding_nothing =

@@ -532,7 +532,7 @@ namespace {
 
     KTEST(WaitQueue, AParkThatHoldsNothingAndIsAnsweredDoesNotPark) {
         auto *const current = task::Thread::Current::get();
-        auto const status = task::WaitQueueTestAccess::park(
+        auto const status = task::WaitQueueBase::park_transaction(
             current, time::Deadline::infinite(),
             []() -> ParkAnswer { return ustl::some(Status::ShouldWait); });
 
@@ -544,7 +544,7 @@ namespace {
         task::WaitQueue queue;
         auto *const current = task::Thread::Current::get();
         auto const deadline = time::Deadline::at(time::SteadyClock::now() + TIMEOUT);
-        auto const status = task::WaitQueueTestAccess::park(
+        auto const status = task::WaitQueueBase::park_transaction(
             current, deadline, [&queue] { return queue_current(queue); });
 
         EXPECT_EQ(status, Status::TimeOut, "the timer takes the waiter out");

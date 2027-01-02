@@ -348,7 +348,8 @@ auto Mutex::take_or_park(task::Thread *current_thread, WokenFrom &woken_from, bo
                                                       *locked, task::Interruptible::No, place);
     };
 
-    auto const status = OwnedWaitQueue::park(current_thread, time::Deadline::infinite(), attempt);
+    auto const status =
+        task::WaitQueueBase::park_transaction(current_thread, time::Deadline::infinite(), attempt);
     if (settled) {
         return *settled;
     }
