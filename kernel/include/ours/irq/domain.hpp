@@ -6,7 +6,7 @@
 #include <ours/irq/controller.hpp>
 #include <ours/irq/types.hpp>
 #include <ours/status.hpp>
-#include <ours/task/irq_rcu.hpp>
+#include <ours/sync/irq_rcu.hpp>
 
 #include <ustl/option.hpp>
 #include <ustl/views/span.hpp>
@@ -34,7 +34,7 @@ class DomainEndpoint final {
 
   private:
     friend class DomainRegistry;
-    task::IrqRcuPointer<Domain> m_domain;
+    sync::IrqRcuPointer<Domain> m_domain;
 };
 
 /// Register a complete source set. Controller operations and context outlive

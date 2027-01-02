@@ -17,6 +17,7 @@ if (toolchain_environment == "kernel") {
       "//kernel/lib/sampler:request",
 
       # A steal's threshold is that of the domain both CPUs share.
+      "//kernel/lib/sched_balance:headers",
       "//kernel/lib/sched_domain:headers",
       "//kernel/mm:headers",
       "//system/lib/lockdep",
@@ -38,12 +39,24 @@ if (toolchain_environment == "kernel") {
   }
 }
 
+# Pure bounded record of a run queue's thread-count changes. Header-only and
+# host-testable so both the scheduler and :judge can use it directly.
+cpp_interface("count_log") {
+  public = [ "include/sched_checker/count_log.hpp" ]
+  public_configs = [ ":kernel_include" ]
+  public_deps = [
+    "//system/lib/ustl:headers",
+    "//system/public",
+  ]
+  visibility = [ "*" ]
+}
+
 # The verdict on one suspect. Pure, so it builds in the host toolchain too,
 # where its tests run.
 cpp_interface("judge") {
   public = [ "include/sched_checker/judge.hpp" ]
-  public_configs = [ ":kernel_include" ]
   public_deps = [
+    ":count_log",
     "//system/lib/ustl:headers",
     "//system/public",
   ]
@@ -53,12 +66,14 @@ cpp_interface("judge") {
 # Host unit tests; wired into //:default.
 group("tests") {
   testonly = true
-  public_deps = [ "test:judge($host_toolchain)" ]
+  public_deps = [
+    "test:count_log($host_toolchain)",
+    "test:judge($host_toolchain)",
+  ]
 }
 
-# judge.hpp includes <ours/task/count_log.hpp>, which is the kernel's. A
-# dependant in the kernel has the path already; one in the host toolchain does
-# not.
+# count_log.hpp includes <ours/chrono.hpp>, which is the kernel's. A dependant
+# in the kernel has the path already; one in the host toolchain does not.
 config("kernel_include") {
   include_dirs = [ "//kernel/include" ]
 }

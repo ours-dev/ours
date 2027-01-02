@@ -7,7 +7,7 @@
 
 #include <ours/cpu_mask.hpp>
 #include <ours/task/scheduler_profiles.hpp>
-#include <ours/task/steal_budget.hpp>
+#include <sched_balance/steal_budget.hpp>
 
 namespace ktest {
 
@@ -27,7 +27,7 @@ class TestEnvironmentGuard final {
     ours::CpuMask m_hard_affinity;
     ours::CpuMask m_soft_affinity;
     ours::task::BaseProfile m_base_profile;
-    std::array<usize, ours::task::NUM_KNOBS> m_knobs{};
+    std::array<usize, sched_balance::NUM_KNOBS> m_knobs{};
 };
 
 } // namespace ktest

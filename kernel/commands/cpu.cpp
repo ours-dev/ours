@@ -5,11 +5,11 @@
 //
 //   cpu status          what runs the kernel (bare metal, hypervisor, emulator), then each CPU's
 //                       online and active state and its idle thread's state
-//   cpu offline <cpu>   task::take_cpu_offline()
-//   cpu online <cpu>    task::bring_cpu_online()
+//   cpu offline <cpu>   take_cpu_offline()
+//   cpu online <cpu>    bring_cpu_online()
 #include <ours/cpu.hpp>
+#include <ours/cpu_hotplug.hpp>
 #include <ours/cpu_mask.hpp>
-#include <ours/task/cpu_hotplug.hpp>
 #include <ours/task/idle_power_thread.hpp>
 #include <ours/task/scheduler.hpp>
 #include <ours/time/clock.hpp>
@@ -85,10 +85,9 @@ namespace {
         }
         auto const cpu = static_cast<CpuNum>(values.get<u64>("cpu"));
         auto const result =
-            which == "offline"
-                ? task::take_cpu_offline(
-                      cpu, time::Deadline::at(time::SteadyClock::now() + STOP_WORKERS_WITHIN))
-                : task::bring_cpu_online(cpu);
+            which == "offline" ? take_cpu_offline(cpu, time::Deadline::at(time::SteadyClock::now() +
+                                                                          STOP_WORKERS_WITHIN))
+                               : bring_cpu_online(cpu);
         if (result != Status::Ok) {
             log::warn("cpu {} {}: {}", which, cpu, to_string(result));
             return 1;

@@ -6,7 +6,6 @@
 #include <ours/task/scheduler.hpp>
 #include <ours/task/scheduler_profiles.hpp>
 #include <ours/task/scheduler_state.hpp>
-#include <ours/task/steal_budget.hpp>
 #include <ours/task/steal_policy.hpp>
 #include <ours/task/thread.hpp>
 #include <ours/time/clock.hpp>
@@ -14,6 +13,7 @@
 #include <algorithm>
 #include <span>
 
+#include <sched_balance/steal_budget.hpp>
 #include <sched_domain/sched_domain.hpp>
 
 namespace ours::task {

@@ -6,8 +6,8 @@
 #include <ours/irq/domain.hpp>
 #include <ours/irq/types.hpp>
 #include <ours/status.hpp>
+#include <ours/sync/irq_rcu.hpp>
 #include <ours/sync/spin_lock.hpp>
-#include <ours/task/irq_rcu.hpp>
 
 #include <kernel/kernel/irq/domain.hpp>
 #include <lockdep/lock_class.hpp>
@@ -36,20 +36,20 @@ class DomainRegistry final {
     [[nodiscard]]
     auto unregister_domain(DomainId id) -> Status;
     [[nodiscard]]
-    auto domain_for(VIrqNum line, task::IrqRcuReadGuard const &guard) const -> Domain *;
+    auto domain_for(VIrqNum line, sync::IrqRcuReadGuard const &guard) const -> Domain *;
     [[nodiscard]]
-    auto find(DomainId id, task::IrqRcuReadGuard const &guard) const -> Domain *;
+    auto find(DomainId id, sync::IrqRcuReadGuard const &guard) const -> Domain *;
     [[nodiscard]]
-    auto irq_for_source(DomainId id, HIrqNum source, task::IrqRcuReadGuard const &guard) const
+    auto irq_for_source(DomainId id, HIrqNum source, sync::IrqRcuReadGuard const &guard) const
         -> VIrqNum;
 
     [[nodiscard]]
-    auto find_line(VIrqNum line, task::IrqRcuReadGuard const &guard) const -> ktl::Result<Line *>;
+    auto find_line(VIrqNum line, sync::IrqRcuReadGuard const &guard) const -> ktl::Result<Line *>;
 
     /// Internal test seam for publication/reclamation checks. Production
     /// controller code can only dispatch through the endpoint.
     [[nodiscard]]
-    static auto published_domain(DomainEndpoint const &endpoint, task::IrqRcuReadGuard const &guard)
+    static auto published_domain(DomainEndpoint const &endpoint, sync::IrqRcuReadGuard const &guard)
         -> Domain *;
 
   private:
@@ -75,7 +75,7 @@ class DomainRegistry final {
     lockdep::Lock<sync::SpinLock> m_lock{lockdep::lock_class<struct IrqDomainRegistryLock>};
     Slot m_slots[CAPACITY] TA_GUARDED(m_lock);
     VIrqNum m_next_id TA_GUARDED(m_lock) = VIrqNum{0};
-    task::IrqRcuPointer<Entry> m_published[CAPACITY];
+    sync::IrqRcuPointer<Entry> m_published[CAPACITY];
 };
 } // namespace ours::irq
 

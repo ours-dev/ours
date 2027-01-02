@@ -7,7 +7,7 @@
 #include <ours/object/exceptionate.hpp>
 #include <ours/object/handle.hpp>
 #include <ours/syscall.hpp>
-#include <ours/task/user_thread_callbacks.hpp>
+#include <ours/task/user_thread.hpp>
 
 #include <gktl/canary.hpp>
 #include <ktl/name.hpp>

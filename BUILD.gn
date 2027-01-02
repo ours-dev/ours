@@ -47,9 +47,9 @@ group("default") {
     "//benches",
 
     # Userspace libraries/examples kept compiling in the default build.
-    "//system/lib/fsio($user_toolchain)",
     "//examples:hello",
     "//examples/hello/protocol($host_toolchain)",
+    "//system/lib/fsio($user_toolchain)",
     "//system/lib/ort/test:ort_smoke($user_toolchain)",
 
     # Machine-readable test and fuzzer manifests generated at `gn gen` time.
@@ -78,11 +78,11 @@ group("host_tests") {
       # Kernel libraries and phys host-side unit tests.
       "//kernel/arch/x86/lib/idle_states:tests",
       "//kernel/arch/x86/lib/page_tables:tests",
+      "//kernel/kernel/task/tests",
       "//kernel/lib/acpi:tests",
-      "//kernel/lib/cpu_topology:tests",
       "//kernel/lib/arch:tests",
+      "//kernel/lib/cpu_topology:tests",
       "//kernel/lib/crashlog:tests",
-      "//system/lib/ecs_cap:tests",
       "//kernel/lib/gktl:tests",
       "//kernel/lib/kshell:tests($host_toolchain)",
       "//kernel/lib/ktest:tests($host_toolchain)",
@@ -90,8 +90,8 @@ group("host_tests") {
       "//kernel/lib/numa/test:tests($host_toolchain)",
       "//kernel/lib/obi:tests",
       "//kernel/lib/sampler:tests",
+      "//kernel/lib/sched_balance:tests",
       "//kernel/lib/sched_checker:tests",
-      "//kernel/kernel/task/tests",
       "//kernel/lib/sched_domain:tests",
       "//kernel/lib/unwind:tests",
       "//kernel/lib/user_copy:tests",
@@ -101,8 +101,10 @@ group("host_tests") {
       "//kernel/phys/lib/bootmem:tests",
       "//kernel/phys/lib/bootshim:tests",
       "//kernel/phys/lib/multiboot:tests",
+      "//system/lib/ecs_cap:tests",
 
       # Userspace libraries, drivers, services, and examples host-side tests.
+      ":concurrent_host_tests",
       "//examples/echo/protocol:tests",
       "//system/app/common:tests",
       "//system/app/cp/test:tests",
@@ -116,7 +118,6 @@ group("host_tests") {
       "//system/lib/block-server:tests",
       "//system/lib/bootfs:tests",
       "//system/lib/component:tests",
-      ":concurrent_host_tests",
       "//system/lib/counters:tests($host_toolchain)",
       "//system/lib/ddk:tests",
       "//system/lib/eftl:tests",

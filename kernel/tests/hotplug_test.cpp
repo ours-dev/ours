@@ -3,7 +3,7 @@
 //
 // Hotplug.TakesACpuOfflineAndBringsItBackTwice: the highest online CPU taken
 // offline, halted, and brought back through the AP trampoline, twice
-// (task::take_cpu_offline(), task::bring_cpu_online(); steps 2 and 3 of
+// (take_cpu_offline(), bring_cpu_online(); steps 2 and 3 of
 // .agents/tasks/archive/2610/cpu-hotplug/PLAN.md). Without CPU hotplug built in, only that
 // both answer NotSupported. What it checks, in order:
 //
@@ -49,6 +49,7 @@
 // would fail selection's assertion, as the design says it must. One that stays
 // runnable is left in the CPU's queue, and runs on once the CPU is back.
 #include <ours/cpu.hpp>
+#include <ours/cpu_hotplug.hpp>
 #include <ours/cpu_hotplug_hook.hpp>
 #include <ours/cpu_mask.hpp>
 #include <ours/dpc.hpp>
@@ -58,7 +59,6 @@
 #include <ours/object/sampler_dispatcher.hpp>
 #include <ours/sampler.hpp>
 #include <ours/task/auto_preempt_disabler.hpp>
-#include <ours/task/cpu_hotplug.hpp>
 #include <ours/task/idle_power_thread.hpp>
 #include <ours/task/scheduler.hpp>
 #include <ours/task/thread.hpp>
@@ -275,7 +275,7 @@ namespace {
                     }),
                     "a thread falls asleep on the CPU");
 
-        auto const offline = task::take_cpu_offline(target, deadline_after(LOST_AFTER));
+        auto const offline = take_cpu_offline(target, deadline_after(LOST_AFTER));
         auto const offline_at = time::SteadyClock::now();
         state.offline.store(true, std::memory_order_release);
         EXPECT_OK(offline, "the CPU goes offline");
@@ -329,7 +329,7 @@ namespace {
                   "a sync_exec() over every possible CPU returns, answered by the online ones");
 
         state.offline.store(false, std::memory_order_release);
-        auto const online = task::bring_cpu_online(target);
+        auto const online = bring_cpu_online(target);
         EXPECT_OK(online, "the CPU comes back");
         if (online != Status::Ok) {
             return false;
@@ -411,7 +411,7 @@ namespace {
         }
         mover->set_cpu_affinity_hard(CpuMask::of(target) | CpuMask::of(helper));
 
-        auto const offline = task::take_cpu_offline(target, deadline_after(LOST_AFTER));
+        auto const offline = take_cpu_offline(target, deadline_after(LOST_AFTER));
         auto const moved =
             offline == Status::Ok && poll_until([] {
                 return MOVER.elsewhere.load(std::memory_order_acquire) != INVALID_CPU_NUM;
@@ -426,7 +426,7 @@ namespace {
                         waited <= MOVED_RUNS_WITHIN,
                     "the CPU goes offline, and the thread runs on the idle CPU at once");
         EXPECT_TRUE(join(threads, mover), "the moved thread is joined");
-        EXPECT_OK(task::bring_cpu_online(target), "the CPU comes back");
+        EXPECT_OK(bring_cpu_online(target), "the CPU comes back");
     }
 
     /// A sampling session across a CPU going offline: stopped while the CPU
@@ -458,10 +458,10 @@ namespace {
         if (!started) {
             return;
         }
-        EXPECT_OK(task::take_cpu_offline(target, deadline_after(LOST_AFTER)),
+        EXPECT_OK(take_cpu_offline(target, deadline_after(LOST_AFTER)),
                   "the CPU goes offline while it samples");
         EXPECT_OK(session.dispatcher()->stop(), "the session stops while the CPU is away");
-        EXPECT_OK(task::bring_cpu_online(target), "the CPU comes back");
+        EXPECT_OK(bring_cpu_online(target), "the CPU comes back");
         EXPECT_TRUE(time::SteadyClock::now() - started_at < Nanoseconds(SAMPLER_MAX_PERIOD),
                     "all within one period, before any of its timers fired");
         EXPECT_TRUE(session.dispatcher()->start() == Status::Ok &&
@@ -515,7 +515,7 @@ namespace {
         auto &idler = IdlePowerThread::Current::get(target);
         auto asked = Status::Ok;
         {
-            Guard guard{task::cpu_hotplug_lock()};
+            Guard guard{cpu_hotplug_lock()};
             asked =
                 idler.transition(IdlePowerThread::State::Offline, deadline_after(WITHDRAW_AFTER));
         }
@@ -535,7 +535,7 @@ namespace {
     /// it stays offline, and a second start brings it back.
     auto check_start_withdrawn(State &state) -> void {
         auto const target = state.target;
-        auto const offline = task::take_cpu_offline(target, deadline_after(LOST_AFTER));
+        auto const offline = take_cpu_offline(target, deadline_after(LOST_AFTER));
         EXPECT_OK(offline, "the CPU goes offline");
         if (offline != Status::Ok) {
             return;
@@ -544,7 +544,7 @@ namespace {
         auto &idler = IdlePowerThread::Current::get(target);
         auto started = Status::Ok;
         {
-            Guard guard{task::cpu_hotplug_lock()};
+            Guard guard{cpu_hotplug_lock()};
             started = idler.transition(IdlePowerThread::State::Running,
                                        time::Deadline::at(time::SteadyClock::now()));
         }
@@ -565,7 +565,7 @@ namespace {
         EXPECT_TRUE(!Cpu::is_online(target) && !task::Scheduler::peek_active_mask().test(target) &&
                         idler.state() == IdlePowerThread::State::Offline,
                     "and stays offline");
-        auto const online = task::bring_cpu_online(target);
+        auto const online = bring_cpu_online(target);
         EXPECT_OK(online, "a second start brings it back");
         if (online != Status::Ok) {
             return;
@@ -592,18 +592,17 @@ namespace {
         }
 
 #ifndef CONFIG_CPU_HOTPLUG
-        EXPECT_TRUE(task::take_cpu_offline(target, deadline_after(LOST_AFTER)) ==
-                            Status::NotSupported &&
-                        task::bring_cpu_online(target) == Status::NotSupported,
+        EXPECT_TRUE(take_cpu_offline(target, deadline_after(LOST_AFTER)) == Status::NotSupported &&
+                        bring_cpu_online(target) == Status::NotSupported,
                     "without CPU hotplug built in, both answer NotSupported");
         return;
 #endif
-        EXPECT_TRUE(task::take_cpu_offline(MAX_CPU, deadline_after(LOST_AFTER)) == Status::InvArgs,
+        EXPECT_TRUE(take_cpu_offline(MAX_CPU, deadline_after(LOST_AFTER)) == Status::InvArgs,
                     "a CPU that is not possible is InvArgs");
-        EXPECT_TRUE(task::take_cpu_offline(time::ClockSource::Default::cpunum(),
-                                           deadline_after(LOST_AFTER)) == Status::NotSupported,
+        EXPECT_TRUE(take_cpu_offline(time::ClockSource::Default::cpunum(),
+                                     deadline_after(LOST_AFTER)) == Status::NotSupported,
                     "the boot CPU is NotSupported");
-        EXPECT_TRUE(task::bring_cpu_online(target) == Status::BadState,
+        EXPECT_TRUE(bring_cpu_online(target) == Status::BadState,
                     "bringing back a CPU that is online is BadState");
 
         auto state = ustl::Box<State>::adopt(new (mm::ALLOC_KERNEL) State());
@@ -649,7 +648,7 @@ namespace {
         auto operator=(BackOnline const &) -> BackOnline & = delete;
         ~BackOnline() {
             if (!Cpu::is_online(m_cpu)) {
-                EXPECT_OK(task::bring_cpu_online(m_cpu), "the CPU is back for the next test");
+                EXPECT_OK(bring_cpu_online(m_cpu), "the CPU is back for the next test");
             }
         }
 
@@ -675,10 +674,9 @@ namespace {
 
         BackOnline const back_online{target};
         for (u32 round = 0; round < ROUNDS; ++round) {
-            ASSERT_OK(task::take_cpu_offline(target, deadline_after(LOST_AFTER)),
-                      "the CPU goes offline");
+            ASSERT_OK(take_cpu_offline(target, deadline_after(LOST_AFTER)), "the CPU goes offline");
             auto const away = lockup_detector::heartbeat(target);
-            ASSERT_OK(task::bring_cpu_online(target), "the CPU comes back");
+            ASSERT_OK(bring_cpu_online(target), "the CPU comes back");
             EXPECT_TRUE(lockup_detector::heartbeat(target) > away,
                         "and has had a heartbeat by the time it is back");
         }
@@ -735,8 +733,7 @@ namespace {
             Enqueue::on(target, SLOW.dpc, held);
             EXPECT_TRUE(poll_until([] { return SLOW.entered.load(std::memory_order_acquire); }),
                         "a Dpc holds one of its workers");
-            EXPECT_TRUE(task::take_cpu_offline(target, deadline_after(WITHDRAW_AFTER)) ==
-                            Status::TimeOut,
+            EXPECT_TRUE(take_cpu_offline(target, deadline_after(WITHDRAW_AFTER)) == Status::TimeOut,
                         "which it does not leave in time");
             EXPECT_TRUE(Cpu::is_online(target), "the CPU stays");
             SLOW.let_go.store(true, std::memory_order_release);
@@ -752,8 +749,8 @@ namespace {
                             static_cast<u32>(level), static_cast<u32>(held));
             }
         }
-        EXPECT_OK(task::take_cpu_offline(target, deadline_after(LOST_AFTER)), "then it goes");
-        EXPECT_OK(task::bring_cpu_online(target), "and comes back");
+        EXPECT_OK(take_cpu_offline(target, deadline_after(LOST_AFTER)), "then it goes");
+        EXPECT_OK(bring_cpu_online(target), "and comes back");
     }
 
     /// The hook below: how often each half ran, and what the online half answers next.
@@ -795,7 +792,7 @@ namespace {
             KTEST_SKIP("no CPU but the boot CPU, nothing to take offline");
         }
 
-        ASSERT_OK(task::take_cpu_offline(target, deadline_after(LOST_AFTER)));
+        ASSERT_OK(take_cpu_offline(target, deadline_after(LOST_AFTER)));
         BackOnline const back_online{target};
         EXPECT_EQ(FirstHook::UP.load(std::memory_order_relaxed), 0);
         // TimeOut too: it is the hook's answer here, not a start that was withdrawn.
@@ -803,7 +800,7 @@ namespace {
             auto const online = FailingHook::ONLINE.load(std::memory_order_relaxed);
             auto const offline = FailingHook::OFFLINE.load(std::memory_order_relaxed);
             FailingHook::ANSWER.store(answer, std::memory_order_relaxed);
-            auto const status = task::bring_cpu_online(target);
+            auto const status = bring_cpu_online(target);
             FailingHook::ANSWER.store(Status::Ok, std::memory_order_relaxed);
 
             EXPECT_TRUE(status == answer, "the caller gets what the hook answered");
@@ -818,7 +815,7 @@ namespace {
             EXPECT_EQ(FirstHook::UP.load(std::memory_order_relaxed), 0, "the one before it is");
         }
 
-        ASSERT_OK(task::bring_cpu_online(target), "it comes back when nothing fails");
+        ASSERT_OK(bring_cpu_online(target), "it comes back when nothing fails");
         EXPECT_EQ(FirstHook::UP.load(std::memory_order_relaxed), 1);
         auto state = ustl::Box<State>::adopt(new (mm::ALLOC_KERNEL) State());
         ASSERT_TRUE(state != nullptr, "allocate the test's state");
@@ -882,7 +879,7 @@ namespace {
     /// Asks the target to go offline, from a thread of its own: a request that is
     /// lost is never answered, whatever its deadline.
     auto ask_offline(void *const) -> i32 {
-        ARRIVAL.answer.store(task::take_cpu_offline(ARRIVAL.target, deadline_after(Seconds(1))),
+        ARRIVAL.answer.store(take_cpu_offline(ARRIVAL.target, deadline_after(Seconds(1))),
                              std::memory_order_relaxed);
         ARRIVAL.answered.store(true, std::memory_order_release);
         return 0;
@@ -922,13 +919,12 @@ namespace {
             ASSERT_NONNULL(ARRIVAL.worker, "spawn the thread to be queued");
             ARRIVAL.worker->set_cpu_affinity_hard(CpuMask::of(target));
 
-            ASSERT_OK(task::take_cpu_offline(target, deadline_after(LOST_AFTER)),
-                      "the CPU goes offline");
+            ASSERT_OK(take_cpu_offline(target, deadline_after(LOST_AFTER)), "the CPU goes offline");
             auto *const watcher = start(helpers, "hotplug.test/watch", queue_on_arrival, nullptr,
                                         ustl::Option<CpuNum>(watcher_cpu));
             ASSERT_TRUE(poll_until([] { return ARRIVAL.watched.load(std::memory_order_acquire); }),
                         "a thread watches for the CPU");
-            ASSERT_OK(task::bring_cpu_online(target), "the CPU comes back");
+            ASSERT_OK(bring_cpu_online(target), "the CPU comes back");
             ASSERT_TRUE(join(helpers, watcher), "the watching thread is joined");
             ASSERT_TRUE(poll_until([] { return ARRIVAL.works.load(std::memory_order_relaxed); }),
                         "the CPU runs what was queued as it came back");
@@ -942,7 +938,7 @@ namespace {
             ASSERT_TRUE(join(helpers, asker), "the asking thread is joined");
             ASSERT_OK(ARRIVAL.answer.load(std::memory_order_relaxed),
                       "and the CPU goes offline, its thread left in the queue");
-            ASSERT_OK(task::bring_cpu_online(target), "the CPU comes back again");
+            ASSERT_OK(bring_cpu_online(target), "the CPU comes back again");
             ASSERT_TRUE(join(workers, ARRIVAL.worker), "and the thread left there runs to its end");
         }
     }

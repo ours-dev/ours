@@ -16,7 +16,6 @@
 #include <ours/cpu_mask.hpp>
 #include <ours/mm/alloc_flags.hpp>
 #include <ours/mm/cpu_node_map.hpp>
-#include <ours/task/count_log.hpp>
 #include <ours/task/scheduler.hpp>
 #include <ours/task/steal_policy.hpp>
 #include <ours/task/thread.hpp>
@@ -30,10 +29,11 @@
 #include <ktest/scoped_knob.hpp>
 #include <logz4/log.hpp>
 #include <sched_checker/checker.hpp>
+#include <sched_checker/count_log.hpp>
 
 namespace ours {
 namespace {
-    using task::CountLog;
+    using sched_checker::CountLog;
     using task::Scheduler;
     using task::StealPolicy;
     using task::Thread;

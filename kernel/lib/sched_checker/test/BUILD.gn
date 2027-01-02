@@ -1,5 +1,14 @@
-# Host-side tests of the checker's judgement. They link googletest and run on
-# the build machine.
+# Host-side tests of the checker's count log and judgement. They link
+# googletest and run on the build machine.
+host_test("count_log") {
+  sources = [ "count_log_test.cpp" ]
+  deps = [
+    "//kernel/lib/sched_checker:count_log",
+    "//vendor/googletest:gtest_main",
+  ]
+  visibility = [ "*" ]
+}
+
 host_test("judge") {
   sources = [ "judge_test.cpp" ]
   deps = [

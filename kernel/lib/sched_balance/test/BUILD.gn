@@ -1,0 +1,11 @@
+# Host-side tests of work-stealing knobs and pull budget arithmetic. They link
+# googletest and run on the build machine.
+host_test("steal_budget") {
+  sources = [ "steal_budget_test.cpp" ]
+  deps = [
+    "//kernel/lib/sched_balance",
+    "//system/lib/ffl:headers",
+    "//vendor/googletest:gtest_main",
+  ]
+  visibility = [ "*" ]
+}

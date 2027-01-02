@@ -32,6 +32,7 @@
 //
 // Why an in-kernel test: every event here is the scheduler's.
 #include <ours/cpu.hpp>
+#include <ours/cpu_hotplug.hpp>
 #include <ours/cpu_mask.hpp>
 #include <ours/ipi_service.hpp>
 #include <ours/lockdep.hpp>
@@ -39,7 +40,6 @@
 #include <ours/sync/mutex.hpp>
 #include <ours/sync/semaphore.hpp>
 #include <ours/task/auto_preempt_disabler.hpp>
-#include <ours/task/cpu_hotplug.hpp>
 #include <ours/task/scheduler.hpp>
 #include <ours/task/steal_policy.hpp>
 #include <ours/task/thread.hpp>
@@ -601,7 +601,7 @@ namespace {
                 continue;
             }
             auto const busy = Scheduler::of(cpu).num_runnable() > 0;
-            auto const taken = task::take_cpu_offline(cpu, deadline_after(OFFLINE_WITHIN));
+            auto const taken = take_cpu_offline(cpu, deadline_after(OFFLINE_WITHIN));
             if (taken == Status::NotSupported) {
                 cycles.supported = false;
                 break;
@@ -619,7 +619,7 @@ namespace {
             auto _ = Thread::Current::sleep_for(down, task::Interruptible::No);
             cycles.stranded += Scheduler::of(cpu).num_runnable();
 
-            if (auto const back = task::bring_cpu_online(cpu); back != Status::Ok) {
+            if (auto const back = bring_cpu_online(cpu); back != Status::Ok) {
                 log::error("schedstress: CPU {} did not come back: {}", cpu, to_string(back));
                 cycles.failed += 1;
                 break;

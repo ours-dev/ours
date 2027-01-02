@@ -1,55 +1,66 @@
 # A feedback loop for a kernel bug
 
 Before forming a hypothesis, have one command that fails on this bug, that you
-have run, and whose verdict does not need you. Without it, reading code only
-produces stories.
+have run, and whose verdict does not need manual interpretation. Without it,
+reading code only produces stories.
 
 ## Pick the cheapest loop that reaches the bug
 
-- **Library logic**: the host test binary, run from the build directory.
-- **One kernel path**:
-  `./ours ktest --out out/<lane> 'ktest sel=Suite.Name'`
-- **The boot**: `./ours test --out out/<lane> --no-tests`, in
-  `.agents/skills/verify/scripts/`.
-- **"It used to work"**: `git bisect run` with one of the above.
+- **Host-buildable library or `:core` logic:**
+  `./ours test //path/to:target` or `./ours test 'Suite.Case'` (add
+  `--profile asan`, `--profile tsan`, or `--profile lsan` for memory/race bugs).
+- **One kernel test suite:**
+  `./ours test 'Suite.Name'` (builds and boots `dbg` only), or
+  `./ours ktest --out out/<lane> 'ktest sel=Suite.Name'` when already built.
+- **Boot / panic / userspace check:**
+  `./ours test --out out/<lane> --no-tests` (boots `dbg` and `rel`).
+- **One-shot debugger capture at panic or breakpoint:**
+  `./ours debug --break vpanic --run cpus --run kthread` (or add
+  `--type 'ktest sel=Suite.Name'`).
+- **"It used to work":** `git bisect run` in a separate worktree
+  (`./ours worktree`), returning exit code `125` (`git bisect skip`) on commits
+  that do not build.
 
-`./ours ktest` boots what is already built, so build first. Bisect in a
-separate worktree (`./ours worktree`), and `git bisect skip` a commit
-that does not build, which would otherwise read as bad. What each tool prints
-and how to read a lockup report is in [verify](../../verify/SKILL.md).
+What each command prints and how to read a lockup report are in
+[verify](../../verify/SKILL.md) and
+[verify/references/debugging.md](../../verify/references/debugging.md).
 
-## Tighten it
+## Tighten the reproducer
 
-- Cut to the smallest case that still fails: one test, then fewer steps.
-- Assert the symptom that was reported, not "did not crash".
-- Boot with `SMP=1`: a failure that stays is not a race.
+- Cut to the smallest case that still fails: one `Suite.Case`, then minimal
+  setup steps.
+- Assert the exact violated invariant, not merely "did not crash".
+- Run with `--smp 1`: a failure that persists on 1 CPU is deterministic logic;
+  one that vanishes points straight to a cross-CPU race.
 
-## An intermittent failure
+## Amplify an intermittent failure
 
-Raise the rate until it can be debugged. Loop with a cap and stop at the first
-failure, since each run overwrites the log:
+Raise the trigger rate until it fails reliably in seconds, using `--repeat N`
+(builds once, stops at the first failing run so the logs are preserved):
 
 ```bash
-for i in $(seq 100); do
-  ./ours ktest --out out/<lane> 'ktest sel=Suite.Name' || break
-done
+./ours test 'Suite.Name' --repeat 50
+./ours test --profile numa 'Suite.Name' --repeat 20
+./ours test --profile tsan //path/to:host_test
 ```
 
-More CPUs, `NUMA=1` on an `mm_numa=true` build, and a narrower window around
-the suspected race also raise it.
+For raw kernel-shell commands outside `ktest`, cap a loop over `./ours ktest`
+and stop on the first non-zero exit. Adding CPUs (`--smp`), enabling
+`--profile numa`, or narrowing the window around the suspected race increases
+hit rate.
 
-## Then hypothesise
+## Probe cleanly
 
-- Rank three to five causes before testing one. Each predicts something: "if X,
-  then changing Y makes it pass". One that predicts nothing is dropped.
-- Test one variable at a time, with the `lldb` tools before added logs.
-- Give temporary logs one unique prefix, so one search removes them all. Search
-  boot logs with `grep -a`.
+- Prefer `./ours debug` breakpoints and `$current` / `$sched` / `$cpu` / `cl`
+  inspection before adding logs (logs perturb race timing).
+- When temporary logs are necessary, give every line one unique prefix so a
+  single search removes all of them before committing.
+- Always search QEMU serial logs with `grep -a` (serial captures contain NUL
+  bytes that make plain BSD `grep` report zero matches).
 
 ## Finishing
 
-Turn the smallest case into a test that fails, then fix. Say in the commit
-message which hypothesis held. Then look for siblings (`variant-analysis`).
-
-If no loop can be built, say so, list what was tried, and ask for what would
-make one.
+Turn the smallest reproducer into a failing test before applying the fix, state
+in the commit message which hypothesis held, and check for siblings with
+`variant-analysis`. If no automated loop can be built, say what was tried and
+ask the user what hook or environment is needed.

@@ -31,8 +31,8 @@
 #include <ours/mm/alloc_flags.hpp>
 #include <ours/object/handle_table.hpp>
 #include <ours/object/vmo_dispatcher.hpp>
+#include <ours/sync/irq_rcu.hpp>
 #include <ours/task/auto_preempt_disabler.hpp>
-#include <ours/task/irq_rcu.hpp>
 #include <ours/task/thread.hpp>
 #include <ours/time/clock.hpp>
 
@@ -142,7 +142,7 @@ namespace {
             slot.unpin();
             return static_cast<bool>(found);
         } else if constexpr (S == Scheme::Rcu) {
-            task::IrqRcuReadGuard const guard;
+            sync::IrqRcuReadGuard const guard;
             return read_unlocked(fixture, which);
         } else if constexpr (S == Scheme::Bare) {
             return read_unlocked(fixture, which);
@@ -318,7 +318,7 @@ namespace {
         for (usize r = 0; r < WARM_UP + samples; ++r) {
             auto const begin = SteadyClock::now();
             for (usize i = 0; i < GRACES; ++i) {
-                task::irq_rcu_synchronize();
+                sync::irq_rcu_synchronize();
             }
             auto const spent = static_cast<u64>((SteadyClock::now() - begin).count()) / u64{GRACES};
             if (csv && r >= WARM_UP) {

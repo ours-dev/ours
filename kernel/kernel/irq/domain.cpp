@@ -179,7 +179,7 @@ auto Domain::line_by_source(HIrqNum const source) -> Line * {
     return m_storage.lines[*slot].as_ptr_mut();
 }
 
-auto Domain::find_line(VIrqNum const id, task::IrqRcuReadGuard const &) -> ktl::Result<Line *> {
+auto Domain::find_line(VIrqNum const id, sync::IrqRcuReadGuard const &) -> ktl::Result<Line *> {
     if (id == VIrqNum::Invalid) {
         return ustl::err(Status::InvArgs);
     }
@@ -203,7 +203,7 @@ auto Domain::detach(Registration &registration) -> Status {
 }
 
 auto Domain::revoke_line(VIrqNum const id) -> Status {
-    task::IrqRcuReadGuard const guard;
+    sync::IrqRcuReadGuard const guard;
     auto const line = find_line(id, guard);
     if (line.is_err()) {
         return line.unwrap_err();

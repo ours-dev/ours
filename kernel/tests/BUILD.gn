@@ -46,7 +46,10 @@ _kernel_tests = [
   },
   {
     name = "count_watch"
-    deps = [ "//kernel/lib/sched_domain:headers" ]
+    deps = [
+      "//kernel/lib/sched_checker:count_log",
+      "//kernel/lib/sched_domain:headers",
+    ]
   },
   {
     name = "cpu_local"

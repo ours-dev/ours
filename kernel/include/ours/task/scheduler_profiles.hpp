@@ -5,7 +5,6 @@
 
 #include <ours/compiler.hpp>
 #include <ours/task/scheduler_common.hpp>
-#include <ours/task/scheduler_types.hpp>
 
 #include <algorithm>
 #include <array>

@@ -99,6 +99,7 @@
       "paths": [
         "kernel/include/ours/task/",
         "kernel/kernel/task/",
+        "kernel/lib/sched_balance/",
         "kernel/lib/sched_checker/",
         "kernel/lib/sched_domain/"
       ],
@@ -146,12 +147,10 @@
         "kernel/include/ours/sync/",
         "kernel/include/ours/task/owned_wait_queue.hpp",
         "kernel/include/ours/task/wait_queue.hpp",
-        "kernel/include/ours/task/wait_queue_base.hpp",
         "kernel/kernel/sync/",
         "kernel/kernel/task/owned_wait_queue.cpp",
         "kernel/kernel/task/scheduler_pi.cpp",
         "kernel/kernel/task/wait_queue.cpp",
-        "kernel/kernel/task/wait_queue_base.cpp",
         "kernel/lib/kconcurrent/",
         "kernel/lib/klockdep/",
         "system/lib/concurrent/",
@@ -189,9 +188,9 @@
       "paths": [
         "kernel/arch/x86/apic/",
         "kernel/include/ours/irq/",
-        "kernel/include/ours/task/irq_rcu.hpp",
+        "kernel/include/ours/sync/irq_rcu.hpp",
         "kernel/kernel/irq/",
-        "kernel/kernel/task/irq_rcu.cpp",
+        "kernel/kernel/sync/irq_rcu.cpp",
         "kernel/lib/acpi/"
       ],
       "suites": [
@@ -285,10 +284,14 @@
       "name": "core",
       "paths": [
         "kernel/include/ours/cpu.hpp",
+        "kernel/include/ours/cpu_hotplug.hpp",
         "kernel/include/ours/cpu_hotplug_hook.hpp",
         "kernel/include/ours/dpc.hpp",
+        "kernel/include/ours/ipi_service.hpp",
         "kernel/kernel/cpu.cpp",
-        "kernel/kernel/task/dpc.cpp",
+        "kernel/kernel/cpu_hotplug.cpp",
+        "kernel/kernel/dpc.cpp",
+        "kernel/kernel/ipi_service.cpp",
         "kernel/lib/counter_export/",
         "kernel/lib/logz4/",
         "kernel/lib/sampler/",

@@ -6,10 +6,10 @@
 #define SCHED_CHECKER_CHECKER_HPP 1
 
 #include <ours/cpu.hpp>
-#include <ours/task/count_log.hpp>
 #include <ours/task/thread.hpp>
 #include <ours/types.hpp>
 
+#include <sched_checker/count_log.hpp>
 #include <sched_checker/judge.hpp>
 #include <ustl/option.hpp>
 
@@ -42,8 +42,8 @@ struct Finding {
     usize num_runnable;
     /// The thread that waited.
     ours::task::Thread::Name waiter;
-    ours::task::CountLog idle_log;
-    ours::task::CountLog victim_log;
+    CountLog idle_log;
+    CountLog victim_log;
 };
 
 /// The checker at one moment.

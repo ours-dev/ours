@@ -4,8 +4,8 @@
 #include <ours/object/job_dispatcher.hpp>
 #include <ours/object/process_dispatcher.hpp>
 #include <ours/object/thread_dispatcher.hpp>
-#include <ours/task/exception.hpp>
 #include <ours/task/thread.hpp>
+#include <ours/task/user_thread.hpp>
 
 #include <arch/interrupt.hpp>
 #include <gktl/counter.hpp>

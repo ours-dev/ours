@@ -53,18 +53,14 @@ non-trivial decisions as defined above.
 This skill is designed for the **main-session orchestrator**, where Step 3
 (DOUBT, detailed below) can spawn a fresh-context reviewer.
 
-- **Do NOT add this skill to a persona's `skills:` frontmatter.** A persona that
-  follows Step 3 would spawn another persona — the orchestration anti-pattern
-  explicitly forbidden by `references/shared/orchestration-patterns.md`
-  ("personas do not invoke other personas").
-- **If you find yourself applying this skill from inside a subagent context**
-  (where Claude Code prevents nested subagent spawn): the preferred path is to
-  surface to the user that doubt-driven cannot run nested and let the main
-  session handle it. As a last resort only, a degraded self-questioning fallback
-  exists — rewrite ARTIFACT + CONTRACT as a fresh self-prompt with a hard mental
-  separator from your prior reasoning, and walk Steps 1–5. This is **not
-  fresh-context review** (you carry your own context with you), so flag the
-  result as degraded and prefer escalation whenever the user is reachable.
+- **Run from the main session, not nested inside a worker subagent.** If you
+  are inside a subagent context where spawning a fresh reviewer is unavailable,
+  surface that to the main session or user. As a last resort only, a degraded
+  self-questioning fallback exists — rewrite ARTIFACT + CONTRACT as a fresh
+  self-prompt with a hard mental separator from your prior reasoning, and walk
+  Steps 1–5. This is **not fresh-context review** (you carry your own context
+  with you), so flag the result as degraded and prefer escalation whenever the
+  user is reachable.
 
 ## The Process
 
@@ -136,16 +132,9 @@ CONTRACT: <paste contract>
 your conclusion biases it toward agreement. The reviewer must independently
 determine whether the artifact satisfies the contract.
 
-In Claude Code, the role-based reviewers in `agents/` start with isolated
-context by design and are usable here — see `agents/` for the roster and
-per-domain match.
-
-**The adversarial prompt above takes precedence over the persona's default
-response shape.** Personas like `code-reviewer` are written to produce balanced
-verdicts with both strengths and weaknesses; doubt-driven needs issues-only
-output. Paste the adversarial prompt verbatim into the invocation so it
-overrides the persona's default. If a persona's response shape can't be
-overridden cleanly, fall back to a generic subagent with the adversarial prompt.
+Spawn an isolated read-only subagent with the adversarial prompt verbatim so
+it sees only ARTIFACT + CONTRACT and outputs issues-only findings without
+default summary or praise.
 
 #### Cross-model escalation
 
@@ -306,20 +295,17 @@ artifact is too big — return to Step 2 and decompose. Do not lift the bound.
 
 ## Interaction with Other Skills
 
-- **`code-review-and-quality` / `/review`**: complementary. `/review` is
-  post-hoc PR verdict; doubt-driven is in-flight per-decision. Use both.
-- **`source-driven-development`**: SDD verifies *facts about frameworks* against
-  official docs. Doubt-driven verifies *your reasoning about the artifact*. SDD
-  checks the API exists; doubt-driven checks you used it correctly under the
-  contract.
+- **`cpp-code-review`**: complementary. `cpp-code-review` is a post-hoc audit
+  of finished code; doubt-driven is in-flight per-decision scrutiny.
+- **`kernel-design`**: use doubt-driven to stress-test Stage 2–6 designs before
+  implementation, paired with `kernel-design`'s
+  `references/adversarial-checklist.md`.
+- **`formal-verify`**: when doubt surfaces a subtle concurrency interleaving
+  that prose cannot settle, escalate to a `model.py` or TLA+ model.
 - **`test-driven-development`**: TDD's RED step is doubt made concrete — a
-  failing test is a disproof attempt. When TDD applies, that failing test *is*
-  the doubt step for behavioral claims.
-- **`debugging-and-error-recovery`**: when the reviewer surfaces a real failure
-  mode, drop into the debugging skill to localize and fix.
-- **Repo orchestration rules** (`references/shared/orchestration-patterns.md`):
-  this skill orchestrates from the main session. A persona calling another
-  persona is anti-pattern B — see Loading Constraints above.
+  failing test is a disproof attempt for behavioral claims.
+- **`systematic-debugging`**: when the reviewer surfaces a real failure mode,
+  drop into `systematic-debugging` to reproduce and fix at root cause.
 
 ## Verification
 

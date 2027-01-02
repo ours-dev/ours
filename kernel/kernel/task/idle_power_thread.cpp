@@ -2,12 +2,12 @@
 /// Copyright (c) 2026 ours Developers
 #include <ours/arch/mp.hpp>
 #include <ours/cpu.hpp>
+#include <ours/cpu_hotplug.hpp>
 #include <ours/cpu_mask.hpp>
 #include <ours/ipi_service.hpp>
 #include <ours/koid.hpp>
 #include <ours/lockdep.hpp>
 #include <ours/task/auto_preempt_disabler.hpp>
-#include <ours/task/cpu_hotplug.hpp>
 #include <ours/task/idle_power_thread.hpp>
 #include <ours/task/schedule.hpp>
 #include <ours/task/scheduler.hpp>

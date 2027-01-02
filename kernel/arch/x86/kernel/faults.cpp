@@ -5,8 +5,8 @@
 #include <ours/mm/cpu_local.hpp>
 #include <ours/mm/vmm.hpp>
 #include <ours/platform/init.hpp>
-#include <ours/task/exception.hpp>
 #include <ours/task/thread.hpp>
+#include <ours/task/user_thread.hpp>
 
 #include <arch/auto_interrupt_enabler.hpp>
 #include <arch/halt.hpp>

@@ -30,7 +30,7 @@
 #include <ours/irq/registration.hpp>
 #include <ours/mm/alloc_flags.hpp>
 #include <ours/status.hpp>
-#include <ours/task/irq_rcu.hpp>
+#include <ours/sync/irq_rcu.hpp>
 #include <ours/task/scheduler_common.hpp>
 #include <ours/task/thread.hpp>
 #include <ours/time/clock.hpp>
@@ -52,7 +52,7 @@ namespace {
     using irq::DomainEndpoint;
     using irq::DomainId;
     using irq::DomainRegistry;
-    using task::IrqRcuReadGuard;
+    using sync::IrqRcuReadGuard;
     using task::Thread;
 
     constexpr auto LOST_AFTER = Seconds(5);

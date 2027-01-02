@@ -40,12 +40,12 @@
 // again with that thread still queued. The CPU goes offline at once, and does not
 // halt first until its next timer.
 #include <ours/cpu.hpp>
+#include <ours/cpu_hotplug.hpp>
 #include <ours/cpu_mask.hpp>
 #include <ours/ipi_service.hpp>
 #include <ours/mm/alloc_flags.hpp>
 #include <ours/mm/cpu_node_map.hpp>
 #include <ours/task/auto_preempt_disabler.hpp>
-#include <ours/task/cpu_hotplug.hpp>
 #include <ours/task/schedule.hpp>
 #include <ours/task/scheduler.hpp>
 #include <ours/task/scheduler_common.hpp>
@@ -822,14 +822,14 @@ namespace {
             ASSERT_TRUE(no_stealing.took(), "stealing is turned off");
             thread->set_cpu_affinity_hard(cpu_possible_mask());
 
-            ASSERT_OK(task::take_cpu_offline(target, deadline()), "the CPU goes offline");
+            ASSERT_OK(take_cpu_offline(target, deadline()), "the CPU goes offline");
             ASSERT_TRUE(wait_for(MOVED.is_elsewhere), "the thread runs on another CPU");
             auto const off_cpu = Duration(MOVED.first_elsewhere - MOVED.last_there);
             if (off_cpu > longest) {
                 longest = off_cpu;
             }
             ASSERT_OK(thread->join(nullptr, deadline()), "the moved thread is joined");
-            ASSERT_OK(task::bring_cpu_online(target), "the CPU comes back");
+            ASSERT_OK(bring_cpu_online(target), "the CPU comes back");
         }
         log::info("steal: cpu {}: {} of {} threads woken in its look, the longest move {} us",
                   target, looks_seen, LOOK_ROUNDS, longest.count() / 1000);

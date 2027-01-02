@@ -6,8 +6,8 @@
 #include <ours/chrono.hpp>
 #include <ours/compiler.hpp>
 #include <ours/cpu_mask.hpp>
+#include <ours/task/scheduler_common.hpp>
 #include <ours/task/scheduler_profiles.hpp>
-#include <ours/task/scheduler_types.hpp>
 #include <ours/types.hpp>
 
 #include <span>

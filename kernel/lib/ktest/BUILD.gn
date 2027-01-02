@@ -41,6 +41,7 @@ if (toolchain_environment == "kernel") {
       ":headers",
       "//kernel/lib/heap:headers",
       "//kernel/lib/ktl:headers",
+      "//kernel/lib/sched_balance:headers",
       "//kernel/lib/sched_domain:headers",
       "//kernel/mm:headers",
       "//kernel/object:headers",
@@ -88,10 +89,10 @@ source_set("ktest") {
     # <ours/task/thread.hpp>, which the runner reads the current thread from,
     # reaches the handoff seam through mm's header surface and the sampler
     # request through the object layer's.
-    "//kernel/mm:headers",
-    "//kernel/object:headers",
     ":command_line",
     ":environment",
+    "//kernel/mm:headers",
+    "//kernel/object:headers",
     "//system/lib/hsien",
     "//system/lib/logz4:headers",
   ]

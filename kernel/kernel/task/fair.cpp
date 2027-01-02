@@ -4,11 +4,9 @@
 #include <ours/task/fair.hpp>
 #include <ours/task/schedule.hpp>
 #include <ours/task/scheduler.hpp>
-#include <ours/task/scheduler_config.hpp>
-#include <ours/task/scheduler_features.hpp>
+#include <ours/task/scheduler_common.hpp>
 #include <ours/task/scheduler_profiles.hpp>
 #include <ours/task/scheduler_state.hpp>
-#include <ours/task/steal_budget.hpp>
 #include <ours/task/steal_policy.hpp>
 #include <ours/task/thread.hpp>
 #include <ours/time/clock.hpp>
@@ -17,6 +15,7 @@
 #include <span>
 #include <utility>
 
+#include <sched_balance/steal_budget.hpp>
 #include <sched_domain/sched_domain.hpp>
 #include <ustl/collections/intrusive/set.hpp>
 

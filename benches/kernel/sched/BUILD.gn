@@ -3,7 +3,10 @@ import("../kernel_bench.gni")
 if (is_kernel) {
   kernel_bench("steal-bench") {
     sources = [ "steal_bench.cpp" ]
-    deps = [ "//kernel/lib/sched_domain:headers" ]
+    deps = [
+      "//kernel/lib/sched_balance:headers",
+      "//kernel/lib/sched_domain:headers",
+    ]
   }
 
   kernel_bench("inversion-bench") {

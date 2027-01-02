@@ -37,7 +37,8 @@ source_set("commands") {
     # `schedcheck` turns the checker on and prints what it found.
     "//kernel/lib/sched_checker",
 
-    # steal.test reads the scheduling domains the steal walks.
+    # steal.test reads the scheduling domains and steal knobs.
+    "//kernel/lib/sched_balance:headers",
     "//kernel/lib/sched_domain:headers",
     "//kernel/lib/user_copy",
     "//kernel/mm:headers",
@@ -46,8 +47,8 @@ source_set("commands") {
     "//system/lib/lockdep",
 
     # `cov dump` builds a raw profile of the kernel's coverage counters.
-    "//system/lib/profdata",
     "//system/lib/logz4:headers",
+    "//system/lib/profdata",
   ]
   visibility = [ "*" ]
 }

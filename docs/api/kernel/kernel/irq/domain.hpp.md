@@ -17,7 +17,7 @@ revocation, unpublication and the registry's reader grace period.
 
 ```cpp
 [[nodiscard]]
-auto find_line(VIrqNum line, task::IrqRcuReadGuard const &guard) -> ktl::Result<Line *>;
+auto find_line(VIrqNum line, sync::IrqRcuReadGuard const &guard) -> ktl::Result<Line *>;
 ```
 
 Internal borrow valid only inside the supplied reader scope.

@@ -17,7 +17,7 @@ requires all users of the directory to have quiesced.
 
 ```cpp
 [[nodiscard]]
-static auto published_domain(DomainEndpoint const &endpoint, task::IrqRcuReadGuard const &guard)
+static auto published_domain(DomainEndpoint const &endpoint, sync::IrqRcuReadGuard const &guard)
     -> Domain *;
 ```
 

@@ -4,7 +4,7 @@
 #define OURS_TASK_OWNED_WAIT_QUEUE_HPP 1
 
 #include <ours/task/scheduler_profiles.hpp>
-#include <ours/task/wait_queue_base.hpp>
+#include <ours/task/wait_queue.hpp>
 
 #include <ustl/collections/intrusive/list.hpp>
 #include <ustl/function/function.hpp>

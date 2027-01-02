@@ -5,8 +5,9 @@
 #ifndef SCHED_CHECKER_JUDGE_HPP
 #define SCHED_CHECKER_JUDGE_HPP 1
 
-#include <ours/task/count_log.hpp>
 #include <ours/types.hpp>
+
+#include <sched_checker/count_log.hpp>
 
 namespace sched_checker {
 /// The fewest threads a CPU holds when one of them waits behind the one it runs.
@@ -25,9 +26,9 @@ enum class Verdict : u32 {
 /// What is known of a suspect, an idle CPU and a crowded one, when its window ends.
 struct Evidence {
     /// The idle CPU's thread counts across the window.
-    ours::task::CountLog const &idle;
+    CountLog const &idle;
     /// The crowded CPU's thread counts across the window.
-    ours::task::CountLog const &victim;
+    CountLog const &victim;
     /// Whether both CPUs are still active.
     bool both_active;
     /// Whether a thread that the idle CPU may run still waits on the crowded one.
