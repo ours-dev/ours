@@ -119,4 +119,4 @@ Written by `./ours ticket`; do not edit.
 | T-0113 | Medium | open | 2027-01-15 | - | benches/kernel/ipc | ipc.bench stops at a checksum mismatch on 16-batch-rtt |
 | T-0114 | Low | claimed | 2027-03-02 | agents/claude/cpp26-refactor | system/lib/ustl | Delete copies in the class, with the reason, instead of through a macro |
 | T-0115 | Low | open | 2027-03-02 | - | system/lib/lockdep | lockdep still uses the USTL_NOCOPYABLE macros, which keeps their header |
-| T-0116 | Low | open | 2027-03-02 | - | system/lib/ustl | Write a member function once for const and non-const when its body does something |
+| T-0116 | Low | claimed | 2027-03-02 | agents/claude/cpp26-refactor | system/lib/ustl | Write a member function once for const and non-const when its body does something |
