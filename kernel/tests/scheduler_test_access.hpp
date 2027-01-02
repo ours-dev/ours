@@ -8,13 +8,16 @@
 #include <ours/cpu_mask.hpp>
 #include <ours/lockdep.hpp>
 #include <ours/sync/chain_lock.hpp>
+#include <ours/sync/event.hpp>
 #include <ours/sync/spin_lock.hpp>
 #include <ours/task/fair.hpp>
 #include <ours/task/schedule.hpp>
 #include <ours/task/scheduler.hpp>
 #include <ours/task/thread.hpp>
 
+#include <concepts>
 #include <string_view>
+#include <utility>
 
 #include <arch/auto_interrupt_disabler.hpp>
 #include <kernel/kernel/task/scheduler_impl.hpp>
@@ -28,6 +31,11 @@ struct SchedulerTestAccess {
 
     static auto placement(Thread &thread) -> task::Placement::Value {
         return thread.scheduler_state().placement();
+    }
+
+    /// What a join of |thread| waits for.
+    static auto exited(Thread &thread) -> sync::Event & {
+        return thread.m_task_state.exited();
     }
 
     static auto exec_runtime(Thread &thread) -> SchedDuration {
@@ -79,6 +87,14 @@ struct SchedulerTestAccess {
         auto &scheduler = Scheduler::of(cpu);
         Guard guard{scheduler.get_lock(), IrqSave};
         scheduler.update_runtime();
+    }
+
+    /// Runs |body| with |cpu|'s run queue lock held and interrupts off, so that |cpu| finishes no
+    /// switch meanwhile.
+    template <std::invocable F>
+    static auto with_run_queue_held(CpuNum const cpu, F &&body) -> void {
+        Guard guard{Scheduler::of(cpu).get_lock(), IrqSave};
+        std::forward<F>(body)();
     }
 
     static auto request_reschedule(CpuNum const cpu) -> void {

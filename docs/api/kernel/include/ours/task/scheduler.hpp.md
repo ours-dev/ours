@@ -151,8 +151,19 @@ falls back to.
 static auto on_thread_dead(Thread *thread) -> void;
 ```
 
-Notifies |thread|'s discipline that |thread| is permanently off every CPU and
-queue prior to destruction.
+Tells |thread|'s discipline that |thread| is about to be destroyed.
+
+**Behavior**
+
+spins until the last switch away from |thread| is over.
+
+**Preconditions**
+
+- |thread| is Dead, and is not the caller.
+
+**Postconditions**
+
+- No CPU is on |thread|'s stack, and none touches |thread| again.
 
 ## ours::task::Scheduler::park_thread
 

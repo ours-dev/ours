@@ -105,3 +105,56 @@ None.
 1. Why can `m_on_cpu` not be cleared under the PI lock?
 2. Why is a read of a bit that never changes still a data race?
 3. Why does the order of the members say little about cache lines until the object is aligned?
+
+## Title: whoever frees a thread waits for it to be off its CPU, and the switch knows nothing of exits (T-0117) (2027-01-01)
+
+**Files**
+- `kernel/kernel/task/thread.cpp`, `kernel/include/ours/task/thread.hpp`: `exit()` signals the joiner; `let_go_after_exit()` is gone
+- `kernel/kernel/task/scheduler.cpp`, `kernel/include/ours/task/scheduler.hpp`: `on_thread_dead()` waits for `on_cpu()` to clear; `complete_context_switch()` no longer asks whether the previous thread is Dead
+- `kernel/tests/thread_join_test.cpp`, `kernel/tests/scheduler_test_access.hpp`
+- `.agents/skills/kernel-design/references/task.md`: the settled decision
+
+**Symptom**
+None that a caller sees. Every context switch read whether the thread it left was Dead, and the one away from an exited thread woke its joiner: with interrupts off, as the next thread, in code whose job is the switch.
+
+**Cause**
+`exited()` said two things at once: the thread is Dead and its return code can be read, and it is off its stack and can be freed. The thread can say the first itself. Only the far side of the last switch can say the second, so the whole signal had moved there (T-0070). But the far side already says the second, for every thread: it clears `on_cpu()`, and a wake and a mover wait for that. The one who frees a thread did not, and asserted it instead.
+
+**Change**
+In `Scheduler::on_thread_dead()`, which `destroy()` calls before it frees anything:
+
+```cpp
+DEBUG_ASSERT(!context.on_cpu());     // before
+wait_until_off_cpu(*thread);         // after
+```
+
+`exit()` signals `exited()` ahead of its last switch, where a detached thread queues its Dpc. Both kinds of thread are now freed by one rule. The wait is short: from the signal to the switch the thread has interrupts and preemption off and does not block. On the thread's own CPU there is none, since the joiner cannot run there before the switch.
+
+`exited()` now means Dead, not off its stack. Only `join()` waits on it, and it goes on to `destroy()`.
+
+Rejected:
+- A reaper thread as the joiner of every detached thread. The Dpc worker already is that, and its queue says which threads have exited.
+- Counting references. The thread's own reference has to be dropped after the switch, which brings back the scheduler or a Dpc for every exit, and the JoinHandle it would need was abandoned on 2026-10-10.
+
+**Reference**
+This project's own design for `on_cpu()`: `.agents/tasks/sched-core/DESIGN.md` has "reaping waits for `on_cpu == 0`", and its model checks it. Linux has `p->on_cpu` and `finish_task_switch()`, which drops the dead task's last reference on the far side of the switch.
+
+**Verification**
+`ThreadJoin.AJoinerToldOfTheExitWaitsForTheSwitch` is new. Another CPU holds the run queue lock of the exiting thread, which keeps it between its exit and its switch; the joiner is told in that time, and is not back before the lock is let go. On the old code it fails, as nothing is signalled. With the wait taken out of `on_thread_dead()` the kernel panics in it.
+
+`ThreadJoin`, `ThreadLife`, `Dpc` and `Hotplug`: 24 passed, and again in each of 5 more runs on 4 CPUs; on one CPU 17 passed and 7 skipped, twice. 2000 rounds of a join per CPU on 4 CPUs take 4.2 s, none bad. The scoped check: dbg 53 passed, rel 59, host tests 255, kernel tests 169, no failures. The cost of a context switch was not measured.
+
+**Deliberately not done**
+- `NoFree` and the choice in `exit()` between the signal and the Dpc stay: whom to tell differs.
+- A thread whose maker exits without joining or detaching it still stays for good.
+
+**How it was found**
+The user asked why the switch has to tell the joiner.
+
+**The user's prediction**
+None was asked for. The user proposed a default joiner for detached threads, and chose this over counting references.
+
+**Three questions you should be able to answer**
+1. Why may a joiner be told of an exit while the thread is still on its stack?
+2. What must the thread not do between the signal and its last switch, and why?
+3. Why is `on_cpu()` cleared as the switch's last touch of the previous thread?
