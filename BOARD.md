@@ -125,7 +125,7 @@ Written by `./ours ticket`; do not edit.
 | T-0119 | High | done | 2027-01-04 | agents/antigravity/54e8bc40 | kernel/kernel/task | [Review Fix 1/3] Fix IRQ-off preemption in preempt_if_due/IpiService/PmZone, hotplug wait deadlock, Dpc queue race, and multi-zone PMM drain |
 | T-0120 | High | done | 2027-01-04 | agents/antigravity/54e8bc40 | kernel/object | [Review Fix 2/3] Fix EventRing commit TOCTOU rights escalation and stale receiver, malformed chain tail execution, InterruptDispatcher NeedAck, and ThreadDispatcher::current UB |
 | T-0121 | High | done | 2027-01-04 | agents/antigravity/54e8bc40 | kernel/lib/ktest | [Review Fix 3/3] Fix ActiveTest unpublish NULL deref, Vec overflow/launder/Hints, VMM Publishing exposure, and CpuLocal::Object::read UB |
-| T-0122 | Low | claimed | 2027-03-02 | agents/antigravity/54e8bc40 | kernel/lib | [V2-01/12] Delete broken gktl/dyn.hpp and ktl/xarray, unify container_of, and clean bare bool APIs and dead helpers |
+| T-0122 | Low | done | 2027-03-02 | agents/antigravity/54e8bc40 | kernel/lib | [V2-01/12] Delete broken gktl/dyn.hpp and ktl/xarray, unify container_of, and clean bare bool APIs and dead helpers |
 | T-0123 | Medium | claimed | 2027-01-15 | agents/antigravity/54e8bc40 | kernel | [V2-02/12] Enforce compile-time RAII guard, RCU proof-token, Box::make, TSA, and no_destroy safety rails across kernel/ |
 | T-0124 | High | open | 2027-01-04 | - | kernel/time | [V2-03/12] Fix broken SeqLock protocols in VdsoTimeState, Clock, and logz4::ring, and fix HpetClockSource NMI deadlock |
 | T-0125 | High | open | 2027-01-04 | - | kernel/sync | [V2-04/12] Fix RwLock last-reader acquire barrier, CpuAffinity pointer race, Timer callback SBO UAF, and ustl Arc/Rc/Weak UAF |
