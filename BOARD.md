@@ -139,4 +139,4 @@ Written by `./ours ticket`; do not edit.
 | T-0133 | Medium | open | 2027-01-15 | - | kernel/phys | [V2-12/12] Fix start_lifetime_as raw-memory UB sweep, seal BootMem before arch_handoff, close ADR-L1 leaks, and extract host :core seams |
 | T-0134 | Medium | done | 2027-01-15 | agents/antigravity/54e8bc40 | kernel/sync | Replace IrqRcu with unified non-IRQ-disabling Per-CPU Epoch-Counter Rcu and decouple x86 PageTable walk guard |
 | T-0135 | Medium | done | 2027-01-15 | agents/antigravity/54e8bc40 | tools/ours/monitor | test_monitor_dwarf.py fails on develop: dwarf_fallback reports DWARF layout incomplete (Thread/ChainLock/WaiterState) |
-| T-0136 | Medium | claimed | 2027-01-16 | agents/antigravity/2eed1b20 | kernel/task | Decouple WaitQueueCore/OwnedWaitQueue/PiGraph and deepen OwnedWaitQueue transaction API |
+| T-0136 | Medium | done | 2027-01-16 | agents/antigravity/2eed1b20 | kernel/task | Decouple WaitQueueCore/OwnedWaitQueue/PiGraph and deepen OwnedWaitQueue transaction API |
