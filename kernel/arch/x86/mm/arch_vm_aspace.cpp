@@ -521,7 +521,7 @@ auto ArchVmAspace::invalidate_and_reclaim(VirtAddr const va, usize const n,
 
     // Full fence between clearing the parent PTE/PDE/PDPTE/PML4E and reading
     // Cpu::online_mask(): every online CPU either receives the synchronous IPI
-    // below (draining any in-flight IrqRcuReadGuard fast-path walk AND flushing
+    // below (draining any in-flight IRQ-off single-PT fast-path walk AND flushing
     // its TLB + paging-structure caches if running this CR3), or joins after
     // the fence and never observes the unlinked frames.
     std::atomic_thread_fence(std::memory_order_seq_cst);

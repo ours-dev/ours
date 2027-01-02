@@ -209,12 +209,13 @@
       ]
     },
     {
-      "name": "irq_rcu",
+      "name": "rcu",
       "paths": [
-        "kernel/kernel/sync/irq_rcu.cpp"
+        "kernel/include/ours/sync/rcu.hpp",
+        "kernel/kernel/sync/rcu.cpp"
       ],
       "suites": [
-        "IrqRcu"
+        "Rcu"
       ]
     },
     {
@@ -521,9 +522,9 @@
       "paths": [
         "kernel/arch/x86/apic/",
         "kernel/include/ours/irq/",
-        "kernel/include/ours/sync/irq_rcu.hpp",
+        "kernel/include/ours/sync/rcu.hpp",
         "kernel/kernel/irq/",
-        "kernel/kernel/sync/irq_rcu.cpp",
+        "kernel/kernel/sync/rcu.cpp",
         "kernel/lib/acpi/"
       ],
       "suites": [
@@ -532,7 +533,7 @@
         "Irq",
         "IrqController",
         "IrqDomain",
-        "IrqRcu",
+        "Rcu",
         "IrqRegistry",
         "IrqRevoke",
         "PinLines"

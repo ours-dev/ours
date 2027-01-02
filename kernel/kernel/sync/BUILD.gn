@@ -3,7 +3,7 @@ source_set("sync") {
     "basic_lock_policy.cpp",
     "chain_lock.cpp",
     "event.cpp",
-    "irq_rcu.cpp",
+    "rcu.cpp",
     "local_lock.cpp",
     "mutex.cpp",
     "rwlock.cpp",

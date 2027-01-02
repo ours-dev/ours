@@ -42,7 +42,7 @@ class Cpu {
         // A CAS loop, since two CPUs flipping different bits at once would each store a word
         // missing the other's (see Scheduler::set_state()). Release, so everything done before
         // joining is visible to whoever sees the bit; sequentially consistent when the CPU joins,
-        // so its store is ordered before its next read, which irq_rcu_synchronize() depends on.
+        // so its store is ordered before its next read, which rcu_synchronize() depends on.
         auto success = std::memory_order_release;
         if (enabled) {
             success = std::memory_order_seq_cst;

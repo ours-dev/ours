@@ -2,7 +2,7 @@
 /// Copyright (c) 2026 ours Developers
 #include <ours/irq/mod.hpp>
 #include <ours/irq/registration.hpp>
-#include <ours/sync/irq_rcu.hpp>
+#include <ours/sync/rcu.hpp>
 
 #include <kernel/kernel/irq/domain_registry.hpp>
 #include <kernel/kernel/irq/line_access.hpp>
@@ -70,7 +70,7 @@ auto is_masked_for_test(VIrqNum const id) -> ktl::Result<bool> {
 auto irq_for_source(DomainId const id, HIrqNum const source) -> VIrqNum {
     // One read of the directory; the answer is a plain number, good after the guard closes because
     // a virq is never reused.
-    sync::IrqRcuReadGuard const guard;
+    sync::RcuReadGuard const guard;
     return REGISTRY.irq_for_source(id, source, guard);
 }
 
@@ -111,7 +111,7 @@ auto is_kernel_owned(VIrqNum const id) -> bool {
 }
 
 auto root_source_exists_for_test(HIrqNum const source) -> bool {
-    sync::IrqRcuReadGuard const guard;
+    sync::RcuReadGuard const guard;
     return REGISTRY.irq_for_source(DomainId::Root, source, guard) != VIrqNum::Invalid;
 }
 

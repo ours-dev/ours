@@ -70,7 +70,7 @@ auto DomainRegistry::register_domain(DomainId const id,
             Guard const guard{m_lock, IrqSave};
             auto index = usize{0};
             status = claim_locked(id, &index);
-            if (status == Status::Ok && endpoint.m_domain.read_with_irqs_off() != nullptr) {
+            if (status == Status::Ok && endpoint.m_domain.read_protected() != nullptr) {
                 status = Status::BadState;
             }
             if (status == Status::Ok && m_next_id != floor) {
@@ -129,7 +129,7 @@ auto DomainRegistry::unregister_domain(DomainId const id) -> Status {
     [[maybe_unused]]
     auto *const from_registry = m_published[index].retract();
     DEBUG_ASSERT(from_endpoint == entry->domain.as_ptr_mut() && from_registry == entry);
-    sync::irq_rcu_synchronize();
+    sync::rcu_synchronize();
 
     // Remove ownership and release the id together. Destruction outside the
     // lock cannot race another writer inspecting a Removing entry.
@@ -142,7 +142,7 @@ auto DomainRegistry::unregister_domain(DomainId const id) -> Status {
     return Status::Ok;
 }
 
-auto DomainRegistry::domain_for(VIrqNum const line, sync::IrqRcuReadGuard const &guard) const
+auto DomainRegistry::domain_for(VIrqNum const line, sync::RcuReadGuard const &guard) const
     -> Domain * {
     for (auto const &publication: m_published) {
         auto *const entry = publication.read(guard);
@@ -153,7 +153,7 @@ auto DomainRegistry::domain_for(VIrqNum const line, sync::IrqRcuReadGuard const 
     return nullptr;
 }
 
-auto DomainRegistry::find(DomainId const id, sync::IrqRcuReadGuard const &guard) const -> Domain * {
+auto DomainRegistry::find(DomainId const id, sync::RcuReadGuard const &guard) const -> Domain * {
     for (auto const &publication: m_published) {
         auto *const entry = publication.read(guard);
         if (entry != nullptr && entry->id == id) {
@@ -164,7 +164,7 @@ auto DomainRegistry::find(DomainId const id, sync::IrqRcuReadGuard const &guard)
 }
 
 auto DomainRegistry::irq_for_source(DomainId const id, HIrqNum const source,
-                                    sync::IrqRcuReadGuard const &guard) const -> VIrqNum {
+                                    sync::RcuReadGuard const &guard) const -> VIrqNum {
     auto *const domain = find(id, guard);
     if (domain == nullptr) {
         return VIrqNum::Invalid;
@@ -172,7 +172,7 @@ auto DomainRegistry::irq_for_source(DomainId const id, HIrqNum const source,
     return domain->irq_for_source(source);
 }
 
-auto DomainRegistry::find_line(VIrqNum const line, sync::IrqRcuReadGuard const &guard) const
+auto DomainRegistry::find_line(VIrqNum const line, sync::RcuReadGuard const &guard) const
     -> ktl::Result<Line *> {
     if (line == VIrqNum::Invalid) {
         return ustl::err(Status::InvArgs);
@@ -185,12 +185,12 @@ auto DomainRegistry::find_line(VIrqNum const line, sync::IrqRcuReadGuard const &
 }
 
 auto DomainRegistry::published_domain(DomainEndpoint const &endpoint,
-                                      sync::IrqRcuReadGuard const &guard) -> Domain * {
+                                      sync::RcuReadGuard const &guard) -> Domain * {
     return endpoint.m_domain.read(guard);
 }
 
 auto DomainEndpoint::dispatch(HIrqNum const source) const -> ustl::Option<IrqReturn> {
-    sync::IrqRcuReadGuard const guard;
+    sync::RcuReadGuard const guard;
     auto *const domain = m_domain.read(guard);
     if (domain == nullptr) {
         return ustl::none();

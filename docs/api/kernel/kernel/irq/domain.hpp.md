@@ -17,7 +17,7 @@ revocation, unpublication and the registry's reader grace period.
 
 ```cpp
 [[nodiscard]]
-auto find_line(VIrqNum line, sync::IrqRcuReadGuard const &guard [[clang::lifetimebound]])
+auto find_line(VIrqNum line, sync::RcuReadGuard const &guard [[clang::lifetimebound]])
     -> ktl::Result<Line *>;
 ```
 

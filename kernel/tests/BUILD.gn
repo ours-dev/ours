@@ -77,7 +77,7 @@ _kernel_tests = [
     name = "irq_domain"
   },
   {
-    name = "irq_rcu"
+    name = "rcu"
   },
   {
     name = "kernel_stack"

@@ -6,7 +6,7 @@
 #include <ours/irq/domain.hpp>
 #include <ours/irq/types.hpp>
 #include <ours/status.hpp>
-#include <ours/sync/irq_rcu.hpp>
+#include <ours/sync/rcu.hpp>
 #include <ours/sync/spin_lock.hpp>
 
 #include <kernel/kernel/irq/domain.hpp>
@@ -18,7 +18,7 @@ namespace ours::irq {
 class Domain;
 
 /// Private directory and owner of published domains. Readers borrow through
-/// an IRQ RCU scope; writers transfer unique ownership outside the lock.
+/// an RCU scope; writers transfer unique ownership outside the lock.
 /// Destruction requires all users of the directory to have quiesced.
 class DomainRegistry final {
   public:
@@ -36,36 +36,35 @@ class DomainRegistry final {
     [[nodiscard]]
     auto unregister_domain(DomainId id) -> Status;
     [[nodiscard]]
-    auto domain_for(VIrqNum line, sync::IrqRcuReadGuard const &guard [[clang::lifetimebound]]) const
+    auto domain_for(VIrqNum line, sync::RcuReadGuard const &guard [[clang::lifetimebound]]) const
         -> Domain *;
-    auto domain_for(VIrqNum line, sync::IrqRcuReadGuard const &&guard) const
+    auto domain_for(VIrqNum line, sync::RcuReadGuard const &&guard) const
         -> Domain * = delete ("name the guard");
 
     [[nodiscard]]
-    auto find(DomainId id, sync::IrqRcuReadGuard const &guard [[clang::lifetimebound]]) const
+    auto find(DomainId id, sync::RcuReadGuard const &guard [[clang::lifetimebound]]) const
         -> Domain *;
-    auto find(DomainId id, sync::IrqRcuReadGuard const &&guard) const
+    auto find(DomainId id, sync::RcuReadGuard const &&guard) const
         -> Domain * = delete ("name the guard");
 
     [[nodiscard]]
-    auto irq_for_source(DomainId id, HIrqNum source, sync::IrqRcuReadGuard const &guard) const
+    auto irq_for_source(DomainId id, HIrqNum source, sync::RcuReadGuard const &guard) const
         -> VIrqNum;
-    auto irq_for_source(DomainId id, HIrqNum source, sync::IrqRcuReadGuard const &&guard) const
+    auto irq_for_source(DomainId id, HIrqNum source, sync::RcuReadGuard const &&guard) const
         -> VIrqNum = delete ("name the guard");
 
     [[nodiscard]]
-    auto find_line(VIrqNum line, sync::IrqRcuReadGuard const &guard [[clang::lifetimebound]]) const
+    auto find_line(VIrqNum line, sync::RcuReadGuard const &guard [[clang::lifetimebound]]) const
         -> ktl::Result<Line *>;
-    auto find_line(VIrqNum line, sync::IrqRcuReadGuard const &&guard) const
+    auto find_line(VIrqNum line, sync::RcuReadGuard const &&guard) const
         -> ktl::Result<Line *> = delete ("name the guard");
 
     /// Internal test seam for publication/reclamation checks. Production
     /// controller code can only dispatch through the endpoint.
     [[nodiscard]]
-    static auto published_domain(DomainEndpoint const &endpoint, sync::IrqRcuReadGuard const &guard
+    static auto published_domain(DomainEndpoint const &endpoint, sync::RcuReadGuard const &guard
                                  [[clang::lifetimebound]]) -> Domain *;
-    static auto published_domain(DomainEndpoint const &endpoint,
-                                 sync::IrqRcuReadGuard const &&guard)
+    static auto published_domain(DomainEndpoint const &endpoint, sync::RcuReadGuard const &&guard)
         -> Domain * = delete ("name the guard");
 
   private:
@@ -91,7 +90,7 @@ class DomainRegistry final {
     lockdep::Lock<sync::SpinLock> m_lock{lockdep::lock_class<struct IrqDomainRegistryLock>};
     Slot m_slots[CAPACITY] TA_GUARDED(m_lock);
     VIrqNum m_next_id TA_GUARDED(m_lock) = VIrqNum{0};
-    sync::IrqRcuPointer<Entry> m_published[CAPACITY];
+    sync::RcuPointer<Entry> m_published[CAPACITY];
 };
 } // namespace ours::irq
 
