@@ -573,13 +573,17 @@ namespace {
         if (last == INVALID_CPU_NUM) {
             KTEST_SKIP("it takes two nodes, one of two CPUs that are not the lowest");
         }
-        auto const near = active_peer(last, false);
         Still const still{cpus.first()};
         Sleeper sleeper{last};
         ASSERT_TRUE(sleeper.waits(), "a thread that ran and waits");
         Spinners spinners;
         ASSERT_TRUE(spinners.add(last), "its CPU is taken");
-        EXPECT_EQ(sleeper.wake(), near, "the idle CPU of the node it ran on");
+
+        // Any of them: a node may have more than one idle CPU, and none is nearer than another.
+        auto const woken_on = sleeper.wake();
+        EXPECT_TRUE(woken_on != last && woken_on != cpus.first(), "an idle CPU");
+        EXPECT_EQ(mm::CpuNodeMap::node_of(woken_on), mm::CpuNodeMap::node_of(last),
+                  "of the node it ran on");
     }
 
     KTEST(Balancer, AWokenThreadLeavesItsNodeOnlyForTwoThreadsFewer) {

@@ -91,30 +91,14 @@ auto PmNode::bootstrap(ustl::views::Span<Pfn> max_zone_pfn) -> Status {
         // every allocation would fail somewhere less obvious than here.
         return Status::BadState;
     }
-    // Every CPU that no topology source claimed goes to the node |fallback|. The firmware's
-    // CPU-to-node table starts out filled with MAX_NODES, the "no node known yet" sentinel, and
-    // only a topology source overwrites it: on x86 the SRAT parse, which a kernel built without
-    // NUMA never compiles in and a machine without an SRAT never feeds. Left on the sentinel,
-    // current_node() returns it and its callers index MAX_NODES-long arrays with it
-    // (MemCache::allocate() would read m_node_caches[MAX_NODES], one past the end). It has to
-    // happen here, not in CpuNodeMap::publish_all(), which runs at InitLevel::CpuLocal + 1 while
-    // the slab allocator starts asking which node it is on inside init_pmm(), several init levels
-    // earlier; and it has to come before the nodes' init(), which reads
-    // numa::Topology::firmware_node() to build each node's hard affinity.
-    //
-    // The possible mask is usually empty here: the MADT parse that fills it
-    // (assign_cpunum_for_apic(), from platform_init_apic()) runs at InitLevel::Irq, long after
-    // platform_init_pmm(). The exception is a NUMA build on a machine with an SRAT, whose parse
-    // sets a possible bit for every CPU it binds, at PrePmm + 1. Otherwise the explicit claim of
-    // the running CPU does the work, which is needed regardless: a machine that handed us no MADT
-    // still has the CPU this code runs on. CpuNodeMap::claim_possible() claims the rest once the
-    // MADT has been parsed.
+    // Before the nodes' init(), and here rather than once per-CPU storage exists: the slab allocator
+    // starts asking which node it is on inside init_pmm(), and an unplaced CPU would have its
+    // callers index MAX_NODES-long arrays with MAX_NODES.
     //
     // The count it returns is said, because it is the firmware's placement overruled: these CPUs
     // are on a proximity domain with no memory, which this kernel does not bring up as a node, so
-    // they run from the fallback and belong to no node's hard affinity. Said here and not at the
-    // second seed, which would only repeat the same CPUs.
-    if (auto const refused = CpuNodeMap::seed_from_firmware(fallback, nodes); refused != 0) {
+    // they run from the fallback and belong to no node's hard affinity.
+    if (auto const refused = CpuNodeMap::seed(fallback, nodes); refused != 0) {
         log::info("pmm: the firmware put {} CPU(s) on a node with no memory; they run from node {}",
                   refused, fallback);
     }
@@ -183,9 +167,13 @@ auto PmNode::init() -> Status {
         set_node_state(m_id, NodeState::Memory);
     }
 
-    for (CpuNum cpu = 0; cpu < MAX_CPU; ++cpu) {
-        join_hard_affinity(cpu, CpuPlacementKey{});
-    }
+    // The firmware's table and not the running placement: a CPU that only falls back to this node
+    // has no affinity to it.
+    Cpu::possible_mask().for_each([this](CpuNum const cpu) {
+        if (numa::Topology::firmware_node(cpu) == m_id) {
+            m_hard_affinity.set(cpu);
+        }
+    });
 
     // The node's zones were cut before it was made (PmZone::create_all()): it
     // takes its row of the table, first in its own fallback order.

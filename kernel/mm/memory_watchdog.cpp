@@ -304,7 +304,7 @@ namespace {
         }
     }
     // Once threads can be made: the DPC workers start on Threading itself.
-    GKTL_INIT_HOOK(MemoryWatchdog, start_memory_watchdog, gktl::InitLevel::Threading + 1);
+    GKTL_INIT_HOOK(MemoryWatchdog, start_memory_watchdog, gktl::InitLevel::KernelThreads);
 } // namespace
 
 } // namespace ours::mm

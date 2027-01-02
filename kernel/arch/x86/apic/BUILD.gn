@@ -6,6 +6,7 @@ if (toolchain_environment == "kernel") {
       "local_apic.cpp",
     ]
     deps = [
+      "//kernel/lib/cpu_topology",
       "//kernel/lib/mtl:headers",
       "//system/lib/logz4:headers",
       "//kernel/mm:headers",

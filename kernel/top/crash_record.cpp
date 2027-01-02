@@ -107,7 +107,7 @@ auto record_panic(std::string_view message, usize tail_lines) -> void {
 }
 } // namespace ours
 
-GKTL_INIT_HOOK(CrashRecordRegion, ours::find_region, gktl::InitLevel::PlatformEarly);
+GKTL_INIT_HOOK(CrashRecordRegion, ours::find_region, gktl::InitLevel::ArchEarly);
 
 // Late, on the laborer thread: the userboot copy needs the VMM, and this runs before
 // userboot_init(), which hands that copy on.

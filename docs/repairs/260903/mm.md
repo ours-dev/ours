@@ -121,20 +121,3 @@ nullptr 快速返回也就重新只剩下第 1 种含义，注释才名副其实
 一并可做（不值得单独一次构建—启动循环）：`MemCache::create()`（约 626 行）里还留着一处
 `auto status = ...; if (Status::Ok != status)`，本文件其余地方已统一成单行
 if-with-initializer，顺手扫掉。
-
-## 12. `free_bootstrap16_buffer()` 释放了页却没有解除映射
-
-`kernel/arch/x86/kernel/bootstrap.cpp`：`create_bootstrap16()` 为 AP 启动建了两处恒等映射
-（`BOOTSTRAP16_BUFFER_BASE` 起 `MIN_BOOTSTRAP16_BUFFER_SIZE`，以及必要时另拷贝的 GDT 页），
-而 `free_bootstrap16_buffer()` 只把三页交还给伙伴分配器，没有 unmap。
-
-页被重新分配出去之后，这两处恒等映射仍然可写地指着它们——一个跨所有者的可写别名，
-而且带 `Discache`。当前不暴露（没人再走那些地址），但它和第 10 条是同一种病：
-释放本身无声，代价由下一个使用者付。
-
-同一处还有一点值得核对：缓冲区是 `mm::EarlyMem::allocate()`（bootmem）拿的，
-却用 `mm::free_frames()` 还给伙伴分配器。如果这几页在 handoff 时是作为 reserved
-而从未进入伙伴分配器，这就是在释放一个它从未拥有的页。已确认它不是当前的卡死点
-（见第 11 条），但没有确认它是对的。
-
-非 mm 所有，同样列在这里备查。

@@ -16,7 +16,5 @@
                 ours::mm::CpuLocal::Current<ours::task::Thread *>::CURRENT_INSTANCE)               \
           : (ours::task::Thread *)$none_)
 #define $sched                                                                                     \
-    ($gs_ ? (ours::task::Scheduler *)$per_cpu_(                                                    \
-                ours::mm::CpuLocal::Current<ours::task::Scheduler>::CURRENT_INSTANCE)              \
-          : (ours::task::Scheduler *)$none_)
+    ((ours::task::Scheduler *)($gs_ ? $per_cpu_(ours::task::Scheduler::PER_CPU) : $none_))
 #define $cpu ($gs_ ? (int)*(ours::CpuNum *)$per_cpu_(ours::mm::CpuLocal::CURRENT_CPUNUM) : -1)

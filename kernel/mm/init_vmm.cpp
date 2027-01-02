@@ -49,6 +49,10 @@ namespace {
         Backing backing;
     };
 
+    /// The `.init*` sections' addresses, all of them. In the tree for good, which keeps it alive;
+    /// what is in it goes at the end of the boot (unmap_init_area()).
+    constinit VmArea *INIT_AREA = nullptr;
+
     /// The ranges the VMM records that physboot's mapping list does not cover. Physboot reports
     /// what it actually mapped, KASLR offset and RELRO splits included, and
     /// enrol_handoff_mappings() below reads that; what is left here is the two ranges phys does not
@@ -80,21 +84,19 @@ namespace {
     };
 
     INIT_CODE
-    auto enroll_preset_vma(PhysVma const &phys_vma) -> void {
+    auto enroll_preset_vma(PhysVma const &phys_vma, VmArea &parent) -> void {
         auto const range = resolve_page_range(phys_vma.base, phys_vma.size);
         DEBUG_ASSERT(range, "preset VMA {} has invalid range", phys_vma.name);
         auto const [base, size] = *range;
         log::trace("Reserve area {}: [{:X}, {:X})", phys_vma.name, base, base + size);
 
-        auto kaspace = VmAspace::kernel_aspace();
-        auto root_vma = kaspace->root_vma();
         ustl::Arc<VmArea> vma;
         [[maybe_unused]]
         // CanMapSpecific: reserve() below records the mapping at the area's
         // own base, a place chosen for it, which only such an area takes.
         auto status =
-            root_vma->create_subvma(phys_vma.base, phys_vma.size,
-                                    phys_vma.vmaf | VmaFlags::CanMapSpecific, phys_vma.name, &vma);
+            parent.create_subvma(phys_vma.base, phys_vma.size,
+                                 phys_vma.vmaf | VmaFlags::CanMapSpecific, phys_vma.name, &vma);
         DEBUG_ASSERT(Status::Ok == status);
 
         if (PhysVma::Backing::AddressSpace == phys_vma.backing) {
@@ -180,18 +182,33 @@ namespace {
         auto const mappings = boot::handoff().mem.mappings;
         ASSERT(!mappings.empty(), "physboot handed over no kernel mappings");
 
+        auto root = VmAspace::kernel_aspace()->root_vma();
+        auto const init_base = VirtAddr{reinterpret_cast<usize>(KERNEL_INIT_START)};
+        auto const init_end = VirtAddr{reinterpret_cast<usize>(KERNEL_INIT_END)};
+        ustl::Arc<VmArea> init_area;
+        [[maybe_unused]]
+        auto const status = root->create_subvma(init_base, init_end - init_base,
+                                                VmaFlags::Read | VmaFlags::Write | VmaFlags::Exec |
+                                                    VmaFlags::CanMapSpecific,
+                                                "k:init", &init_area);
+        ASSERT(Status::Ok == status, "the .init* sections' addresses are taken");
+        INIT_AREA = &*init_area;
+
         for (auto const &mapping: mappings) {
             // The permissions the VMA will carry and stamp into the page tables:
             // enroll_preset_vma() reserves with extract_permissions() of exactly these flags, so
             // tightening here keeps the VMA and the hardware saying the same thing.
             auto const perms = tighten_init_rodata(mapping.perms, mapping.base, mapping.size);
-            enroll_preset_vma({
-                .name = name_of(perms),
-                .base = mapping.base,
-                .size = mapping.size,
-                .vmaf = vma_flags_of(perms),
-                .backing = PhysVma::Backing::Mapped,
-            });
+            auto const is_init = mapping.base >= init_base && mapping.base < init_end;
+            enroll_preset_vma(
+                {
+                    .name = name_of(perms),
+                    .base = mapping.base,
+                    .size = mapping.size,
+                    .vmaf = vma_flags_of(perms),
+                    .backing = PhysVma::Backing::Mapped,
+                },
+                is_init ? *INIT_AREA : *root);
         }
     }
 
@@ -201,7 +218,7 @@ namespace {
 
         enrol_handoff_mappings();
         for (usize i = 0; i < std::size(PRESET_VMAS); ++i) {
-            enroll_preset_vma(PRESET_VMAS[i]);
+            enroll_preset_vma(PRESET_VMAS[i], *VmAspace::kernel_aspace()->root_vma());
         }
 
         // Gaf::Zero is asked for by name: ALLOC_KERNEL does not imply it (only ALLOC_USER does),
@@ -247,5 +264,13 @@ auto init_vmm() -> void {
     init_vmm_preheap();
 
     init_heap();
+}
+
+/// Not INIT_CODE: it unmaps that.
+auto unmap_init_area() -> void {
+    [[maybe_unused]]
+    auto const status = INIT_AREA->unmap(INIT_AREA->base(), INIT_AREA->size());
+    ASSERT(Status::Ok == status, "the .init* sections could not be unmapped: {}",
+           to_string(status));
 }
 } // namespace ours::mm

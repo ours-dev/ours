@@ -27,7 +27,7 @@ class Clock {
     Clock();
 
     /// Zero until a source has been installed: nothing has started counting, so nothing has
-    /// elapsed. Early boot reads the clock before time::init() (page ageing, the scheduler clock),
+    /// elapsed. Early boot reads the clock before one exists (page ageing, the scheduler clock),
     /// and a zero there is a delta of zero.
     [[nodiscard]]
     auto now() const -> TimePoint;
@@ -109,7 +109,7 @@ class SteadyClock {
     ///
     /// Until a source is enrolled it returns zero and stands still. That is valid as a timestamp,
     /// but not as the base of a deadline or a wait, which the clock would never reach. The
-    /// platform must enroll a source by InitLevel::Time, so code from that level on need not care.
+    /// platform must enroll a source by InitLevel::ReferenceTimer, so code after that level need not care.
     /// The source must also advance by itself, with interrupts off too, and read the same on
     /// every CPU.
     ///

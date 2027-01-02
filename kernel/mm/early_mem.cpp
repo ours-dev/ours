@@ -1,4 +1,5 @@
 #include <ours/mm/early_mem.hpp>
+#include <ours/mm/init.hpp>
 #include <ours/mm/memmap.hpp>
 #include <ours/mm/pmm.hpp>
 #include <ours/mm/vmm.hpp>
@@ -129,13 +130,9 @@ auto EarlyMem::do_handoff() -> void {
     }
 }
 
-/// Deliberately NOT INIT_CODE, and neither is any frame still on the stack when this runs. It hands
-/// the `.init*` sections to the buddy allocator, so anything living there is dead the moment a
-/// later allocation reuses those frames, code included: marked INIT_CODE, this function would free
-/// the instructions it is about to return through, and nothing faults at the free itself because
-/// the mappings stay, so the damage lands later, silently, wherever the reused frames are written.
-/// That is why `labour_routine()` in kernel/top/main.cpp is plain text as well. The rule: every
-/// INIT_CODE frame has unwound before the reclaim, and whatever calls this is plain text itself.
+/// Not INIT_CODE, and neither is any frame still on the stack when this runs: it unmaps the
+/// `.init*` sections, so a function that lived there would fault on its next instruction. That is
+/// why `labour_routine()` in kernel/top/main.cpp is plain text as well.
 auto EarlyMem::reclaim_init_area() -> void {
     // The `.init*` sections are the tail of the kernel image (kernel.ld), so handing them back
     // leaves physboot's single image allocation contiguous. Their addresses are image addresses,
@@ -148,6 +145,13 @@ auto EarlyMem::reclaim_init_area() -> void {
         return;
     }
 
+    // Nothing reads the boot memory map again: it lies in `.init.data`.
+    BOOTMEM = nullptr;
+
+    // Before the frames are anyone else's, or the next owner's bytes could still be read, written
+    // and run through the kernel's image addresses.
+    unmap_init_area();
+
     // These frames are the kernel image's, stamped Reserved at boot (stamp_reserved_frames()) and
     // counted so on their node and zone: they go to the buddy only once off those books,
     // unwire_frame() clearing Reserved and the reserved counts first.
@@ -159,10 +163,6 @@ auto EarlyMem::reclaim_init_area() -> void {
             unwire_frame(frame);
         }
     }
-
-    // Detach the boot memory map before returning `.init.data` (where KERNEL_BOOTMEM and its arrays
-    // live) to the buddy, so a late EarlyMem query sees nullptr rather than reused RAM.
-    BOOTMEM = nullptr;
 
     free_frames_phys_range(start, end);
 }

@@ -3,7 +3,7 @@
 ## 1. The HPET's channel 0 becomes the tick device even when the HPET cannot take over IRQ0
 
 **Severity**
-Medium: on an HPET without the legacy replacement capability the tick stops at `InitLevel::Irq + 2`, and the boot hangs. QEMU's HPET has the capability, so it is not reached today.
+Medium: on an HPET without the legacy replacement capability the tick stops at `InitLevel::ReferenceTimer`, and the boot hangs. QEMU's HPET has the capability, so it is not reached today.
 
 **Symptom**
 Latent, cannot be triggered today. It would be on a machine whose HPET clears LEG_RT_CAP in its general capabilities register: no tick after the HPET is enrolled, so jiffies stop, and the local APIC timer calibration, which waits for jiffies, would wait forever (inferred from the code, not run).
@@ -38,7 +38,7 @@ Latent and not observed. Between `ClockEventDevice::enroll()` starting the HPET 
 - `ClockEventDevice::enroll()` (`:386`) reaches `TickDevice::check_new_device()` (`kernel/kernel/time/clock_event_device.cpp:104`), which rebinds the tick to the HPET's device: it takes the PIT device's handler (`kernel/kernel/time/tick_device.cpp:192`) and programs the HPET to fire;
 - only then does `set_global_clock_event(device)` (`hpet.cpp:388`) tell the line's handler that the HPET's device is the one to call.
 
-An interrupt between the second and the third goes to the PIT's device, whose `handle_event()` finds no handler and does nothing. Linux has the same order in `hpet_legacy_clockevent_register()`, but there IRQ0 has no handler yet at that point: `setup_default_timer_irq()` registers it afterwards, in `hpet_time_init()`. Here the PIT registered the line at `InitLevel::Irq + 1`, so the line is live throughout.
+An interrupt between the second and the third goes to the PIT's device, whose `handle_event()` finds no handler and does nothing. Linux has the same order in `hpet_legacy_clockevent_register()`, but there IRQ0 has no handler yet at that point: `setup_default_timer_irq()` registers it afterwards, in `hpet_time_init()`. Here the PIT registered the line at `InitLevel::IrqDevices`, so the line is live throughout.
 
 **Change**
 Publish the HPET's device before `enroll()` can make it fire: call `set_global_clock_event()` right after `hpet_init_internal()` has enabled the legacy route. Until `enroll()` hands the tick to the HPET, an interrupt then finds the HPET's device with no handler, which is harmless, since channel 0 is not programmed to fire before `enroll()`. Rejected: re-attaching the line's action (`irq::Action`) with the HPET's device as its context, since the line is Permanent and PLAN step 6 of `.agents/tasks/archive/2610/microkernel-interrupts/` makes a Permanent line refuse that.

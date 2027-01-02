@@ -37,9 +37,13 @@ Environment:
             CPUs are then dealt out in blocks over every node instead of one
             each to the first, so that the memoryless ones have some: firmware
             that puts a CPU on a proximity domain with no memory is the shape
-            NodePlacement::seed_from_firmware() in //kernel/mm/node_placement.cpp
+            CpuNodeMap::seed() in //kernel/mm/cpu_node_map.cpp
             has to refuse, and nothing else here produces it. SMP must be at
             least NUMA.
+    SOCKETS how many sockets the CPUs are dealt out over. A socket whose number
+            of CPUs is not a power of two leaves a gap in the APIC ids, so
+            SMP=6 SOCKETS=2 has the ids 0, 1, 2, 4, 5 and 6: the machine whose
+            CPU numbers are not its APIC ids.
     SLIT    1 to give a generated machine distances -- 20 between any two
             nodes -- so that its firmware carries a SLIT as well as an SRAT.
             NUMA=33 SLIT=1 declares more localities than MAX_NODES, which is
@@ -304,6 +308,15 @@ def cpu_blocks(smp: int, nodes: int) -> list[str]:
     return blocks
 
 
+def smp_arg(smp: int, sockets: int) -> str:
+    """QEMU's -smp for |smp| CPUs in |sockets| equal sockets."""
+    if sockets == 1:
+        return str(smp)
+    if sockets < 1 or smp % sockets:
+        die(f"SOCKETS={sockets} does not divide the {smp} CPUs")
+    return f"{smp},sockets={sockets},cores={smp // sockets},threads=1"
+
+
 def numa_args(mem: int, nodes: int, smp: int, designed: bool, memless: int = 0,
               slit: bool = False) -> list[str]:
     memory_nodes = nodes - memless
@@ -447,7 +460,7 @@ def main(argv: list[str]) -> int:
     cmd = [
         str(qemu),
         "-M", "q35", "-cpu", os.environ.get("CPU", "Nehalem"),
-        "-m", str(mem), "-smp", str(smp),
+        "-m", str(mem), "-smp", smp_arg(smp, int(os.environ.get("SOCKETS") or 1)),
         *(numa_args(mem, nodes, smp, designed, memless, slit) if numa else []),
         *([] if os.environ.get("REBOOT") == "1" else ["-no-reboot"]),
         *([] if os.environ.get("GUI") == "1" else ["-nographic"]),

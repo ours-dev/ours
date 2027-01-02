@@ -1,3 +1,5 @@
+/// SPDX-License-Identifier: MIT
+/// Copyright (c) 2026 ours Developers
 #include <ours/mm/early_mem.hpp>
 #include <ours/mm/node_table.hpp>
 #include <ours/mm/pmm.hpp>
@@ -6,6 +8,7 @@
 #include <algorithm>
 
 #include <acpi/numa.hpp>
+#include <cpu_topology/acpi.hpp>
 #include <logz4/log.hpp>
 #include <numa/topology.hpp>
 #include <ustl/mem/object.hpp>
@@ -176,44 +179,24 @@ namespace {
         }
     }
 
-    /// FIXME(SmallHuaZi) Temporary mapping to forward development in CpuLocal.
-    /// It should be the content of topology.
-    auto bind_node_to_cpu(acpi::srat::Table const &srat) -> Status {
-        INIT_DATA
-        static usize APICIDS[MAX_CPU];
-
-        INIT_DATA
-        static usize CPUS[MAX_CPU];
-
-        usize count = 0;
-        auto const status =
-            acpi::numa::for_each_cpu_binding(srat, [&](acpi::numa::CpuBinding const &binding) {
-                if (count >= MAX_CPU) {
-                    return;
-                }
-                APICIDS[count] = binding.apic_id;
-                CPUS[count] = count;
-                cpu_possible_mask().set(count);
-                // set_firmware_node(), not CpuNodeMap::move(): this runs at
-                // PrePmm + 1, before any PmNode exists, and recording what the
-                // firmware declared is all there is to do this early.
-                // move() is the run-time move between two live nodes --
-                // it would find no node to join, so it wrote only the running
-                // placement and left the firmware table on the sentinel.
-                // bootstrap() then saw the CPU as already claimed and did not
-                // fill it either, and PmNode::init(), which builds each node's
-                // hard affinity from the firmware table, built them all empty.
-                ::numa::Topology::set_firmware_node(static_cast<CpuNum>(count),
-                                                    NodeId{binding.domain});
-                count += 1;
-            });
-
-        // Zero bindings is otherwise a silent success: the walk simply never
-        // calls back, every entry of the firmware placement table keeps its
-        // sentinel, and the only trace of it is the PmNode tests reporting that no
-        // CPU was placed by firmware -- with nothing anywhere saying why.
-        log::info("numa: the ACPI SRAT places {} CPU(s)", count);
-        return status;
+    /// Records the node the SRAT puts each CPU on, and says what of it could not be used.
+    auto place_cpus(acpi::srat::Table const &srat) -> void {
+        auto const placement = cpu_topology::place_cpus(srat, CpuTopology::of_machine());
+        log::info("numa: the ACPI SRAT places {} of {} CPU(s)", placement.num_placed,
+                  CpuTopology::of_machine().count());
+        if (placement.num_unknown != 0) {
+            log::warn("numa: {} CPU binding(s) of the SRAT name an APIC id the MADT does not list",
+                      placement.num_unknown);
+        }
+        if (placement.num_homeless != 0) {
+            log::warn("numa: {} CPU binding(s) of the SRAT name a domain beyond the {} nodes this"
+                      " kernel holds",
+                      placement.num_homeless, MAX_NODES);
+        }
+        if (placement.malformed) {
+            log::warn("numa: the SRAT's list of CPUs is cut short; those before the cut are"
+                      " placed");
+        }
     }
 } // namespace
 
@@ -260,30 +243,13 @@ auto acpi_init_numa() -> Status {
 
     mm::EarlyMem::dump();
 
-    // Everything above decides whether this machine has a topology; everything
-    // below refines one that already exists. That is why neither of the two
-    // stages left can fail this function.
-    //
-    // The two are not symmetric in what they leave behind, and neither is
-    // recoverable by returning early. register_nodedis() always leaves the
-    // matrix readable, so a boot with no SLIT differs from one with a SLIT
-    // only in the order its fallback chains come out. bind_node_to_cpu() can
-    // stop part-way through a malformed entry list, and the CPUs it never
-    // reached are then unknown to the topology altogether: not in the
-    // possible mask, so bootstrap() does not see them, and with no firmware
-    // node, so no node's hard affinity will ever hold them. The MADT reports
-    // them later and CpuNodeMap::claim_possible() puts them on the boot CPU's node,
-    // which is somewhere to run and not necessarily where they are. That is
-    // a degraded topology, and still better than discarding one whose memory
-    // affinities are already applied and cannot be rolled back, and then
-    // reporting that no firmware topology was found.
+    // Everything above decides whether this machine has a topology; the two stages below refine one
+    // that already exists, and neither can fail this function. A SLIT that is missing leaves every
+    // distance equal, and a CPU no binding names runs from the fallback node (CpuNodeMap::seed()).
+    // Either is a degraded topology, and still better than reporting none when the memory
+    // affinities are already applied and cannot be rolled back.
     register_nodedis(*tables);
-
-    if (auto const binding = bind_node_to_cpu(*srat); binding != Status::Ok) {
-        log::warn("numa: the SRAT's CPU affinity list ended early ({}); the CPUs it did name"
-                  " are placed",
-                  to_string(binding));
-    }
+    place_cpus(*srat);
 
     return Status::Ok;
 }

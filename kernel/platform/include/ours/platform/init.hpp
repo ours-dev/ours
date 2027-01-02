@@ -5,55 +5,22 @@
 
 #include <ours/init.hpp>
 
-#include <type_traits>
-
-#include <gktl/init_hook.hpp>
-
-
 namespace ours {
-constexpr static auto DELTA_BETWEEN_PLATFORM_INIT_LEVELS = 0x100;
-
-enum class PlatformInitLevel {
-    /// Platform-specific early initialization. Listeners at this level only initialize members
-    /// without allocating: it runs before memory management, so dynamic allocation is unavailable,
-    /// and concurrent access needs lock-free synchronization.
-    StartUp = usize(gktl::InitLevel::PlatformEarlyInternal),
-
-    /// Preparation for Physical Memory Manager (PMM) initialization: collects the platform's memory
-    /// topology metadata (NUMA nodes and proximity domains, reserved regions, heterogeneous ranges
-    /// such as HBM or persistent memory). It completes before the PMM initializes its allocators
-    /// and stores what it gathers in pre-allocated architecture-specific buffers rather than the
-    /// heap.
-    PrePmm = StartUp + DELTA_BETWEEN_PLATFORM_INIT_LEVELS,
-
-    Pmm = PrePmm + DELTA_BETWEEN_PLATFORM_INIT_LEVELS,
-};
-
-FORCE_INLINE
-constexpr static auto operator+(PlatformInitLevel level, i32 offset) -> PlatformInitLevel {
-    return PlatformInitLevel(std::underlying_type_t<PlatformInitLevel>(level) + offset);
-}
-
-FORCE_INLINE
-constexpr static auto operator-(PlatformInitLevel level, i32 offset) -> PlatformInitLevel {
-    return PlatformInitLevel(std::underlying_type_t<PlatformInitLevel>(level) - offset);
-}
-
-INIT_CODE FORCE_INLINE
-constexpr static auto set_platform_init_level(PlatformInitLevel level) -> void {
-    gktl::set_init_level(gktl::InitLevel(level), DELTA_BETWEEN_PLATFORM_INIT_LEVELS);
-}
-
-/// The followings are private to platform code.
-
+/// Gives the page allocator its memory, zoned the way the platform needs it.
 INIT_CODE
 auto platform_init_pmm() -> void;
 
-/// The followings just be public to `start_kernel`
-
+/// What the platform brings up before there is a page allocator, and then the page allocator.
+///
+/// Behavior: the hooks of InitLevel::Acpi to InitLevel::Numa run first. They take their memory from
+/// EarlyMem and describe the machine's memory and CPUs, which the page allocator is built on.
 extern "C" INIT_CODE
 auto init_platform_early() -> void;
 
+/// Starts the other CPUs.
+///
+/// Pre:
+///   - Called on a thread, which may sleep.
 extern "C" INIT_CODE
 auto init_platform() -> void;
 

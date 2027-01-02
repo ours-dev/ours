@@ -4,8 +4,8 @@
 
 namespace ours::time {
 /// A Clock is born without a source: both Clocks in <ours/time/clock.hpp> are `static inline`, so
-/// this runs inside `ccrt::init_global_static_objects()`, many init levels ahead of time::init(),
-/// when no source can exist. now() and ticks() answer zero until change_source() pins the first
+/// this runs inside `ccrt::init_global_static_objects()`, many init levels ahead of
+/// the first source. now() and ticks() answer zero until change_source() pins the first
 /// anchor.
 Clock::Clock() : m_canary(this), m_seqlock(), m_anchor{nullptr, 0, Duration::zero()} {}
 

@@ -46,42 +46,33 @@ class CpuNodeMap final {
         return std::atomic_ref<NodeId>{NODE_OF_CPU[cpu]}.load(std::memory_order_relaxed);
     }
 
-    /// Seeds the table from what the firmware declared, and places anything the firmware did not on
-    /// |fallback|. Called from PmNode's bring-up, after whatever reads the firmware has run and
-    /// before the first allocation that cares, and again once the MADT has been parsed. A machine
-    /// with no NUMA source leaves every entry unplaced, so every CPU lands on |fallback|, the
-    /// single node such a machine has. |nodes| is the set of nodes that exist, those that own
-    /// memory and so get a PmNode: the firmware places CPUs on proximity domains whether or not
-    /// they own memory, and a CPU whose declared node is not in |nodes| lands on |fallback| as
-    /// though the firmware had said nothing. Returns how many CPUs that happened to, so bring-up
-    /// can say so.
-    static auto seed_from_firmware(NodeId fallback, NodeMask const &nodes) -> usize;
+    /// Places every possible CPU: on the node the firmware declared for it, or on |fallback|.
+    ///
+    /// Behavior: |nodes| are the nodes that exist, those that own memory and so have a PmNode. The
+    /// firmware places CPUs on proximity domains whether or not they own memory, and a CPU whose
+    /// domain is not in |nodes| goes to |fallback| as though the firmware had said nothing. Called
+    /// once, by PmNode::bootstrap(), before the first allocation that asks for a node.
+    ///
+    /// Returns:
+    ///   - how many CPUs the firmware had put on a node that does not exist.
+    static auto seed(NodeId fallback, NodeMask const &nodes) -> usize;
 
-    /// The calling CPU's node, answered even before the cache exists: the cached pointer when there
-    /// is one, otherwise the table and the node it names. The slot is filled by publish_all(), an
-    /// init hook at InitLevel::CpuLocal + 1, after CpuLocal::init() allocates the per-CPU units and
-    /// the page tables that map them. Read before that, the slot answers null, which the allocation
-    /// paths do not notice on their own: they walk into it and read a ZoneList out of low memory,
-    /// so the wreck surfaces elsewhere (init_vmm_preheap()'s zero-page allocation, a #GP inside
-    /// CpuLocal::init()); hence the miss path lives here. Null from here means no node has claimed
-    /// this CPU, a caller error: bootstrap() claims the CPU it runs on before the first allocation,
-    /// and claim_possible() the rest before any starts.
+    /// The calling CPU's node, answered even before the cache exists.
+    ///
+    /// Behavior: the slot is filled by publish_all(), once per-CPU storage exists. Before that it
+    /// is null, and the answer is worked out from the table, since an allocation that walked into a
+    /// null node would read a ZoneList out of low memory.
+    ///
+    /// Returns:
+    ///   - the node.
+    ///   - null: nothing has placed this CPU, a caller error after PmNode::bootstrap().
     static auto local_node() -> PmNode *;
 
-    /// Makes |cpu|'s place in the table known to the node and to the cache:
-    /// records it as working on the node the table puts it on, and points its
-    /// slot at that node. Nothing for a CPU still on the MAX_NODES sentinel.
-    static auto publish(CpuNum cpu) -> void;
-
-    /// publish() for every CPU claimed so far. Run once, from an init hook,
-    /// as soon as per-CPU storage exists; see the definition for why it is
-    /// unconditional rather than going through move().
+    /// Makes every possible CPU's place known to its node and to the CPU's own slot.
+    ///
+    /// Behavior: once, from an init hook at InitLevel::CpuPlacement, the first that may write
+    /// another CPU's per-CPU storage.
     static auto publish_all() -> void;
-
-    /// Gives every CPU the firmware reported a node, and publishes it, before
-    /// any of them starts. Run once, from an init hook after the MADT parse;
-    /// see the definition for why node bring-up could not do this itself.
-    static auto claim_possible() -> void;
 
     /// Moves |cpu| to node |nid|: out of its old node's CPU mask, into the new one's, and the table
     /// and its cache along with them. No caller yet; kept because it is the one place that knows
@@ -91,7 +82,7 @@ class CpuNodeMap final {
   private:
     /// Places |cpu| on |nid| in the table, and nothing else. Both the seed at
     /// bring-up and move() come through here; the nodes' own CPU masks are
-    /// each node's, and publish() and move() update them around this call.
+    /// each node's, and publish_all() and move() update them around this call.
     FORCE_INLINE
     static auto set_node_of(CpuNum const cpu, NodeId const nid) -> void {
         DEBUG_ASSERT(cpu < MAX_CPU, "Invalid CPU Number");
@@ -102,8 +93,7 @@ class CpuNodeMap final {
     /// it on -- the cache is only ever a copy of that composition.
     ///
     /// Only after CpuLocal::init(): this writes through the per-CPU base, and
-    /// there is nothing to ask whether the units exist yet. Every caller is an
-    /// init hook at InitLevel::CpuLocal + 1 or later, or a run-time move.
+    /// there is nothing to ask whether the units exist yet.
     static auto cache_local_node(CpuNum cpu, PmNode *node) -> void;
 
     /// MAX_NODES from the first instruction (constinit), since this is read before any init hook

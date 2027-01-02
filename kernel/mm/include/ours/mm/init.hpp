@@ -36,6 +36,15 @@ auto init_cache() -> void;
 INIT_CODE
 auto init_vmm() -> void;
 
+/// Takes the `.init*` sections out of the kernel's address space, on every CPU.
+///
+/// Behavior: their addresses stay claimed and name nothing from then on, so a pointer that was kept
+/// into them faults where it is used.
+///
+/// Pre:
+///   - No INIT_CODE function runs or will run, on any CPU.
+auto unmap_init_area() -> void;
+
 } // namespace ours::mm
 
 #endif // #ifndef OURS_MM_INIT_HPP

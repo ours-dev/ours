@@ -5,10 +5,10 @@
 #include <ours/mm/pmm.hpp>
 #include <ours/mm/vm_aspace.hpp>
 #include <ours/mm/vmm.hpp>
-#include <ours/platform/init.hpp>
 
 #include <limits>
 
+#include <gktl/init_hook.hpp>
 #include <logz4/log.hpp>
 
 namespace ours {
@@ -92,6 +92,19 @@ namespace {
     }
 } // namespace
 
+namespace {
+    /// Maps the page of the buffer at |offset| at its own physical address.
+    INIT_CODE
+    auto map_identity(usize const offset, mm::MmuFlags const flags) -> void {
+        auto const page = BOOTSTRAP16_BUFFER_BASE + offset;
+        [[maybe_unused]]
+        auto const status = mm::VmAspace::kernel_aspace()->arch_aspace().map(
+            VirtAddr{std::to_underlying(page)}, page, 1, flags | mm::MmuFlags::Discache,
+            mm::ArchMapOptions::ErrorIfExisting | mm::ArchMapOptions::UndoOnFailure, nullptr);
+        ASSERT(Status::Ok == status);
+    }
+} // namespace
+
 INIT_CODE
 auto set_bootstrap16_buffer(PhysAddr base) -> void {
     using ustl::is_aligned;
@@ -143,16 +156,12 @@ auto make_bootstrap_area(BootstrapData **data) -> PhysAddr {
                VirtAddr{reinterpret_cast<usize>(bootstrap_data)},
                mm::PhysMap::virt_to_phys(bootstrap_data));
 
-    // One identity map is all the trampoline needs once paging is on: its
-    // code, its data, the GDT copy and any page-table copy all lie in the
-    // buffer. The lower half is empty by now -- x86_init_mmu_early()
-    // replaced physload's identity map, and x86_setup_mmu() cleared what
-    // replaced it -- so the buffer is mapped back here.
-    auto const status = mm::VmAspace::kernel_aspace()->arch_aspace().map(
-        VirtAddr{std::to_underlying(BOOTSTRAP16_BUFFER_BASE)}, BOOTSTRAP16_BUFFER_BASE,
-        MIN_BOOTSTRAP16_BUFFER_SIZE >> PAGE_SHIFT, mm::MmuFlags::PermMask | mm::MmuFlags::Discache,
-        mm::ArchMapOptions::ErrorIfExisting | mm::ArchMapOptions::UndoOnFailure, nullptr);
-    ASSERT(Status::Ok == status);
+    // What the trampoline reads once paging is on is mapped back where it lies: its code, and its
+    // data with the GDT behind it. The page tables it starts on are only ever named physically, so
+    // the third page has no map. The code is not writable and the data, whose GDT the CPU marks
+    // as it loads a segment, cannot run.
+    map_identity(0, mm::MmuFlags::Readable | mm::MmuFlags::Executable);
+    map_identity(PAGE_SIZE, mm::MmuFlags::Readable | mm::MmuFlags::Writable);
 
     // After the map, not before it. Where the root is above 4 GiB the APs
     // started at boot run on a copy of it, taken here once, and the map
@@ -182,7 +191,7 @@ static auto init_bootstrap16_buffer() -> void {
 
     set_bootstrap16_buffer(mm::PhysMap::virt_to_phys(buffer));
 }
-GKTL_INIT_HOOK(InitBootstrap16Buffer, init_bootstrap16_buffer, PlatformInitLevel::PrePmm);
+GKTL_INIT_HOOK(InitBootstrap16Buffer, init_bootstrap16_buffer, gktl::InitLevel::EarlyMemory);
 
 #ifdef CONFIG_CPU_HOTPLUG
 CPU_INIT_CODE
@@ -197,15 +206,19 @@ auto prepare_bootstrap_area(CpuNum const cpu, VirtAddr const stack_top, VirtAddr
     return BOOTSTRAP16_BUFFER_BASE;
 }
 #else
-/// Without CPU hotplug no CPU starts after boot, so the buffer goes back once
-/// every one has. Its identity mapping is left: nothing reaches it. Nor does
-/// any CPU that came online still run on the page-table copy in its third
-/// page: each left it for the kernel's own root in x86_start_nonboot_cpu()
-/// before it did. A CPU x86_bring_aps() gave up waiting for is not covered,
-/// by this or by anything else about the buffer: it may still be running
-/// from any of the three pages.
+/// Without CPU hotplug no CPU starts after boot, so the buffer goes back once every one has, and its
+/// identity map before it. No CPU still runs from any of its pages: each that came online left the
+/// page-table copy in the third for the kernel's own root in x86_start_nonboot_cpu(), and
+/// x86_bring_aps() holds one it gave up on in INIT.
 INIT_CODE
 static auto free_bootstrap16_buffer() -> void {
+    constexpr auto NUM_MAPPED_PAGES = usize{2};
+    [[maybe_unused]]
+    auto const status = mm::VmAspace::kernel_aspace()->arch_aspace().unmap(
+        VirtAddr{std::to_underlying(BOOTSTRAP16_BUFFER_BASE)}, NUM_MAPPED_PAGES,
+        mm::UnmapOptions::None, nullptr);
+    ASSERT(Status::Ok == status);
+
     for (auto offset = usize{0}; offset < MIN_BOOTSTRAP16_BUFFER_SIZE; offset += PAGE_SIZE) {
         auto const frame = mm::phys_to_frame(BOOTSTRAP16_BUFFER_BASE + offset);
         mm::free_frames(frame);

@@ -170,7 +170,7 @@ class ClockSource {
 /// Only the counter half is live. read() and advance_ticks() work (the periodic tick calls the
 /// latter), but init() has no definition and SOURCE is never filled, so it is not enrolled as a
 /// ClockSource and get() must not be called. Until it is, SteadyClock has no source and reads zero,
-/// until the HPET enrolls at InitLevel::Irq + 2.
+/// until the HPET enrolls at InitLevel::ReferenceTimer.
 class ClockSource::Default {
     using Self = ClockSource::Default;
 

@@ -49,6 +49,8 @@ namespace {
                                  ClockEventDevice::Rating(0), &cpu_none_mask()};
 } // namespace
 
+CPU_LOCAL_OBJECT(TickDevice, TickDevice::PER_CPU);
+
 TickDevice::TickDevice()
     : m_canary(this), m_clkdev(&NOOP_DEVICE), m_mode(Mode::Periodic), m_group(nullptr) {}
 

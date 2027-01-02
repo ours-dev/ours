@@ -25,8 +25,8 @@ AP 已经能起来并接线程了（见 `docs/changes/260909/x86-mp.md`），下
 
 现在唯一逼着串行的是跳板数据页里那一组 `cpunum` / `stack_top` / `thread`
 （2026-09-10 从 `percpu[]` 表改回单槽时是有意选的：一次只起一颗本来就是当时的协议）。
-真要并行，AP 得自己从 APIC ID 反推出 cpunum——`apic_id_to_cpunum()`
-（`kernel/arch/x86/apic/local_apic.cpp`）已经有了——然后填满所有槽、一次发完所有 SIPI、
+真要并行，AP 得自己从 APIC ID 反推出 cpunum——`CpuTopology::cpu_for_arch_id()`
+（`kernel/lib/cpu_topology/`）已经有了——然后填满所有槽、一次发完所有 SIPI、
 对整个掩码等一次。
 
 ## 5. AP 与 BSP 的 arch／generic 边界是反的

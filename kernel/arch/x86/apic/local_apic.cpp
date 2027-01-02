@@ -18,6 +18,7 @@
 #include <arch/tick.hpp>
 #include <arch/x86/apic/xapic.hpp>
 #include <arch/x86/msr.hpp>
+#include <cpu_topology/cpu_topology.hpp>
 #include <gktl/init_hook.hpp>
 #include <logz4/log.hpp>
 #include <ustl/bit.hpp>
@@ -26,79 +27,20 @@
 namespace ours {
 namespace {
     bool X2APIC_ENABLED = false;
-
-    CPU_LOCAL
-    u32 APIC_ID;
-
-    constinit auto CPU_TO_APICID = []() constexpr -> std::array<u32, MAX_CPU> {
-        std::array<u32, MAX_CPU> apicids{};
-        for (auto &apicid: apicids) {
-            apicid = arch::INVALID_APIC_ID;
-        }
-        return apicids;
-    }();
-
-    constinit auto APICID_TO_CPU = []() constexpr -> std::array<CpuNum, MAX_CPU> {
-        std::array<CpuNum, MAX_CPU> cpunums{};
-        for (auto &cpunum: cpunums) {
-            cpunum = INVALID_CPU_NUM;
-        }
-        return cpunums;
-    }();
 } // namespace
-
-auto current_apic_id() -> u32 {
-    return mm::CpuLocal::read(APIC_ID);
-}
 
 using namespace irq;
 using namespace time;
 using mm::CpuLocal;
 
-INIT_CODE
-auto assign_cpunum_for_apic(u32 apicid) -> CpuNum {
-    INIT_DATA
-    static CpuMask ASSIGNED;
-
-    if (apicid >= MAX_CPU) {
-        return INVALID_CPU_NUM;
-    }
-
-    if (APICID_TO_CPU[apicid] != INVALID_CPU_NUM) {
-        return APICID_TO_CPU[apicid];
-    }
-
-    auto const assigned_count = ASSIGNED.count();
-    if (assigned_count >= MAX_CPU) {
-        return INVALID_CPU_NUM;
-    }
-
-    auto const cpunum = static_cast<CpuNum>(assigned_count);
-    ASSIGNED.set(cpunum, true);
-    Cpu::set_state(cpunum, Cpu::State::Possible);
-    APICID_TO_CPU[apicid] = cpunum;
-    CPU_TO_APICID[cpunum] = apicid;
-    return cpunum;
+auto apic_id_of(CpuNum const cpu) -> u32 {
+    return static_cast<u32>(CpuTopology::of_machine().arch_id_of(cpu));
 }
 
-auto cpunum_to_apic_id(CpuNum cpunum) -> u32 {
-    if (cpunum >= MAX_CPU) {
-        return arch::INVALID_APIC_ID;
-    }
-
-    auto const apicid = CPU_TO_APICID[cpunum];
-    DEBUG_ASSERT(apicid != arch::INVALID_APIC_ID);
-    return apicid;
-}
-
-auto apic_id_to_cpunum(u32 apicid) -> CpuNum {
-    if (apicid >= MAX_CPU) {
-        return INVALID_CPU_NUM;
-    }
-
-    auto const cpunum = APICID_TO_CPU[apicid];
-    DEBUG_ASSERT(cpunum != INVALID_CPU_NUM);
-    return cpunum;
+/// The destination of an xAPIC interrupt is 8 bits, and all of them set means every CPU.
+auto apic_can_reach(CpuNum const cpu) -> bool {
+    constexpr auto XAPIC_BROADCAST = u32{0xFF};
+    return X2APIC_ENABLED || apic_id_of(cpu) < XAPIC_BROADCAST;
 }
 
 static arch::XApic XAPIC_STORAGE;
@@ -367,8 +309,9 @@ auto ApicTimerEvent::setup_timer(u32 clocks, bool oneshot, bool masked) -> Statu
     return Status::Ok;
 }
 
-CPU_LOCAL
-static ApicTimerEvent CLKDEV_STORAGE;
+namespace {
+    CPU_LOCAL_OBJECT(ApicTimerEvent, CLKDEV_STORAGE);
+} // namespace
 
 /// The ApicTimer vector's entry. Every CPU's local APIC timer raises the same
 /// vector, but each one only ever interrupts its own CPU, so the device that
@@ -384,7 +327,7 @@ static ApicTimerEvent CLKDEV_STORAGE;
 /// next_event(), so N CPUs took turns pushing one shared deadline a period
 /// further out, and each of them ticked at HZ / N.
 auto apic_handle_timer_irq() -> void {
-    auto &self = CpuLocal::access(CLKDEV_STORAGE);
+    auto &self = CLKDEV_STORAGE.get();
     // The per-CPU form of the null check that used to guard the global: the
     // LVT timer is masked out of reset and init_apic_timer() leaves it masked,
     // so this vector cannot fire before init_apic_timer() has bound the device
@@ -708,18 +651,13 @@ auto apic_tsc_hz() -> u64 {
 }
 
 INIT_CODE
-auto current_apic_id_early() -> u32 {
-    return XAPIC_STORAGE.id();
-}
-
-INIT_CODE
 static auto init_apic_timer() -> void {
     using namespace arch;
 
     XAPIC_STORAGE.enable_tsc(IrqVec::ApicTimer, XApic::TscMode::Periodic);
     XAPIC_STORAGE.mask(XApicRegType::LvtTimer);
 
-    auto &self = CpuLocal::access(CLKDEV_STORAGE);
+    auto &self = CLKDEV_STORAGE.get();
     self.m_cpumask = CpuMask::of(Cpu::id());
     self.m_clkevt.set_cpumask(&self.m_cpumask);
 
@@ -841,7 +779,9 @@ static auto setup_local_apic_percpu() -> u64 {
     // with the one this kernel actually has a handler for.
     XAPIC_STORAGE.enable(IrqVec::ApicSpurious);
 
-    CpuLocal::write(APIC_ID, XAPIC_STORAGE.id());
+    DEBUG_ASSERT(XAPIC_STORAGE.id() == (apic_id_of(Cpu::id()) & 0xFF),
+                 "CPU[{}] is APIC {:#x} and the firmware says {:#x}", Cpu::id(), XAPIC_STORAGE.id(),
+                 apic_id_of(Cpu::id()));
 
     init_apic_error();
     init_apic_pmi();
@@ -895,6 +835,6 @@ static auto init_bsp_apic_timer() -> void {
 
     init_apic_timer();
 }
-GKTL_INIT_HOOK(InitBspApicTimer, init_bsp_apic_timer, gktl::InitLevel::Irq + 4);
+GKTL_INIT_HOOK(InitBspApicTimer, init_bsp_apic_timer, gktl::InitLevel::CpuTimer);
 
 } // namespace ours

@@ -40,13 +40,11 @@ namespace ours::mm {
 class CpuNodeMap;
 class PmNode;
 
-/// A pass to a node's CPU bookkeeping (PmNode::add_cpu(), remove_cpu(), join_hard_affinity()).
-/// CpuNodeMap keeps the table, the nodes' masks and the per-CPU cache in step, so it is the one
-/// that makes a key; the node makes one too, for the hard affinity it builds when it is made. A
-/// friend would open every private member; the key opens these three calls.
+/// A pass to a node's CPU bookkeeping (PmNode::add_cpu(), remove_cpu()). CpuNodeMap keeps the
+/// table, the nodes' masks and the per-CPU cache in step, so it is the one that makes a key. A
+/// friend would open every private member; the key opens these two calls.
 class CpuPlacementKey {
     friend class CpuNodeMap;
-    friend class PmNode;
     CpuPlacementKey() = default;
 };
 
@@ -247,16 +245,7 @@ class PmNode {
     auto add_cpu(CpuNum cpu, CpuPlacementKey) -> void;
     auto remove_cpu(CpuNum cpu, CpuPlacementKey) -> void;
 
-    /// Adds |cpu| to the hard affinity if the firmware placed it on this node. init() already does
-    /// this for every CPU the firmware's table names when the node is made, and the table is
-    /// complete by then (the SRAT parse fills it at PrePmm + 1, before any node exists), so this
-    /// adds nothing today; it covers a firmware table filled later. For the init hooks alone, which
-    /// run on the boot CPU before any other CPU is started: the mask is read without a lock for the
-    /// rest of the system's life, so nothing may write it once another CPU can read it. A CPU moved
-    /// between nodes at run time does not come here: the hard affinity is what the firmware said
-    /// and does not follow a move.
-    auto join_hard_affinity(CpuNum cpu, CpuPlacementKey) -> void;
-
+    /// The CPUs the firmware placed on this node, wherever they have been moved since.
     FORCE_INLINE
     constexpr auto hard_affinity() const -> CpuMask const & {
         return m_hard_affinity;
@@ -379,15 +368,14 @@ class PmNode {
     NodeId m_id;
 
     /// Held with interrupts off: CpuNodeMap::publish_all() publishes every CPU under it at
-    /// InitLevel::CpuLocal + 1, long before InitLevel::Threading gives the boot CPU a thread whose
+    /// InitLevel::CpuPlacement, long before InitLevel::Threading gives the boot CPU a thread whose
     /// preemption could be held off, and work_cpus() reads it at run time; IrqSave is right in
     /// both.
     lockdep::Lock<sync::SpinLock> m_lock{lockdep::lock_class<struct PmNodeLock>};
 
     /// The hardware and software CPU affinities; the rule is `m_hard_affinity & m_soft_affinity`.
-    /// Not under m_lock: both are written in init(), before the node is marked Online, and the hard
-    /// one once more by join_hard_affinity() from the init hooks, on the boot CPU before any other
-    /// CPU is started; they are only read after that. The accessors hand out references, which a
+    /// Not under m_lock: both are written in init(), on the boot CPU before the node is marked
+    /// Online, and only read after that. The accessors hand out references, which a
     /// lock could not cover; the one reader outside tests, the per-CPU unit mapper
     /// (CpuLocal::Mapper), reads the hard mask once, on the boot CPU, while CpuLocal::init() lays
     /// out the units.

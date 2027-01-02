@@ -555,7 +555,7 @@ namespace {
             release(node_lock(fixture, 0));
             return Transaction::Done{};
         };
-        Transaction::until_done(lockdep::IrqSave, attempt);
+        Transaction::until_done(lockdep::IrqSaveAndPreemptDisable, attempt);
     }
 
     /// One walk the other way round at its start: Q0, then T0, then the chain
@@ -588,7 +588,7 @@ namespace {
             release(node_lock(fixture, 1));
             return Transaction::Done{};
         };
-        Transaction::until_done(lockdep::IrqSave, attempt);
+        Transaction::until_done(lockdep::IrqSaveAndPreemptDisable, attempt);
     }
 
     struct WorkerArg {
@@ -776,7 +776,7 @@ namespace {
             release(start);
             return held;
         };
-        return Transaction::until_done(lockdep::IrqSave, attempt);
+        return Transaction::until_done(lockdep::IrqSaveAndPreemptDisable, attempt);
     }
 
     /// The same for the edge from queue |q| to its owner, thread |t|. The
@@ -816,7 +816,7 @@ namespace {
             release(queue_lock);
             return held;
         };
-        return Transaction::until_done(lockdep::IrqSave, attempt);
+        return Transaction::until_done(lockdep::IrqSaveAndPreemptDisable, attempt);
     }
 
     struct Step {
@@ -1069,6 +1069,9 @@ namespace {
             every_step_agrees = apply(*fixture, edges, step) && every_step_agrees;
         }
 
+        // Beside the runner, where a request to reschedule is for the CPU this runs on.
+        Thread::Current::get()->set_cpu_affinity_hard(CpuMask::of(1));
+
         // The runner owns the last queue: the whole chain's weight lands on it.
         auto &last_queue_lock = node_lock(*fixture, 2 * (LENGTH - 1) + 1);
         auto &runner_lock = thread->get_pi_lock().lock();
@@ -1084,7 +1087,7 @@ namespace {
             release(last_queue_lock);
             return Transaction::Done{};
         };
-        Transaction::until_done(lockdep::IrqSave, take_runner);
+        Transaction::until_done(lockdep::IrqSaveAndPreemptDisable, take_runner);
 
         auto const want = worked_out(*fixture, edges);
         auto const &profile = OwnedWaitQueueTestAccess::profile_of(*thread);
@@ -1102,7 +1105,7 @@ namespace {
             release(last_queue_lock);
             return Transaction::Done{};
         };
-        Transaction::until_done(lockdep::IrqSave, let_runner_go);
+        Transaction::until_done(lockdep::IrqSaveAndPreemptDisable, let_runner_go);
         EXPECT_TRUE(profile.inherited.inherited_weight == Weight{},
                     "the runner gives it back when the queue is let go");
         EXPECT_TRUE(profile.effective.weight == profile.base.weight, "and runs at its own again");
@@ -1124,6 +1127,7 @@ namespace {
         }
         auto const runner_done = runner->finished.load(std::memory_order_acquire);
         EXPECT_TRUE(runner_done, "the runner finishes");
+        Thread::Current::get()->set_cpu_affinity_hard(cpu_all_mask());
 
         auto const all_back = tear_down(*fixture);
         EXPECT_TRUE(all_back, "the parked threads come back");

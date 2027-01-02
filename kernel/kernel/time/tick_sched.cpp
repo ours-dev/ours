@@ -7,6 +7,8 @@
 #include <gktl/init_hook.hpp>
 
 namespace ours::time {
+CPU_LOCAL_OBJECT(TickSched, TickSched::PER_CPU);
+
 TickSched::TickSched() : m_canary(this), m_started(false) {}
 
 auto TickSched::start() -> void {

@@ -165,7 +165,7 @@ namespace {
         }
     }
     // Once threads can be made, as the watchdog that asks it.
-    GKTL_INIT_HOOK(MemoryReclaimer, start_memory_reclaimer, gktl::InitLevel::Threading + 1);
+    GKTL_INIT_HOOK(MemoryReclaimer, start_memory_reclaimer, gktl::InitLevel::KernelThreads);
 } // namespace
 
 } // namespace ours::mm

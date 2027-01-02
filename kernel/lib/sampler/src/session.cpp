@@ -173,7 +173,7 @@ namespace {
 
     /// Finds |cpu|'s buffer for Recorder; null for a CPU out of range.
     auto lookup_buffer(void *context, u32 cpu) -> SampleBuffer * {
-        if (cpu >= MAX_CPU) {
+        if (cpu >= Cpu::num_possible_cpus()) {
             return nullptr;
         }
         auto *buffers = static_cast<mm::CpuLocal::PerCpu<SampleBuffer> *>(context);
@@ -255,8 +255,7 @@ auto Session::allocate(usize const records_per_cpu) -> Status {
         return Status::NoMemory;
     }
 
-    // One buffer for every possible CPU's slots. A CPU that is not possible
-    // keeps none, and drops whatever reaches it.
+    // One buffer for every possible CPU's slots.
     auto const cpus = Cpu::possible_mask();
     auto const num_records = cpus.count() * records_per_cpu;
     m_slots = heap::vmalloc(num_records * sizeof(SampleRecord), mm::ALLOC_KERNEL);
@@ -293,7 +292,7 @@ auto Session::allocate(usize const records_per_cpu) -> Status {
     auto const buffers_ready = m_recorder.init({
         .buffer_lookup = &lookup_buffer,
         .buffer_lookup_context = &m_buffers,
-        .num_cpus = static_cast<u32>(MAX_CPU),
+        .num_cpus = static_cast<u32>(Cpu::num_possible_cpus()),
     });
     if (!buffers_ready) {
         return Status::NoMemory;

@@ -192,6 +192,6 @@ namespace {
     auto platform_init_debug_console() -> void {
         CONSOLE_INPUT.init();
     }
-    GKTL_INIT_HOOK(DebugConsoleInit, platform_init_debug_console, gktl::InitLevel::Irq + 1);
+    GKTL_INIT_HOOK(DebugConsoleInit, platform_init_debug_console, gktl::InitLevel::IrqDevices);
 } // namespace
 } // namespace ours::platform

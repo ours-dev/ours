@@ -101,8 +101,13 @@ the canonical area, its offset zero.
 static auto init() -> void;
 ```
 
-Gives every possible CPU its own unit and seeds it from the canonical area.
-Requires the physical allocator, so it runs at `InitStage::Pmm`.
+Gives every possible CPU its own unit, copied from the canonical area, and
+constructs every CPU_LOCAL_OBJECT in it.
+
+**Preconditions**
+
+- The possible CPUs are known (InitLevel::CpuTopology), and the page allocator
+  runs.
 
 ## ours::mm::CpuLocal::init_percpu
 
@@ -131,7 +136,7 @@ because Clang reports them in every file that pins nothing.
 ## ours::mm::CpuLocal::read
 
 ```cpp
-template <typename T>
+template <CpuLocalValue T>
 FORCE_INLINE
 static auto read(T &t) -> T;
 ```
@@ -191,15 +196,13 @@ Cpu::set_state(Online) does not run until the end of init_arch_early(), and
 MemCache::init() runs inside that window, where a walk of the online mask would
 visit nothing), and these walks exist to reach every copy of an object, summing
 a counter or draining a cache, so a CPU that went offline still has its copy and
-skipping it loses data. Not possible_mask() either: it is filled from the MADT,
-parsed after init_pmm(), so it is not meaningful when the first per-CPU walks
-happen. init() builds a unit for all MAX_CPU slots for the same reason, and
-allocate()/reset() construct and destroy across the same range.
+skipping it loses data. Not possible_mask() either: before init() the boot CPU
+alone has storage, whatever the mask says.
 
 ## ours::mm::CpuLocal::for_each
 
 ```cpp
-template <typename T, typename F>
+template <CpuLocalValue T, typename F>
 FORCE_INLINE
 static auto for_each(T &t, F &&f) -> void;
 ```
@@ -215,10 +218,72 @@ static auto allocate(usize n = 1, usize align = alignof(T)) -> PerCpu<T>;
 
 Reserves `n` objects of `T` on every CPU slot and value-initializes each copy.
 The result is empty if `n == 0`, the size overflows, the alignment is invalid,
-or the dynamic area is exhausted. Every slot up to MAX_CPU is constructed, not
-just the possible ones: the first chunk is built before the MADT is parsed, so
-`possible_mask` is not yet meaningful when the slab calls this, and a CPU that
-comes online later must not find raw storage.
+or the dynamic area is exhausted. Only once init() has run: every possible CPU's
+copy is constructed here, since a CPU that comes online later must not find raw
+storage.
+
+## ours::mm::CpuLocal::Object
+
+```cpp
+template <typename T>
+class CpuLocal::Object final
+```
+
+One T for every possible CPU, constructed in that CPU's own unit and never
+moved.
+
+The linker's template holds only room for it, so nothing ever copies a T: one
+that links to itself, registers its address or knows its CPU is as good here as
+anywhere. Made with CPU_LOCAL_OBJECT. The T's live as long as the kernel, and
+none is destroyed.
+
+## ours::mm::CpuLocal::Object::get
+
+```cpp
+FORCE_INLINE
+auto get() -> T &;
+```
+
+The calling CPU's T.
+
+**Preconditions**
+
+- The caller stays on this CPU while it uses the T (CpuLocal::Pinned says why).
+
+## ours::mm::CpuLocal::Object::get
+
+```cpp
+FORCE_INLINE
+auto get(CpuNum const cpu) -> T &;
+```
+
+|cpu|'s T.
+
+## ours::mm::CpuLocal::Object::read
+
+```cpp
+template <auto Field>
+FORCE_INLINE
+auto read();
+```
+
+The value of |Field| in the calling CPU's T, read in one instruction.
+
+**Behavior**
+
+the value is that of the CPU the caller is on at that instant, with nothing held
+off. Through get() it would be two reads, and the caller could change CPU
+between them.
+
+## ours::mm::CpuLocal::Object::construct
+
+```cpp
+template <typename... Args>
+auto construct(CpuNum const cpu, Args &&...args) -> void;
+```
+
+Makes |cpu|'s T, for the function CPU_LOCAL_OBJECT defines, which
+CpuLocal::init() calls.
 
 ## ours::mm::CpuLocal::ScopedInstall
 
@@ -349,7 +414,9 @@ register. Pinning is for a copy the caller goes on using.
 
 ```cpp
 FORCE_INLINE
-Pinned(T &var, lockdep::OptionTag<Option>);
+Pinned(T &var, lockdep::OptionTag<Option>)
+    requires CpuLocalValue<T>
+    : m_saver(), m_cpu(CpuLocal::current_cpu()), m_object(&CpuLocal::access(var, m_cpu));
 ```
 
 The calling CPU's copy of a CPU_LOCAL variable.
@@ -405,35 +472,20 @@ std::tuple, so member declaration order guarantees construction and destruction
 order across standard libraries: interrupts disable first and restore last,
 while preemption re-enables first with interrupts still off.
 
-## ours::mm::CpuLocal::Current::get
+## ours::mm::CpuLocal::Current
 
 ```cpp
-FORCE_INLINE
-static auto get() -> decltype(auto);
+template <CpuLocalValue T, typename... Options>
+class CpuLocal::Current
 ```
 
-This CPU's instance: the value when T is a scalar that fits in a register, a
-reference to it otherwise. An object is something the caller goes on working
-with, so it gets a reference, and keeping the caller on this CPU meanwhile is
-the caller's job (CpuLocal::Pinned). A scalar is, in every instance in the tree,
-a pointer naming which object is current on this CPU (the running Thread, this
-CPU's PmNode), read once and used as a value, and that read has to be one
-instruction: through access() it is two (load %gs:CURRENT_CPU_OFFSET, then the
-slot at template + offset), and a thread preempted between them and resumed on
-another CPU loads the first CPU's slot, which for Thread::Current names
-whichever thread that CPU switched to. CpuLocal::read() is a single %gs-relative
-load, so a preemption lands before or after it and either way it reads the slot
-of the CPU the caller is on at that instant.
+A per-CPU variable of its own for T, a scalar read and written as a value: in
+every use a pointer that names which object is current on this CPU (the running
+Thread, this CPU's PmNode). |Options| tell apart two variables of one type.
 
-A CPU with nothing to run takes a queued thread from another
-(Scheduler::Balancer::steal_work()), a preempted one included, so the two-load
-form is only for a caller that cannot be preempted, with preemption or
-interrupts off. Every caller of the one-argument form was read on 2026-11-05 and
-is such a caller (ChainLockTransaction::current() has none to check); the forms
-built on a CPU read in two steps are not, and are items 28 to 31 of
-docs/repairs/261103/kernel-task-sched.md.
-
-The test is whether T is a scalar, not only whether it fits: a small class is
-still an object, and a copy of it would leave every change made through get() on
-the copy (TickSched, down to 8 bytes, once came back as a copy its atomic member
-refused to make). set() makes the same test to choose write().
+Each access is one instruction. Through access() a read is two (load
+%gs:CURRENT_CPU_OFFSET, then the slot at template + offset), and a thread
+preempted between them and resumed on another CPU loads the first CPU's slot,
+which for Thread::Current names whichever thread that CPU switched to. In one, a
+preemption lands before or after it, and the slot read is that of the CPU the
+caller is on at that instant. An object per CPU is a CPU_LOCAL_OBJECT.

@@ -112,3 +112,51 @@ None.
 1. Why must the check against the zone's floor and the push into the cache be one section with interrupts off?
 2. Why does the reclaimer take the marks before it drains, and not after?
 3. Why may the buddy's count admit a request without a look at the caches, but not refuse one?
+
+## Title: CPUs are numbered before they are placed, per-CPU objects are constructed in place, and boot memory leaves no mapping (T-0077, T-0016, T-0109) (2027-01-01)
+
+**Files**
+- `kernel/lib/cpu_topology/`, `kernel/platform/pc/cpu_topology.cpp`, `kernel/arch/x86/mm/srat.cpp`, `kernel/mm/cpu_node_map.cpp`
+- `kernel/arch/x86/apic/`, `kernel/platform/pc/interrupt.cpp`: the APIC ids come from the topology
+- `kernel/mm/cpu_local.cpp`, `kernel/mm/include/ours/mm/cpu_local.hpp`, and the users of `CPU_LOCAL_OBJECT` in `kernel/kernel/`
+- `kernel/lib/gktl/include/gktl/init_hook.hpp`, `kernel/top/main.cpp`, `kernel/kernel.ld`, and every init hook
+- `kernel/mm/early_mem.cpp`, `kernel/mm/init_vmm.cpp`, `kernel/arch/x86/kernel/bootstrap.cpp`, `kernel/arch/x86/kernel/mp.cpp`, `kernel/top/handoff.cpp`
+- `tools/ours/emu/lldb_ours.py`, `tools/ours/monitor/runtime.py`, `tools/ours/emu/qemu.py`
+
+**Symptom**
+On a machine whose SRAT lists its CPUs in another order than its MADT, a CPU would take another one's node. After the boot, 32 pages that had gone back to the page allocator were still mapped, some of them executable, and 3 pages were writable and executable at once.
+
+**Cause**
+Four orders of the boot were not written down where they were relied on.
+- The SRAT was read before the CPUs had numbers, so its reader made numbers up.
+- Per-CPU storage was filled before its objects could be constructed, so each was made twice.
+- A hook that followed another one said so as `Level + 2`.
+- Frames were freed by someone who did not know that they were mapped.
+
+**Change**
+- `CpuTopology` is made from the MADT at its own level, before the SRAT is read. Nothing else numbers a CPU.
+- `CPU_LOCAL` takes trivially copyable types alone. `CPU_LOCAL_OBJECT` has `CpuLocal::init()` construct the object in every possible CPU's unit. `time::init()`, `IpiService::init()` and the other second constructions are gone.
+- Every stage a hook waits for is a named `InitLevel`. The boot sorts a table of pointers, and the hooks are constants.
+- `.init*` is unmapped before it is freed. The trampoline's code is not writable, and its data not executable.
+- The kernel keeps its own copy of the handoff, with lists that the physmap shows.
+
+**Reference**
+Linux: `early_acpi_boot_init()` before `acpi_numa_init()`, `free_initmem()` with `set_memory_np_noalias()`, and `__cpu_to_node` by APIC id in `init_cpu_to_node()`.
+
+**Verification**
+The four `BootMappings` tests fail on the code before and pass on this. Counts of every run: `.agents/tasks/archive/2701/early-cpu-topology/RESULT.md`.
+
+**Deliberately not done**
+- The trampoline stays mapped with CPU hotplug, for the CPU that comes back.
+- No x2APIC mode: a CPU with an APIC id of 255 or more is numbered, reported and left off.
+
+**How it was found**
+By a review of the boot's order, on the way from the tickets on per-CPU state.
+
+**The user's prediction**
+None.
+
+**Three questions you should be able to answer**
+1. Why must the CPUs have numbers before the SRAT is read, and not only before the per-CPU areas are made?
+2. Why may a constructor of a `CPU_LOCAL_OBJECT` not allocate?
+3. What would a pointer kept into `.init.data` do now, and what did it do before?

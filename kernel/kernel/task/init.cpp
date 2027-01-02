@@ -23,7 +23,7 @@ namespace {
     INIT_CODE
     auto init_idle_task_percpu(CpuNum cpunum) -> void {
         auto &idler = IdlePowerThread::Current::get(cpunum);
-        idler.init(cpunum);
+        idler.init();
 
         if (cpunum != mm::CpuLocal::current_cpu()) {
             Thread::Current::set(&idler.thread(), cpunum);
@@ -63,9 +63,6 @@ auto init() -> void {
     Thread::Current::get()->set_aspace(mm::VmAspace::kernel_aspace());
 
     cpu_possible_mask().for_each([](CpuNum cpu) {
-        auto &scheduler = Scheduler::of(cpu);
-        scheduler.init(cpu);
-
         init_idle_task_percpu(cpu);
     });
 

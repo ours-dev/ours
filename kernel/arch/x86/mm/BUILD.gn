@@ -29,7 +29,10 @@ if (toolchain_environment == "kernel") {
       # here assigned a nonempty list that the next statement then assigned
       # over, which GN refuses outright -- so `mm_numa = true` could not even
       # be configured, let alone built.
-      deps += [ "//kernel/lib/numa" ]
+      deps += [
+        "//kernel/lib/cpu_topology:acpi",
+        "//kernel/lib/numa",
+      ]
     }
 
     public_deps = [

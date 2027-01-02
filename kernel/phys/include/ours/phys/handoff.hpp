@@ -100,8 +100,7 @@ struct UartHandoff {
 /// no vDSO/userboot/VMO-VMAR handoff (userboot and the vDSO travel in the kernel package, see
 /// BootPackageHandoff), no boot-instrumentation timestamps or entropy pool, and no
 /// BootOptions/command line (vmours derives both from boot_package, ours::boot::boot_package()).
-/// CPU topology is likewise rederived: kernel/platform/pc/interrupt.cpp walks the MADT itself from
-/// acpi_rsdp (below). The debug UART is different: vmours cannot rediscover it on its own (it is
+/// CPU topology is likewise rederived: the platform reads the MADT itself, from acpi_rsdp (below). The debug UART is different: vmours cannot rediscover it on its own (it is
 /// not a self-describing device; something has to already know which port is live and configured,
 /// or logging before ACPI is up has nowhere to go).
 struct Handoff {
@@ -112,7 +111,7 @@ struct Handoff {
         return magic == MAGIC && !mem.ranges.empty() && boot_package.valid();
     }
 
-    u32 const magic = MAGIC;
+    u32 magic = MAGIC;
 
     /// Physical address of the ACPI RSDP, if the platform has ACPI at all.
     ustl::Option<PhysAddr> acpi_rsdp;

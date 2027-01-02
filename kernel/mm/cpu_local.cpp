@@ -1,3 +1,5 @@
+/// SPDX-License-Identifier: MIT
+/// Copyright (c) 2026 ours Developers
 #include <ours/arch/aspace_layout.hpp>
 #include <ours/lockdep.hpp>
 #include <ours/mm/arch_vm_aspace.hpp>
@@ -12,6 +14,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <span>
 
 #include <logz4/log.hpp>
 #include <ustl/bit.hpp>
@@ -24,6 +27,10 @@ using ustl::round_up;
 
 extern char const INITIAL_CPU_LOCAL_START[] LINK_NAME("__cpu_local_start");
 extern char const INITIAL_CPU_LOCAL_END[] LINK_NAME("__cpu_local_end");
+
+/// The CPU_LOCAL_OBJECT constructors, in `.init.rodata` (kernel.ld).
+extern ours::mm::CpuLocal::Constructor const PERCPU_CTORS_START[] LINK_NAME("__percpu_ctors_start");
+extern ours::mm::CpuLocal::Constructor const PERCPU_CTORS_END[] LINK_NAME("__percpu_ctors_end");
 
 namespace ours::mm {
 namespace {
@@ -119,8 +126,9 @@ class CpuLocal::Mapper final {
     }
 
     /// What a densely packed chunk spans: every unit, back to back.
-    static auto dense_span() -> usize {
-        return unit_size() * MAX_CPU;
+    [[nodiscard]]
+    auto dense_span() const -> usize {
+        return unit_size() * m_num_units;
     }
 
     /// The provisional unit, rounded to a whole buddy order.
@@ -242,9 +250,7 @@ auto CpuLocal::Mapper::init_early() -> Status {
     return Status::Ok;
 }
 
-/// Builds the node groups and assigns every CPU slot a unit. A unit is created for all `MAX_CPU`
-/// slots, not just the possible CPUs: chunk 0 is built before the MADT is parsed, so
-/// `possible_mask()` is not yet meaningful, and `allocate()` constructs on every slot.
+/// Builds the node groups and gives every possible CPU a unit.
 auto CpuLocal::Mapper::build_map_info() -> void {
     auto const &nodes = mm::node_possible_mask();
 
@@ -264,8 +270,9 @@ auto CpuLocal::Mapper::build_map_info() -> void {
         count = 0;
     }
 
-    for (auto unit = u32(0); unit < MAX_CPU; ++unit) {
-        auto const cpu = CpuNum(unit);
+    m_num_units = 0;
+    Cpu::possible_mask().for_each([this](CpuNum const cpu) {
+        auto const unit = m_num_units++;
         m_u2c[unit] = i32(cpu);
 
         auto group = u32(unit % m_num_groups);
@@ -279,9 +286,7 @@ auto CpuLocal::Mapper::build_map_info() -> void {
 
         m_unit_group[unit] = group;
         ++m_group_num_units[group];
-    }
-
-    m_num_units = MAX_CPU;
+    });
 }
 
 auto CpuLocal::Mapper::free_group_frames(u32 const count) -> void {
@@ -328,7 +333,7 @@ auto CpuLocal::Mapper::unmap_chunk(VirtAddr const slot, u32 const end_unit, usiz
 auto CpuLocal::Mapper::map_chunk(VirtAddr const slot, Gaf const alloc_flags) -> Status {
     auto const pages = round_up(unit_size(), PAGE_SIZE) / PAGE_SIZE;
 
-    for (auto unit = u32(0); unit < MAX_CPU; ++unit) {
+    for (auto unit = u32(0); unit < m_num_units; ++unit) {
         auto const va = slot + usize(m_unit_offset[unit]);
         auto const nid = node_of_unit(unit);
 
@@ -426,7 +431,7 @@ auto CpuLocal::Mapper::build_embedded() -> Status {
 
         auto const addr = frame_to_virt(&m_group_frames[group].front().value());
         auto slot = u32(0);
-        for (auto unit = u32(0); unit < MAX_CPU; ++unit) {
+        for (auto unit = u32(0); unit < m_num_units; ++unit) {
             if (m_unit_group[unit] == group) {
                 m_unit_offset[unit] = isize(addr + size * slot - m_base);
                 ++slot;
@@ -449,7 +454,7 @@ auto CpuLocal::Mapper::build_paged() -> Status {
         return Status::OutOfRange;
     }
 
-    for (auto unit = u32(0); unit < MAX_CPU; ++unit) {
+    for (auto unit = u32(0); unit < m_num_units; ++unit) {
         m_unit_offset[unit] = isize(usize(unit) * unit_size());
     }
     m_chunk_span = dense_span();
@@ -783,6 +788,7 @@ auto CpuLocal::Dyn::deallocate(VirtAddr handle, usize size) -> void {
 
 decltype(CpuLocal::ONLINE_UNITS) CpuLocal::ONLINE_UNITS{};
 decltype(CpuLocal::CPU_OFFSETS) CpuLocal::CPU_OFFSETS;
+constinit bool CpuLocal::OBJECTS_BUILT = false;
 
 /// Zero rather than INVALID_CPU_NUM: the template is what CPU 0 reads until
 /// init_early() moves it onto a real unit, and the boot CPU is CPU 0.
@@ -901,6 +907,14 @@ auto CpuLocal::init() -> void {
     adopt_frames(replica_pfn, replica_pfn + Mapper::replica_span() / PAGE_SIZE);
 
     mark_unit_online(0);
+
+    // Each object in its final place, and only now: the boot CPU has just moved.
+    for (auto const construct: std::span{PERCPU_CTORS_START, PERCPU_CTORS_END}) {
+        for (auto unit = u32(0); unit < nr_units; ++unit) {
+            construct(MAPPER->unit_to_cpu(unit));
+        }
+    }
+    OBJECTS_BUILT = true;
 }
 
 auto CpuLocal::init_percpu(CpuNum cpu) -> void {
@@ -930,9 +944,7 @@ auto CpuLocal::holds(VirtAddr handle) -> bool {
 }
 
 auto CpuLocal::allocate_raw(usize size, usize align) -> VirtAddr {
-    if (!DYN) {
-        return NOWHERE;
-    }
+    DEBUG_ASSERT(MAPPER && MAPPER->num_units() != 0, "CpuLocal::init() has not run");
     return DYN->allocate(size, align);
 }
 
@@ -942,16 +954,5 @@ auto CpuLocal::free_raw(VirtAddr handle, usize size) -> void {
     }
     return DYN->deallocate(handle, size);
 }
-
-namespace {
-    /// Current<T>::get() answers a value for a pointer and a reference for an object, however
-    /// small. Asked of IS_VALUE rather than of get()'s type, which would instantiate get() and with
-    /// it a CPU_LOCAL instance of each type, in every CPU's unit.
-    struct SmallObject {
-        u32 field;
-    };
-    static_assert(CpuLocal::Current<SmallObject *>::IS_VALUE);
-    static_assert(!CpuLocal::Current<SmallObject>::IS_VALUE);
-} // namespace
 
 } // namespace ours::mm

@@ -6,7 +6,7 @@
 ## ours::time::TimerQueue
 
 ```cpp
-class TimerQueue: public mm::CpuLocal::Current<TimerQueue>
+class TimerQueue
 ```
 
 The per-CPU timer engine: every CPU owns exactly one, reached through
@@ -25,18 +25,27 @@ the earlier of it and the queue's head, so the queue stays the one writer of the
 device and nothing ticks to find out whether a slice is over. The scheduler
 writes it under its run queue lock, so that lock comes before this one.
 
-## ours::time::TimerQueue::init
+## ours::time::TimerQueue::TimerQueue
 
 ```cpp
-INIT_CODE
-auto init(CpuNum cpunum) -> void;
+explicit TimerQueue(CpuNum cpu);
 ```
 
-Binds this queue to the CPU whose per-CPU unit it lives in. The constructor
-cannot: it runs once, on the template copy that `CpuLocal::init()` replicates
-into every unit. `time::init()` calls this on each possible CPU's unit from the
-BSP, since a timer may be activated for a CPU before that CPU has run a single
-instruction.
+|cpu|'s queue, empty.
+
+**Behavior**
+
+made for every possible CPU before any of them but the boot CPU runs, since a
+timer may be activated for a CPU that has not started.
+
+## ours::time::TimerQueue::get
+
+```cpp
+FORCE_INLINE
+static auto get() -> Self &;
+```
+
+This CPU's queue, or |cpu|'s.
 
 ## ours::time::TimerQueue::run_expired_timers
 

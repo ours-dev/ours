@@ -326,7 +326,7 @@ namespace {
         // (BootPackageInput::reserve()): userboot would see it, so it is zeroed. Here and not in
         // phys, because the RSDP pointer points into the unreserved Multiboot info block, which may
         // share that frame, and ACPI read it long ago: its init hook runs at
-        // PlatformInitLevel::StartUp, in init_platform_early(), before the page allocator starts,
+        // InitLevel::Acpi, in init_platform_early(), before the page allocator starts,
         // and keeps no pointer to it.
         auto const size = ustl::round_up(image.size, PAGE_SIZE);
         std::memset(base + image.size, 0, size - image.size);

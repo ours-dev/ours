@@ -10,10 +10,10 @@
 ## 2. jiffies 还没作为 ClockSource 入队
 
 `ClockSource::Default::init()` 只有声明没有定义，`SOURCE` 恒为空，所以 `Default::get()` 不能调。
-后果：HPET 在 `InitLevel::Irq + 2` 入队之前，`SteadyClock::now()` 一直返回 0。
+后果：HPET 在 `InitLevel::ReferenceTimer` 入队之前，`SteadyClock::now()` 一直返回 0。
 
 要做的：造一个读 `Default::read()` 的 `ClockSource`，以 rating 1（Linux 给 jiffies 的值）、
-频率 HZ、**不带** `Flags::HpClock` 入队，挂一个 `InitLevel::Irq` 的 init hook（早于 Irq+1 的
+频率 HZ、**不带** `Flags::HpClock` 入队，挂一个 `InitLevel::Irq` 的 init hook（早于 `IrqDevices` 的
 PIT）。不带 HpClock 是对的：`select_best_source()` 在 oneshot 模式下会跳过它。
 
 顺带：`ClockSource::enroll()` 目前不接受 flags，所以 **HPET 也没有 `Flags::HpClock`**——
@@ -34,8 +34,8 @@ PIT）。不带 HpClock 是对的：`select_best_source()` 在 oneshot 模式下
 ## 5. 驱动注册表（重构方案 C）
 
 现在 PIT / HPET / LAPIC 靠三个手写 init hook 和手挑的级别
-（`arch_time_init` Irq+1、`platform_hpet_init` Irq+2、`init_bsp_apic_timer` Irq+4）。
-形式上照 `Scheduler::init()` 读 `SCHEDULES_START/END` 的 linker section 做成自注册。
+（`arch_time_init` 在 `IrqDevices`、`platform_hpet_init` 在 `ReferenceTimer`、
+`init_bsp_apic_timer` 在 `CpuTimer`）。形式上用一个 linker section 做成自注册。
 解决的是"谁来探测"，与 vtable 生成正交。
 
 ## 6. 没有实现的功能

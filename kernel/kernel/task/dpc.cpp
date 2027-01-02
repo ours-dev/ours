@@ -216,16 +216,10 @@ auto DpcQueue::run() -> i32 {
     return 0;
 }
 
-/// Constructs |cpu|'s runner before anything touches it. CpuLocal hands out zero-filled storage,
-/// and a zeroed queue is not an empty one: its intrusive list header is {null, null} rather than
-/// self-pointing, so the first Dpc ever queued would fault in List::insert(). Every other per-CPU
-/// object is built the same way (Scheduler::init(), IdlePowerThread::init(), IpiService::init()).
-auto DpcRunner::init(CpuNum cpu) -> void {
-    new (&Current::get(cpu)) Self();
-}
+CPU_LOCAL_OBJECT(DpcRunner, DpcRunner::PER_CPU);
 
 auto DpcRunner::prepare_workers(CpuNum const cpu) -> Status {
-    auto &runner = Current::get(cpu);
+    auto &runner = PER_CPU.get(cpu);
     for (auto i = usize(0); i < static_cast<usize>(Level::Count); ++i) {
         char buffer[24];
         auto const name = ktl::format_name(buffer, "Dpc/{}/{}", cpu, LEVEL_NAMES[i]);
@@ -237,7 +231,7 @@ auto DpcRunner::prepare_workers(CpuNum const cpu) -> Status {
 }
 
 auto DpcRunner::start_workers(CpuNum const cpu) -> void {
-    for (auto &queue: Current::get(cpu).m_queues) {
+    for (auto &queue: PER_CPU.get(cpu).m_queues) {
         queue.start(cpu);
     }
 }
@@ -245,7 +239,7 @@ auto DpcRunner::start_workers(CpuNum const cpu) -> void {
 /// All asked before any is waited for, so that the time each takes to reach the end of its Dpc is
 /// not added up.
 auto DpcRunner::stop_workers(CpuNum const cpu, time::Deadline const deadline) -> Status {
-    auto &queues = Current::get(cpu).m_queues;
+    auto &queues = PER_CPU.get(cpu).m_queues;
     if (!queues[0].has_worker()) {
         return Status::BadState;
     }
@@ -270,15 +264,15 @@ auto DpcRunner::stop_workers(CpuNum const cpu, time::Deadline const deadline) ->
 auto DpcRunner::take_over_from(CpuNum const cpu) -> void {
     arch::AutoInterruptDisabler const no_interrupts;
     DEBUG_ASSERT(Cpu::id() != cpu, "CPU[{}] taking over its own Dpcs", cpu);
-    auto &from = Current::get(cpu);
-    auto &to = Current::get();
+    auto &from = PER_CPU.get(cpu);
+    auto &to = PER_CPU.get();
     for (usize i = 0; i < static_cast<usize>(Level::Count); ++i) {
         to.m_queues[i].take_over(from.m_queues[i]);
     }
 }
 
 auto DpcRunner::enqueue(Dpc &dpc, Level level) -> Status {
-    Current::get().m_queues[static_cast<usize>(level)].enqueue(dpc);
+    PER_CPU.get().m_queues[static_cast<usize>(level)].enqueue(dpc);
     return Status::Ok;
 }
 
@@ -310,21 +304,13 @@ namespace {
         DpcRunner::start_workers(cpu);
     }
 
-    /// Every possible CPU's runner, and the boot CPU's workers. Threading is the first level at
-    /// which either can run: the workers are threads, and task::init() builds the schedulers and
-    /// each CPU's idler. A hook rather than a call from main.cpp, so the dependency lives next to
-    /// the code that has it. The storage is built for every possible CPU, because a Dpc can be
-    /// enqueued on a CPU long before that CPU has anything to drain it, and enqueueing onto zeroed
-    /// storage faults.
+    /// The boot CPU's workers, at the first level that has threads. It is the only CPU online
+    /// then; the rest follow at Platform, below.
     INIT_CODE
-    auto init_dpc_runners() -> void {
-        cpu_possible_mask().for_each([](CpuNum cpu) { DpcRunner::init(cpu); });
-
-        // Only the boot CPU's workers: it is the only CPU online at this level; the rest follow at
-        // Platform, below.
+    auto start_boot_dpc_workers() -> void {
         start_first_workers(Cpu::id());
     }
-    GKTL_INIT_HOOK(DpcRunnerInit, init_dpc_runners, gktl::InitLevel::Threading);
+    GKTL_INIT_HOOK(DpcBootWorkers, start_boot_dpc_workers, gktl::InitLevel::Threading);
 
     /// The secondaries' workers, once x86_bring_aps() has started them: a worker is pinned to its
     /// CPU with set_cpu_affinity_hard(), and resume() places a thread through select_target_cpu(),

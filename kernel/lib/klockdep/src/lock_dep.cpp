@@ -23,10 +23,9 @@
 namespace {
 /// Per-CPU held-lock lists for irq-safe locks.
 ///
-/// Kept as a statically constructed, cache-line-aligned array rather than in
-/// CPU_LOCAL because `ThreadLockState` embeds an intrusive list whose empty
-/// sentinel holds self-referential pointers that raw template memcpy in
-/// `mm::CpuLocal::init()` would corrupt.
+/// A statically constructed, cache-line-aligned array and not a
+/// CPU_LOCAL_OBJECT: irq-safe locks are taken before `mm::CpuLocal::init()`
+/// constructs those.
 struct alignas(64) CpuLockStateSlot final {
     lockdep::ThreadLockState state;
 };
@@ -56,7 +55,7 @@ auto start_lockdep_loop_detector() -> void {
     static_cast<void>(thread->resume());
 }
 
-GKTL_INIT_HOOK(LockdepLoopDetector, start_lockdep_loop_detector, gktl::InitLevel::Threading + 1);
+GKTL_INIT_HOOK(LockdepLoopDetector, start_lockdep_loop_detector, gktl::InitLevel::KernelThreads);
 } // namespace
 
 namespace lockdep {

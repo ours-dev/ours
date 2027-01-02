@@ -9,6 +9,11 @@ and fix whatever the boot reaches next. A known defect further down the boot
 path gets a ticket (`./ours ticket new`) and is deferred, however severe;
 jumping between modules is what the user wants to avoid.
 
+Work that belongs to no single caller is an init hook at a named
+`gktl::InitLevel` (`kernel/lib/gktl/include/gktl/init_hook.hpp`): it runs once
+its level is up and before the next one starts. An order between two hooks is a
+level of its own between them, never `Level + 1` (T-0077).
+
 ## phys
 
 - physload owns the entire phys runtime: console, BootMem, Aspace, ELF loaders,
@@ -42,6 +47,16 @@ the `.init*` region, so those sections sit at the tail of the loadable image
 (`kernel/kernel.ld`: `... .bss, .init.text, .init.rodata, .init.data,
 .ccrt_init`, with `__init_end == __executable_end`). Don't move `.bss` back
 behind them.
+
+The image is never writable and executable at once, and neither is the AP
+trampoline in low memory: its code page and its data page are mapped apart.
+At the end of the boot `EarlyMem::reclaim_init_area()` takes `.init*` out of the
+kernel's address space before its frames go to the page allocator. The addresses
+stay claimed by the `k:init` area, so a pointer kept into them faults. The
+`BootMappings` suite walks the page tables for both (T-0077).
+
+What `Handoff` points at is read through the physmap: `setup_handoff()` copies
+the record and re-bases its spans, since physboot's identity map goes early.
 
 ## Boot options
 

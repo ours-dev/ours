@@ -32,8 +32,8 @@ constexpr static auto HPET_MIN_CYCLES = 128;
 
 /// Deliberately above the PIT's 110.
 ///
-/// The PIT is enrolled first (arch_time_init(), at Irq + 1) and the HPET after
-/// (Irq + 2), and enabling the legacy replacement route below takes IRQ0 away
+/// The PIT is enrolled first (InitLevel::IrqDevices) and the HPET after
+/// (InitLevel::ReferenceTimer), and enabling the legacy replacement route below takes IRQ0 away
 /// from the PIT -- from then on the HPET is the device on that line, and
 /// time::set_global_clock_event() points the line at it. The device that owns
 /// the interrupt has to be the one TickDevice is bound to, so the HPET must win
@@ -334,7 +334,7 @@ static auto hpet_init_internal() -> Status {
     //
     // The line is masked across the switch through the irq layer, which goes
     // to the IO-APIC under its register lock; the PIT's line is in the line
-    // table, made at InitLevel::Irq, before this runs at Irq + 2.
+    // table, made at InitLevel::Irq, before this runs at ReferenceTimer.
     if (mmio->general_caps.support_legacy()) {
         auto const line = platform::isa_irq_line(ISA_IRQ_PIT);
         auto const masked = irq::mask(line);

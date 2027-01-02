@@ -75,19 +75,9 @@ namespace {
         }
     }
 
-    using CurrentMailbox = mm::CpuLocal::Current<Mailbox>;
+    /// A CPU is sent to before it first runs, so every possible CPU has one.
+    CPU_LOCAL_OBJECT(Mailbox, MAILBOXES);
 } // namespace
-
-/// Builds every CPU's mailbox. A Mailbox holds a SpinLock and an intrusive list, which is not a
-/// valid empty list when merely zeroed (its sentinel must point at itself), and the per-CPU
-/// template memory starts zeroed; placement-new over each CPU's copy is how Scheduler::init(),
-/// IdlePowerThread::init() and DpcRunner::init() answer the same thing. Every possible CPU is built from
-/// the boot CPU, since an AP can take a generic IPI from the moment it enables interrupts and the
-/// sender fills the target's mailbox before that.
-INIT_CODE
-auto IpiService::init() -> void {
-    cpu_possible_mask().for_each([](CpuNum cpu) { new (&CurrentMailbox::get(cpu)) Mailbox(); });
-}
 
 /// Delegates to the mask form, which drops the calling CPU (a reschedule request for it is a
 /// pending-preemption bit, not an interrupt to itself) and inactive CPUs.
@@ -188,7 +178,7 @@ auto IpiService::sync_exec(CpuMask targets, SyncTask task, void *context) -> voi
     targets.for_each([&call, &slots, &queued](CpuNum cpu) {
         slots[cpu].call = &call;
 
-        auto &mailbox = CurrentMailbox::get(cpu);
+        auto &mailbox = MAILBOXES.get(cpu);
         Guard guard{mailbox.lock, sync::NoIrqSave};
         if (mailbox.closed) {
             answer(call, cpu);
@@ -215,7 +205,7 @@ auto IpiService::sync_exec(CpuMask targets, SyncTask task, void *context) -> voi
 }
 
 auto IpiService::handle_generic() -> void {
-    auto &mailbox = CurrentMailbox::get();
+    auto &mailbox = MAILBOXES.get();
     auto const self = mm::CpuLocal::current_cpu();
 
     for (;;) {
@@ -244,7 +234,7 @@ auto IpiService::handle_generic() -> void {
 /// (sync_exec() forbids it to call sync_exec()).
 auto IpiService::close_mailbox() -> void {
     DEBUG_ASSERT(arch::irqs_disabled());
-    auto &mailbox = CurrentMailbox::get();
+    auto &mailbox = MAILBOXES.get();
     auto const self = mm::CpuLocal::current_cpu();
 
     Guard guard{mailbox.lock, sync::NoIrqSave};
@@ -259,7 +249,7 @@ auto IpiService::close_mailbox() -> void {
 
 auto IpiService::open_mailbox() -> Status {
     DEBUG_ASSERT(arch::irqs_disabled());
-    auto &mailbox = CurrentMailbox::get();
+    auto &mailbox = MAILBOXES.get();
     Guard guard{mailbox.lock, sync::NoIrqSave};
     mailbox.closed = false;
     return Status::Ok;

@@ -93,17 +93,16 @@ auto apic_configure_isa_irq(u8 isa_irq, arch::ApicDeliveryMode del_mode, bool ma
 
 auto apic_io_isa_to_global(u8 isa_irq) -> HIrqNum;
 
-INIT_CODE
-auto assign_cpunum_for_apic(u32 apicid) -> CpuNum;
+/// The APIC id of |cpu|, as the firmware's tables name it (CpuTopology).
+[[nodiscard]]
+auto apic_id_of(CpuNum cpu) -> u32;
 
-INIT_CODE
-auto current_apic_id_early() -> u32;
-
-auto current_apic_id() -> u32;
-
-auto cpunum_to_apic_id(CpuNum cpunum) -> u32;
-
-auto apic_id_to_cpunum(u32 apicid) -> CpuNum;
+/// Whether an interrupt can be sent to |cpu| in the mode the local APICs run in.
+///
+/// Behavior: an xAPIC names its target in 8 bits, so a CPU with a wider id is out of reach until
+/// the x2APIC mode is used. Such a CPU is never started.
+[[nodiscard]]
+auto apic_can_reach(CpuNum cpu) -> bool;
 
 } // namespace ours
 

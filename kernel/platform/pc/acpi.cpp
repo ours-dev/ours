@@ -2,12 +2,13 @@
 /// Copyright (c) 2026 ours Developers
 #include <ours/assert.hpp>
 #include <ours/boot/handoff.hpp>
+#include <ours/init.hpp>
 #include <ours/mm/physmap.hpp>
 #include <ours/platform/acpi.hpp>
-#include <ours/platform/init.hpp>
 
 #include <utility>
 
+#include <gktl/init_hook.hpp>
 #include <logz4/log.hpp>
 #include <ustl/lazy_init.hpp>
 
@@ -65,7 +66,7 @@ namespace {
 
         platform_init_acpi(rsdp.value());
     }
-    GKTL_INIT_HOOK(AcpiInit, platform_init_acpi, PlatformInitLevel::StartUp);
+    GKTL_INIT_HOOK(AcpiInit, platform_init_acpi, gktl::InitLevel::Acpi);
 } // namespace
 
 } // namespace ours

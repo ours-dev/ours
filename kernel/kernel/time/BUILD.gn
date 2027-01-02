@@ -9,7 +9,6 @@ source_set("time") {
     "timer_queue.cpp",
     "anchor_page.cpp",
     "clock.cpp",
-    "init.cpp",
   ]
   deps = [
     # ours/task/thread.hpp holds a sampler::StackSampleRequest.

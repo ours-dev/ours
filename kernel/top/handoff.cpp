@@ -1,11 +1,17 @@
+/// SPDX-License-Identifier: MIT
+/// Copyright (c) 2026 ours Developers
 #include <ours/boot/handoff.hpp>
 #include <ours/mm/init.hpp>
 #include <ours/mm/physmap.hpp>
 #include <ours/panic.hpp>
 
+#include <ustl/option.hpp>
+
 namespace ours::boot {
 namespace {
-    phys::Handoff const *HANDOFF;
+    /// The kernel's own copy of the record physboot left. Its spans name the physmap, which is
+    /// mapped for good; physboot's name the identity map, which goes early in the boot.
+    constinit ustl::Option<phys::Handoff> HANDOFF;
 
     /// Whether the boot image is still the kernel's to read. Written once by take_boot_image() from
     /// userboot_init() on the laborer thread; read by boot_package() on the boot thread before the
@@ -16,12 +22,26 @@ namespace {
     };
     BootImage BOOT_IMAGE = BootImage::Held;
 
-    auto handoff_fits_physmap(PhysAddr const base) -> bool {
-        if (base < mm::PhysMap::PHYS_BASE) {
+    auto fits_physmap(PhysAddr const base, usize const size) -> bool {
+        if (base == PhysAddr{0} || base < mm::PhysMap::PHYS_BASE) {
             return false;
         }
         auto const offset = base - mm::PhysMap::PHYS_BASE;
-        return offset <= mm::PhysMap::SIZE && sizeof(phys::Handoff) <= mm::PhysMap::SIZE - offset;
+        return offset <= mm::PhysMap::SIZE && size <= mm::PhysMap::SIZE - offset;
+    }
+
+    /// |span| as the physmap shows it. physboot fills it in under its identity map, so the pointer
+    /// in it is a physical address. Panics if the physmap does not hold all of it.
+    template <typename T>
+    auto through_physmap(ustl::views::Span<T const> const span) -> ustl::views::Span<T const> {
+        if (span.empty()) {
+            return {};
+        }
+        auto const base = PhysAddr{reinterpret_cast<usize>(span.data())};
+        if (!fits_physmap(base, span.size() * sizeof(T))) {
+            panic("A list in the kernel handoff is outside the physmap");
+        }
+        return {mm::PhysMap::phys_to_virt<T const>(base), span.size()};
     }
 
     auto boot_package_from_handoff(phys::BootPackageHandoff const &record)
@@ -43,7 +63,7 @@ namespace {
 } // namespace
 
 auto setup_handoff(PhysAddr const handoff_phys) -> void {
-    if (handoff_phys == PhysAddr{0} || !handoff_fits_physmap(handoff_phys)) {
+    if (!fits_physmap(handoff_phys, sizeof(phys::Handoff))) {
         panic("Kernel handoff is outside the physmap");
     }
 
@@ -59,15 +79,19 @@ auto setup_handoff(PhysAddr const handoff_phys) -> void {
         panic("Boot package handoff does not match OBI payloads");
     }
 
-    auto const status = mm::handoff_early_pmm(value->mem);
+    auto record = *value;
+    record.mem.ranges = through_physmap(record.mem.ranges);
+    record.mem.mappings = through_physmap(record.mem.mappings);
+
+    auto const status = mm::handoff_early_pmm(record.mem);
     if (status != Status::Ok) {
         panic("Failed to accept kernel handoff");
     }
-    HANDOFF = value;
+    HANDOFF = ustl::some(record);
 }
 
 auto handoff() -> phys::Handoff const & {
-    if (HANDOFF == nullptr) {
+    if (HANDOFF.is_none()) {
         panic("Kernel handoff has not been installed");
     }
     return *HANDOFF;

@@ -19,7 +19,6 @@
 #include <ours/platform/acpi.hpp>
 #include <ours/platform/init.hpp>
 #include <ours/task/init.hpp>
-#include <ours/time/init.hpp>
 
 #include <arch/boot_marker.hpp>
 #include <ccrt/runtime.hpp>
@@ -31,33 +30,21 @@ using ours::task::Thread;
 
 namespace ours {
 namespace {
-    /// Not INIT_CODE, and it is the one function on the boot path that must
-    /// not be. It reclaims the `.init*` sections partway through and then
-    /// keeps running -- spawning threads, returning -- so its own instructions
-    /// have to sit outside the range it hands back. Marked INIT_CODE, as it
-    /// was, this function was freeing the code it was executing from. Nothing
-    /// faults at the free itself -- the mappings survive it -- so the window
-    /// stays open until the first allocation hands one of those frames back
-    /// out and writes over instructions still to be returned through; the
-    /// Thread::spawn() below, whose kernel stack is the next allocation, is
-    /// the obvious candidate. The boot has never got this far (it stops
-    /// earlier, in the profiler's .eh_frame indexing), so that is the shape of
-    /// the hazard, not an observed failure.
-    ///
-    /// Hence the split: the INIT_CODE work is reached through calls
-    /// (init_arch(), init_platform()), while the function that outlives the
-    /// reclaim is not INIT_CODE itself.
+    /// Not INIT_CODE, and it is the one function on the boot path that must not be: it has the
+    /// `.init*` sections unmapped partway through and then keeps running, so its own instructions
+    /// lie outside them. The INIT_CODE work is reached through calls that have returned by then
+    /// (init_arch(), init_platform()).
     auto labour_routine(void *) -> i32 {
         init_arch();
-        set_init_level(InitLevel::Arch);
-
-        init_platform();
         set_init_level(InitLevel::Platform);
+        init_platform();
+        set_init_level(InitLevel::Complete);
 
         // Both init_arch() and init_platform() have returned, so every
         // INIT_CODE frame this thread ever entered is gone and nothing below
-        // reaches into the `.init*` sections: the CpuLocal template there is
-        // only ever a source to copy from (see cpu_local.cpp's canonical_base).
+        // reaches into the `.init*` sections, which this unmaps: the CpuLocal
+        // template there is only ever a source to copy from (see
+        // cpu_local.cpp's canonical_base).
         // This function itself is not INIT_CODE, which is the other half of
         // the condition -- see the note on its definition.
         mm::EarlyMem::reclaim_init_area();
@@ -101,43 +88,28 @@ auto start_kernel(PhysAddr handoff) -> void {
 
     init_arch_early();
     arch::boot_marker('X');
-    set_init_level(InitLevel::ArchEarly);
 
+    // From here on each step is preceded by the level it brings up, which runs the hooks of every
+    // level before it. They are in dependency order.
     init_platform_early();
-    set_init_level(InitLevel::PlatformEarly);
 
-    // The three steps below used to happen inside init_pmm(), with their levels
-    // published afterwards and in a different order -- so a hook registered on
-    // one of them ran nowhere near the thing it named. They are driven here, in
-    // dependency order, and each level is announced where it becomes true.
-
-    // Per-CPU areas: allocated out of the page allocator, so no earlier; and
-    // the slab below wants a per-CPU cache per MemCache, so no later.
-    mm::CpuLocal::init();
+    // Every CPU's units, and the objects in them: allocated out of the page allocator, so no
+    // earlier; and the slab below wants a per-CPU cache per MemCache, so no later.
     set_init_level(InitLevel::CpuLocal);
+    mm::CpuLocal::init();
 
     // The kernel object heap: the object caches, and kmalloc on top of them.
     // (The VMM's own vmalloc heap is a later step, inside init_vmm().)
-    mm::init_cache();
     set_init_level(InitLevel::Heap);
+    mm::init_cache();
 
-    mm::init_vmm();
     set_init_level(InitLevel::Vmm);
+    mm::init_vmm();
 
-    set_init_level(InitLevel::Irq);
-
-    // After the Irq level and not before: the MADT hook that fills
-    // cpu_possible_mask() runs on it, and this builds one mailbox per possible
-    // CPU. Before the secondaries, which is automatic -- they are started from
-    // init_platform(), two levels later -- because a CPU must have a mailbox
-    // before it can be sent a generic IPI.
-    IpiService::init();
-
-    time::init();
-    set_init_level(InitLevel::Time);
-
-    task::init();
+    // Interrupts, the timers and the clock come up in hooks alone.
     set_init_level(InitLevel::Threading);
+    task::init();
+    set_init_level(InitLevel::Arch);
 
     auto const laborer = Thread::spawn("laborer", labour_routine, nullptr, task::DEFAULT_PRIORITY);
     laborer->set_cpu_affinity_hard(CpuMask::of(0));
@@ -158,12 +130,11 @@ auto start_kernel(PhysAddr handoff) -> void {
 /// then falls into the idle loop the first reschedule preempts.
 ///
 /// Everything that another CPU could have prepared already has been. The boot
-/// CPU built this CPU's Scheduler and idle thread in task::init(), and its
-/// TimerQueue in time::init(), both walking cpu_possible_mask() -- because a
-/// sleep or a wait-queue timeout started on the boot CPU may name a CPU that
-/// has not booted yet, and a queue that still says INVALID_CPU_NUM cannot
-/// tell whose tick device to program. What is left here is only what this CPU
-/// must do for itself.
+/// CPU built this CPU's Scheduler, TimerQueue and the rest of its per-CPU
+/// objects in CpuLocal::init(), and its idle thread in task::init() -- because
+/// a sleep or a wait-queue timeout started on the boot CPU may name a CPU that
+/// has not booted yet. What is left here is only what this CPU must do for
+/// itself.
 extern "C" [[noreturn]]
 auto start_nonboot_cpu() -> void {
     // The half of task::init() that only the CPU it concerns can run; the boot

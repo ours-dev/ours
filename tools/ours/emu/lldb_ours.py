@@ -72,9 +72,37 @@ OFFSETS_SYMBOL = "ours::mm::CpuLocal::CPU_OFFSETS"
 # also holds a great deal of ordinary init data.
 TEMPLATE_BOUNDS = ("__cpu_local_start", "__cpu_local_end")
 
+# What a CPU_LOCAL_OBJECT's variable is declared as. It holds bytes, in which the
+# kernel constructs the one template argument.
+OBJECT_TEMPLATE = "ours::mm::CpuLocal::Object<"
+
 
 def _err(result: lldb.SBCommandReturnObject, message: str, command: str = "cl") -> None:
     result.SetError(f"{command}: {message}")
+
+
+def _address_of(target: lldb.SBTarget, value: lldb.SBValue) -> int:
+    """Where the global |value| was linked, or LLDB_INVALID_ADDRESS.
+
+    lldb gives the address of a variable only if it can read the variable. The
+    per-CPU template lies in `.init.data`, which the kernel unmaps at the end of
+    the boot, and its address is still what every CPU's copy is found from.
+    """
+    where = value.GetLoadAddress()
+    if where != lldb.LLDB_INVALID_ADDRESS:
+        return where
+    found = target.FindSymbols(value.GetName())
+    addresses = {found.GetContextAtIndex(n).GetSymbol().GetStartAddress().GetLoadAddress(target)
+                 for n in range(found.GetSize())}
+    return addresses.pop() if len(addresses) == 1 else lldb.LLDB_INVALID_ADDRESS
+
+
+def _type_of(value: lldb.SBValue) -> lldb.SBType:
+    """What one CPU's copy of |value| is: for a CPU_LOCAL_OBJECT, the object."""
+    kind = value.GetType()
+    if kind.GetName().startswith(OBJECT_TEMPLATE):
+        return kind.GetTemplateArgumentType(0)
+    return kind
 
 
 def _find_global(target: lldb.SBTarget, name: str) -> lldb.SBValue | None:
@@ -94,7 +122,7 @@ def _find_global(target: lldb.SBTarget, name: str) -> lldb.SBValue | None:
         # one variable seen several times -- X86_PCPU comes back twice. They are
         # the same object exactly when they resolve to the same address; only
         # then is picking one of them safe.
-        addresses = {found.GetValueAtIndex(n).GetLoadAddress()
+        addresses = {_address_of(target, found.GetValueAtIndex(n))
                      for n in range(found.GetSize())}
         if len(addresses) == 1:
             return found.GetValueAtIndex(0)
@@ -188,18 +216,18 @@ def _in_template(target: lldb.SBTarget, value: lldb.SBValue) -> bool:
     start, end, why = _template_bounds(target)
     if why:
         return False
-    where = value.GetLoadAddress()
+    where = _address_of(target, value)
     return where != lldb.LLDB_INVALID_ADDRESS and start <= where < end
 
 
 def _render(target: lldb.SBTarget, value: lldb.SBValue, offset: int,
             label: str) -> str:
-    template = value.GetLoadAddress()
+    template = _address_of(target, value)
     if template == lldb.LLDB_INVALID_ADDRESS:
         return f"{label}: the template has no load address (is the image loaded?)"
 
     resolved = (template + offset) & MASK64
-    kind = value.GetType()
+    kind = _type_of(value)
     here = target.CreateValueFromAddress(
         value.GetName(), lldb.SBAddress(resolved, target), kind)
 
@@ -475,17 +503,16 @@ def _percpu(target: lldb.SBTarget, symbol: str, offset: int) -> lldb.SBValue | N
     template = _find_global(target, symbol)
     if template is None:
         return None
-    where = template.GetLoadAddress()
+    where = _address_of(target, template)
     if where == lldb.LLDB_INVALID_ADDRESS:
         return None
     return target.CreateValueFromAddress(
         template.GetName(), lldb.SBAddress((where + offset) & MASK64, target),
-        template.GetType())
+        _type_of(template))
 
 
 CURRENT_THREAD = "ours::mm::CpuLocal::Current<ours::task::Thread*>::CURRENT_INSTANCE"
-CURRENT_SCHED = ("ours::mm::CpuLocal::Current<ours::task::Scheduler>::"
-                 "CURRENT_INSTANCE")
+CURRENT_SCHED = "ours::task::Scheduler::PER_CPU"
 
 
 def _thread_summary(target: lldb.SBTarget, address: int) -> str:
@@ -513,8 +540,7 @@ CPU_STATE = "ours::Cpu::State"
 
 def _possible_cpus(target: lldb.SBTarget) -> int | None:
     """The kernel's mask of the CPUs this machine can have, or None if it cannot
-    be read. It decides, and not what the unit holds: every CPU has a unit, and
-    one that is never used may still carry a Scheduler copied from the template."""
+    be read."""
     masks = _find_global(target, CPU_MASKS)
     states = target.FindFirstType(CPU_STATE)
     if masks is None or not states.IsValid():

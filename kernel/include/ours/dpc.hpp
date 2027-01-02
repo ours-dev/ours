@@ -236,13 +236,11 @@ class DpcRunner {
     using Self = DpcRunner;
 
   public:
-    using Current = mm::CpuLocal::Current<DpcRunner>;
     using Level = DpcPriority;
 
-    /// Builds |cpu|'s runner. Storage only -- no threads are spawned, so this
-    /// is safe for a CPU that has not been started yet, and must run for every
-    /// possible CPU before anything can enqueue.
-    static auto init(CpuNum cpu) -> void;
+    /// Every possible CPU's, from CpuLocal::init() on: a Dpc may be enqueued on a CPU long before
+    /// that CPU has a worker to run it.
+    static mm::CpuLocal::Object<DpcRunner> PER_CPU;
 
     /// Makes sure that start_workers() has a thread for every `Level` of |cpu|, online or not.
     ///

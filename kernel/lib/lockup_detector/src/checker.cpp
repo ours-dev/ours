@@ -117,12 +117,10 @@ namespace {
 
     /// The timer that beats this CPU; see HEARTBEAT_TIMER in the file
     /// comment. Constant-initialised, so every CPU's copy starts disarmed.
-    CPU_LOCAL
-    constinit ours::time::Timer HEARTBEAT_TIMER{};
+    CPU_LOCAL_OBJECT(ours::time::Timer, HEARTBEAT_TIMER);
 
     /// This CPU's notes on the other CPUs' heartbeats, by CPU number.
-    CPU_LOCAL
-    priv::Notes NOTES;
+    CPU_LOCAL_OBJECT(priv::Notes, NOTES);
 
     /// The checks in a row without a beat that make a CPU stuck, in
     /// seconds; 0 until arm() has run, and for good under
@@ -143,7 +141,7 @@ namespace {
         }
 
         auto const self = ours::Cpu::id();
-        auto &notes = ours::mm::CpuLocal::access(NOTES);
+        auto &notes = NOTES.get();
         auto stuck = ours::INVALID_CPU_NUM;
         ours::Cpu::online_mask().for_each([self, threshold, &notes, &stuck](CpuNum const cpu) {
             if (cpu == self) {
@@ -181,8 +179,7 @@ namespace {
     /// a timer is queued on the CPU that activates it.
     auto arm_this_cpu(void * = nullptr) -> void {
         auto const first = ours::time::SteadyClock::now() + PERIOD;
-        ours::mm::CpuLocal::access(HEARTBEAT_TIMER)
-            .activate(ours::time::Deadline::at(first), &on_heartbeat);
+        HEARTBEAT_TIMER.get().activate(ours::time::Deadline::at(first), &on_heartbeat);
     }
 
     /// Event 1: the checker goes live. At InitLevel::Platform, after
@@ -209,7 +206,7 @@ namespace {
     /// as it comes back, if the checker is on, a beat, and the timer armed
     /// again. On its own CPU, outside its handler, so the cancel never waits.
     auto on_cpu_offline() -> void {
-        auto _ = ours::mm::CpuLocal::access(HEARTBEAT_TIMER).cancel();
+        auto _ = HEARTBEAT_TIMER.get().cancel();
     }
 
     auto on_cpu_online() -> ours::Status {
@@ -233,7 +230,7 @@ namespace {
     /// in its IPI or, on the CPU that asks, in IpiService::sync_exec()
     /// itself, so that it never meets the heartbeat that writes them.
     auto copy_notes(void *const context) -> void {
-        *static_cast<priv::Notes *>(context) = ours::mm::CpuLocal::access(NOTES);
+        *static_cast<priv::Notes *>(context) = NOTES.get();
     }
 
     /// The closest any CPU has come to the threshold, over every note of

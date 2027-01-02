@@ -36,6 +36,9 @@ _kernel_tests = [
 
   # Kernel subsystem tests (default common header deps only).
   {
+    name = "boot_mappings"
+  },
+  {
     name = "bti"
   },
   {
@@ -47,6 +50,7 @@ _kernel_tests = [
   },
   {
     name = "cpu_local"
+    deps = [ "//kernel/lib/cpu_topology:headers" ]
   },
   {
     name = "dispatcher"

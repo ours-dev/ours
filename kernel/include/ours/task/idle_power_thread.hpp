@@ -31,13 +31,16 @@ class IdlePowerThread {
         Suspend,
     };
 
-    // Needed only so CpuLocal::Current's static per-CPU storage can hold
-    // one of these before init() placement-news the real state over it.
-    IdlePowerThread() = default;
+    /// One for each CPU. Public for CPU_LOCAL_OBJECT, which defines it; the rest goes through
+    /// Current.
+    static mm::CpuLocal::Object<IdlePowerThread> PER_CPU;
+
+    explicit IdlePowerThread(CpuNum cpu);
     ~IdlePowerThread() = default;
 
-    /// Constructs and spawns the idle power thread for |cpunum|.
-    auto init(CpuNum cpunum) -> void;
+    /// Spawns this CPU's idle thread, which need not be the CPU running this: the boot CPU does it
+    /// for every possible CPU during task::init().
+    auto init() -> void;
 
     /// Turns interrupts and preemption on, marks the booted CPU Running and enters its idle loop.
     ///
@@ -114,8 +117,6 @@ class IdlePowerThread {
         State target;
     };
 
-    explicit IdlePowerThread(CpuNum cpunum);
-
     /// Claims |asked| by moving current to |on_the_way| while preserving target; returns false if
     /// transition() withdrew |asked| first.
     auto claim(StateMachine asked, State on_the_way) -> bool;
@@ -149,12 +150,24 @@ class IdlePowerThread {
     Duration m_last_halt;
 };
 
-class IdlePowerThread::Current: public mm::CpuLocal::Current<IdlePowerThread> {
+/// This CPU's idle power thread, and any CPU's. Every possible CPU has one from CpuLocal::init()
+/// on, and its thread from task::init() on.
+class IdlePowerThread::Current {
   public:
+    FORCE_INLINE
+    static auto get() -> IdlePowerThread & {
+        return PER_CPU.get();
+    }
+
+    FORCE_INLINE
+    static auto get(CpuNum const cpu) -> IdlePowerThread & {
+        return PER_CPU.get(cpu);
+    }
+
     [[noreturn]]
     FORCE_INLINE
     static auto run() -> void {
-        IdlePowerThread::Current::get().run();
+        get().run();
     }
 };
 

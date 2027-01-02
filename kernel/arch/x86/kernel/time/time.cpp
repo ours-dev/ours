@@ -105,6 +105,6 @@ auto arch_time_init() -> void {
     DEBUG_ASSERT(Status::Ok == unmasked, "unmasking line {}: {}", static_cast<u32>(line),
                  to_string(unmasked));
 }
-GKTL_INIT_HOOK(InitTimerDevice, arch_time_init, gktl::InitLevel::Irq + 1);
+GKTL_INIT_HOOK(InitTimerDevice, arch_time_init, gktl::InitLevel::IrqDevices);
 
 } // namespace ours::time

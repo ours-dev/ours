@@ -71,5 +71,5 @@ auto tsc_time_init() -> void {
         &ours::time::TSC_CLOCK_SOURCE.high_level_source(), hz, ours::time::TSC_CLKSRC_RATING);
 }
 
-GKTL_INIT_HOOK(InitTscClockSource, tsc_time_init, gktl::InitLevel::Irq + 5);
+GKTL_INIT_HOOK(InitTscClockSource, tsc_time_init, gktl::InitLevel::ClockSource);
 } // namespace
