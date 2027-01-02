@@ -480,9 +480,11 @@
       "paths": [
         "kernel/include/ours/sync/",
         "kernel/include/ours/task/owned_wait_queue.hpp",
+        "kernel/include/ours/task/pi_graph.hpp",
         "kernel/include/ours/task/wait_queue.hpp",
         "kernel/kernel/sync/",
         "kernel/kernel/task/owned_wait_queue.cpp",
+        "kernel/kernel/task/pi_graph.cpp",
         "kernel/kernel/task/scheduler_pi.cpp",
         "kernel/kernel/task/wait_queue.cpp",
         "kernel/lib/kconcurrent/",

@@ -8,6 +8,7 @@
 #include <ours/mm/vmm.hpp>
 #include <ours/task/auto_preempt_disabler.hpp>
 #include <ours/task/idle_power_thread.hpp>
+#include <ours/task/pi_graph.hpp>
 #include <ours/task/scheduler.hpp>
 #include <ours/task/thread.hpp>
 #include <ours/time/clock.hpp>
@@ -302,7 +303,7 @@ auto Thread::suspend_or_kill(SuspendOrKillOp op) -> Status {
                     break;
                 }
                 if (m_waiter_state.is_asleep()) {
-                    m_waiter_state.unsleep(this, wakeup_status);
+                    m_waiter_state.wake_from_sleep(this, wakeup_status);
                     break;
                 }
 
@@ -311,10 +312,9 @@ auto Thread::suspend_or_kill(SuspendOrKillOp op) -> Status {
                 // the waiter's queue -- and takes this PI lock only afterwards, to
                 // unpark it: it is waiting for us, or about to. Leave the wake to it:
                 // the signal is set already, and the thread meets it once it
-                // runs. WaitQueueBase::handle_timeout() returns on a null queue for
+                // runs. PiGraph::handle_timeout() returns on a null queue for
                 // the same reason.
-                auto const wq = m_waiter_state.wait_queue();
-                if (wq != nullptr && !wq->try_unpark_thread(this, wakeup_status)) {
+                if (!PiGraph::try_unpark_waiter(this, wakeup_status)) {
                     return Transaction::Action::Backoff;
                 }
                 break;
@@ -437,7 +437,7 @@ auto Thread::set_cpu_affinity_soft(CpuMask const &affinity_mask) -> void {
 
 auto Thread::override_base_profile(BaseProfile const &profile) -> void {
     m_canary.verify<Self>();
-    return OwnedWaitQueue::override_thread_base_profile(this, profile);
+    return PiGraph::override_thread_base_profile(this, profile);
 }
 
 auto Thread::attach_user_thread(UserThreadCallbacks &callbacks, mm::VmAspace &aspace) -> void {
@@ -627,7 +627,7 @@ auto Thread::Current::sleep_etc(time::Deadline const &deadline, Interruptible in
             }
 
             // The timeout wakes the thread under its PI lock, exactly as
-            // WaitQueueBase::handle_timeout() does: unsleep() requires the lock, and
+            // WaitQueueBase::handle_timeout() does: wake_from_sleep() requires the lock, and
             // trylock_or_cancel() stops trying as soon as cancel() has marked the
             // timer, when there is nothing left to time out. Interrupts are off
             // already: timer handlers run from the tick. Skip arming for an
@@ -650,7 +650,8 @@ auto Thread::Current::sleep_etc(time::Deadline const &deadline, Interruptible in
                         // cancels it. Unsleeping it again would put a Ready or Running thread on a
                         // run queue.
                         if (current_thread->m_waiter_state.is_asleep()) {
-                            current_thread->m_waiter_state.unsleep(current_thread, Status::Ok);
+                            current_thread->m_waiter_state.wake_from_sleep(current_thread,
+                                                                           Status::Ok);
                         }
                         return Transaction::Done{};
                     };
@@ -880,7 +881,7 @@ auto Thread::Current::exit(i32 retcode) -> void {
         Guard const guard{current_thread->get_pi_lock(), sync::NoIrqSave};
         current_thread->set_state_dying();
     }
-    OwnedWaitQueue::disown_all_queues(current_thread);
+    PiGraph::disown_all_queues(current_thread);
 
     auto is_detached = false;
     auto frees_itself = false;

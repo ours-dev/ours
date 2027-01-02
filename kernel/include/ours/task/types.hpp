@@ -27,6 +27,7 @@ class WaiterState;
 class WaitQueueBase;
 class WaitQueue;
 class OwnedWaitQueue;
+class PiGraph;
 
 /// Whether a thread parked on a wait queue may be woken by a signal. It describes how a thread
 /// blocks, and the queues that read it are task's.

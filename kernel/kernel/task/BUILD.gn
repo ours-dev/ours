@@ -3,6 +3,7 @@ source_set("task") {
     "idle_power_thread.cpp",
     "init.cpp",
     "owned_wait_queue.cpp",
+    "pi_graph.cpp",
     "preemption_state.cpp",
     "thread.cpp",
     "wait_queue.cpp",

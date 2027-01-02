@@ -108,10 +108,6 @@ class TA_CAPABILITY("Mutex") Mutex: public priv::LockNameStorage<Mutex, LOCK_TRA
     /// spinning left to go back to instead of parking.
     auto take_or_park(task::Thread *curr, WokenFrom &woken_from, bool may_spin) -> Attempt;
 
-    /// Under the queue's lock, on a |state| that names no holder and that |curr| may take. False
-    /// when the state moved or a lock on the way was held, and the Mutex is not |curr|'s.
-    auto take_free_locked(task::Thread *curr, bool woken, State state) -> bool;
-
     auto try_release(task::Thread *) -> State;
 
     auto release_slowpath(task::Thread *, State) -> void;

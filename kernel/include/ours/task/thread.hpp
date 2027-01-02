@@ -602,6 +602,7 @@ namespace task {
         friend WaitQueueBase;
         friend WaitQueue;
         friend OwnedWaitQueue;
+        friend PiGraph;
         // The scheduler's kernel tests read and write a thread's scheduling state.
         friend struct SchedulerTestAccess;
 
