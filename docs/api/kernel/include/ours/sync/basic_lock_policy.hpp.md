@@ -17,8 +17,10 @@ Option for taking a lock when interrupts are already disabled.
 auto restore() -> void;
 ```
 
-Preemption first, so that a reschedule that waited for it runs with interrupts
-still off.
+Interrupts first, then preemption: restoring interrupts while preemption stays
+disabled keeps the critical section non-preemptible, and lets
+preemption.restore() observe the caller's restored interrupt state so it does
+not preempt inside an outer IRQ-off region.
 
 ## ours::sync::BasicLockPolicy
 

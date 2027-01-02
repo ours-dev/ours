@@ -80,27 +80,25 @@ auto PmNode::alloc_frames(AllocRequest const &request, AdmissionPass const pass)
     DEBUG_ASSERT(!request.may_block() || may_block_here(),
                  "an allocation with Gaf::CanBlock where the caller cannot block");
 
-    ustl::Option<PmZone const &> depleted_zone;
+    ShortSet depleted;
     for (auto &zone: m_zone_list.candidates(request)) {
         // Taking the block would leave the zone's buddy below the pass's floor.
         // Short for this request, unless the zone's caches make it up: passed
-        // over, and the first such zone named in the failure, should the walk
-        // fail.
+        // over, and recorded in the failure set so every short zone is drained
+        // and reclaimed should the walk fail.
         if (!zone.admits(request.order(), pass, request.may_block(), request.highest_zone())) {
             if (auto const cached = zone.alloc_cached(request.order(), pass, request.may_block(),
                                                       request.highest_zone())) {
                 return ustl::ok(&cached.value());
             }
-            if (!depleted_zone) {
-                depleted_zone = ustl::some_ref(zone);
-            }
+            depleted.add(zone);
             continue;
         }
 
         auto const block = zone.alloc_frames(request.order());
         if (!block) {
-            if (request.order() == 0 && !depleted_zone && zone.shortfall_to_high() != 0) {
-                depleted_zone = ustl::some_ref(zone);
+            if (request.order() == 0 && zone.shortfall_to_high() != 0) {
+                depleted.add(zone);
             }
             continue;
         }
@@ -108,7 +106,7 @@ auto PmNode::alloc_frames(AllocRequest const &request, AdmissionPass const pass)
         return ustl::ok(&block.value());
     }
 
-    return ustl::err(BlockFailure{.depleted_zone = depleted_zone});
+    return ustl::err(BlockFailure{.depleted = depleted});
 }
 
 auto PmNode::free_frames(PmFrame &frame) -> void {
@@ -127,11 +125,19 @@ auto PmNode::mark_short(PmZone const &zone) -> bool {
     DEBUG_ASSERT(zone.which_node() == m_id, "a zone of node {} was marked short on node {}",
                  zone.which_node(), m_id);
 
+    return mark_short_bits(ShortZones::bit_of(zone.zone_type()));
+}
+
+auto PmNode::mark_short_bits(u32 const bits) -> bool {
+    m_canary.verify<Self>();
+    if (bits == 0) {
+        return false;
+    }
+
     // The bits carry no other data with them (the take reads the zones' counts afresh), so the
     // order only has to keep each read-modify-write whole, which any order does. acq_rel is the
     // order the record has in the reclaimer.
-    return m_short_zones.fetch_or(ShortZones::bit_of(zone.zone_type()),
-                                  std::memory_order_acq_rel) == 0;
+    return m_short_zones.fetch_or(bits, std::memory_order_acq_rel) == 0;
 }
 
 auto PmNode::take_short_zones() -> ShortZones {

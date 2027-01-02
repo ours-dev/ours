@@ -272,7 +272,7 @@ auto IdlePowerThread::transition(State const target, time::Deadline const deadli
         }
     }
 
-    auto answer = m_transitioned.wait(deadline);
+    auto answer = m_transitioned.wait(deadline, Interruptible::No);
     if (answer == Status::TimeOut) {
         // The CPU and the caller race at |deadline|: one CAS decides whether the CPU claimed the
         // transition or the caller withdrew it.
@@ -281,7 +281,7 @@ auto IdlePowerThread::transition(State const target, time::Deadline const deadli
                                              std::memory_order_acquire)) {
             return Status::TimeOut;
         }
-        answer = m_transitioned.wait(time::Deadline::infinite());
+        answer = m_transitioned.wait();
     }
     if (answer != Status::Ok) {
         // A hook failed as the CPU came back, and the CPU is on its way to halting. The next start
@@ -297,15 +297,23 @@ auto IdlePowerThread::go_offline_and_halt() -> void {
     DEBUG_ASSERT(arch::irqs_disabled());
     DEBUG_ASSERT(Cpu::id() == m_cpu);
 
-    // Drain queued work, leave the online mask before running subsystem offline hooks, and set
-    // m_halted last so the controller never sends INIT while this CPU still holds a lock.
-    Scheduler::deactivate();
-    Cpu::set_state(Cpu::State::Online, false);
-    run_offline_hooks();
-    m_states.store({.current = State::Offline, .target = State::Offline},
-                   std::memory_order_release);
-    log::info("CPU[{}] is offline", m_cpu);
-    m_transitioned.signal();
+    // Hold preemption off across offline hooks and m_transitioned.signal(), then release the
+    // count before arch_cpu_halt_offline() (which never returns) so the count is zero when this
+    // IdlePowerThread resumes in come_back(). Interrupts stay off so releasing the count never
+    // preempts here.
+    {
+        AutoPreemptDisabler const no_preemption;
+
+        // Drain queued work, leave the online mask before running subsystem offline hooks, and set
+        // m_halted last so the controller never sends INIT while this CPU still holds a lock.
+        Scheduler::deactivate();
+        Cpu::set_state(Cpu::State::Online, false);
+        run_offline_hooks();
+        m_states.store({.current = State::Offline, .target = State::Offline},
+                       std::memory_order_release);
+        log::info("CPU[{}] is offline", m_cpu);
+        m_transitioned.signal();
+    }
     arch_cpu_halt_offline(m_halted);
 }
 
@@ -317,18 +325,26 @@ auto IdlePowerThread::come_back() -> void {
     if (!claim({.current = State::Offline, .target = State::Running}, State::Booting)) {
         arch_cpu_halt_offline(m_halted);
     }
-    if (auto const status = run_online_hooks(); status != Status::Ok) {
-        m_states.store({.current = State::Offline, .target = State::Offline},
-                       std::memory_order_release);
-        m_transitioned.signal(status);
+    auto online_status = Status::Ok;
+    {
+        AutoPreemptDisabler const no_preemption;
+        online_status = run_online_hooks();
+        if (online_status != Status::Ok) {
+            m_states.store({.current = State::Offline, .target = State::Offline},
+                           std::memory_order_release);
+            m_transitioned.signal(online_status);
+        } else {
+            Cpu::set_state(Cpu::State::Online, true);
+            Scheduler::reactivate();
+            m_states.store({.current = State::Running, .target = State::Running},
+                           std::memory_order_release);
+            log::info("CPU[{}] is online", m_cpu);
+            m_transitioned.signal();
+        }
+    }
+    if (online_status != Status::Ok) {
         arch_cpu_halt_offline(m_halted);
     }
-    Cpu::set_state(Cpu::State::Online, true);
-    Scheduler::reactivate();
-    m_states.store({.current = State::Running, .target = State::Running},
-                   std::memory_order_release);
-    log::info("CPU[{}] is online", m_cpu);
-    m_transitioned.signal();
 
     arch::local_irq_enable();
     loop();

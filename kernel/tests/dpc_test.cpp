@@ -534,5 +534,55 @@ namespace {
         log::info("Dpc: {} cancelled, {} taken over and run", num_cancelled, num_ran);
     }
 
+    KTEST(Dpc, ReleaseAndCrossTierReenqueueRacesCancel) {
+        constexpr auto TARGET_RUNS = u32{80};
+        struct HopState {
+            std::atomic<u32> runs{0};
+            std::atomic<bool> stop{false};
+            Dpc dpc{&HopState::callback, this};
+
+            static auto callback(Dpc *const self_dpc) -> void {
+                auto *const st = self_dpc->arg<HopState>();
+                auto const n = st->runs.fetch_add(1, std::memory_order_acq_rel) + 1;
+                DpcRunner::release(*self_dpc);
+                if (!st->stop.load(std::memory_order_acquire) && n < TARGET_RUNS) {
+                    auto const next_tier =
+                        (n % 2 == 0) ? DpcRunner::Level::Low : DpcRunner::Level::Normal;
+                    auto _ = DpcRunner::enqueue(*self_dpc, next_tier);
+                }
+            }
+        };
+
+        auto *const state = new (mm::ALLOC_KERNEL) HopState();
+        ASSERT_NONNULL(state);
+        {
+            ktest::ThreadGroup threads{
+                [state] { state->stop.store(true, std::memory_order_release); }};
+            auto *const canceller = threads.spawn(
+                "dpc.test/hop-cancel",
+                [](void *const arg) -> i32 {
+                    auto *const st = static_cast<HopState *>(arg);
+                    while (!st->stop.load(std::memory_order_acquire)) {
+                        if (DpcRunner::cancel(st->dpc) == Status::Ok) {
+                            auto _ = DpcRunner::enqueue(st->dpc, DpcRunner::Level::Low);
+                        }
+                        Thread::Current::yield();
+                    }
+                    return 0;
+                },
+                state, task::DEFAULT_PRIORITY);
+            ASSERT_NONNULL(canceller);
+            auto _ = canceller->resume();
+            auto _ = DpcRunner::enqueue(state->dpc, DpcRunner::Level::Low);
+            auto const finished = poll_until(
+                [state] { return state->runs.load(std::memory_order_acquire) >= TARGET_RUNS; });
+            state->stop.store(true, std::memory_order_release);
+            EXPECT_TRUE(finished, "cross-tier release+reenqueue completed under cancel races");
+        }
+        auto _ = DpcRunner::cancel_sync(state->dpc);
+        EXPECT_EQ(state->dpc.state(), Dpc::State::Idle, "dpc is idle after cancel_sync");
+        delete state;
+    }
+
 } // namespace
 } // namespace ours

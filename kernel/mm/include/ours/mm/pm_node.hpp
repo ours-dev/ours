@@ -183,17 +183,38 @@ class PmNode {
   public:
     static auto bootstrap(ustl::views::Span<Pfn> max_zone_pfn) -> Status;
 
+    /// Every zone a failed walk found short, keyed by node. Kept as one bitmask per node so that a
+    /// multi-zone or multi-node walk never drops a later short zone whose per-CPU caches still hold
+    /// free frames above the global delay floor.
+    struct ShortSet {
+        std::array<u32, MAX_NODES> by_node{};
+
+        auto add(PmZone const &zone) -> void {
+            by_node[zone.which_node()] |= u32{1} << std::to_underlying(zone.zone_type());
+        }
+
+        auto merge(ShortSet const &other) -> void {
+            for (usize i = 0; i < MAX_NODES; ++i) {
+                by_node[i] |= other.by_node[i];
+            }
+        }
+
+        [[nodiscard]]
+        auto empty() const -> bool {
+            for (auto const bits: by_node) {
+                if (bits != 0) {
+                    return false;
+                }
+            }
+            return true;
+        }
+    };
+
     /// Why a walk for one block gave nothing: no zone both admitted the request at the pass's floor
-    /// and had a block. What status that becomes is the caller's (ShouldWait after a Low pass a
-    /// waiting request stops at, OutOfMem after the Min pass), so the failure carries only the
-    /// first zone the walk passed that is short, if any, for whoever asks the reclaimer. A zone is
-    /// short when it did not admit the request (taking the block would have left it below the
-    /// pass's floor, so a large block can find a zone short that a single frame would not), or when
-    /// an order-0 request found no frame in it while it was below its high watermark. A zone with
-    /// no free block of a larger order is not short on that account alone: it may still have plenty
-    /// of single frames.
+    /// and had a block. Carries every zone the walk found short across all visited nodes so
+    /// observe_pressure() marks every one for reclaim and per-CPU cache draining.
     struct BlockFailure {
-        ustl::Option<PmZone const &> depleted_zone = ustl::NONE;
+        ShortSet depleted{};
     };
 
     /// The node's layer of mm::alloc_frames(): walks this node's zones in fallback order for
@@ -285,6 +306,14 @@ class PmNode {
     ///   - |zone| is one of this node's.
     [[nodiscard]]
     auto mark_short(PmZone const &zone) -> bool;
+
+    /// Marks every zone type set in |bits| as short on this node.
+    ///
+    /// Returns:
+    ///   - true: the first mark since take_short_zones(); the caller wakes whatever takes it.
+    ///   - false: an earlier mark waits or |bits| is zero.
+    [[nodiscard]]
+    auto mark_short_bits(u32 bits) -> bool;
 
     /// The zones a node has on record as short.
     class ShortZones final {

@@ -543,42 +543,38 @@ auto Thread::Current::reschedule() -> void {
     current_thread->m_canary.verify<Thread>();
 
     // Check preemptibility before disabling interrupts and preemption; non-preemptible callers
-    // record the request to be paid when preemption is re-enabled.
+    // record the request to be paid when preemption is re-enabled. An active timeslice extension
+    // arms its deadline here so the thread is preempted once the extension expires.
     auto &preemption_state = current_thread->preemption_state();
-    if (!preemption_state.is_preemption_enabled() || arch::irqs_disabled()) {
+    if (preemption_state.is_held_off_by_scope() || arch::irqs_disabled() ||
+        preemption_state.hold_extension_if_active()) {
         RescheduleRequest::raise();
         return;
     }
 
+    AutoPreemptDisabler const no_preemption;
     arch::AutoInterruptDisabler const no_interrupts;
-    preemption_state.disable_preemption();
     Scheduler::reschedule(current_thread);
-    preemption_state.enable_preemption();
 }
 
 auto Thread::Current::yield() -> void {
     auto *const current_thread = Thread::Current::get();
     current_thread->m_canary.verify<Thread>();
-    auto &preemption_state = current_thread->preemption_state();
 
+    AutoPreemptDisabler const no_preemption;
     arch::AutoInterruptDisabler const no_interrupts;
-    preemption_state.disable_preemption();
     Scheduler::yield_thread(current_thread);
-    preemption_state.enable_preemption();
 }
 
 auto Thread::Current::yield_to(Self *next) -> Status {
     auto *const current_thread = Thread::Current::get();
     current_thread->m_canary.verify<Thread>();
-    auto &preemption_state = current_thread->preemption_state();
 
     // A rejected directed yield picks nothing, and its charge may have ended this thread's slice:
-    // enable_preemption() answers that.
+    // restoring interrupts before dropping no_preemption flushes that request.
+    AutoPreemptDisabler const no_preemption;
     arch::AutoInterruptDisabler const no_interrupts;
-    preemption_state.disable_preemption();
-    auto const status = Scheduler::yield_to_thread(current_thread, next);
-    preemption_state.enable_preemption();
-    return status;
+    return Scheduler::yield_to_thread(current_thread, next);
 }
 
 auto Thread::Current::migrate_to(CpuNum dest) -> void {

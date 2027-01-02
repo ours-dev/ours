@@ -17,31 +17,32 @@ auto PreemptionState::set_timeslice_extension(Duration const duration) -> bool {
         return false;
     }
 
-    // An interrupt that finds the bit set reads the other two.
-    m_counter &= ~TIMESLICE_EXT_BIT;
-    std::atomic_signal_fence(std::memory_order_release);
+    // Interrupts stay off across updating the window so an interrupt handler never observes a
+    // half-replaced extension.
+    arch::AutoInterruptDisabler const no_interrupts;
+    m_extension_active.store(false, std::memory_order_relaxed);
     m_extension_length = duration;
     m_extension_end = INFINITE_TIME;
-    std::atomic_signal_fence(std::memory_order_release);
-    m_counter |= TIMESLICE_EXT_BIT;
+    m_extension_active.store(true, std::memory_order_release);
     return true;
 }
 
 auto PreemptionState::cancel_timeslice_extension() -> void {
-    m_counter &= ~TIMESLICE_EXT_BIT;
+    m_extension_active.store(false, std::memory_order_release);
     preempt_if_due();
 }
 
-/// The end is kept after the extension has run out. The thread may have been interrupted while it
-/// changed a count, and then writes the bit back: what it brings back has run out too.
 auto PreemptionState::is_extension_holding() -> bool {
     arch::AutoInterruptDisabler const no_interrupts;
+    if (!m_extension_active.load(std::memory_order_relaxed)) {
+        return false;
+    }
     auto const now = time::SteadyClock::now();
     if (m_extension_end == INFINITE_TIME) {
         m_extension_end = now + m_extension_length;
     }
     if (now >= m_extension_end) {
-        m_counter &= ~TIMESLICE_EXT_BIT;
+        m_extension_active.store(false, std::memory_order_release);
         return false;
     }
     // In place of the pick's own deadline, which could only ask once more for what is asked.

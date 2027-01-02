@@ -206,6 +206,10 @@ auto flag_answers(SmokeChecks &checks) -> void {
     checks.check(vmo.may_block() && vmo.may_wait() && vmo.zeroes(),
                  "a VMO page may block, may wait and is zeroed");
     checks.check(vmo.waits_at_low(), "an ordinary request that can wait stops at Low");
+    auto const high_order =
+        AllocRequest::resolve(Gaf::CanBlock | Gaf::CanWait | Gaf::Zero, 1, nodes, HERE);
+    checks.check(high_order.may_wait() && !high_order.waits_at_low(),
+                 "a higher-order request does not wait at Low because relief covers order 0");
     checks.check(confined.may_wait() && !confined.waits_at_low(),
                  "a confined request that can wait goes on to Min");
     checks.check(!vmo.with_zone_range(ZoneType::Dma, ZoneType::Dma32).waits_at_low(),
