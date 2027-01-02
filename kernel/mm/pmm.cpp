@@ -344,16 +344,26 @@ namespace {
     /// no zone lock held: signals the watcher when its bounds were left, and
     /// records a zone an allocation found short on its node, signalling the
     /// event the reclaimer registered on the node's first mark.
-    auto observe_pressure(ustl::Option<PmZone const &> depleted_zone = ustl::NONE) -> void {
+    auto observe_pressure(PmNode::ShortSet const &depleted = {}) -> void {
         task::WaitQueue::assert_may_notify();
         GATE.check_signal();
-        if (!depleted_zone) {
+        if (depleted.empty()) {
             return;
         }
-        // The node records the shortage, and the first mark since the record
-        // was last taken signals the event. A mark made before one is set is
-        // taken by whoever sets it (set_reclaim_signal()).
-        if (find_node(depleted_zone->which_node())->mark_short(*depleted_zone)) {
+        // Each node records every short zone, and the first mark on any node since its record was
+        // last taken signals the event. A mark made before one is set is taken by whoever sets it
+        // (set_reclaim_signal()).
+        auto wake = false;
+        for (NodeId nid = 0; nid < MAX_NODES; ++nid) {
+            auto const bits = depleted.by_node[nid];
+            if (bits == 0) {
+                continue;
+            }
+            if (auto *const node = find_node(nid); node && node->mark_short_bits(bits)) {
+                wake = true;
+            }
+        }
+        if (wake) {
             if (auto *const signal = RECLAIM_SIGNAL.load(std::memory_order_acquire)) {
                 signal->signal();
             }
@@ -533,9 +543,7 @@ namespace {
             // asked for.
             auto block = start->alloc_frames(request, AdmissionPass::Low);
             if (!block) {
-                if (!m_depleted) {
-                    m_depleted = block.error().depleted_zone;
-                }
+                m_depleted.merge(block.error().depleted);
                 // An ordinary waiting request waits here rather than spend the
                 // band. A confined one does not: the gate and the watchdog count
                 // memory it cannot use, so nothing is bound to end its wait, and
@@ -564,9 +572,9 @@ namespace {
         /// None until begin().
         ustl::Option<Home> m_home;
 
-        /// The first zone a first pass of this run found short, for the
+        /// Every zone a first pass of this run found short, for the
         /// destructor to ask reclaim for.
-        ustl::Option<PmZone const &> m_depleted;
+        PmNode::ShortSet m_depleted{};
     };
 
     /// One block back to the node that owns it, with pressure not looked at.

@@ -100,9 +100,10 @@ class Dpc final: public ustl::collections::intrusive::ListBaseHook<> {
     [[maybe_unused]]
     u32 m_padding2{};
 
-    /// The queue it is on or was last on, null until it is first enqueued. Once set, it changes
-    /// only under that queue's lock, so it is read, that lock taken, and read again
-    /// (DpcQueue::with_queue_of()).
+    /// The queue it is on while Queued or Running, null while Idle. While non-null it changes only
+    /// under the current queue's lock (to another queue in take_over(), or to null on cancel /
+    /// completion / release), so DpcQueue::with_queue_of() can lock and re-verify it without racing
+    /// a subsequent enqueue() onto a different queue.
     std::atomic<DpcQueue *> m_queue{nullptr};
 
     Func m_func;

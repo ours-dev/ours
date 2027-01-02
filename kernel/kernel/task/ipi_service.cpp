@@ -7,6 +7,7 @@
 #include <ours/lockdep.hpp>
 #include <ours/mm/cpu_local.hpp>
 #include <ours/sync/spin_lock.hpp>
+#include <ours/task/auto_preempt_disabler.hpp>
 #include <ours/task/scheduler.hpp>
 
 #include <atomic>
@@ -149,6 +150,9 @@ auto IpiService::sync_exec(CpuMask targets, SyncTask task, void *context) -> voi
     // preemption alone gives the first and not the second. Back on before the wait, which has to
     // take the other CPUs' requests: two CPUs each waiting on the other with interrupts off would
     // wait for ever.
+    // Keep preemption disabled alongside interrupts while the caller's share runs on this CPU
+    // with stack-local SyncCall/SyncSlot descriptors live on remote mailboxes.
+    task::AutoPreemptDisabler no_preemption;
     ::arch::AutoInterruptDisabler no_interrupts;
     auto const self = mm::CpuLocal::current_cpu();
     auto const run_here = targets.test(self);
@@ -198,6 +202,7 @@ auto IpiService::sync_exec(CpuMask targets, SyncTask task, void *context) -> voi
         task(context);
     }
     no_interrupts.reenable();
+    no_preemption.enable();
 
     while (call.outstanding.load(std::memory_order_acquire).any()) {
         arch::spin_hint();
@@ -229,19 +234,28 @@ auto IpiService::handle_generic() -> void {
 }
 
 /// Closed in the same critical section that a sender queues in, so a request is either queued
-/// before the close and run here, or finds the mailbox closed. The requests run with the lock held,
-/// unlike handle_generic(), because nothing else may queue meanwhile; a task takes no mailbox lock
-/// (sync_exec() forbids it to call sync_exec()).
+/// before the close and drained here, or finds the mailbox closed. Once |closed| is published under
+/// the lock no sender can enqueue another slot, so each popped callback runs with no mailbox lock
+/// held, matching handle_generic().
 auto IpiService::close_mailbox() -> void {
     DEBUG_ASSERT(arch::irqs_disabled());
     auto &mailbox = MAILBOXES.get();
     auto const self = mm::CpuLocal::current_cpu();
 
-    Guard guard{mailbox.lock, sync::NoIrqSave};
-    mailbox.closed = true;
-    while (!mailbox.calls.empty()) {
-        auto *const call = mailbox.calls.front().value().call;
-        mailbox.calls.pop_front();
+    {
+        Guard guard{mailbox.lock, sync::NoIrqSave};
+        mailbox.closed = true;
+    }
+    for (;;) {
+        SyncCall *call = nullptr;
+        {
+            Guard guard{mailbox.lock, sync::NoIrqSave};
+            if (mailbox.calls.empty()) {
+                return;
+            }
+            call = mailbox.calls.front().value().call;
+            mailbox.calls.pop_front();
+        }
         call->task(call->context);
         answer(*call, self);
     }

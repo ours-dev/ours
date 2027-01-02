@@ -283,6 +283,15 @@ auto PmZone::init_all_pcpu_caches() -> Status {
 }
 
 template <typename Move>
+auto PmZone::with_stock_no_relieve(Move &&move, bool &relieved) -> std::invoke_result_t<Move> {
+    Guard guard{m_lock, IrqSave};
+    auto const admits = [this] { return mm::admits(num_free_frames(), 0, normal_low_floor()); };
+    auto const admitted = admits();
+    auto const look = gktl::defer([&] { relieved = !admitted && admits(); });
+    return std::forward<Move>(move)();
+}
+
+template <typename Move>
 auto PmZone::with_stock(Move &&move) -> std::invoke_result_t<Move> {
     // Undone from the last line up: the count is read again under the lock, the lock goes, and only
     // then is a waiter woken, since a wake takes the scheduler's locks.
@@ -292,11 +301,7 @@ auto PmZone::with_stock(Move &&move) -> std::invoke_result_t<Move> {
             FrameWaiters::get().relieve();
         }
     });
-    Guard guard{m_lock, IrqSave};
-    auto const admits = [this] { return mm::admits(num_free_frames(), 0, normal_low_floor()); };
-    auto const admitted = admits();
-    auto const look = gktl::defer([&] { relieved = !admitted && admits(); });
-    return std::forward<Move>(move)();
+    return with_stock_no_relieve(std::forward<Move>(move), relieved);
 }
 
 auto PmZone::take_locked(usize const order) -> ustl::Option<PmFrame &> {
@@ -321,21 +326,31 @@ auto PmZone::drain_locked(PcpuCache &pcpu) -> void {
     }
 }
 
-auto PmZone::drain_local_pcpu() -> void {
+auto PmZone::drain_local_pcpu_no_relieve() -> bool {
     if (!pcpu_ready()) {
-        return;
+        return false;
     }
     {
         CpuLocal::Pinned pcpu{m_frame_cache, IrqSave};
         if (pcpu->cached_frames() == 0) {
-            return;
+            return false;
         }
     }
-    with_stock([this] {
-        m_lock.assert_held();
-        CpuLocal::Pinned pcpu{m_frame_cache, IrqSave};
-        drain_locked(*pcpu);
-    });
+    auto relieved = false;
+    with_stock_no_relieve(
+        [this] {
+            m_lock.assert_held();
+            CpuLocal::Pinned pcpu{m_frame_cache, IrqSave};
+            drain_locked(*pcpu);
+        },
+        relieved);
+    return relieved;
+}
+
+auto PmZone::drain_local_pcpu() -> void {
+    if (drain_local_pcpu_no_relieve()) {
+        FrameWaiters::get().relieve();
+    }
 }
 
 auto PmZone::drain_local_all_zones() -> void {
@@ -353,9 +368,25 @@ auto PmZone::drain_every_pcpu() -> void {
     }
     // Every CPU, and not only those whose count says they hold some: one that is caching a block
     // has its interrupts off, so it answers once the block is in, and gives it back with the rest.
+    // Relief is deferred until sync_exec() returns so no IPI callback wakes FrameWaiters while
+    // interrupts are off or while another CPU drains its mailbox.
+    struct DrainContext {
+        Self *zone;
+        std::atomic<bool> relieved{false};
+    };
+    DrainContext ctx{.zone = this};
     IpiService::sync_exec(
-        Cpu::online_mask(), [](void *const self) { static_cast<Self *>(self)->drain_local_pcpu(); },
-        this);
+        Cpu::online_mask(),
+        [](void *const raw) {
+            auto *const c = static_cast<DrainContext *>(raw);
+            if (c->zone->drain_local_pcpu_no_relieve()) {
+                c->relieved.store(true, std::memory_order_relaxed);
+            }
+        },
+        &ctx);
+    if (ctx.relieved.load(std::memory_order_relaxed)) {
+        FrameWaiters::get().relieve();
+    }
 }
 
 auto PmZone::alloc_frames(usize const order) -> ustl::Option<PmFrame &> {

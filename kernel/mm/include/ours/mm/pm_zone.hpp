@@ -602,11 +602,23 @@ class PmZone {
 
     /// Runs |move|, which changes what the buddy holds, under the zone lock.
     ///
+    /// Behavior: sets |relieved| when the zone admits a single ordinary frame at Low after |move|
+    /// and did not before it, without waking FrameWaiters itself. Used on IPI callbacks where
+    /// waking must wait until the caller returns to normal thread context.
+    template <typename Move>
+    auto with_stock_no_relieve(Move &&move, bool &relieved) -> std::invoke_result_t<Move>;
+
+    /// Runs |move|, which changes what the buddy holds, under the zone lock.
+    ///
     /// Behavior: when the zone admits a single ordinary frame at Low after |move| and did not
     /// before it, a waiter is woken (FrameWaiters::relieve()), once the lock is let go. Every
     /// change of the buddy goes through here, so no return can leave a waiter asleep.
     template <typename Move>
     auto with_stock(Move &&move) -> std::invoke_result_t<Move>;
+
+    /// Drains the calling CPU's cache into the buddy and reports whether that crossed Low.
+    [[nodiscard]]
+    auto drain_local_pcpu_no_relieve() -> bool;
 
     /// A block of 2^|order| frames out of the buddy, counted.
     TA_REQUIRES(m_lock)

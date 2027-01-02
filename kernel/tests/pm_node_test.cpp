@@ -2195,5 +2195,20 @@ namespace {
             mm::free_frames(&*fragment);
         }
     }
+
+    KTEST(PmNode, MarkShortBitsRecordsMultipleZonesAtOnce) {
+        auto *const node = mm::find_node(0);
+        ASSERT_NONNULL(node);
+        // Drain any existing short marks first.
+        auto _ = node->take_short_zones();
+        auto const mask = (u32{1} << std::to_underlying(mm::ZoneType::Dma32)) |
+                          (u32{1} << std::to_underlying(mm::ZoneType::Normal));
+        EXPECT_TRUE(node->mark_short_bits(mask), "first multi-zone mark reports 0 -> non-zero");
+        EXPECT_FALSE(node->mark_short_bits(mask), "repeated mark does not re-signal");
+        auto const taken = node->take_short_zones();
+        EXPECT_TRUE(taken.contains(mm::ZoneType::Dma32), "Dma32 bit preserved");
+        EXPECT_TRUE(taken.contains(mm::ZoneType::Normal), "Normal bit preserved");
+        EXPECT_TRUE(node->take_short_zones().empty(), "take_short_zones clears all bits");
+    }
 } // namespace
 } // namespace ours

@@ -56,10 +56,12 @@ auto DpcQueue::enqueue(Dpc &dpc) -> void {
     Guard guard{m_lock, IrqSaveAndPreemptDisable};
 
     DEBUG_ASSERT(Dpc::State::Idle == dpc.state(), "Dpc is already queued or running");
+    DEBUG_ASSERT(dpc.m_queue.load(std::memory_order_relaxed) == nullptr,
+                 "Idle Dpc still points to a previous queue");
 
-    dpc.m_queue.store(this, std::memory_order_release);
     dpc.m_state.store(Dpc::State::Queued, std::memory_order_relaxed);
     m_list.push_back(dpc);
+    dpc.m_queue.store(this, std::memory_order_release);
     m_event.signal();
 }
 
@@ -86,6 +88,7 @@ auto DpcQueue::cancel(Dpc &dpc, Canceller *const canceller) -> Status {
                 return Status::NotFound;
             case Dpc::State::Queued:
                 queue.m_list.erase(dpc);
+                dpc.m_queue.store(nullptr, std::memory_order_relaxed);
                 dpc.m_state.store(Dpc::State::Idle, std::memory_order_release);
                 return Status::Ok;
             case Dpc::State::Running:
@@ -112,7 +115,9 @@ auto DpcQueue::release(Dpc &dpc) -> void {
 }
 
 auto DpcQueue::finish_running() -> void {
-    std::exchange(m_running, nullptr)->m_state.store(Dpc::State::Idle, std::memory_order_release);
+    auto *const dpc = std::exchange(m_running, nullptr);
+    dpc->m_queue.store(nullptr, std::memory_order_relaxed);
+    dpc->m_state.store(Dpc::State::Idle, std::memory_order_release);
     while (!m_cancellers.empty()) {
         auto &canceller = m_cancellers.front().value();
         m_cancellers.pop_front();
