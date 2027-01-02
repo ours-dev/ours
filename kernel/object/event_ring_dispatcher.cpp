@@ -112,10 +112,15 @@ auto EventRingReservation::take_one() -> Self {
     return Self{m_ring, 1, false};
 }
 
-auto EventRingReservation::post(CompletionEntry const &cqe) -> Status {
+auto EventRingReservation::post(CompletionEntry const &cqe,
+                                HandleTable const *const expected_receiver) -> Status {
     DEBUG_ASSERT(m_num_slots != 0 && !m_holds_call, "a completion without a slot");
     auto const status = [&] {
         Guard const guard{m_ring->m_ring_lock, IrqSaveAndPreemptDisable};
+        if (expected_receiver != nullptr && m_ring->is_open() &&
+            m_ring->m_receiver.as_ptr() != expected_receiver) {
+            return Status::ShouldWait;
+        }
         auto const placed = m_ring->post_locked(cqe, true);
         if (!placed) {
             return placed.unwrap_err();
@@ -124,7 +129,7 @@ auto EventRingReservation::post(CompletionEntry const &cqe) -> Status {
         m_num_slots -= 1;
         return Status::Ok;
     }();
-    if (status != Status::Ok) {
+    if (status != Status::Ok && status != Status::ShouldWait) {
         give_back();
     }
     return status;
@@ -296,6 +301,11 @@ auto EventRingDispatcher::set_receiver(ustl::Arc<HandleTable> table) -> ustl::Ar
 auto EventRingDispatcher::receiver() -> ustl::Arc<HandleTable> {
     Guard const guard{m_ring_lock, IrqSave};
     return m_receiver;
+}
+
+auto EventRingDispatcher::is_receiver(HandleTable const &table) const -> bool {
+    Guard const guard{m_ring_lock, IrqSave};
+    return m_receiver.as_ptr() == &table;
 }
 
 // =============================================================================
@@ -604,7 +614,8 @@ auto EventRingDispatcher::deliver(std::span<Message> const messages, EventRingRe
 }
 
 auto EventRingDispatcher::deliver_reserved(EventRingReservation &room, Message &message,
-                                           EventRingReservation &answer) -> Status {
+                                           EventRingReservation &answer,
+                                           HandleTable const *const expected_receiver) -> Status {
     DEBUG_ASSERT(room.ring().as_ptr() == this && room.num_slots() == 1 &&
                      room.m_holds_call == message.is_call,
                  "a message with a slot of another kind, or of another ring");
@@ -612,6 +623,9 @@ auto EventRingDispatcher::deliver_reserved(EventRingReservation &room, Message &
     auto const used = num_used_locked();
     if (!used) {
         return used.unwrap_err();
+    }
+    if (expected_receiver != nullptr && m_receiver.as_ptr() != expected_receiver) {
+        return Status::ShouldWait;
     }
     if (*used == m_view.capacity()) {
         return Status::BadState;

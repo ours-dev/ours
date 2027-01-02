@@ -23,8 +23,8 @@ auto object_wait_one(ours::Uandle const handle, Signals const signals, Instant c
     // What was asserted is reported for every way a wait can end -- matched,
     // timed out, or cancelled by the handle leaving the table -- since each is
     // a real answer about the object. Not for a wait that never began: a bad
-    // handle or a missing right, where there is no object to report on, or a
-    // deadline other than 0 and INSTANT_INFINITE. |observed| is optional.
+    // handle or a missing right, where there is no object to report on.
+    // |observed| is optional.
     auto const ended =
         status == Status::Ok || status == Status::TimeOut || status == Status::Cancelled;
     if (ended && !observed.is_null()) {

@@ -12,6 +12,7 @@
 
 namespace ours::object {
 class EventRingDispatcher;
+class HandleTable;
 
 /// Slots set aside on a ring's completion queue, for completions that come later: an interrupt's, a
 /// timer's, the answer to a call. Whoever holds one can always queue its completion, whatever else
@@ -60,14 +61,18 @@ class EventRingReservation final {
 
     /// Queues |cqe| in one of the slots, which is used up.
     ///
+    /// Behavior: when |expected_receiver| is non-null, requires it to be the ring's current
+    /// receiver under the ring lock.
+    ///
     /// Returns:
     ///   - Ok: the completion is on the queue.
+    ///   - ShouldWait: |expected_receiver| does not match the ring's receiver. The slot is kept.
     ///   - PeerClosed: the ring has closed. Nobody is left to read it, and the slot is gone too.
     ///   - BadState: the program has spoilt the ring's shared words. The slot is given back.
     ///
     /// Pre:
     ///   - a slot is held.
-    auto post(CompletionEntry const &cqe) -> Status;
+    auto post(CompletionEntry const &cqe, HandleTable const *expected_receiver = nullptr) -> Status;
 
     /// Queues |cqe| in one of the slots and keeps it set aside for the next, which the caller sends
     /// only once this one has been read (is_unread()), so the two never need a slot each.

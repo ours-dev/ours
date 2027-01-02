@@ -116,7 +116,7 @@ class EventRingDispatcher::Entry final {
     /// Returns:
     ///   - what it did; BadState when the program has spoilt the queue's words.
     [[nodiscard]]
-    auto drain(u32 &budget) -> ktl::Result<Drained>;
+    auto drain(u32 &budget, bool &discarding_chain) -> ktl::Result<Drained>;
 
   private:
     /// What a handle that messages go through names.
@@ -143,6 +143,7 @@ class EventRingDispatcher::Entry final {
     struct Parcel {
         u8 count = 0;
         bool is_move = false;
+        bool is_slice = false;
         ustl::Arc<HandleTable> to;
         std::array<ours::Uandle, HANDLE_XFER_MAX> sources{};
         std::array<Rights, HANDLE_XFER_MAX> rights{};
@@ -612,6 +613,7 @@ auto EventRingDispatcher::Entry::pack_handles(SubmissionEntry const &entry,
     auto const is_slice = (asked->flags & HANDLE_XFER_FRAME_SLICE) != 0;
     parcel.count = asked->count;
     parcel.is_move = asked->op == HandleTransferOp::Move;
+    parcel.is_slice = is_slice;
     if (mints && (parcel.is_move || is_slice || parcel.count != 1 || asked->aux_badge == 0)) {
         return false;
     }
@@ -799,8 +801,9 @@ auto EventRingDispatcher::Entry::hand_over(HandleTable::Exchange &exchange, Parc
 }
 
 auto EventRingDispatcher::Entry::deliver(Step &step) -> Status {
+    auto const *const expected = step.parcel.count != 0 ? step.parcel.to.as_ptr() : nullptr;
     if (!step.answers_serial) {
-        return step.to->deliver_reserved(step.room, step.message, step.answer);
+        return step.to->deliver_reserved(step.room, step.message, step.answer, expected);
     }
     auto call = m_own->take_call(*step.answers_serial);
     if (!call) {
@@ -808,7 +811,14 @@ auto EventRingDispatcher::Entry::deliver(Step &step) -> Status {
         return Status::BadHandle;
     }
     step.call = std::move(*call);
-    return step.call.answer.post(step.message.cqe);
+    auto const status = step.call.answer.post(step.message.cqe, expected);
+    if (status == Status::ShouldWait) {
+        // The caller's ring changed receiver after the pre-check and after take_call(): fail the
+        // call inline with its still-reserved slot rather than writing stale-table handle values.
+        step.call.fail(Status::Cancelled);
+        return Status::Cancelled;
+    }
+    return status;
 }
 
 auto EventRingDispatcher::Entry::commit(std::span<Step> const steps) -> Outcome {
@@ -829,10 +839,45 @@ auto EventRingDispatcher::Entry::commit(std::span<Step> const steps) -> Outcome 
     HandleTable::Exchange exchange{std::span{tables}.first(num_tables)};
     for (auto &step: steps) {
         for (usize i = 0; step.parcel.is_move && i < step.parcel.count; ++i) {
-            step.parcel.moving[i] = exchange.find(caller, step.parcel.sources[i]);
-            if (step.parcel.moving[i] == nullptr) {
+            auto *const handle = exchange.find(caller, step.parcel.sources[i]);
+            // Re-verify rights under the table lock: a concurrent in-place Move can narrow the
+            // handle's rights (or drop Transfer/Read) between prepare() and commit().
+            if (handle == nullptr ||
+                !handle->has_rights(step.parcel.rights[i] | Rights::Transfer) ||
+                !may_be_sent(*handle->dispatcher()) ||
+                (step.parcel.is_slice && (!handle->dispatcher()->is<VmoDispatcher>() ||
+                                          !handle->has_rights(Rights::Read)))) {
                 return Outcome::Rejected;
             }
+            step.parcel.moving[i] = handle;
+        }
+    }
+
+    // Verify every handle-carrying step targets its ring's current receiver, and that no earlier
+    // step in this chain moves that ring's receiver to another table before this step delivers.
+    for (usize s = 0; s < steps.size(); ++s) {
+        auto const &step = steps[s];
+        if (step.parcel.count == 0) {
+            continue;
+        }
+        if (!step.to->is_receiver(*step.parcel.to)) {
+            return (!step.to->is_open() && step.answers_serial) ? Outcome::Rejected
+                                                                : Outcome::Again;
+        }
+        HandleTable const *effective = step.parcel.to.as_ptr();
+        for (usize p = 0; p < s; ++p) {
+            auto const &prev = steps[p].parcel;
+            for (usize j = 0; j < prev.count; ++j) {
+                auto const rights = prev.is_move ? prev.rights[j] : prev.copies[j]->rights();
+                auto const &object =
+                    prev.is_move ? prev.moving[j]->dispatcher() : prev.copies[j]->dispatcher();
+                if (object.as_ptr() == step.to.as_ptr() && !!(rights & Rights::Read)) {
+                    effective = prev.to.as_ptr();
+                }
+            }
+        }
+        if (effective != step.parcel.to.as_ptr()) {
+            return Outcome::Rejected;
         }
     }
 
@@ -845,16 +890,18 @@ auto EventRingDispatcher::Entry::commit(std::span<Step> const steps) -> Outcome 
             continue;
         }
         if (i == 0) {
-            return status == Status::PeerClosed && !step.answers_serial ? Outcome::Again
-                                                                        : Outcome::Rejected;
+            return (status == Status::PeerClosed || status == Status::ShouldWait) &&
+                           !step.answers_serial
+                       ? Outcome::Again
+                       : Outcome::Rejected;
         }
         // The steps before it are delivered, so this one is dropped, its handles where they were.
-        // Only a ring that closed or a badge revoked since prepare() gets here.
+        // Only a ring that closed, changed receiver, or a badge revoked since prepare() gets here.
         if (step.answer) {
             step.call = PendingCall{.answer = std::move(step.answer),
                                     .correlation_id = step.message.cqe.correlation_id,
                                     .badge = {}};
-            step.call.fail(status);
+            step.call.fail(status == Status::ShouldWait ? Status::Cancelled : status);
         }
     }
     return Outcome::Delivered;
@@ -942,7 +989,8 @@ auto EventRingDispatcher::Entry::tell_refused(std::span<SubmissionEntry const> c
 // The submission queue
 // =============================================================================
 
-auto EventRingDispatcher::Entry::drain(u32 &budget) -> ktl::Result<Drained> {
+auto EventRingDispatcher::Entry::drain(u32 &budget, bool &discarding_chain)
+    -> ktl::Result<Drained> {
     Drained done;
     auto queue = m_own->m_view.sq_view();
     static constexpr u32 WINDOW = 16;
@@ -958,6 +1006,21 @@ auto EventRingDispatcher::Entry::drain(u32 &budget) -> ktl::Result<Drained> {
         if (*available == 0) {
             break;
         }
+        // Finish discarding the tail of an over-length malformed chain split across enter() calls.
+        if (discarding_chain) {
+            u32 discarded = 0;
+            while (discarded < *available) {
+                auto const entry = queue.peek_at(discarded);
+                discarded += 1;
+                if (!is_chained(entry)) {
+                    discarding_chain = false;
+                    break;
+                }
+            }
+            queue.advance_head(discarded);
+            budget -= std::min(budget, discarded);
+            continue;
+        }
         // A chain that begins within |limit| is read to its end.
         auto const limit = std::min({*available, budget, WINDOW});
         auto const num_read =
@@ -972,6 +1035,7 @@ auto EventRingDispatcher::Entry::drain(u32 &budget) -> ktl::Result<Drained> {
         while (cursor < limit && !is_incomplete) {
             auto const &head = entries[cursor];
             u32 taken = 0;
+            auto terminated = true;
             if (!is_chained(head) && head.mode == PayloadMode::Inline) {
                 std::span<SubmissionEntry const> const run{entries + cursor, limit - cursor};
                 outcome =
@@ -989,6 +1053,17 @@ auto EventRingDispatcher::Entry::drain(u32 &budget) -> ktl::Result<Drained> {
                         break;
                     }
                     taken = num_read - cursor;
+                    terminated = false;
+                    // Consume the rest of this malformed chain through its unchained terminator so
+                    // its tail never executes standalone.
+                    while (cursor + taken < *available) {
+                        auto const next = queue.peek_at(cursor + taken);
+                        taken += 1;
+                        if (!is_chained(next)) {
+                            terminated = true;
+                            break;
+                        }
+                    }
                 } else {
                     taken = static_cast<u32>(last - (entries + cursor)) + 1;
                 }
@@ -1001,11 +1076,15 @@ auto EventRingDispatcher::Entry::drain(u32 &budget) -> ktl::Result<Drained> {
             if (outcome == Outcome::Again) {
                 continue;
             }
-            if (outcome == Outcome::Rejected && !tell_refused({entries + cursor, taken})) {
+            if (outcome == Outcome::Rejected &&
+                !tell_refused({entries + cursor, std::min(taken, num_read - cursor)})) {
                 outcome = Outcome::NoCompletionSlot;
             }
             if (outcome == Outcome::Backpressured || outcome == Outcome::NoCompletionSlot) {
                 break;
+            }
+            if (!terminated) {
+                discarding_chain = true;
             }
             cursor += taken;
             if (outcome == Outcome::Delivered) {
@@ -1045,7 +1124,7 @@ auto EventRingDispatcher::enter(ustl::Arc<HandleTable> caller, ours::Uandle cons
     for (;;) {
         {
             Guard guard{m_submit_lock};
-            auto const drained = entry.drain(budget);
+            auto const drained = entry.drain(budget, m_discarding_chain);
             if (!drained) {
                 return drained.unwrap_err();
             }

@@ -144,8 +144,9 @@ enum class CompletionKind : u8 {
     SignalObserved = 7,
 };
 
-/// Flag bit on `SubmissionEntry::flags` linking consecutive descriptors into an atomic
-/// all-or-nothing transaction.
+/// Flag bit on `SubmissionEntry::flags` linking consecutive descriptors into a chain that is
+/// validated and reserved up front and delivered together (dropping a later step cleanly only if
+/// its destination ring closes, changes receiver, or its badge is revoked mid-commit).
 inline constexpr u8 SQE_FLAG_CHAIN = 1u << 0;
 
 /// Maximum number of descriptors permitted inside a single `SQE_FLAG_CHAIN` transaction.
@@ -185,8 +186,8 @@ inline constexpr u8 HANDLE_XFER_FRAME_SLICE = 1u << 1;
 /// Unified in-band handle delegation descriptor carried in the 32-byte payload slot when
 /// `PayloadMode::HandleTransfer` is selected.
 ///
-/// Transfers `1..4` `Uandle`s of any kind (EventRing, Endpoint, event sources, Vmo, Vma, Process,
-/// Thread, Job, Resource, Iommu, Bti, Pmt, Sampler), rejecting Channel, Port, and Interrupt
+/// Transfers `1..4` `Uandle`s of any kind (EventRing, Endpoint, Interrupt, Timer, event sources,
+/// Vmo, Vma, Process, Thread, Job, Resource, Iommu, Bti, Pmt, Sampler), rejecting Channel and Port
 /// handles.
 struct HandleTransferDesc {
     HandleTransferOp op = HandleTransferOp::Move;

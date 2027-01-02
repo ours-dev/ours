@@ -228,7 +228,23 @@ The |T| this thread keeps in the slot |T| names, or null.
 **Behavior**
 
 takes no lock, since only the thread itself looks there or writes it
-(SlotScope).
+(SlotScope), or a caller sets it before the thread starts (set_slot()).
+
+## ours::task::Thread::set_slot
+
+```cpp
+template <typename T>
+FORCE_INLINE
+auto set_slot(T &value) -> void;
+```
+
+Sets |T|'s slot on a thread that has not started yet, for its whole life.
+
+**Preconditions**
+
+- The thread is Initial, and the slot is empty.
+- |value| lives until UserThreadCallbacks::on_destroy() or the thread's
+  destruction.
 
 ## ours::task::Thread::SlotScope
 
