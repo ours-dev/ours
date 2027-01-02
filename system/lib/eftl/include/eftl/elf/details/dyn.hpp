@@ -61,21 +61,22 @@ enum class DynTag : u64 {
     VerNeedNum = 0x6FFFFFFF, /**< The number of entries in DT_VERNEED. */
 };
 
-template <typename Traits, typename Derived>
-struct DynBase: public Observable<Traits, Derived> {
+/// What the dynamic entries of both ELF classes answer, each from its own fields.
+template <typename Traits>
+struct DynBase: public Observable<Traits> {
     FORCE_INLINE [[nodiscard]]
-    constexpr auto tag() const noexcept -> DynTag {
-        return DynTag(static_cast<Derived const *>(this)->d_tag);
-    };
+    constexpr auto tag(this auto const &self) noexcept -> DynTag {
+        return DynTag(self.d_tag);
+    }
 
     FORCE_INLINE [[nodiscard]]
-    constexpr auto value() const noexcept -> usize {
-        return static_cast<usize>(static_cast<Derived const *>(this)->d_val);
-    };
+    constexpr auto value(this auto const &self) noexcept -> usize {
+        return static_cast<usize>(self.d_val);
+    }
 };
 
 /// Dynamic table entry for ELF32.
-struct Elf32Dyn: public DynBase<Traits32, Elf32Dyn> {
+struct Elf32Dyn: public DynBase<Traits32> {
     Elf32Sword d_tag; //< Type of dynamic table entry.
     union {
         Elf32Word d_val; //< Integer value of entry.
@@ -84,7 +85,7 @@ struct Elf32Dyn: public DynBase<Traits32, Elf32Dyn> {
 };
 
 /// Dynamic table entry for ELF64.
-struct Elf64Dyn: public DynBase<Traits64, Elf64Dyn> {
+struct Elf64Dyn: public DynBase<Traits64> {
     Elf64Sxword d_tag; //< Type of dynamic table entry.
     union {
         Elf64Xword d_val; //< Integer value of entry.

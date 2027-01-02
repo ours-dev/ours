@@ -46,53 +46,52 @@ enum class SegType : u64 {
     PaxFlags = 0x65041580,
 };
 
-/// CRTP class help us define a group of consistent interface.
-template <typename Traits, typename Derived>
-struct SegmentBase: public Observable<Traits, Derived> {
+/// What the program headers of both ELF classes answer, each from its own fields.
+template <typename Traits>
+struct SegmentBase: public Observable<Traits> {
     FORCE_INLINE [[nodiscard]]
-    constexpr auto va_begin() const noexcept -> usize {
-        return static_cast<usize>(static_cast<Derived const *>(this)->p_vaddr);
+    constexpr auto va_begin(this auto const &self) noexcept -> usize {
+        return static_cast<usize>(self.p_vaddr);
     }
 
     FORCE_INLINE [[nodiscard]]
-    constexpr auto va_limit() const noexcept -> usize {
-        return static_cast<usize>(static_cast<Derived const *>(this)->p_vaddr) +
-               static_cast<usize>(static_cast<Derived const *>(this)->p_memsz);
+    constexpr auto va_limit(this auto const &self) noexcept -> usize {
+        return static_cast<usize>(self.p_vaddr) + static_cast<usize>(self.p_memsz);
     }
 
     FORCE_INLINE [[nodiscard]]
-    constexpr auto va_size() const noexcept -> usize {
-        return static_cast<usize>(static_cast<Derived const *>(this)->p_memsz);
+    constexpr auto va_size(this auto const &self) noexcept -> usize {
+        return static_cast<usize>(self.p_memsz);
     }
 
     FORCE_INLINE [[nodiscard]]
-    constexpr auto file_offset() const noexcept -> usize {
-        return static_cast<usize>(static_cast<Derived const *>(this)->p_offset);
+    constexpr auto file_offset(this auto const &self) noexcept -> usize {
+        return static_cast<usize>(self.p_offset);
     }
 
     FORCE_INLINE [[nodiscard]]
-    constexpr auto file_size() const noexcept -> usize {
-        return static_cast<usize>(static_cast<Derived const *>(this)->p_filesz);
+    constexpr auto file_size(this auto const &self) noexcept -> usize {
+        return static_cast<usize>(self.p_filesz);
     }
 
     FORCE_INLINE [[nodiscard]]
-    constexpr auto alignment() const noexcept -> usize {
-        return static_cast<usize>(static_cast<Derived const *>(this)->p_align);
+    constexpr auto alignment(this auto const &self) noexcept -> usize {
+        return static_cast<usize>(self.p_align);
     }
 
     FORCE_INLINE [[nodiscard]]
-    constexpr auto permissions() const noexcept -> SegPerms {
-        return static_cast<SegPerms>(static_cast<Derived const *>(this)->p_flags);
+    constexpr auto permissions(this auto const &self) noexcept -> SegPerms {
+        return static_cast<SegPerms>(self.p_flags);
     }
 
     FORCE_INLINE [[nodiscard]]
-    constexpr auto type() const noexcept -> SegType {
-        return static_cast<SegType>(static_cast<Derived const *>(this)->p_type);
+    constexpr auto type(this auto const &self) noexcept -> SegType {
+        return static_cast<SegType>(self.p_type);
     }
 };
 
 /** Program header for ELF32. */
-struct Elf32Phdr: public SegmentBase<Traits32, Elf32Phdr> {
+struct Elf32Phdr: public SegmentBase<Traits32> {
     Elf32Word p_type;   /**< Type of segment */
     Elf32Off p_offset;  /**< File offset where segment is located, in bytes */
     Elf32Addr p_vaddr;  /**< Virtual address of beginning of segment */
@@ -104,7 +103,7 @@ struct Elf32Phdr: public SegmentBase<Traits32, Elf32Phdr> {
 };
 
 /** Program header for ELF64. */
-struct Elf64Phdr: public SegmentBase<Traits64, Elf64Phdr> {
+struct Elf64Phdr: public SegmentBase<Traits64> {
     Elf64Word p_type;    /**< Type of segment */
     Elf64Word p_flags;   /**< Segment flags */
     Elf64Off p_offset;   /**< File offset where segment is located, in bytes */
