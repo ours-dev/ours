@@ -140,3 +140,4 @@ Written by `./ours ticket`; do not edit.
 | T-0134 | Medium | done | 2027-01-15 | agents/antigravity/54e8bc40 | kernel/sync | Replace IrqRcu with unified non-IRQ-disabling Per-CPU Epoch-Counter Rcu and decouple x86 PageTable walk guard |
 | T-0135 | Medium | done | 2027-01-15 | agents/antigravity/54e8bc40 | tools/ours/monitor | test_monitor_dwarf.py fails on develop: dwarf_fallback reports DWARF layout incomplete (Thread/ChainLock/WaiterState) |
 | T-0136 | Medium | done | 2027-01-16 | agents/antigravity/2eed1b20 | kernel/task | Decouple WaitQueueCore/OwnedWaitQueue/PiGraph and deepen OwnedWaitQueue transaction API |
+| T-0137 | Low | open | 2027-03-03 | - | kernel/task | Replace OwnedWaitQueue::park_with/wake_with callbacks with direct two-phase API |
