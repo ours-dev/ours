@@ -43,7 +43,7 @@ cold. `./ours build config` writes
   in `out/ci.x86` with 180 s timeout). Reproduce a red CI run locally with:
 
   ```bash
-  ./ours test ci all --base origin/baseline/20260824
+  ./ours test ci all --base origin/develop
   ```
 
   Sub-stages `check`, `verify`, and `artifacts` also run individually.
