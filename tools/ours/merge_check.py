@@ -1,13 +1,14 @@
 # Copyright 2026 The Ours Authors. All rights reserved.
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
-"""What stands between a branch and the baseline.
+"""What stands between a branch and its target trunk (develop, or newest baseline/*).
 
-    ./ours merge-check BRANCH                      before the merge
-    ./ours merge-check --after BRANCH [--dirty N]  after it
+    ./ours merge-check BRANCH [--into TARGET]                      before the merge
+    ./ours merge-check --after BRANCH [--into TARGET] [--dirty N]  after it
 
-It judges merging BRANCH into the newest local baseline/*, in the worktree that
-has that checked out; it may be started from any worktree. It changes nothing:
+It judges merging BRANCH into TARGET (defaults to local `develop` when present,
+otherwise the newest local `baseline/*`), in the worktree that has TARGET
+checked out; it may be started from any worktree. It changes nothing:
 stashing, merging and resolving are for whoever runs it, by the skill `merge`.
 
 Before the merge, the last line is the verdict and the exit status says it too:
@@ -140,8 +141,15 @@ def newest_baseline(cwd: Path) -> str:
     # By the date in the name: a late commit does not make an old one newer.
     names = git("for-each-ref", "--sort=refname", "--format=%(refname)", "refs/heads/baseline/", cwd=cwd).split()
     if not names:
-        raise CheckError("there is no local baseline/* branch")
+        raise CheckError("there is no local develop or baseline/* branch")
     return names[-1].removeprefix("refs/heads/")
+
+
+def default_target(cwd: Path) -> str:
+    """The daily integration target: local `develop` if present, else newest `baseline/*`."""
+    if run_git("rev-parse", "--verify", "--quiet", "refs/heads/develop^{commit}", cwd=cwd).returncode == 0:
+        return "develop"
+    return newest_baseline(cwd)
 
 
 def worktree_of(branch: str, cwd: Path) -> Path | None:
@@ -251,8 +259,8 @@ def conflicts(ours: str, theirs: str, cwd: Path) -> list[str]:
     return [path for path in done.stdout.split("\0")[1:] if path]
 
 
-def before(branch: str, now: datetime, cwd: Path) -> int:
-    baseline, tree = baseline_checkout(cwd)
+def before(branch: str, now: datetime, cwd: Path, into: str | None = None) -> int:
+    baseline, tree = target_checkout(cwd, into)
     ours, theirs = tip_of(baseline, cwd), tip_of(branch, cwd)
     print(f"{branch} {theirs[:9]} into {baseline} {ours[:9]}, in {tree}")
 
@@ -316,7 +324,8 @@ def before(branch: str, now: datetime, cwd: Path) -> int:
               f"  git stash push -u -m {shown('merge-check: already in ' + branch)} -- "
               + " ".join(shown(each.path) for each in refused), sep="\n")
     # What was identical is clean once the branch's commit has it.
-    print(f"after the merge: ./ours merge-check --after {shown(branch)} --dirty {len(status.entries) - len(refused)}")
+    into_flag = f" --into {shown(into)}" if into else ""
+    print(f"after the merge: ./ours merge-check --after {shown(branch)}{into_flag} --dirty {len(status.entries) - len(refused)}")
     if real or refused:
         what = [f"{counted(len(real), 'quiet file')} in the way"] if real else []
         what += [f"{counted(len(refused), 'identical file')} to set aside"] if refused else []
@@ -336,8 +345,8 @@ def merge_of(tip: str, baseline: str, cwd: Path) -> str:
     return baseline
 
 
-def after(branch: str, dirty: int | None, cwd: Path) -> int:
-    baseline, tree = baseline_checkout(cwd)
+def after(branch: str, dirty: int | None, cwd: Path, into: str | None = None) -> int:
+    baseline, tree = target_checkout(cwd, into)
     head, tip = tip_of(baseline, cwd), tip_of(branch, cwd)
     reasons = []
     differing: list[str] = []
@@ -368,19 +377,26 @@ def after(branch: str, dirty: int | None, cwd: Path) -> int:
     return NEW_TREE if differing else LANDED
 
 
-def baseline_checkout(cwd: Path) -> tuple[str, Path]:
+def target_checkout(cwd: Path, into: str | None = None) -> tuple[str, Path]:
     require_git(cwd)
-    baseline = newest_baseline(cwd)
-    tree = worktree_of(baseline, cwd)
+    target = into or default_target(cwd)
+    tip_of(target, cwd)
+    tree = worktree_of(target, cwd)
     if tree is None:
-        raise CheckError(f"{baseline} is not checked out in any worktree")
-    return baseline, tree
+        raise CheckError(f"{target} is not checked out in any worktree")
+    return target, tree
+
+
+def baseline_checkout(cwd: Path) -> tuple[str, Path]:
+    return target_checkout(cwd)
 
 
 def main(argv: list[str], now: datetime | None = None, cwd: Path | None = None) -> int:
     parser = argparse.ArgumentParser(prog="ours merge-check", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("branch", metavar="BRANCH", help="a local branch")
+    parser.add_argument("--into", metavar="TARGET",
+                        help="target branch to merge into (default: develop, else newest baseline/*)")
     parser.add_argument("--after", action="store_true", help="check a merge that was made")
     parser.add_argument("--dirty", type=int, metavar="N",
                         help="with --after: the count of dirty paths there should be")
@@ -390,8 +406,8 @@ def main(argv: list[str], now: datetime | None = None, cwd: Path | None = None) 
     cwd = cwd or Path.cwd()
     try:
         if args.after:
-            return after(args.branch, args.dirty, cwd)
-        return before(args.branch, now or datetime.now().astimezone(), cwd)
+            return after(args.branch, args.dirty, cwd, into=args.into)
+        return before(args.branch, now or datetime.now().astimezone(), cwd, into=args.into)
     except CheckError as error:
         print(f"merge-check: {error}", file=sys.stderr)
         return UNCHECKED

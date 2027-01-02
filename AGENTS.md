@@ -35,10 +35,29 @@ Problems are tracked as tickets that every worktree sees
 `docs/repairs/` becomes a ticket when you take it (`new --from`). A
 problem you find and do not fix gets `./ours ticket new`. The commit that
 completes the fix carries `Ticket: T-NNNN`: a git hook closes the claimed
-ticket when that commit lands on the newest baseline branch, so `done` is
-not needed, and an earlier, partial commit must not carry the line. Only
-the user decides `wontfix` or moves a deadline. Your name is
-`agents/<tool>/<session>`, given by `--agent` or `OURS_AGENT`.
+ticket when that commit lands on `develop` (or the newest `baseline/*`
+branch until `develop` is created), so `done` is not needed, and an
+earlier, partial commit must not carry the line. Only the user decides
+`wontfix` or moves a deadline. Your name is `agents/<tool>/<session>`,
+given by `--agent` or `OURS_AGENT`.
+
+## Branches and Batching
+
+Branches follow a 5-tier model: `<type>/<task>` -> `batch/<name>` ->
+`develop` (latest daily integration trunk; falls back to newest
+`baseline/*` while `develop` does not yet exist) -> `main` (most
+qualified latest stable trunk, updated from `develop` after `--full` /
+CI green) -> `baseline/<YYYYMMDD>` (frozen milestone snapshot cut from
+`main` at stable stages).
+
+When an agent takes a batch of multiple tasks (possibly dispatching
+parallel subagents), create one `batch/<name>` integration branch off
+`develop` (or current baseline). Every task in the batch merges into
+`batch/<name>` after task-level scoped verification — never directly
+into `develop` or `baseline/*` one by one. Only after all tasks in the
+batch have landed on `batch/<name>`, pull `develop` into `batch/<name>`
+once, run one batch-level verification (`./ours commit --base develop`),
+and merge `batch/<name>` back once via the `merge` skill.
 
 ## Talking Loop
 

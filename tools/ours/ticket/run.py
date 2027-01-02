@@ -126,14 +126,17 @@ def find_fix(rev: str, cwd: Path) -> Fix:
 
 
 def baseline_fixes(cwd: Path) -> tuple[str, list[Fix]]:
-    """The newest baseline/* branch and its commits that name a ticket, newest
-    first; "" when there is no baseline to have landed in."""
-    names = git("for-each-ref", "--format=%(refname:short)", "refs/heads/baseline/", cwd=cwd).split()
-    if not names:
+    """The daily integration trunk (`develop` when present, else newest
+    `baseline/*`) and its commits that name a ticket, newest first; "" when
+    neither branch exists."""
+    trunk = git("for-each-ref", "--format=%(refname:short)", "refs/heads/develop", cwd=cwd).split()
+    if not trunk:
+        trunk = git("for-each-ref", "--format=%(refname:short)", "refs/heads/baseline/", cwd=cwd).split()
+    if not trunk:
         return "", []
     log = git("log", "-E", "--grep=^Ticket: T-[0-9]+", "--format=%x00%H%n%aI%n%B",
-              f"refs/heads/{names[-1]}", "--", cwd=cwd)
-    return names[-1], [parse_fix(*record.split("\n", 2)) for record in log.split("\0") if record]
+              f"refs/heads/{trunk[-1]}", "--", cwd=cwd)
+    return trunk[-1], [parse_fix(*record.split("\n", 2)) for record in log.split("\0") if record]
 
 
 def ticket_number(text: str) -> int:

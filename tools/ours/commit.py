@@ -61,7 +61,8 @@ def ktest_plan_for(root: Path, changes: list[str], base: str, full: bool) -> sco
         return scopes.KtestPlan("all", (), ("all",))
     if not (root / scopes.FILE).is_file():
         return scopes.KtestPlan("all", (), ("all",))
-    return scopes.resolve(root, plan.boot_paths(root, changes, base))
+    integration = base != "HEAD"
+    return scopes.resolve(root, plan.boot_paths(root, changes, base), integration=integration)
 
 
 def unit_tests(words: list[str], run: Callable[[list[str]], int]) -> bool:
@@ -87,7 +88,12 @@ def tool_tests(root: Path, force: bool, run: Callable[[list[str]], int]) -> bool
 
 def boot_stages(root: Path, ktest_plan: scopes.KtestPlan) -> list[str]:
     """What the `./ours test` that boot() runs goes through."""
-    return test_run.stages(profiles.load(root).get("default"), ktest=ktest_plan.mode != "none")
+    return test_run.stages(
+        profiles.load(root).get("default"),
+        host=ktest_plan.host_prefixes != (),
+        ktest=ktest_plan.mode != "none",
+        boots_override=ktest_plan.boots,
+    )
 
 
 def boot(root: Path, out: str, ktest_plan: scopes.KtestPlan, force: bool,
@@ -105,6 +111,14 @@ def boot(root: Path, out: str, ktest_plan: scopes.KtestPlan, force: bool,
         flags = ["--no-ktest"]
     else:
         flags = [word for suite in ktest_plan.suites for word in ("--ktest", suite)]
+    if not ktest_plan.boots:
+        flags.append("--no-boot")
+    elif len(ktest_plan.boots) == 1:
+        flags += ["--only", ktest_plan.boots[0]]
+    if ktest_plan.host_prefixes == ():
+        flags.append("--no-host-tests")
+    elif ktest_plan.host_prefixes is not None:
+        flags += [word for prefix in ktest_plan.host_prefixes for word in ("--host-prefix", prefix)]
     if force:
         flags.append("--force")
     return run(command("test", "--out", out, *flags, root=root)) == 0
@@ -170,13 +184,25 @@ def main(argv: list[str], root: Path = ROOT,
     if plan.TOOLS in needed:
         steps.append("tool tests")
     if plan.BOOT in needed and ktest_plan is not None:
+        if ktest_plan.host_prefixes is None:
+            host_desc = "host tests"
+        elif ktest_plan.host_prefixes == ():
+            host_desc = "no host tests"
+        else:
+            host_desc = f"host tests [{', '.join(ktest_plan.host_prefixes)}]"
+        if not ktest_plan.boots:
+            boot_desc = "no boots (host-only)"
+        elif len(ktest_plan.boots) == 1:
+            boot_desc = f"{ktest_plan.boots[0]} boot only"
+        else:
+            boot_desc = "boots"
         if ktest_plan.mode == "all":
             kernel = "every kernel test"
         elif ktest_plan.mode == "none":
             kernel = f"no ktest ({', '.join(ktest_plan.reasons) or 'disabled'})"
         else:
             kernel = f"ktest [{', '.join(ktest_plan.reasons)}: {len(ktest_plan.suites)} suite(s)]"
-        steps.append(f"host tests, boots, {kernel}")
+        steps.append(f"{host_desc}, {boot_desc}, {kernel}")
     say(f"{len(changes)} changed file(s): {'; '.join(steps)}")
     if args.plan:
         return 0

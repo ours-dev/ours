@@ -336,5 +336,27 @@ class After(Repository):
         self.assertIn("feat/x is not in", out)
 
 
+class Targets(Repository):
+    def test_develop_is_preferred_over_baseline_when_present(self):
+        dev = self.root.parent / "dev"
+        self.git("worktree", "add", "-q", "-b", "develop", str(dev))
+        self.git("merge", "-q", "develop", cwd=self.branch)
+        status, out = self.check("feat/x")
+        self.assertEqual(status, MERGE, out)
+        self.assertIn("into develop", out)
+
+    def test_into_targets_a_batch_or_main_branch(self):
+        batch = self.root.parent / "batch"
+        self.git("worktree", "add", "-q", "-b", "batch/sched", str(batch))
+        self.git("merge", "-q", "batch/sched", cwd=self.branch)
+        status, out = self.check("feat/x", "--into", "batch/sched")
+        self.assertEqual(status, MERGE, out)
+        self.assertIn("into batch/sched", out)
+        self.assertIn("--into batch/sched --dirty 0", out)
+        self.git("merge", "-q", "--no-ff", "-m", "land", "feat/x", cwd=batch)
+        status2, out2 = self.check("--after", "feat/x", "--into", "batch/sched", "--dirty", "0")
+        self.assertEqual(status2, LANDED, out2)
+
+
 if __name__ == "__main__":
     unittest.main()

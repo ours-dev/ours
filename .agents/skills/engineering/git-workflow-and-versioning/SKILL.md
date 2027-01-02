@@ -10,19 +10,27 @@ history as architectural documentation.
 
 ## Branching and worktrees in `ours`
 
-- **Baseline branch:** `baseline/20260824` is the shared integration line that
-  every topic branch grows from and merges back into. Keep topic branches
-  short-lived.
-- **Branch naming:** `<type>/<topic>` or `<type>/T-NNNN` (e.g.
-  `feat/vmo-zero`, `fix/T-0117`, `refactor/T-0118`, `docs/cpp26-handbook`).
+Branches follow a 5-tier hierarchy (`merge` skill):
+- **`<type>/<task>`** (`feat/T-0123`, `fix/T-0124`, `refactor/T-0118`): single
+  task in its own worktree (`./ours worktree`).
+- **`batch/<name>`** (e.g. `batch/mm-cleanup`): batch integration branch cut
+  from `develop` (or newest `baseline/*` until `develop` exists). When working
+  on a multi-task batch, every task branch cuts from and merges back into
+  `batch/<name>` — never directly to `develop` one by one.
+- **`develop`** (or newest `baseline/*` before `develop` exists): latest daily
+  integration trunk. Completed batches land here once via `merge`.
+- **`main`**: most qualified latest stable trunk, updated from `develop` once
+  `--full` and CI are green.
+- **`baseline/<YYYYMMDD>`**: frozen milestone snapshot cut from `main` at a
+  stable stage (hotfixes only).
+
 - **Isolate parallel work with `./ours worktree`:** never share a dirty branch
   checkout across unrelated tasks. Each worktree gets its own branch and its
   own `--out out/<lane>` build directory; clean up finished worktrees once
   merged.
-- **Integrating with baseline:** always follow the `merge` skill (baseline into
-  branch first, verify whole on the branch with
-  `./ours commit --base baseline/20260824`, run `./ours merge-check <branch>`,
-  then `git merge --no-ff <branch>` into baseline).
+- **Integrating upward:** always follow the `merge` skill (target into source
+  first, verify on source, `./ours merge-check <branch> [--into <target>]`,
+  then `git merge --no-ff <branch>`).
 
 ## Atomic commits and scope discipline
 
@@ -48,8 +56,9 @@ history as architectural documentation.
      `style`, `chore`, `ci`, `deprecate`, `release`.
    - **Ticket trailer (`Ticket: T-NNNN`):** include it **only** on the final
      commit that completes a claimed ticket (`./ours ticket list`), never on
-     partial intermediate commits — a git hook closes the ticket automatically
-     when that commit lands on `baseline/20260824`.
+     partial intermediate commits — a git hook closes the claimed ticket
+     automatically when that commit lands on `develop` (or the newest
+     `baseline/*` until `develop` exists).
 
 ## Pre-commit gate (`./ours commit`)
 
@@ -85,9 +94,10 @@ unbuildable revisions are not misclassified as bad.
   checkout
 - Adding `Ticket: T-NNNN` to a partial commit that does not finish the fix
 - Mixing formatting churn on untouched lines with behavioral edits
-- Merging a topic branch into `baseline/20260824` before merging baseline into
-  the branch and verifying (`merge` skill)
-- Force-pushing or rewriting commits already on `baseline/20260824`
+- Merging individual tasks straight to `develop`/`baseline/*` instead of
+  landing the whole batch on `batch/<name>` first (`merge` skill)
+- Force-pushing or rewriting commits already on `develop`, `main`, or
+  `baseline/*`
 
 ## Verification
 

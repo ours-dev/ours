@@ -23,7 +23,7 @@ Before writing, read what applies:
   already does it: errors, ownership (`Box`/`Rc`/`Arc`/`Weak`), allocation,
   locks, assertions, module boundaries, and mechanisms already settled.
 - [references/cpp26.md](references/cpp26.md) -- what this compiler accepts and
-  lacks (verified by `scripts/probe_cpp26.py`), which C++20 to C++26 form
+  lacks (verified by `probes/probe_cpp26.py`), which C++20 to C++26 form
   replaces each older technique, deducing `this` vs CRTP, and P0848
   conditionally trivial special members. Read before writing a template or
   doing a modernising refactor.

@@ -89,7 +89,11 @@ NO_COMMIT = "0" * 40
 # for git for-each-ref. A branch off the baseline has to be judged from the
 # baseline: it diverged from main long ago, and a diff from main would hold
 # thousands of files the branch never touched.
-FIRST_PUSH_CANDIDATES = ("refs/remotes/origin/main", "refs/remotes/origin/baseline/")
+FIRST_PUSH_CANDIDATES = (
+    "refs/remotes/origin/main",
+    "refs/remotes/origin/develop",
+    "refs/remotes/origin/baseline/",
+)
 # The remote-tracking ref of the branch being pushed, which is HEAD itself and
 # so never its base. GitHub names the branch in GITHUB_REF_NAME.
 PUSHED_BRANCH = "refs/remotes/origin/{}"

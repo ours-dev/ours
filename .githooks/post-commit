@@ -8,7 +8,7 @@
 # nothing where there is no baseline. It always succeeds: the commit is made.
 
 case "$(git symbolic-ref --quiet --short HEAD)" in
-baseline/*) ;;
+develop|baseline/*) ;;
 *) exit 0 ;;
 esac
 

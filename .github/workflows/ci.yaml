@@ -10,9 +10,9 @@ on:
   push:
     # ci/** lets a change to this file be tried on a branch of its own before
     # it reaches the baseline.
-    branches: [main, "baseline/**", "ci/**"]
+    branches: [main, develop, "baseline/**", "ci/**"]
   pull_request:
-    branches: [main, "baseline/**"]
+    branches: [main, develop, "baseline/**"]
   workflow_dispatch:
     inputs:
       base:

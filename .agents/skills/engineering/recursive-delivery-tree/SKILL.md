@@ -346,8 +346,12 @@ Run the recursive-delivery-tree pipeline for this scope:
    On failure, send the verifier's findings back to that SAME implementer/child (by
    name/id — do not spawn a replacement) and ask it to fix, then re-verify. This
    loop is per-item; don't let it block progress on sibling items.
-5. Once every item is individually verified, integrate them yourself (merge worktree
-   branches, check for cross-item conflicts) — you don't need another agent for this.
+5. Once every item is individually verified, integrate them yourself onto one
+   dedicated `batch/<name>` branch (NEVER merge individual child branches
+   directly into `develop` or `baseline/*`). Once all children are on
+   `batch/<name>`, follow the `merge` skill: pull `develop` (or newest
+   `baseline/*`) into `batch/<name>` once, run one batch-level verification
+   (`./ours commit --base develop`), and merge `batch/<name>` back once.
 6. Spawn an acceptance-reviewer agent with the original requirements, the design, the
    integrated result, and all verification reports. On reject, loop back to design or
    to specific items for rework. On accept, your own final answer for this task IS the
