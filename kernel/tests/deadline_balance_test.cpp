@@ -2,7 +2,7 @@
 /// Copyright (c) 2026 ours Developers
 //
 // DeadlineBalance.*: verifies SMP CPU selection, wakeup/affinity idle-peer notifications, and
-// outer-locked ISchedule::Puller balancing for Discipline::Deadline across SchedDomain tiers.
+// outer-locked ISchedule::Puller balancing for DisciplineKind::Deadline across SchedDomain tiers.
 #include <ours/cpu.hpp>
 #include <ours/cpu_mask.hpp>
 #include <ours/mm/alloc_flags.hpp>

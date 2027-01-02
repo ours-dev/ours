@@ -1,5 +1,8 @@
 config("kernel_include") {
-  include_dirs = [ "//kernel/include" ]
+  include_dirs = [
+    "//",
+    "//kernel/include",
+  ]
 }
 
 host_test("deadline_profile") {

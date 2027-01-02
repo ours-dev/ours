@@ -9,9 +9,9 @@
 class DeadlineScheduler final: public ISchedule
 ```
 
-Per-CPU non-throttling CBS/EDF scheduler for `Discipline::Deadline`, owning its
-finish-time-ordered waiting tree, running slot, atomic utilization hints, and
-placement policy under outer `Scheduler`.
+Per-CPU non-throttling CBS/EDF scheduler for `DisciplineKind::Deadline`, owning
+its finish-time-ordered waiting tree, running slot, atomic utilization hints,
+and placement policy under outer `Scheduler`.
 
 ## ours::task::DeadlineScheduler::init
 

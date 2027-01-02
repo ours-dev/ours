@@ -19,6 +19,9 @@
 // #include <cnl/fraction.hpp>
 
 namespace ours::task {
+namespace sched {
+    class Discipline;
+} // namespace sched
 // Every byte a thread is made of has a name: a gap is a padding member, sized to be renamed into
 // the next field that needs the room.
 #pragma clang diagnostic push
@@ -257,6 +260,7 @@ class Timeslice {
 
   private:
     friend class Scheduler;
+    friend class sched::Discipline;
     friend class FairScheduler;
     friend struct SchedulerTestAccess;
 
@@ -293,7 +297,7 @@ class SchedulerState {
     }
 
     FORCE_INLINE
-    auto discipline() const -> Discipline {
+    auto discipline() const -> DisciplineKind {
         return m_profile.effective.discipline;
     }
 
@@ -396,6 +400,7 @@ class SchedulerState {
 
   private:
     friend class Scheduler;
+    friend class sched::Discipline;
     friend class FairScheduler;
     friend class DeadlineScheduler;
     friend class WaitQueueBase;

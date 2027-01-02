@@ -108,7 +108,7 @@ def _minimal_schema_entries() -> tuple[list[tuple[str, str, int, list[tuple[str,
         ("State", "ours/task/thread.hpp", 2, [("Running", 1), ("Ready", 2), ("Parked", 32)]),
         ("Flags", "ours/task/thread.hpp", 4, [("Detached", 1), ("Joined", 2)]),
         ("State", "ours/task/scheduler_state.hpp", 1, [("OffQueue", 0), ("Running", 2)]),
-        ("Discipline", "ours/task/scheduler_profiles.hpp", 4, [("Normal", 0), ("Deadline", 1)]),
+        ("DisciplineKind", "ours/task/scheduler_profiles.hpp", 4, [("Normal", 0), ("Deadline", 1)]),
         ("ZoneType", "ours/mm/types.hpp", 4, [("Dma", 0), ("Normal", 2)]),
     ]
     return structs, enums

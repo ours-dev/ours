@@ -44,6 +44,7 @@
 #include <gktl/init_hook.hpp>
 #include <heap/new.hpp>
 #include <kconcurrent/chain_lock_transaction.hpp>
+#include <kernel/kernel/task/sched/discipline.hpp>
 #include <kernel/kernel/task/scheduler_impl.hpp>
 #include <ktl/rwonce.hpp>
 #include <sched_balance/steal_budget.hpp>
@@ -66,6 +67,7 @@ namespace {
     GKTL_COUNTER(SCHEDULE_STEALS, "schedule.steals");
     GKTL_COUNTER(SCHEDULE_STEAL_NS, "schedule.steal_ns");
     GKTL_COUNTER_DEFINE(SCHEDULE_STEAL_MAX_NS, "schedule.steal_max_ns", Max);
+    GKTL_COUNTER(SCHEDULE_PROFILE_RESCHEDULES, "schedule.profile_reschedules");
     using Transaction = kconcurrent::ChainLockTransaction;
 
     /// Whether |queued| may be moved to |thief|, one of the CPUs of |active|.
@@ -112,7 +114,7 @@ struct Scheduler::Local {
     }
 
     FORCE_INLINE
-    static auto schedule_unlocked(Scheduler &self, Discipline const discipline) -> ISchedule & {
+    static auto schedule_unlocked(Scheduler &self, DisciplineKind const discipline) -> ISchedule & {
         auto *const schedule = self.m_schedules[std::to_underlying(discipline)];
         DEBUG_ASSERT(schedule != nullptr, "No scheduler for discipline[{}]",
                      std::to_underlying(discipline));
@@ -148,6 +150,61 @@ struct Scheduler::Local {
                 f(self);
                 return cpu;
             }
+        }
+    }
+
+    TA_REQUIRES(target.get_pi_lock())
+    static auto reprofile_thread(Thread &target, sched::PiUpdate update) -> void {
+        auto &context = target.scheduler_state();
+
+        auto resched_cpu = INVALID_CPU_NUM;
+        Impl::with_thread_rq(target, [&](Scheduler &scheduler) {
+            scheduler.get_lock().assert_held();
+
+            update.at = scheduler.m_clock;
+            update.was_active = context.m_runqueue_state.is_active();
+            update.old_ep = context.m_profile.effective;
+
+            auto const recompute = [&] {
+                context.recompute_profile();
+                auto const new_kind = context.m_profile.effective.discipline;
+                sched::for_each_affected(update.old_ep.discipline, new_kind,
+                                         [&](sched::Discipline const &discipline) {
+                                             discipline.update_thread_pi(target, update);
+                                         });
+            };
+
+            if (!update.was_active) {
+                recompute();
+                return;
+            }
+
+            Impl::assert_thread_in_scheduler(scheduler, &target);
+
+            // with_thread_rq() already charged the running thread at old_ep before any profile
+            // mutation.
+            [[maybe_unused]]
+            auto const dequeued = scheduler.dequeue_thread(&target, DequeueOptions::Save);
+            DEBUG_ASSERT(dequeued);
+
+            recompute();
+
+            if (update.old_ep.discipline != context.m_profile.effective.discipline) {
+                Impl::schedule_of(scheduler, update.old_ep.discipline).switched_from(target);
+            }
+
+            scheduler.enqueue_thread(&target, EnqueueOptions::Restore);
+
+            // A blocking thread relinquishes the CPU on its own without requesting preemption.
+            if (target.is_state_runnable() &&
+                scheduler.check_profile_preempt(target, update.old_ep)) {
+                resched_cpu = scheduler.m_which_cpu;
+            }
+        });
+
+        if (resched_cpu != INVALID_CPU_NUM) {
+            SCHEDULE_PROFILE_RESCHEDULES.add(resched_cpu, 1);
+            Impl::reschedule_mask(CpuMask::of(resched_cpu));
         }
     }
 };
@@ -1010,6 +1067,56 @@ auto Scheduler::longest_steal_nanoseconds(CpuNum const cpu) -> u64 {
 
 auto Scheduler::Impl::num_kept(CpuNum const cpu) -> u64 {
     return static_cast<u64>(SCHEDULE_KEPT.get(cpu));
+}
+
+auto Scheduler::Impl::num_profile_reschedules(CpuNum const cpu) -> u64 {
+    return static_cast<u64>(SCHEDULE_PROFILE_RESCHEDULES.get(cpu));
+}
+
+auto Scheduler::thread_base_profile_changed(Thread &target) -> void {
+    Local::reprofile_thread(target, sched::PiUpdate{.kind = sched::PiUpdate::Kind::BaseChanged});
+}
+
+auto Scheduler::upstream_thread_base_profile_changed(Thread const &upstream, Thread &target)
+    -> void {
+    DEBUG_ASSERT(&upstream != &target);
+    Local::reprofile_thread(target, sched::PiUpdate{
+                                        .kind = sched::PiUpdate::Kind::UpstreamChanged,
+                                        .upstream = &upstream,
+                                    });
+}
+
+auto Scheduler::pi_edge_joined(Thread &target, Thread const *const upstream,
+                               SchedTime const hint_finish) -> void {
+    if (upstream != nullptr) {
+        DEBUG_ASSERT(upstream != &target);
+        bool const target_is_sink = !target.waiter_state().is_queued_owned();
+        // Charge the contending running thread on its own CPU before lending its remaining slice
+        // to a remote CPU sink.
+        if (target_is_sink && upstream == Thread::Current::get() &&
+            sched::Discipline::of(upstream->scheduler_state().discipline())
+                .charges_before_lending() &&
+            upstream->scheduler_state().curr_cpu() != target.scheduler_state().curr_cpu()) {
+            auto &here = Scheduler::current();
+            Guard const guard{here.get_lock(), IrqSave};
+            here.update_runtime();
+        }
+    }
+    Local::reprofile_thread(target, sched::PiUpdate{
+                                        .kind = sched::PiUpdate::Kind::Joined,
+                                        .upstream = upstream,
+                                        .hint_finish = hint_finish,
+                                    });
+}
+
+auto Scheduler::pi_edge_split(Thread &target, Thread *const upstream) -> void {
+    if (upstream != nullptr) {
+        DEBUG_ASSERT(upstream != &target);
+    }
+    Local::reprofile_thread(target, sched::PiUpdate{
+                                        .kind = sched::PiUpdate::Kind::Split,
+                                        .split_upstream = upstream,
+                                    });
 }
 
 auto Scheduler::reactivate() -> void {

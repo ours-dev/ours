@@ -611,6 +611,7 @@ namespace task {
         friend IdlePowerThread;
 
         friend Scheduler;
+        friend sched::Discipline;
         // Discipline schedulers translate queued SchedulerState nodes back to their owning Thread.
         friend ISchedule;
         friend FairScheduler;
@@ -709,7 +710,7 @@ namespace task {
         /// Written under two locks. What the scheduler queues, picks and charges by is the run
         /// queue lock's of the CPU the thread is on (`Scheduler::get_lock()` on
         /// `Scheduler::of(curr_cpu())`). The base and inherited profile and the affinity are the PI
-        /// lock's, and the effective profile is written under both (Scheduler::Pi::common()).
+        /// lock's, and the effective profile is written under both (Scheduler::Local::reprofile_thread()).
         /// Placement and on_cpu() are atomics with rules of their own. Not TA_GUARDED: the analysis
         /// needs a capability expression, and which run queue this thread is on is a value read out
         /// of the state itself.

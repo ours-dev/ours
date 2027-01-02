@@ -25,10 +25,10 @@ namespace {
     /// Secondary ordering key within a waiter's discipline: active EDF `finish_time` for
     /// `Deadline`, and arrival time plus one virtual period at effective weight for `Normal`.
     [[nodiscard]]
-    constexpr auto waiter_finish(SchedTime const arrived, Discipline const discipline,
+    constexpr auto waiter_finish(SchedTime const arrived, DisciplineKind const discipline,
                                  SchedTime const active_finish, SchedDuration const rel_deadline,
                                  Weight const weight) -> SchedTime {
-        if (discipline == Discipline::Deadline) {
+        if (discipline == DisciplineKind::Deadline) {
             return active_finish > SchedTime{0} ? active_finish : arrived + rel_deadline;
         }
         return arrived + scheduling_period() / weight;

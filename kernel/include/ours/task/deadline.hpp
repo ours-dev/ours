@@ -22,7 +22,7 @@
 
 namespace ours::task {
 
-/// Per-CPU non-throttling CBS/EDF scheduler for `Discipline::Deadline`, owning its
+/// Per-CPU non-throttling CBS/EDF scheduler for `DisciplineKind::Deadline`, owning its
 /// finish-time-ordered waiting tree, running slot, atomic utilization hints, and placement policy
 /// under outer `Scheduler`.
 class DeadlineScheduler final: public ISchedule {

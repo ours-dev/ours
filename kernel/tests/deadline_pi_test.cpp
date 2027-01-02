@@ -2,9 +2,9 @@
 /// Copyright (c) 2026 ours Developers
 //
 // DeadlinePi.*: verifies end-to-end dynamic CBS/EDF priority-inheritance propagation across the
-// four Scheduler PI entry points (thread_base_profile_changed, upstream_thread_base_profile_changed,
-// join_node_to_pi_graph, split_node_from_pi_graph), multi-hop OwnedWaitQueue chains, unowned queue
-// sinks, and discipline-ranked WaitQueue ordering.
+// four thread-only Scheduler PI entry points (thread_base_profile_changed,
+// upstream_thread_base_profile_changed, pi_edge_joined, pi_edge_split), multi-hop OwnedWaitQueue
+// chains, late-owner unowned queues, and discipline-ranked WaitQueue ordering.
 #include <ours/cpu.hpp>
 #include <ours/cpu_mask.hpp>
 #include <ours/mm/alloc_flags.hpp>
@@ -33,7 +33,7 @@ namespace ours {
 namespace {
     using task::BaseProfile;
     using task::DeadlineParams;
-    using task::Discipline;
+    using task::DisciplineKind;
     using task::OwnedWaitQueue;
     using task::OwnedWaitQueueTestAccess;
     using task::SchedDuration;
@@ -87,7 +87,7 @@ namespace {
         std::atomic<bool> release_allowed{false};
         std::atomic<bool> owner_released{false};
         std::atomic<bool> waiter_acquired{false};
-        Discipline owner_boosted_discipline{Discipline::Normal};
+        DisciplineKind owner_boosted_discipline{DisciplineKind::Normal};
     };
 
     auto low_owner_routine(void *const arg) -> i32 {
@@ -376,7 +376,7 @@ namespace {
                     "urgent waiter parked on mutex");
 
         EXPECT_EQ(OwnedWaitQueueTestAccess::profile_of(*owner).effective.discipline,
-                  Discipline::Deadline, "low Normal owner inherited Discipline::Deadline");
+                  DisciplineKind::Deadline, "low Normal owner inherited DisciplineKind::Deadline");
         EXPECT_EQ(OwnedWaitQueueTestAccess::profile_of(*owner).effective.deadline.deadline,
                   urgent_dl.deadline, "low Normal owner inherited waiter's 10 ms deadline");
 
@@ -386,13 +386,14 @@ namespace {
             wait_until([&] { return state->waiter_acquired.load(std::memory_order_acquire); },
                        Milliseconds(100)),
             "boosted owner preempted HIGHEST_PRIORITY hog, released mutex, and waiter acquired");
-        EXPECT_EQ(state->owner_boosted_discipline, Discipline::Deadline,
-                  "owner executed critical section as Discipline::Deadline");
+        EXPECT_EQ(state->owner_boosted_discipline, DisciplineKind::Deadline,
+                  "owner executed critical section as DisciplineKind::Deadline");
         EXPECT_TRUE(
             wait_until([&] { return state->owner_released.load(std::memory_order_acquire); }),
             "owner completed release");
         EXPECT_EQ(OwnedWaitQueueTestAccess::profile_of(*owner).effective.discipline,
-                  Discipline::Normal, "owner restored Discipline::Normal after releasing mutex");
+                  DisciplineKind::Normal,
+                  "owner restored DisciplineKind::Normal after releasing mutex");
 
         threads.finish();
         EXPECT_TRUE(SchedulerTestAccess::accounting_matches(remote),
@@ -499,7 +500,7 @@ namespace {
         ASSERT_TRUE(wait_until([&] { return w_tight.timed_out.load(std::memory_order_acquire); }),
                     "tight waiter timed out");
         EXPECT_EQ(OwnedWaitQueueTestAccess::profile_of(*owner).effective.discipline,
-                  Discipline::Deadline, "owner remains Deadline from remaining loose waiter");
+                  DisciplineKind::Deadline, "owner remains Deadline from remaining loose waiter");
         EXPECT_EQ(OwnedWaitQueueTestAccess::profile_of(*owner).effective.deadline.deadline,
                   loose_dl.deadline,
                   "min_deadline recomputed back to 80 ms after 12 ms waiter timed out");
@@ -511,7 +512,7 @@ namespace {
                                               OwnedWaitQueue::WakeOption::None);
         EXPECT_EQ(woke, 1u, "woke loose waiter");
         EXPECT_EQ(OwnedWaitQueueTestAccess::profile_of(*owner).effective.discipline,
-                  Discipline::Normal, "owner demoted back to Normal");
+                  DisciplineKind::Normal, "owner demoted back to Normal");
 
         waiters.finish();
         threads.finish();
@@ -552,9 +553,9 @@ namespace {
                                   to_sched_duration(Milliseconds(18))};
         w0->override_base_profile(BaseProfile{dl_a});
         EXPECT_EQ(OwnedWaitQueueTestAccess::profile_of(*t1).effective.discipline,
-                  Discipline::Deadline, "intermediate T1 promoted to Deadline");
+                  DisciplineKind::Deadline, "intermediate T1 promoted to Deadline");
         EXPECT_EQ(OwnedWaitQueueTestAccess::profile_of(*t2).effective.discipline,
-                  Discipline::Deadline, "sink T2 promoted to Deadline");
+                  DisciplineKind::Deadline, "sink T2 promoted to Deadline");
         EXPECT_EQ(OwnedWaitQueueTestAccess::profile_of(*t2).effective.deadline.deadline,
                   dl_a.deadline, "sink T2 inherited 18 ms deadline across two mutexes");
         EXPECT_EQ(OwnedWaitQueueTestAccess::profile_of(*t2).effective.weight,
@@ -572,9 +573,9 @@ namespace {
         // Demote W0 back to Normal(p_w0).
         w0->override_base_profile(BaseProfile{p_w0});
         EXPECT_EQ(OwnedWaitQueueTestAccess::profile_of(*t1).effective.discipline,
-                  Discipline::Normal, "intermediate T1 returned to Normal");
+                  DisciplineKind::Normal, "intermediate T1 returned to Normal");
         EXPECT_EQ(OwnedWaitQueueTestAccess::profile_of(*t2).effective.discipline,
-                  Discipline::Normal, "sink T2 returned to Normal");
+                  DisciplineKind::Normal, "sink T2 returned to Normal");
         EXPECT_EQ(OwnedWaitQueueTestAccess::profile_of(*t2).effective.weight,
                   task::priority_to_weight(static_cast<usize>(p_t2)) +
                       task::priority_to_weight(static_cast<usize>(p_t1)) +
@@ -584,7 +585,7 @@ namespace {
         threads.finish();
     }
 
-    KTEST(DeadlinePi, UnownedQueueConservesWaiterLagUntilOwnerAssigned) {
+    KTEST(DeadlinePi, UnownedQueueHandsUrgentDeadlineToLateOwner) {
         if (Cpu::num_online_cpus() < 2) {
             KTEST_SKIP("needs two online CPUs to run beside an owner spinning as Deadline");
         }
@@ -614,7 +615,7 @@ namespace {
         auto const waiter_finish = SchedulerTestAccess::deadline_state(*waiter).finish_time;
 
         // Wait 8 ms with no owner, then assign a Normal owner and verify it inherits the urgent
-        // deadline and positive budget conserved by the unowned queue sink.
+        // deadline and a fresh proportional CBS slice (lag = 0) from the front waiter's key.
         _ = Thread::Current::sleep_for(Milliseconds(8), task::Interruptible::No);
 
         auto *const owner = threads.spawn("dlpi/late-owner", spin_worker, &owner_spin,
@@ -626,16 +627,16 @@ namespace {
 
         EXPECT_EQ(c->queue.assign_owner(owner), Status::Ok, "assigned late owner");
         EXPECT_EQ(OwnedWaitQueueTestAccess::profile_of(*owner).effective.discipline,
-                  Discipline::Deadline, "late owner promoted to Deadline");
+                  DisciplineKind::Deadline, "late owner promoted to Deadline");
         auto const owner_dl = SchedulerTestAccess::deadline_state(*owner);
         EXPECT_LE(owner_dl.finish_time.raw(), waiter_finish.raw(),
                   "late owner inherited waiter's urgent finish_time");
         EXPECT_GT(owner_dl.time_slice_ns.raw(), to_sched_duration(Milliseconds(4)).raw(),
-                  "unowned queue conserved waiter's unspent budget across 8 ms wait");
+                  "late owner received proportional fresh CBS budget for remaining deadline");
 
         EXPECT_EQ(c->queue.assign_owner(nullptr), Status::Ok, "cleared owner");
         EXPECT_EQ(OwnedWaitQueueTestAccess::profile_of(*owner).effective.discipline,
-                  Discipline::Normal, "owner returned to Normal on disown");
+                  DisciplineKind::Normal, "owner returned to Normal on disown");
 
         auto const woke = c->queue.wake_threads(1, OwnedWaitQueue::default_wake_hook(),
                                                 OwnedWaitQueue::WakeOption::None);
@@ -724,7 +725,7 @@ namespace {
         ASSERT_TRUE(wait_until([&] { return OwnedWaitQueueTestAccess::has_parked(*reader); }),
                     "deadline reader parked on RwLock");
         EXPECT_EQ(OwnedWaitQueueTestAccess::profile_of(*owner).effective.discipline,
-                  Discipline::Deadline, "RwLock writer inherited Deadline from shared reader");
+                  DisciplineKind::Deadline, "RwLock writer inherited Deadline from shared reader");
         EXPECT_EQ(OwnedWaitQueueTestAccess::profile_of(*owner).effective.deadline.deadline,
                   reader_dl.deadline, "RwLock writer inherited 30 ms deadline");
 

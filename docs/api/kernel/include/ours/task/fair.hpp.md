@@ -216,7 +216,7 @@ Decrements the count of logically queued waiting entities.
 class FairScheduler final: public ISchedule
 ```
 
-Per-CPU EEVDF scheduler for `Discipline::Normal`, owning its `FairRunQueue`,
+Per-CPU EEVDF scheduler for `DisciplineKind::Normal`, owning its `FairRunQueue`,
 nomination slot, atomic weight hints, and hierarchical `SchedDomain` balancing
 policy directly.
 

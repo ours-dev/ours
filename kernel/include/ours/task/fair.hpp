@@ -207,7 +207,7 @@ class FairRunQueue {
     usize m_num_queued = 0;
 };
 
-/// Per-CPU EEVDF scheduler for `Discipline::Normal`, owning its `FairRunQueue`, nomination slot,
+/// Per-CPU EEVDF scheduler for `DisciplineKind::Normal`, owning its `FairRunQueue`, nomination slot,
 /// atomic weight hints, and hierarchical `SchedDomain` balancing policy directly.
 class FairScheduler final: public ISchedule {
     friend struct SchedulerTestAccess;

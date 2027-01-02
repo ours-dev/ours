@@ -1,7 +1,7 @@
 # deadline-pi: dynamic priority-inheritance propagation and CBS/EDF deadline scheduling
 
 **Date**: 2026-12-25
-**Status**: Implemented
+**Status**: Implemented (PI placement and unowned-queue lag reservoir superseded by `.agents/tasks/sched-discipline/DESIGN.md`, 2027-01-02: CBS PI rules moved into `ours::task::sched::DeadlineDiscipline` + host-tested `sched/deadline_cbs.hpp`, `OwnedWaitQueue::m_dynamic_deadline` and `scheduler_pi.cpp` removed)
 
 ## Problem
 

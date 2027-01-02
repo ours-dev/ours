@@ -12,31 +12,31 @@
 
 namespace ours::task {
 /// The classes of thread, each scheduled its own way, in ascending order of rank.
-enum class Discipline {
+enum class DisciplineKind {
     Normal,
     Deadline,
     Count,
 };
 
 /// Whether discipline |a| ranks above |b|, which the pick and the preemption check both go by.
-constexpr auto outranks(Discipline const a, Discipline const b) -> bool {
+constexpr auto outranks(DisciplineKind const a, DisciplineKind const b) -> bool {
     return std::to_underlying(a) > std::to_underlying(b);
 }
 
 /// Every discipline, the highest rank first: the order in which a pick asks them.
-inline constexpr std::array DISCIPLINES_BY_RANK{Discipline::Deadline, Discipline::Normal};
+inline constexpr std::array DISCIPLINES_BY_RANK{DisciplineKind::Deadline, DisciplineKind::Normal};
 
 static_assert(
     [] {
         // Each below the one before, the first below Count, and as many as there are.
-        auto above = Discipline::Count;
+        auto above = DisciplineKind::Count;
         for (auto const discipline: DISCIPLINES_BY_RANK) {
             if (!outranks(above, discipline)) {
                 return false;
             }
             above = discipline;
         }
-        return DISCIPLINES_BY_RANK.size() == std::to_underlying(Discipline::Count);
+        return DISCIPLINES_BY_RANK.size() == std::to_underlying(DisciplineKind::Count);
     }(),
     "a pick asks every discipline, in the order preemption ranks them");
 
@@ -100,21 +100,21 @@ struct DeadlineDynamicState {
 };
 
 struct BaseProfile {
-    /// Translates |priority| into a `Discipline::Normal` base weight.
+    /// Translates |priority| into a `DisciplineKind::Normal` base weight.
     constexpr explicit BaseProfile(i32 const priority, bool const is_inheritable = true)
         : weight(priority_to_weight(static_cast<usize>(priority)))
         , deadline()
-        , discipline(Discipline::Normal)
+        , discipline(DisciplineKind::Normal)
         , inheritable(is_inheritable) {}
 
-    /// Builds a `Discipline::Deadline` base profile from |params|.
+    /// Builds a `DisciplineKind::Deadline` base profile from |params|.
     ///
     /// Pre:
     ///   - `Utilization{0} < params.utilization`.
     constexpr explicit BaseProfile(DeadlineParams const &params, bool const is_inheritable = true)
         : weight(Weight{0})
         , deadline(params)
-        , discipline(Discipline::Deadline)
+        , discipline(DisciplineKind::Deadline)
         , inheritable(is_inheritable) {
         DEBUG_ASSERT(Utilization{0} < params.utilization);
     }
@@ -125,7 +125,7 @@ struct BaseProfile {
 
     Weight weight{};
     DeadlineParams deadline{};
-    Discipline discipline{Discipline::Normal};
+    DisciplineKind discipline{DisciplineKind::Normal};
     bool inheritable = true;
     u8 padding0{};
     u16 padding1{};
@@ -149,7 +149,7 @@ struct EffectiveProfile {
     SchedDuration initial_timeslice_ns{};
     DeadlineParams deadline{};
     Utilization uncapped_utilization{};
-    Discipline discipline{Discipline::Normal};
+    DisciplineKind discipline{DisciplineKind::Normal};
     u32 padding0{};
 };
 
@@ -179,28 +179,28 @@ struct Profile {
     /// Combines `base` and `inherited` into `effective` while the thread is off its run queue.
     ///
     /// Behavior: sums weights unconditionally so an intermediate normal thread promoted to
-    /// `Discipline::Deadline` still forwards normal weight downstream, promotes to
-    /// `Discipline::Deadline` whenever either `base` or `inherited` carries deadline utilization,
-    /// caps effective utilization at `MAX_DEADLINE_UTILIZATION`, and selects the tightest relative
-    /// deadline.
+    /// `DisciplineKind::Deadline` still forwards normal weight downstream, promotes to
+    /// `DisciplineKind::Deadline` whenever either `base` or `inherited` carries deadline
+    /// utilization, caps effective utilization at `MAX_DEADLINE_UTILIZATION`, and selects the
+    /// tightest relative deadline.
     constexpr auto recompute_effective_profile() -> void {
         effective.weight = base.weight + inherited.inherited_weight;
 
         auto total_util = inherited.uncapped_utilization;
-        if (base.discipline == Discipline::Deadline) {
+        if (base.discipline == DisciplineKind::Deadline) {
             total_util += base.deadline.utilization;
         }
         effective.uncapped_utilization = total_util;
         if (total_util > Utilization{0}) {
             auto min_dl = inherited.min_deadline;
-            if (base.discipline == Discipline::Deadline) {
+            if (base.discipline == DisciplineKind::Deadline) {
                 min_dl = std::min(min_dl, base.deadline.deadline);
             }
             auto const capped_util = std::min(total_util, MAX_DEADLINE_UTILIZATION);
-            effective.discipline = Discipline::Deadline;
+            effective.discipline = DisciplineKind::Deadline;
             effective.deadline = DeadlineParams{capped_util, min_dl};
         } else {
-            effective.discipline = Discipline::Normal;
+            effective.discipline = DisciplineKind::Normal;
             effective.deadline = DeadlineParams{};
         }
     }
@@ -249,7 +249,7 @@ static_assert(
         profile.inherited.uncapped_utilization = P1.utilization + P2.utilization;
         profile.inherited.min_deadline = P1.deadline;
         profile.recompute_effective_profile();
-        return profile.effective.discipline == Discipline::Deadline &&
+        return profile.effective.discipline == DisciplineKind::Deadline &&
                profile.effective.uncapped_utilization == P1.utilization + P2.utilization &&
                profile.effective.deadline.utilization == MAX_DEADLINE_UTILIZATION &&
                profile.effective.deadline.deadline == P1.deadline &&
