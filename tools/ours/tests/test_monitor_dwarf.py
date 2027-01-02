@@ -106,7 +106,7 @@ def _minimal_schema_entries() -> tuple[list[tuple[str, str, int, list[tuple[str,
 
     enums = [
         ("State", "ours/task/thread.hpp", 2, [("Running", 1), ("Ready", 2), ("Parked", 32)]),
-        ("Flags", "ours/task/thread.hpp", 4, [("Interruptible", 1), ("Detached", 4)]),
+        ("Flags", "ours/task/thread.hpp", 4, [("Detached", 1), ("Joined", 2)]),
         ("State", "ours/task/scheduler_state.hpp", 1, [("OffQueue", 0), ("Running", 2)]),
         ("Discipline", "ours/task/scheduler_profiles.hpp", 4, [("Normal", 0), ("Deadline", 1)]),
         ("ZoneType", "ours/mm/types.hpp", 4, [("Dma", 0), ("Normal", 2)]),
@@ -552,7 +552,7 @@ class SyntheticDwarfFallbackTests(unittest.TestCase):
         self.assertEqual(layout.structs["PlacementValue"].members, {"cpu": 0, "state": 8})
         # Nested enums inside Thread and SchedulerState::Placement resolved.
         self.assertEqual(layout.enums["ThreadState"][32], "Parked")
-        self.assertEqual(layout.enums["ThreadFlags"][4], "Detached")
+        self.assertEqual(layout.enums["ThreadFlags"][2], "Joined")
         self.assertEqual(layout.enums["PlacementState"][2], "Running")
         # Signed implicit_const enumerator decoded accurately.
         self.assertEqual(layout.enums["ZoneType"][-42], "NegativeImplicit")

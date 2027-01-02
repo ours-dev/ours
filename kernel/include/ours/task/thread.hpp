@@ -475,17 +475,14 @@ namespace task {
       private:
         enum class Flags : u32 {
             None = 0,
-            Interruptible = 0_bit,
-            SignalPending = 1_bit,
-            Detached = 2_bit,
-            Restricted = 4_bit,
+            Detached = 0_bit,
 
             /// A join() has claimed the right to reap this thread. Never set
             /// together with Detached: exactly one party frees a thread, the
             /// thread itself (Detached) or its one joiner (Joined).
-            Joined = 5_bit,
+            Joined = 1_bit,
 
-            NoFree = 30_bit,
+            NoFree = 2_bit,
         };
         USTL_ENABLE_INNER_ENUM_BITMASK(Flags);
 
