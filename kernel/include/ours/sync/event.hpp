@@ -11,6 +11,11 @@
 #include <ustl/util/enum_bits.hpp>
 
 namespace ours::sync {
+// Every byte a thread is made of has a name: a gap is a padding member, sized to be renamed into
+// the next field that needs the room.
+#pragma clang diagnostic push
+#pragma clang diagnostic error "-Wpadded"
+
 /// A state threads wait on, one bit: signalled or not. signal() sets it, waking whoever waits, and
 /// unsignal() clears it so a later wait() blocks again. Signals are not counted: a manual-reset
 /// event stays signalled through any number of waits, and an AutoUnsignal one keeps at most one
@@ -72,6 +77,7 @@ class Event {
     Options const m_options;
     task::WaitQueue m_wq;
 };
+#pragma clang diagnostic pop
 
 } // namespace ours::sync
 

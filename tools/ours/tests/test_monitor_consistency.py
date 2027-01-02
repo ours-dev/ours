@@ -64,11 +64,11 @@ vmours: file format elf64-x86-64
               DW_AT_byte_size\t(0x04)
               DW_AT_decl_file\t("./kernel/include/ours/task/thread.hpp")
 0x00000051:   DW_TAG_enumerator
-                DW_AT_name\t("Interruptible")
+                DW_AT_name\t("Detached")
                 DW_AT_const_value\t(1)
 0x00000052:   DW_TAG_enumerator
-                DW_AT_name\t("Idle")
-                DW_AT_const_value\t(8)
+                DW_AT_name\t("Joined")
+                DW_AT_const_value\t(2)
 
 0x00000060: DW_TAG_enumeration_type
               DW_AT_name\t("State")
@@ -197,6 +197,9 @@ vmours: file format elf64-x86-64
 0x00000149:   DW_TAG_member
                 DW_AT_name\t("m_state")
                 DW_AT_data_member_location\t(0x9c)
+0x00000149a:   DW_TAG_member
+                DW_AT_name\t("m_is_idle")
+                DW_AT_data_member_location\t(0xa4)
 0x0000014a:   DW_TAG_member
                 DW_AT_name\t("m_pi_lock")
                 DW_AT_data_member_location\t(0xc0)

@@ -22,6 +22,11 @@ namespace ours::mm {
 /// its first node.
 auto set_thread_policy(ustl::Arc<AllocPolicy> policy) -> ustl::Arc<AllocPolicy>;
 
+// Every byte a thread is made of has a name: a gap is a padding member, sized to be renamed into
+// the next field that needs the room.
+#pragma clang diagnostic push
+#pragma clang diagnostic error "-Wpadded"
+
 class AllocState final {
     using Self = AllocState;
 
@@ -88,12 +93,17 @@ class AllocState final {
   private:
     std::atomic<u16> m_disable_count{0};
     std::atomic<bool> m_has_policy{false};
+    [[maybe_unused]]
+    u8 m_padding0{};
+    [[maybe_unused]]
+    u32 m_padding1{};
     ustl::Arc<AllocPolicy> m_policy;
 
     /// What policy_turn() answers. Written by the thread alone: by its
     /// allocations and by set_thread_policy(), which it alone calls.
     usize m_policy_turns = 0;
 };
+#pragma clang diagnostic pop
 } // namespace ours::mm
 
 #endif // #ifndef OURS_MM_ALLOC_STATE_HPP
