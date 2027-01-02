@@ -18,6 +18,9 @@
 
 namespace ours::task {
 class Thread;
+} // namespace ours::task
+
+namespace ours::task::sched {
 
 /// [[=bits::Enumask]]
 enum class EnqueueOptions {
@@ -121,7 +124,7 @@ class ISchedule {
         auto pull_from(CpuNum victim, SelectFn const &select) -> ustl::Option<usize>;
 
       private:
-        friend class Scheduler;
+        friend class task::Scheduler;
 
         Puller(CpuNum const thief, DisciplineKind const discipline, CpuMask const &allowed_victims,
                bool &looked, TimePoint<> &look_start)
@@ -281,6 +284,6 @@ class ISchedule {
     ~ISchedule() = default;
 };
 
-} // namespace ours::task
+} // namespace ours::task::sched
 
 #endif // #ifndef OURS_TASK_SCHEDULE_HPP

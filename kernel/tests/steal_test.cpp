@@ -65,10 +65,10 @@
 namespace ours {
 namespace {
     using task::AutoPreemptDisabler;
-    using task::BalanceMode;
     using task::Scheduler;
     using task::StealPolicy;
     using task::Thread;
+    using task::sched::BalanceMode;
 
     constexpr auto LOST_AFTER = Seconds(5);
     constexpr auto POLL_INTERVAL = Milliseconds(1);

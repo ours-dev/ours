@@ -18,7 +18,7 @@
 #include <ustl/function/function.hpp>
 #include <ustl/option.hpp>
 
-namespace ours::task {
+namespace ours::task::sched {
 /// Fair (EEVDF) discipline's per-CPU waiting tree, running pointer, and virtual-time sums.
 ///
 /// Held directly inside each CPU's `FairScheduler` instance under outer `Scheduler`'s run queue
@@ -210,7 +210,7 @@ class FairRunQueue {
 /// Per-CPU EEVDF scheduler for `DisciplineKind::Normal`, owning its `FairRunQueue`, nomination slot,
 /// atomic weight hints, and hierarchical `SchedDomain` balancing policy directly.
 class FairScheduler final: public ISchedule {
-    friend struct SchedulerTestAccess;
+    friend struct task::SchedulerTestAccess;
 
   public:
     /// Binds this per-CPU schedule instance to |cpu| and publishes it in the peer-hint table.
@@ -322,6 +322,6 @@ class FairScheduler final: public ISchedule {
     static inline std::array<FairScheduler *, MAX_CPU> INSTANCES{};
 };
 
-} // namespace ours::task
+} // namespace ours::task::sched
 
 #endif // #ifndef OURS_TASK_FAIR_HPP

@@ -428,7 +428,7 @@ boot CPU does it for every possible CPU.
 
 ```cpp
 [[nodiscard]]
-auto balance(BalanceMode mode, CpuMask const &victims = Cpu::online_mask()) -> usize;
+auto balance(sched::BalanceMode mode, CpuMask const &victims = Cpu::online_mask()) -> usize;
 ```
 
 Runs a cross-CPU balance pass in rank order under |mode|, pulling only from
