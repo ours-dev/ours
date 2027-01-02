@@ -9,6 +9,7 @@
 //   - a thread killed before it was started exits as any other does, telling
 //     its callbacks, and its entry never runs;
 //   - a thread suspended before it was started parks ahead of its entry;
+//   - every spawned thread starts on a cache line;
 //   - a thread that exits lets go of the wait queues it owns, and none is given
 //     to it from then on.
 //
@@ -31,6 +32,7 @@
 #include "scheduler_test_access.hpp"
 #include <heap/new.hpp>
 #include <ktest/ktest.hpp>
+#include <ktest/thread_group.hpp>
 
 namespace ours {
 namespace {
@@ -108,6 +110,18 @@ namespace {
     KTEST(ThreadLife, TheBootThreadIsGone) {
         EXPECT_EQ(task::SchedulerTestAccess::num_spawned("boot"), 0_usize);
         EXPECT_EQ(task::SchedulerTestAccess::num_spawned("Idle/0"), 1_usize);
+    }
+
+    KTEST(ThreadLife, EverySpawnedThreadStartsOnACacheLine) {
+        constexpr auto CACHE_LINE_SIZE = 64_usize;
+        ktest::ThreadGroup threads;
+        // Several, since the first object of a slab is aligned to its page whatever is asked.
+        for (auto nth = 0; nth < 8; ++nth) {
+            auto *const thread =
+                threads.spawn("life/aligned", note_that_it_ran, nullptr, task::DEFAULT_PRIORITY);
+            ASSERT_NONNULL(thread);
+            EXPECT_EQ(reinterpret_cast<usize>(thread) % CACHE_LINE_SIZE, 0_usize);
+        }
     }
 
     KTEST(ThreadLife, AThreadKilledBeforeItStartsNeverRuns) {

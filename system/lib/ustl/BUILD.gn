@@ -600,6 +600,11 @@ if (is_host_toolchain) {
     deps = [ ":headers" ]
   }
 
+  host_test("type-map-test") {
+    sources = [ "test/type_map_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
   host_test("unordered-set-test") {
     sources = [ "test/unordered_set_test.cpp" ]
     deps = [ ":headers" ]
@@ -704,6 +709,7 @@ if (is_host_toolchain) {
       ":treap-test",
       ":tree-iterator-headers-test",
       ":tree-iterator-test",
+      ":type-map-test",
       ":unordered-set-test",
       ":value-traits-test",
       ":vec-test",

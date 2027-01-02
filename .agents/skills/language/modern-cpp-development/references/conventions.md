@@ -249,6 +249,28 @@ check them.
    write a namespace, or free functions in a `detail`/`priv` sub-namespace. The
    test is whether there is an invariant to guard.
 
+1. **Padding is written out, never left to the compiler** (the user's rule,
+   2027-01-01). A gap with a name shows where the next field fits; an implicit
+   one is found only by measuring. When you add, remove or reorder the members
+   of a class:
+   - Order them first: what is used together stays together, and small members
+     fill each other's gaps as far as that allows.
+   - Write each gap that is left, the tail included, as integers of their
+     natural alignment: `[[maybe_unused]] u16 m_padding0{};`, and `u8`, `u16`,
+     `u32` for seven bytes, not one byte array. The next field takes one over
+     by renaming it, and no offset moves.
+   - Put the class between `#pragma clang diagnostic push`,
+     `#pragma clang diagnostic error "-Wpadded"` and `#pragma clang diagnostic
+     pop`, so a gap that comes back stops the build. `-Wpadded` judges only the
+     types written between them: a member's own type needs its own.
+   - Build with `lockdep_enable=true` as well if the class holds a lock or a
+     `lockdep::LockContext`, which have another size there.
+
+   `Thread` and the types it is made of are the model
+   (`kernel/include/ours/task/thread.hpp`). A class whose members you do not
+   touch is not converted in passing, and a template whose gaps depend on its
+   parameter, such as `ustl::Option<T>`, cannot name them.
+
 - A name that adds nothing to a type is an alias, not an empty derived class:
   `using CurrentMailbox = mm::CpuLocal::Current<Mailbox>;`, never `class
   CurrentMailbox: public mm::CpuLocal::Current<Mailbox> {};`. Derive only to add

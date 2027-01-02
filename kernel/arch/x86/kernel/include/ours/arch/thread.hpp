@@ -13,6 +13,11 @@
 namespace ours::task {
 class Thread;
 
+// Every byte a thread is made of has a name: a gap is a padding member, sized to be renamed into
+// the next field that needs the room.
+#pragma clang diagnostic push
+#pragma clang diagnostic error "-Wpadded"
+
 class X86Thread {
     using Self = X86Thread;
 
@@ -76,6 +81,7 @@ class X86Thread {
     VirtAddr m_sp;
     UserCopyState m_user_copy;
 };
+#pragma clang diagnostic pop
 using ArchThread = X86Thread;
 
 } // namespace ours::task

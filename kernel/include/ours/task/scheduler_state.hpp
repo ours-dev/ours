@@ -13,7 +13,6 @@
 
 #include <atomic>
 
-#include <gktl/mixin/comparable.hpp>
 #include <ustl/chrono/duration.hpp>
 #include <ustl/collections/intrusive/set_hook.hpp>
 #include <ustl/util/enum_bits.hpp>
@@ -21,6 +20,11 @@
 // #include <cnl/fraction.hpp>
 
 namespace ours::task {
+// Every byte a thread is made of has a name: a gap is a padding member, sized to be renamed into
+// the next field that needs the room.
+#pragma clang diagnostic push
+#pragma clang diagnostic error "-Wpadded"
+
 class CpuAffinity {
     using Self = CpuAffinity;
 
@@ -160,6 +164,8 @@ class Placement {
         /// The CPU it is at, or was at last. 0 for one never placed.
         CpuNum cpu;
         State state;
+        u8 padding0{};
+        u16 padding1{};
     };
 
     [[nodiscard]]
@@ -259,27 +265,33 @@ class Timeslice {
     u32 m_extension;
 };
 
-class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
+class SchedulerState {
     using Self = SchedulerState;
 
   public:
     /// Every member, in declaration order, so a fresh context carries no indeterminate values.
     SchedulerState(BaseProfile profile)
         : m_affinity()
-        , m_runqueue_state()
         , m_runqueue_hook()
         , m_metrics()
         , m_profile(profile)
         // Zero, which is also a CPU's number: a thread never placed is told by its Initial state
         // (Scheduler::select_cpu_for()), not by these fields.
         , m_last_cpu()
-        , m_placement()
         , m_wake_cpu()
+        , m_placement()
         , m_on_cpu()
+        , m_runqueue_state()
         , m_exec_runtime()
         , m_fair()
         , m_deadline()
         , m_timeslice() {}
+
+    /// A state belongs to one thread, so two are equal only when they are the same object.
+    FORCE_INLINE
+    friend auto operator==(Self const &x, Self const &y) -> bool {
+        return &x == &y;
+    }
 
     FORCE_INLINE
     auto discipline() const -> Discipline {
@@ -422,6 +434,8 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
         bool is_awaiting_first_run;
         /// Gave the CPU up (Fair::yield_thread()), and has not been picked since.
         bool has_yielded;
+        u16 padding0{};
+        u32 padding1{};
     };
 
     /// Counts a switch away from this thread under its run queue lock.
@@ -437,7 +451,6 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
     }
 
     CpuAffinity m_affinity;
-    RunQueueState m_runqueue_state;
     ustl::collections::intrusive::SetMemberHook<> m_runqueue_hook;
 
     Metrics m_metrics;
@@ -445,11 +458,16 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
     Profile m_profile;
 
     CpuNum m_last_cpu;
-    Placement m_placement;
     CpuNum m_wake_cpu;
+    Placement m_placement;
     /// Set by the CPU that picks the thread and cleared by it once it has switched away; see
     /// on_cpu().
     std::atomic<bool> m_on_cpu;
+    RunQueueState m_runqueue_state;
+    [[maybe_unused]]
+    u16 m_padding0{};
+    [[maybe_unused]]
+    u32 m_padding1{};
 
     /// Total real CPU time charged across all disciplines.
     SchedDuration m_exec_runtime;
@@ -473,6 +491,7 @@ class SchedulerState: public gktl::mixin::Comparable<SchedulerState> {
 
 template <typename NodeTraits>
 struct SchedulerState::WaitQueueTraits {};
+#pragma clang diagnostic pop
 
 } // namespace ours::task
 

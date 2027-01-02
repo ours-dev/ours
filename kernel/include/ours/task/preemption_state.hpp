@@ -16,6 +16,11 @@
 #include <ustl/util/noncopyable.hpp>
 
 namespace ours::task {
+// Every byte a thread is made of has a name: a gap is a padding member, sized to be renamed into
+// the next field that needs the room.
+#pragma clang diagnostic push
+#pragma clang diagnostic error "-Wpadded"
+
 /// What holds off the preemption of one thread, and the reschedule IPIs it has still to send.
 ///
 /// Used by the thread itself and by interrupts on its CPU, which leave the counts as they found
@@ -185,6 +190,8 @@ class PreemptionState {
     /// Bits 0..7 preemption disable count, bits 8..15 eager-reschedule disable count, bit 16
     /// timeslice extension.
     u32 m_counter{0};
+    [[maybe_unused]]
+    u32 m_padding0{};
 
     /// How long the extension may hold, and when it ends: none until the first request to preempt.
     Duration m_extension_length{};
@@ -195,6 +202,7 @@ class PreemptionState {
     std::atomic<u64> m_pending_remote{0};
     static_assert(std::atomic<u64>::is_always_lock_free);
 };
+#pragma clang diagnostic pop
 } // namespace ours::task
 
 #endif // #ifndef OURS_TASK_PREEMPTION_STATE_HPP

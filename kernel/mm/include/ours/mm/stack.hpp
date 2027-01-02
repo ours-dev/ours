@@ -10,6 +10,11 @@
 #include <ustl/util/noncopyable.hpp>
 
 namespace ours::mm {
+// Every byte a thread is made of has a name: a gap is a padding member, sized to be renamed into
+// the next field that needs the room.
+#pragma clang diagnostic push
+#pragma clang diagnostic error "-Wpadded"
+
 /// The stack a thread runs on in the kernel. An interrupt taken there runs on it too.
 ///
 /// It grows down, and nothing is ever mapped in the GUARD_SIZE bytes below it. So a thread that runs
@@ -68,6 +73,7 @@ class Stack final {
     VirtAddr m_base;
     usize m_size;
 };
+#pragma clang diagnostic pop
 
 } // namespace ours::mm
 
