@@ -14,6 +14,7 @@
 #include <ustl/collections/intrusive/slist_hook.hpp>
 #include <ustl/option.hpp>
 #include <ustl/result.hpp>
+#include <ustl/traits/const_like.hpp>
 
 #include <array>
 #include <functional>
@@ -148,15 +149,11 @@ class Slist final {
     }
 
     [[nodiscard]]
-    constexpr auto front() noexcept -> ustl::Option<T &> {
-        const auto node = NodeTraits::get_next(header());
-        return node == end_node() ? ustl::NONE : ustl::some_ref(*ValueTraits::to_value_ptr(node));
-    }
-
-    [[nodiscard]]
-    constexpr auto front() const noexcept -> ustl::Option<T const &> {
-        const auto node = NodeTraits::get_next(header());
-        return node == end_node() ? ustl::NONE : ustl::some_ref(*ValueTraits::to_value_ptr(node));
+    constexpr auto front(this auto &self) noexcept
+        -> ustl::Option<ustl::traits::ConstLike<decltype(self), T> &> {
+        const auto node = NodeTraits::get_next(self.header());
+        return node == self.end_node() ? ustl::NONE
+                                       : ustl::some_ref(*ValueTraits::to_value_ptr(node));
     }
 
     constexpr auto push_front(T &value) noexcept -> void {
@@ -629,11 +626,6 @@ class Slist final {
         if constexpr (PackedOptions::CONSTANT_TIME_SIZE) {
             m_size -= count;
         }
-    }
-
-    [[nodiscard]]
-    constexpr auto header() noexcept -> NodePtr {
-        return PointerTraits<NodePtr>::pointer_to(m_header);
     }
 
     [[nodiscard]]

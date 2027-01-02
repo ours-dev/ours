@@ -105,6 +105,7 @@ cpp_interface("headers") {
     "include/ustl/rc.hpp",
     "include/ustl/result.hpp",
     "include/ustl/source_location.hpp",
+    "include/ustl/traits/const_like.hpp",
     "include/ustl/traits/integral_constant.hpp",
     "include/ustl/traits/invoke_args.hpp",
     "include/ustl/traits/ptr.hpp",
@@ -166,6 +167,11 @@ if (is_host_toolchain) {
 
   host_test("set-any-hook-test") {
     sources = [ "test/set_any_hook_test.cpp" ]
+    deps = [ ":headers" ]
+  }
+
+  host_test("direct-memory-test") {
+    sources = [ "test/direct_memory_test.cpp" ]
     deps = [ ":headers" ]
   }
 
@@ -638,6 +644,7 @@ if (is_host_toolchain) {
       ":circular-slist-algorithms-test",
       ":common-slist-algorithms-headers-test",
       ":common-slist-algorithms-test",
+      ":direct-memory-test",
       ":dyn-test",
       ":enum-bits-test",
       ":foundation-headers-test",

@@ -145,6 +145,30 @@ static_assert(CONST_LOOKUPS<RBTree, RbValue>);
 static_assert(CONST_LOOKUPS<Avltree, AvlValue>);
 static_assert(CONST_LOOKUPS<Splaytree, SplayValue>);
 
+// The same functions on a container that is not const hand out an element that can be written.
+template <typename Container, typename Value>
+constexpr auto FINDS_MUTABLE =
+    std::same_as<decltype(std::declval<Container &>().find(std::declval<Value const &>())),
+                 ustl::Option<Value &>>;
+template <typename Tree, typename Value>
+constexpr auto MUTABLE_LOOKUPS =
+    FINDS_MUTABLE<Tree, Value> &&
+    std::same_as<decltype(std::declval<Tree &>().lower_bound(std::declval<Value const &>())),
+                 ustl::Option<Value &>> &&
+    std::same_as<decltype(std::declval<Tree &>().upper_bound(std::declval<Value const &>())),
+                 ustl::Option<Value &>>;
+
+static_assert(MUTABLE_LOOKUPS<Bstree, TreeValue>);
+static_assert(MUTABLE_LOOKUPS<RBTree, RbValue>);
+static_assert(MUTABLE_LOOKUPS<Avltree, AvlValue>);
+static_assert(MUTABLE_LOOKUPS<Splaytree, SplayValue>);
+static_assert(FINDS_MUTABLE<Sgtree, TreeValue>);
+static_assert(FINDS_MUTABLE<Treap, TreeValue>);
+static_assert(FINDS_MUTABLE<Hashtable, HashValue>);
+static_assert(std::same_as<decltype(std::declval<List &>().front()), ustl::Option<ListValue &>>);
+static_assert(std::same_as<decltype(std::declval<List &>().back()), ustl::Option<ListValue &>>);
+static_assert(std::same_as<decltype(std::declval<Slist &>().front()), ustl::Option<SlistValue &>>);
+
 /// One member keyed `key` in an otherwise empty tree, looked up through a
 /// const reference: each lookup must find the member itself, or nothing.
 template <typename Tree, typename Value>

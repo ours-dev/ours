@@ -14,6 +14,7 @@
 #include <ustl/collections/intrusive/rbtree_algorithms.hpp>
 #include <ustl/collections/intrusive/set_hook.hpp>
 #include <ustl/option.hpp>
+#include <ustl/traits/const_like.hpp>
 
 #include <functional>
 #include <iterator>
@@ -380,27 +381,20 @@ class RBTree final {
     }
 
     [[nodiscard]]
-    constexpr auto find(T const &value) noexcept -> ustl::Option<T &> {
-        const auto node = Algorithms::find(header(), value, NodeCompare{&m_compare});
-        return node == header() ? ustl::NONE : ustl::some_ref(*ValueTraits::to_value_ptr(node));
+    constexpr auto find(this auto &self, T const &value) noexcept
+        -> ustl::Option<ustl::traits::ConstLike<decltype(self), T> &> {
+        const auto node = Algorithms::find(self.header(), value, NodeCompare{&self.m_compare});
+        return node == self.header() ? ustl::NONE
+                                     : ustl::some_ref(*ValueTraits::to_value_ptr(node));
     }
 
     [[nodiscard]]
-    constexpr auto find(T const &value) const noexcept -> ustl::Option<T const &> {
-        const auto node = Algorithms::find(header(), value, NodeCompare{&m_compare});
-        return node == header() ? ustl::NONE : ustl::some_ref(*ValueTraits::to_value_ptr(node));
-    }
-
-    [[nodiscard]]
-    constexpr auto lower_bound(T const &value) noexcept -> ustl::Option<T &> {
-        const auto node = Algorithms::lower_bound(header(), value, NodeCompare{&m_compare});
-        return node == header() ? ustl::NONE : ustl::some_ref(*ValueTraits::to_value_ptr(node));
-    }
-
-    [[nodiscard]]
-    constexpr auto lower_bound(T const &value) const noexcept -> ustl::Option<T const &> {
-        const auto node = Algorithms::lower_bound(header(), value, NodeCompare{&m_compare});
-        return node == header() ? ustl::NONE : ustl::some_ref(*ValueTraits::to_value_ptr(node));
+    constexpr auto lower_bound(this auto &self, T const &value) noexcept
+        -> ustl::Option<ustl::traits::ConstLike<decltype(self), T> &> {
+        const auto node =
+            Algorithms::lower_bound(self.header(), value, NodeCompare{&self.m_compare});
+        return node == self.header() ? ustl::NONE
+                                     : ustl::some_ref(*ValueTraits::to_value_ptr(node));
     }
 
     template <typename Key, typename Compare>
@@ -422,15 +416,12 @@ class RBTree final {
     }
 
     [[nodiscard]]
-    constexpr auto upper_bound(T const &value) noexcept -> ustl::Option<T &> {
-        const auto node = Algorithms::upper_bound(header(), value, NodeCompare{&m_compare});
-        return node == header() ? ustl::NONE : ustl::some_ref(*ValueTraits::to_value_ptr(node));
-    }
-
-    [[nodiscard]]
-    constexpr auto upper_bound(T const &value) const noexcept -> ustl::Option<T const &> {
-        const auto node = Algorithms::upper_bound(header(), value, NodeCompare{&m_compare});
-        return node == header() ? ustl::NONE : ustl::some_ref(*ValueTraits::to_value_ptr(node));
+    constexpr auto upper_bound(this auto &self, T const &value) noexcept
+        -> ustl::Option<ustl::traits::ConstLike<decltype(self), T> &> {
+        const auto node =
+            Algorithms::upper_bound(self.header(), value, NodeCompare{&self.m_compare});
+        return node == self.header() ? ustl::NONE
+                                     : ustl::some_ref(*ValueTraits::to_value_ptr(node));
     }
 
     template <typename Key, typename Compare>
@@ -481,11 +472,6 @@ class RBTree final {
     }
 
   private:
-    [[nodiscard]]
-    constexpr auto header() noexcept -> NodePtr {
-        return PointerTraits<NodePtr>::pointer_to(m_header);
-    }
-
     [[nodiscard]]
     constexpr auto header() const noexcept -> NodePtr {
         return PointerTraits<NodePtr>::pointer_to(const_cast<Node &>(m_header));
