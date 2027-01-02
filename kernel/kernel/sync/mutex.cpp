@@ -9,10 +9,8 @@
 
 #include <arch/auto_interrupt_disabler.hpp>
 #include <arch/spin_hint.hpp>
-#include <concurrent/chain_lock.hpp>
 #include <gktl/counter.hpp>
 #include <gktl/defer.hpp>
-#include <kconcurrent/chain_lock_transaction.hpp>
 #include <ustl/option.hpp>
 
 using ours::mm::CpuLocal;
@@ -29,8 +27,6 @@ namespace {
 
     /// Mutex::give_ways().
     std::atomic<u64> GIVE_WAYS{0};
-
-    using Transaction = kconcurrent::ChainLockTransaction;
 
     /// One attempt of a contended acquire or release found a lock held by an
     /// older walk.
@@ -93,7 +89,7 @@ auto Mutex::acquire_common(Duration spining_duration,
     // The bare thread pointer, with no flag bits: the fast path takes only a
     // mutex that nobody holds, waits for or is on the way to, and leaves it so
     // that try_release() can take the fast path back out. A free mutex with
-    // bits is taken under the queue's lock (take_free_locked()).
+    // bits is taken under the queue's lock (take_or_park()).
     auto const new_mutex_state = static_cast<State>(reinterpret_cast<usize>(current_thread));
 
     {
@@ -225,37 +221,23 @@ Mutex::acquire_slowpath(Duration spining_duration, task::Thread *current_thread,
     }
 }
 
-/// One transaction: this thread's PI lock, the queue's, then (in the park) the
-/// holder's chain, the direction a walk goes, from a thread to the queue it
-/// waits in to that queue's owner. Each lock but the first is given up to an
-/// older walk that holds it and may be waiting for one this thread holds; the
-/// first is waited for, with nothing else held. Interrupts and preemption are
-/// off in an attempt and from a park's last unlock to its switch, and as the
-/// caller had them between two attempts.
-///
 /// Whether to take or to park is decided under the queue's lock, which the
 /// release that wakes holds while it decides what to publish: a release
-/// cannot fall between the look and the enqueue.
-TA_NO_THREAD_SAFETY_ANALYSIS
+/// cannot fall between the look and the enqueue. OwnedWaitQueue::park_with()
+/// owns the ChainLockTransaction, lock ordering, finalize(), and backoff.
 auto Mutex::take_or_park(task::Thread *current_thread, WokenFrom &woken_from, bool const may_spin)
     -> Attempt {
+    using task::OwnedWaitQueue;
+    bool const woken = woken_from.is_some();
+
     // What an attempt came to when it ended without queuing the thread.
     ustl::Option<Attempt> settled;
-    auto const attempt =
-        [&]() TA_NO_THREAD_SAFETY_ANALYSIS -> Transaction::Result<ustl::Option<Status>> {
-        auto &pi_lock = current_thread->get_pi_lock().lock();
-        auto &queue_lock = m_waiters.get_lock().lock();
+    State state = State::Available;
+    State claimed_state = State::Available;
+    bool claiming_owner = false;
 
-        ChainGuard pi_guard{pi_lock};
-        if (auto const result = queue_lock.acquire_in_chain(); result != ChainLock::Result::Ok) {
-            DEBUG_ASSERT(result == ChainLock::Result::Backoff,
-                         "a thread does not park in a queue it holds");
-            count_give_way();
-            return Transaction::Action::Backoff;
-        }
-
-        bool const woken = woken_from.is_some();
-        auto state = m_state.load(std::memory_order_relaxed);
+    auto const decide = [&]() -> OwnedWaitQueue::ParkDecision {
+        state = m_state.load(std::memory_order_relaxed);
         while (true) {
             auto *const owner = get_holder_from(state);
             if (owner == nullptr) {
@@ -263,17 +245,32 @@ auto Mutex::take_or_park(task::Thread *current_thread, WokenFrom &woken_from, bo
                     // Reserved for the woken waiter: park, with no holder to name.
                     break;
                 }
-                // Taken again as the new holder's, in the order a walk takes it.
-                pi_guard.release();
-                auto const taken = take_free_locked(current_thread, woken, state);
-                queue_lock.release();
-                if (taken) {
-                    record_initial_assigned_cpu();
-                    settled = ustl::some(Attempt::Taken);
-                    return ustl::some(Status::Ok);
+                // A thread that waited takes the bits away with it, all but Contended for
+                // those still queued. One that did not leaves them: the woken waiter is still
+                // on its way.
+                auto new_mutex_state = static_cast<State>(reinterpret_cast<usize>(current_thread));
+                if (!woken) {
+                    new_mutex_state |= state & (State::Contended | State::Woken);
+                } else if (!m_waiters.is_empty()) {
+                    new_mutex_state |= State::Contended;
                 }
-                count_give_way();
-                return Transaction::Action::Backoff;
+
+                if (m_waiters.is_empty()) {
+                    if (m_state.compare_exchange_strong(state, new_mutex_state,
+                                                        std::memory_order_acquire,
+                                                        std::memory_order_relaxed)) {
+                        record_initial_assigned_cpu();
+                        settled = ustl::some(Attempt::Taken);
+                        return OwnedWaitQueue::ParkDecision::done(Status::Ok);
+                    }
+                    continue;
+                }
+
+                // With waiters queued, Contended is set and no fast path can move m_state under
+                // the queue's lock. Claim queue ownership in this transaction and publish on commit.
+                claimed_state = new_mutex_state;
+                claiming_owner = true;
+                return OwnedWaitQueue::ParkDecision::claim_owner();
             }
 
             // Held, and there may be spinning left to go back to. A woken waiter
@@ -299,28 +296,27 @@ auto Mutex::take_or_park(task::Thread *current_thread, WokenFrom &woken_from, bo
             }
             state = wanted;
             if (spins_on) {
-                queue_lock.release();
                 settled = ustl::some(Attempt::Again);
-                return ustl::some(Status::Ok);
+                return OwnedWaitQueue::ParkDecision::done(Status::Ok);
             }
             break;
         }
 
-        // The holder's chain, and the old owner of the queue's if that is someone
-        // else. On a lock an older walk holds, everything goes back and the
-        // transaction begins again; Contended stays set, which costs the holder
-        // one release through the slow path that finds nobody to wake.
-        auto const locked =
-            m_waiters.lock_for_park_and_assign_owner_locked(current_thread, get_holder_from(state));
-        if (!locked) {
-            queue_lock.release();
-            count_give_way();
-            return Transaction::Action::Backoff;
-        }
-        Transaction::finalize();
+        claiming_owner = false;
+        task::WaiterState::Place const *const place = woken ? &*woken_from : nullptr;
+        return OwnedWaitQueue::ParkDecision::park(get_holder_from(state), place);
+    };
 
-        task::WaiterState::Place place{};
-        task::WaiterState::Place const *kept = nullptr;
+    auto const on_commit = [&]() -> void {
+        if (claiming_owner) {
+            [[maybe_unused]]
+            auto const taken = m_state.compare_exchange_strong(
+                state, claimed_state, std::memory_order_acquire, std::memory_order_relaxed);
+            DEBUG_ASSERT(taken, "a queued Mutex changed under the queue's lock");
+            record_initial_assigned_cpu();
+            settled = ustl::some(Attempt::Taken);
+            return;
+        }
         if (woken) {
             // No longer on its way. Only now that the park cannot be turned back:
             // until this thread is queued, no release can look, for the queue's
@@ -331,16 +327,12 @@ auto Mutex::take_or_park(task::Thread *current_thread, WokenFrom &woken_from, bo
                 m_state.exchange((state & ~State::Woken) | State::Contended | State::Handoff,
                                  std::memory_order_release);
             DEBUG_ASSERT(before == state, "a woken waiter's Mutex changed under the queue's lock");
-            place = *woken_from;
-            kept = &place;
         }
-
-        return m_waiters.park_and_assign_owner_locked(current_thread, time::Deadline::infinite(),
-                                                      *locked, task::Interruptible::No, kept);
     };
 
     auto const status =
-        task::OwnedWaitQueue::park(current_thread, time::Deadline::infinite(), attempt);
+        m_waiters.park_with(current_thread, time::Deadline::infinite(), task::Interruptible::No,
+                            decide, on_commit, count_give_way);
     if (settled) {
         return *settled;
     }
@@ -355,35 +347,6 @@ auto Mutex::take_or_park(task::Thread *current_thread, WokenFrom &woken_from, bo
     }
     woken_from = ustl::some(current_thread->waiter_state().place());
     return Attempt::Woken;
-}
-
-/// The queue gets its owner before the state names the holder: a lock on the
-/// way may refuse, and then nothing has been written. With waiters in the
-/// queue Contended is set and the Mutex free, so nothing moves the state under
-/// this lock; without them it may be all zeroes and go to a fast path first.
-///
-/// A thread that waited takes the bits away with it, all but Contended for
-/// those still queued. One that did not leaves them: the woken waiter is still
-/// on its way.
-TA_NO_THREAD_SAFETY_ANALYSIS
-auto Mutex::take_free_locked(task::Thread *current_thread, bool const woken, State state) -> bool {
-    auto new_mutex_state = static_cast<State>(reinterpret_cast<usize>(current_thread));
-    if (!woken) {
-        new_mutex_state |= state & (State::Contended | State::Woken);
-    } else if (!m_waiters.is_empty()) {
-        new_mutex_state |= State::Contended;
-    }
-
-    // What the queued weigh reaches the holder, as if they had parked behind
-    // it.
-    if (!m_waiters.is_empty() && !m_waiters.assign_owner_locked(current_thread)) {
-        return false;
-    }
-
-    auto const taken = m_state.compare_exchange_strong(
-        state, new_mutex_state, std::memory_order_acquire, std::memory_order_relaxed);
-    DEBUG_ASSERT(taken || m_waiters.is_empty(), "a queued Mutex changed under the queue's lock");
-    return taken;
 }
 
 /// The uncontended release: the bare owner pointer back to Available.
@@ -431,7 +394,6 @@ auto Mutex::try_release(Thread *current_thread) -> State {
 /// figure: it takes no lock back on waking, so nothing of it is written after
 /// that. The queue's lock goes last, after which nothing here touches the mutex
 /// (see ~Mutex()).
-TA_NO_THREAD_SAFETY_ANALYSIS
 auto Mutex::release_slowpath(Thread *current_thread, State old_mutex_state) -> void {
     DEBUG_ASSERT(get_holder_from(old_mutex_state) == current_thread,
                  "a mutex is released by the thread that holds it");
@@ -451,61 +413,47 @@ auto Mutex::release_slowpath(Thread *current_thread, State old_mutex_state) -> v
         }
     };
 
-    // Interrupts off because the queue's lock is a spin lock the timeout
-    // handler can take from interrupt context. Preemption off from the
-    // publish to the wake: between the two the mutex is waited for by a thread
-    // nobody has woken yet, and after a hand-off held by it. It also keeps the
-    // woken thread, and the one this thread's lost weight may now let ahead of
-    // it, from preempting it while it holds the locks.
-    auto const attempt = [&]() TA_NO_THREAD_SAFETY_ANALYSIS -> Transaction::Result<> {
-        ChainGuard const queue_guard{m_waiters.get_lock().lock()};
-        old_mutex_state = m_state.load(std::memory_order_relaxed);
-        // Stable under the lock: only the woken waiter clears it, holding it.
-        bool const on_its_way = !!(old_mutex_state & State::Woken);
-        usize max_wake = 1;
-        if (on_its_way) {
-            max_wake = 0;
-        }
-        auto threads =
-            m_waiters.lock_for_wake_operation_locked<Thread::UnparkList>(max_wake, default_hook);
-        if (!threads) {
-            count_give_way();
-            return Transaction::Action::Backoff;
-        }
-
-        Transaction::finalize();
-
-        auto option = task::OwnedWaitQueue::WakeOption::None;
-        if (on_its_way) {
-            publish(State::Contended | State::Woken, State::Handoff);
-        } else if (threads->empty()) {
-            publish(State::Available, State::Available);
-        } else if (!!(old_mutex_state & State::Handoff)) {
-            // The thread to wake is still in the queue until the wake, so it
-            // is counted there.
-            auto *const new_owner = &*threads->front();
-            auto new_mutex_state = static_cast<State>(reinterpret_cast<usize>(new_owner));
-            if (m_waiters.size() > 1) {
-                new_mutex_state |= State::Contended;
+    bool on_its_way = false;
+    bool handed_over = false;
+    auto _ = m_waiters.wake_with(
+        [&]() -> task::OwnedWaitQueue::WakePlan {
+            old_mutex_state = m_state.load(std::memory_order_relaxed);
+            // Stable under the lock: only the woken waiter clears it, holding it.
+            on_its_way = !!(old_mutex_state & State::Woken);
+            return {.max_wake = on_its_way ? usize{0} : usize{1}, .hook = &default_hook};
+        },
+        [&](task::OwnedWaitQueue::WakeBatchView const &batch) -> task::OwnedWaitQueue::WakeOption {
+            handed_over = false;
+            if (on_its_way) {
+                publish(State::Contended | State::Woken, State::Handoff);
+                return task::OwnedWaitQueue::WakeOption::None;
             }
-            publish(new_mutex_state, State::Available);
-            option = task::OwnedWaitQueue::WakeOption::AssignOwner;
-        } else {
+            if (batch.empty()) {
+                publish(State::Available, State::Available);
+                return task::OwnedWaitQueue::WakeOption::None;
+            }
+            if (!!(old_mutex_state & State::Handoff)) {
+                // The thread to wake is still in the queue until the wake, so it
+                // is counted there.
+                auto new_mutex_state = static_cast<State>(reinterpret_cast<usize>(batch.front));
+                if (m_waiters.size() > 1) {
+                    new_mutex_state |= State::Contended;
+                }
+                publish(new_mutex_state, State::Available);
+                handed_over = true;
+                return task::OwnedWaitQueue::WakeOption::AssignOwner;
+            }
             publish(State::Contended | State::Woken, State::Available);
-        }
-
-        auto const woken_onto =
-            m_waiters.wake_threads_locked(std::move(*threads), default_hook, option);
-        // Known only from the wake, which picks the CPU. A contender on that
-        // CPU would otherwise spin in the way of the holder it waits for; and
-        // the releaser itself may be that contender, before the new holder has
-        // run at all. A thread woken to compete holds nothing.
-        if (option == task::OwnedWaitQueue::WakeOption::AssignOwner) {
-            record_handed_over_cpu(woken_onto);
-        }
-        return Transaction::Done{};
-    };
-    Transaction::until_done(lockdep::IrqSaveAndPreemptDisable, attempt);
+            return task::OwnedWaitQueue::WakeOption::None;
+        },
+        [&](CpuNum const woken_onto) {
+            // Known only from the wake, which picks the CPU. Written while the queue's lock is
+            // still held so ~Mutex() cannot destroy this before the store completes.
+            if (handed_over) {
+                record_handed_over_cpu(woken_onto);
+            }
+        },
+        count_give_way);
 }
 
 auto Mutex::is_locked() const -> bool {

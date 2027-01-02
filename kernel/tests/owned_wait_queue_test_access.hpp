@@ -128,6 +128,17 @@ struct OwnedWaitQueueTestAccess {
     static auto walks_ended_by_a_wake() -> u64 {
         return OwnedWaitQueue::walks_ended_by_a_wake();
     }
+
+    static auto lock_for_park_and_assign_owner_or_backoff(OwnedWaitQueue &queue, Thread *curr,
+                                                          Thread *new_owner) {
+        return queue.lock_for_park_and_assign_owner_or_backoff(curr, new_owner);
+    }
+
+    template <typename Locked>
+    static auto cancel_park_and_assign_owner_locked(OwnedWaitQueue &queue, Thread *curr,
+                                                    Locked const &locked) -> void {
+        queue.cancel_park_and_assign_owner_locked(curr, locked);
+    }
 };
 } // namespace ours::task
 

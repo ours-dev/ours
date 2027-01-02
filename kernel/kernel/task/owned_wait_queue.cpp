@@ -391,33 +391,45 @@ TA_NO_THREAD_SAFETY_ANALYSIS auto OwnedWaitQueue::wake_threads_locked(UnparkThre
 /// assign_owner(): a timeout takes the queue's lock from interrupt context,
 /// and a thread woken here may outrank the waker on its CPU.
 TA_NO_THREAD_SAFETY_ANALYSIS
-auto OwnedWaitQueue::wake_threads(usize const max_wake, INotifyRequeueHook &hook,
-                                  WakeOption const option) -> usize {
+auto OwnedWaitQueue::wake_with(WakePlanFn const plan_fn, WakeCommitFn const commit_fn,
+                               AfterWakeFn const after_wake, OnBackoff const on_backoff) -> usize {
     verify_owned();
-    ASSERT(option != WakeOption::AssignOwner || max_wake <= 1,
-           "a wake that assigns the owner wakes one thread");
 
     return Transaction::until_done(
         lockdep::IrqSaveAndPreemptDisable,
         [&]() TA_NO_THREAD_SAFETY_ANALYSIS -> Transaction::Result<usize> {
             ChainGuard const queue_guard{node_lock(*this)};
-            auto threads = lock_for_wake_operation_locked<Thread::UnparkList>(max_wake, hook);
+            auto const plan = plan_fn();
+            DEBUG_ASSERT(plan.hook != nullptr, "a wake plan must supply a hook");
+
+            auto threads =
+                lock_for_wake_operation_locked<Thread::UnparkList>(plan.max_wake, *plan.hook);
             if (!threads) {
+                if (on_backoff) {
+                    on_backoff();
+                }
                 return Transaction::Action::Backoff;
             }
             Transaction::finalize();
 
-            auto const woken = threads->size();
-            wake_threads_locked(std::move(*threads), hook, option);
-            return woken;
+            auto const count = threads->size();
+            Thread *const front = count != 0 ? &*threads->front() : nullptr;
+            auto const option = commit_fn(WakeBatchView{.count = count, .front = front});
+            auto const woken_onto = wake_threads_locked(std::move(*threads), *plan.hook, option);
+            if (after_wake) {
+                after_wake(woken_onto);
+            }
+            return count;
         });
 }
 
-template auto
-OwnedWaitQueue::lock_for_wake_operation_locked<Thread::UnparkList>(usize, INotifyRequeueHook &)
-    -> ustl::Option<Thread::UnparkList>;
-template auto OwnedWaitQueue::wake_threads_locked(Thread::UnparkList, INotifyRequeueHook &,
-                                                  WakeOption) -> CpuNum;
+auto OwnedWaitQueue::wake_threads(usize const max_wake, INotifyRequeueHook &hook,
+                                  WakeOption const option) -> usize {
+    ASSERT(option != WakeOption::AssignOwner || max_wake <= 1,
+           "a wake that assigns the owner wakes one thread");
+    return wake_with([max_wake, &hook] { return WakePlan{.max_wake = max_wake, .hook = &hook}; },
+                     [option](WakeBatchView const &) { return option; });
+}
 
 /// Both halves of an ownership edge run under the owner thread's PI lock:
 /// the list they splice into is that thread's outgoing edge set in the
@@ -581,23 +593,6 @@ auto OwnedWaitQueue::assign_owner(Thread *new_owner) -> Status {
             take_new_owner_locked(replacement, true);
             return Status::Ok;
         });
-}
-
-TA_NO_THREAD_SAFETY_ANALYSIS
-auto OwnedWaitQueue::assign_owner_locked(Thread *const new_owner) -> bool {
-    verify_owned();
-    DEBUG_ASSERT(node_lock(*this).is_held(), "an owner is assigned under the queue's lock");
-    DEBUG_ASSERT(m_owner == nullptr && new_owner == Thread::Current::get(),
-                 "the running thread takes a queue that has no owner");
-
-    // The running thread waits on nothing, so its chain cannot come back here.
-    auto locked = lock_for_owner_replacement(new_owner, nullptr, UnfitOwner::Refuse);
-    if (locked.is_err()) {
-        DEBUG_ASSERT(locked.unwrap_err() == ReplacementError::Backoff);
-        return false;
-    }
-    take_new_owner_locked(locked.unwrap(), true);
-    return true;
 }
 
 /// Three cases, by what happens to the owner, each taking its locks in the
@@ -868,7 +863,6 @@ auto OwnedWaitQueue::park_and_assign_owner_locked(Thread *const curr,
     // The owner is assigned whether the thread parks or not: it named the
     // owner, and coming back at once does not take that back.
     take_new_owner_locked(locked, owner_changes);
-    queue_lock.release();
 
     if (status != Status::Ok) {
         return ustl::some(status);
@@ -892,30 +886,66 @@ auto OwnedWaitQueue::cancel_park_and_assign_owner_locked(Thread *const curr,
     }
 }
 
-/// The whole park, as the one transaction the two halves are written for. It ends once the thread
-/// is queued, and park() takes it from there.
 TA_NO_THREAD_SAFETY_ANALYSIS
-auto OwnedWaitQueue::park_and_assign_owner(Thread *const curr, Thread *const new_owner,
-                                           time::Deadline const &deadline,
-                                           Interruptible const interruptible) -> Status {
+auto OwnedWaitQueue::park_with(Thread *const curr, time::Deadline const &deadline,
+                               Interruptible const interruptible, ParkDecide const decide,
+                               ParkCommit const on_commit, OnBackoff const on_backoff) -> Status {
     verify_owned();
     DEBUG_ASSERT(curr == Thread::Current::get());
 
     auto const attempt =
         [&]() TA_NO_THREAD_SAFETY_ANALYSIS -> Transaction::Result<ustl::Option<Status>> {
         ChainGuard const pi_guard{node_lock(*curr)};
-        auto const locked = lock_for_park_and_assign_owner_or_backoff(curr, new_owner);
-        if (!locked) {
-            // An older walk holds a lock on the way and may be waiting for
-            // this thread's.
-            PARK_GIVE_WAYS.fetch_add(1, std::memory_order_relaxed);
+        ChainGuard queue_guard{node_lock(*this), ChainGuard::DEFER};
+        if (!queue_guard.acquire_or_backoff()) {
+            if (on_backoff) {
+                on_backoff();
+            }
             return Transaction::Action::Backoff;
         }
-        Transaction::finalize();
 
-        return park_and_assign_owner_locked(curr, deadline, *locked, interruptible);
+        auto const decision = decide();
+        switch (decision.action) {
+            case ParkDecision::Action::Done:
+                return ustl::some(decision.status);
+            case ParkDecision::Action::ClaimOwner:
+                DEBUG_ASSERT(m_owner == nullptr && curr->waiter_state().wait_queue() == nullptr,
+                             "the running thread takes an unowned queue");
+                Transaction::finalize();
+                Self::begin_propagate(*this, *curr, ADD_SINGLE_EDGE_OP);
+                if (on_commit) {
+                    on_commit();
+                }
+                return ustl::some(Status::Ok);
+            case ParkDecision::Action::Park: {
+                auto const locked = lock_for_park_and_assign_owner_locked(curr, decision.owner);
+                if (!locked) {
+                    if (on_backoff) {
+                        on_backoff();
+                    }
+                    return Transaction::Action::Backoff;
+                }
+                Transaction::finalize();
+                if (on_commit) {
+                    on_commit();
+                }
+                return park_and_assign_owner_locked(curr, deadline, *locked, interruptible,
+                                                    decision.place, decision.mode);
+            }
+        }
+        unreachable();
     };
     return park(curr, deadline, attempt);
+}
+
+/// The whole park, as the one transaction the two halves are written for. It ends once the thread
+/// is queued, and park() takes it from there.
+auto OwnedWaitQueue::park_and_assign_owner(Thread *const curr, Thread *const new_owner,
+                                           time::Deadline const &deadline,
+                                           Interruptible const interruptible) -> Status {
+    return park_with(
+        curr, deadline, interruptible, [new_owner] { return ParkDecision::park(new_owner); }, {},
+        [] { PARK_GIVE_WAYS.fetch_add(1, std::memory_order_relaxed); });
 }
 
 auto OwnedWaitQueue::park_give_ways() -> u64 {
