@@ -24,6 +24,7 @@
 #include <ours/object/vma_dispatcher.hpp>
 #include <ours/object/vmo_dispatcher.hpp>
 
+#include <concepts>
 #include <type_traits>
 #include <utility>
 
@@ -94,54 +95,46 @@ namespace {
 
     static_assert(!std::is_polymorphic_v<Dispatcher>, "Dispatcher must not have a vtable");
     static_assert(validate_registry(DispatcherRegistry{}));
+
     // The base's own hook is private, so only a class that has one of its own answers.
     template <typename Concrete>
-        struct HasOwnOnZeroHandles: std::bool_constant < requires(Concrete &concrete) {
-        concrete.on_zero_handles();
-    }>{};
+    concept HasOwnOnZeroHandles = requires(Concrete &concrete) { concrete.on_zero_handles(); };
 
     template <typename Concrete>
-    struct HasOwnRelatedKoid
-        : std::bool_constant<!std::is_same_v<decltype(&Concrete::related_koid),
-                                             decltype(&Dispatcher::related_koid)>> {};
+    concept HasOwnRelatedKoid =
+        !std::same_as<decltype(&Concrete::related_koid), decltype(&Dispatcher::related_koid)>;
 
     template <typename Concrete>
-    struct HasOwnMintTarget
-        : std::bool_constant<!std::is_same_v<decltype(&Concrete::mint_target),
-                                             decltype(&Dispatcher::mint_target)>> {};
+    concept HasOwnMintTarget =
+        !std::same_as<decltype(&Concrete::mint_target), decltype(&Dispatcher::mint_target)>;
 
-    template <typename>
-    struct AlwaysMatch: std::true_type {};
-
-    // Compile-time filtered dispatch over the dense 0..COUNT-1 kind index.
-    // Non-matching entries vanish via `if constexpr`, turning sparse hooks
-    // (mint_target = 1 type, related_koid = 4 types) into direct comparisons
-    // with zero jump table and zero indirect branches.
-    template <usize Index, template <typename> typename Predicate, typename Self, typename Fn,
-              typename Fallback>
+    // Calls |fn| with |self| as the class that |kind| names, or |fallback| when |fn| does not take
+    // that class. The constraint on |fn|'s parameter says which classes have the hook, and the
+    // others leave no code: a hook of few classes (mint_target = 1, related_koid = 4) is a few
+    // direct comparisons, with no jump table and no indirect branch.
+    template <typename Self, typename Fn, typename Fallback>
     FORCE_INLINE
     auto dispatch_matching(DispatcherKind const kind, Self &self, Fn &&fn, Fallback &&fallback)
         -> decltype(auto) {
-        if constexpr (Index == DispatcherRegistry::COUNT) {
-            return fallback();
-        } else {
-            using RawConcrete = DispatcherRegistry::ConcreteAt<Index>;
-            if constexpr (Predicate<RawConcrete>::value) {
-                if (kind == static_cast<DispatcherKind>(Index)) {
-                    using Concrete =
-                        std::conditional_t<std::is_const_v<Self>, RawConcrete const, RawConcrete>;
+        constexpr auto [... INDICES] = std::make_index_sequence<DispatcherRegistry::COUNT>{};
+        template for (constexpr usize INDEX: {INDICES...}) {
+            using RawConcrete = DispatcherRegistry::ConcreteAt<INDEX>;
+            using Concrete =
+                std::conditional_t<std::is_const_v<Self>, RawConcrete const, RawConcrete>;
+            if constexpr (std::invocable<Fn &, Concrete &>) {
+                if (kind == static_cast<DispatcherKind>(INDEX)) {
                     return fn(static_cast<Concrete &>(self));
                 }
             }
-            return dispatch_matching<Index + 1, Predicate>(kind, self, fn, fallback);
         }
+        return fallback();
     }
 } // namespace
 
 auto Dispatcher::on_zero_handles() -> void {
-    dispatch_matching<0, HasOwnOnZeroHandles>(
+    dispatch_matching(
         kind(), *this,
-        []<typename Concrete>(Concrete &concrete) -> void {
+        []<HasOwnOnZeroHandles Concrete>(Concrete &concrete) -> void {
             static_assert(std::is_same_v<decltype(concrete.on_zero_handles()), void>,
                           "on_zero_handles() must return void");
             concrete.on_zero_handles();
@@ -154,9 +147,9 @@ auto Dispatcher::outlives_its_holders() const -> bool {
 }
 
 auto Dispatcher::related_koid() const -> KoId {
-    return dispatch_matching<0, HasOwnRelatedKoid>(
+    return dispatch_matching(
         kind(), *this,
-        []<typename Concrete>(Concrete const &concrete) -> KoId {
+        []<HasOwnRelatedKoid Concrete>(Concrete const &concrete) -> KoId {
             static_assert(std::is_same_v<decltype(concrete.related_koid()), KoId>,
                           "related_koid() must be const and return KoId");
             return concrete.related_koid();
@@ -165,9 +158,9 @@ auto Dispatcher::related_koid() const -> KoId {
 }
 
 auto Dispatcher::mint_target() -> ustl::Arc<Dispatcher> {
-    return dispatch_matching<0, HasOwnMintTarget>(
+    return dispatch_matching(
         kind(), *this,
-        []<typename Concrete>(Concrete &concrete) -> ustl::Arc<Dispatcher> {
+        []<HasOwnMintTarget Concrete>(Concrete &concrete) -> ustl::Arc<Dispatcher> {
             static_assert(std::is_same_v<decltype(concrete.mint_target()), ustl::Arc<Dispatcher>>,
                           "mint_target() must return ustl::Arc<Dispatcher>");
             return concrete.mint_target();
@@ -179,7 +172,7 @@ auto Dispatcher::rc_destroy(Dispatcher *const object) noexcept -> void {
     auto const kind = object->kind();
     DEBUG_ASSERT(std::to_underlying(kind) < DispatcherRegistry::COUNT, "corrupt dispatcher kind {}",
                  std::to_underlying(kind));
-    dispatch_matching<0, AlwaysMatch>(
+    dispatch_matching(
         kind, *object,
         []<typename Concrete>(Concrete &concrete) noexcept -> void { concrete.~Concrete(); },
         []() noexcept -> void { std::unreachable(); });
