@@ -147,4 +147,4 @@ Written by `./ours ticket`; do not edit.
 | T-0141 | Low | done | 2027-03-03 | agents/antigravity/park-tx | kernel/task | Promote WaitQueueBase::park to public WaitQueueBase::park_transaction and drop using WaitQueueBase::park from OwnedWaitQueue |
 | T-0142 | Medium | done | 2027-01-16 | agents/antigravity/sched-discipline | kernel/task | Introduce ours::task::sched::Discipline, thread-only CBS PI (Option A), and remove Scheduler::Pi |
 | T-0143 | Medium | done | 2027-01-16 | agents/antigravity/sched-discipline | kernel/task | Move scheduler internals (ISchedule, FairScheduler, DeadlineScheduler, queue options) into ours::task::sched |
-| T-0144 | Medium | claimed | 2027-01-16 | agents/antigravity/sched-discipline | kernel/task | Retire ISchedule, split per-CPU FairRunQueue/DeadlineRunQueue data from global 15-method sched::Discipline |
+| T-0144 | Medium | done | 2027-01-16 | agents/antigravity/sched-discipline | kernel/task | Retire ISchedule, split per-CPU FairRunQueue/DeadlineRunQueue data from global 15-method sched::Discipline |
