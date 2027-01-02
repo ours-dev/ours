@@ -9,6 +9,8 @@
 #include <ours/mm/vm_fault.hpp>
 #include <ours/status.hpp>
 
+#include <atomic>
+
 #include <gktl/canary.hpp>
 #include <ustl/collections/intrusive/list.hpp>
 #include <ustl/limits.hpp>
@@ -114,9 +116,11 @@ class VmMapping final: public VmAreaOrMapping {
     auto populate_resident(VmObjectPaged &vmo, MmuFlags access) -> Status;
 
     /// One pass of a Commit, from |done| bytes into the mapping, which it moves on.
+    /// |gen| tracks range-change invalidations across ShouldWait so any eviction, unmap
+    /// or clone that touched the mapping while sleeping causes [0, done) to be re-verified.
     /// ShouldWait asks the caller to wait on |request| and come back.
-    auto commit_pages(VmObjectPaged &vmo, MmuFlags access, MultiPageRequest &request, usize &done)
-        -> Status;
+    auto commit_pages(VmObjectPaged &vmo, MmuFlags access, MultiPageRequest &request, usize &done,
+                      u64 &gen) -> Status;
 
     /// Runs |op| with the locks of the object this mapping shows: its pages' and
     /// its list of mappings'. Whatever changes the mapping's range, offset,
@@ -208,6 +212,10 @@ class VmMapping final: public VmAreaOrMapping {
     /// either.
     usize m_vmo_ofs;
     ProtectionRanges m_protection_ranges;
+
+    /// Bumped whenever range_change_locked_object() unmaps or removes write on an
+    /// overlapping range, so commit_pages() detects changes across a ShouldWait sleep.
+    std::atomic<u64> m_range_change_gen{0};
 
     /// On the object's list of mappings, and on a RetiredMappings after that.
     ustl::collections::intrusive::ListMemberHook<> m_list_hook;

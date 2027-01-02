@@ -35,6 +35,7 @@ Makes room for |n| elements in all, allocating exactly that if there is less.
 **Returns**
 
 - Ok: capacity() is at least |n|
+- CapacityOverflow when |n| exceeds what this vector's allocator can address
 - the allocator's Error
 
 ## ustl::collections::Vec::try_resize
@@ -70,12 +71,33 @@ this vector.
 - the element; a pointer, because Result holds no reference
 - the allocator's Error
 
+## ustl::collections::Vec::try_emplace_back_with
+
+```cpp
+template <typename Hint, typename... Args>
+    requires AllocatorFor<A, T, Hint> && std::is_constructible_v<T, Args &&...>
+auto try_emplace_back_with(Hint const hint, Args &&...args) noexcept -> Result<pointer, Error>;
+```
+
+Constructs an element at the end from |args|, passing |hint| to the allocator
+when growing.
+
+**Behavior**
+
+|args| may refer to an element of this vector.
+
+**Returns**
+
+- the element; a pointer, because Result holds no reference
+- the allocator's Error
+
 ## ustl::collections::Vec::try_insert
 
 ```cpp
 template <typename... Hints>
-    requires AllocatorFor<A, T, Hints...> && std::is_nothrow_move_assignable_v<T>
-auto try_insert(size_type const index, value_type value, Hints const... hints) noexcept
+    requires AllocatorFor<A, T, Hints...> && std::is_copy_constructible_v<T> &&
+             std::is_nothrow_move_assignable_v<T>
+auto try_insert(size_type const index, value_type const &value, Hints const... hints) noexcept
     -> Result<pointer, Error>;
 ```
 
@@ -84,11 +106,8 @@ Puts |value| before the element at |index|; at size(), this is try_push_back().
 **Returns**
 
 - the element
-- the allocator's Error
-
-**Preconditions**
-
-- |index| is at most size()
+- InvArgs when |index| exceeds size()
+- the allocator's Error, leaving |value| untouched
 
 ## ustl::collections::Vec::erase
 

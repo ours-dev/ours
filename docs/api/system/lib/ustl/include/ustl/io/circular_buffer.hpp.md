@@ -16,31 +16,57 @@ must never block its producer -- an IRQ handler feeding scancodes drops the
 stalest input instead of the newest.
 
 Default construction allocates nothing, so an instance can live as a static
-object built before the heap exists; call `resize()` once the allocator is up to
-give it capacity. Until then the buffer holds nothing and every push is
+object built before the heap exists; call `try_resize()` once the allocator is
+up to give it capacity. Until then the buffer holds nothing and every push is
 discarded.
 
 As in ustl::collections::Vec, only the elements the ring holds exist; the
 storage around them is raw.
 
-## ustl::io::CircularBuffer::resize
+## ustl::io::CircularBuffer::try_resize
 
 ```cpp
-auto resize(size_type capacity) noexcept -> Result<void, collections::Error>;
+template <typename... Hints>
+    requires collections::AllocatorFor<A, T, Hints...>
+[[nodiscard]]
+auto try_resize(size_type const capacity, Hints const... hints) noexcept
+    -> Result<void, collections::Error>;
 ```
 
-Gives the buffer a new capacity, discarding whatever it held. The contents are
-dropped rather than migrated because a ring that has wrapped has no meaningful
-order to preserve across a resize, and the one caller does this during init
+Gives the buffer a new capacity, discarding whatever it held.
+
+**Behavior**
+
+contents are dropped rather than migrated because a ring that has wrapped has no
+meaningful order to preserve across a resize, and callers do this during init
 while the buffer is empty.
+
+**Returns**
+
+- Ok: capacity() is |capacity|
+- the allocator's Error, leaving the buffer unchanged
+
+## ustl::io::CircularBuffer::emplace_back
+
+```cpp
+template <typename... Args>
+    requires std::is_constructible_v<T, Args &&...>
+auto emplace_back(Args &&...args) noexcept -> void;
+```
+
+Constructs an element at the back from |args|, dropping the oldest element if
+the ring is full.
+
+**Behavior**
+
+overwriting is the defined behaviour of a full ring, not a failure; a push into
+a buffer that has no capacity yet is silently discarded.
 
 ## ustl::io::CircularBuffer::push_back
 
 ```cpp
-auto push_back(value_type const &value) noexcept -> void;
+auto push_back(value_type const &value) noexcept -> void
+    requires std::is_copy_constructible_v<T>;
 ```
 
-Appends |value|, dropping the oldest element if the ring is full. Returns
-nothing on purpose: overwriting is the defined behaviour of a full ring, not a
-failure. A push into a buffer that has no capacity yet -- see the class comment
--- is silently discarded.
+Appends |value|, dropping the oldest element if the ring is full.

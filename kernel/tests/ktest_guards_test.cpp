@@ -200,6 +200,17 @@ namespace {
         EXPECT_EQ(returned, 42);
     }
 
+    KTEST(KtestThreadGroup, JoiningWithMaxDurationDoesNotOverflowDeadline) {
+        ktest::ThreadGroup threads;
+        auto *const thread = threads.spawn(
+            "ktest/max-limit", [](void *) -> i32 { return 7; }, nullptr, task::DEFAULT_PRIORITY);
+        ASSERT_NONNULL(thread);
+        auto _ = thread->resume();
+        auto returned = i32{0};
+        ASSERT_OK(threads.join(thread, &returned, Duration::max()));
+        EXPECT_EQ(returned, 7);
+    }
+
     /// The soft affinity and the base profile too, and one knob of each kind of range.
     KTEST(KtestEnvironment, TheGuardPutsBackWhatATestChanged) {
         auto &self = *Thread::Current::get();

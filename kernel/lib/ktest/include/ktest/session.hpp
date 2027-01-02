@@ -17,6 +17,7 @@
 #include <ktest/run_stage.hpp>
 #include <ktest/summary.hpp>
 
+#include <atomic>
 #include <span>
 #include <string_view>
 #include <utility>
@@ -68,12 +69,11 @@ class Run {
     /// every return from the command.
     class Entry final {
       public:
-        explicit Entry(Run &run) : m_run(&run), m_entered(!run.m_running) {
-            run.m_running = true;
-        }
+        explicit Entry(Run &run)
+            : m_run(&run), m_entered(!run.m_running.exchange(true, std::memory_order_acq_rel)) {}
         ~Entry() {
             if (m_entered) {
-                m_run->m_running = false;
+                m_run->m_running.store(false, std::memory_order_release);
             }
         }
         Entry(Entry const &) = delete;
@@ -382,7 +382,7 @@ class Run {
     FailureLines m_reporter{m_services};
     RunPlan m_plan{};
     Summary m_summary{};
-    bool m_running{false};
+    std::atomic<bool> m_running{false};
     usize m_order[MAX_SHUFFLE_TESTS]{};
     char m_shuffle_text[MAX_SHUFFLE_TESTS * 4 + 1]{};
     char m_seed_text[2 + 16 + 1]{};

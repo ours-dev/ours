@@ -60,6 +60,9 @@
 #include <ours/mm/vm_object_paged.hpp>
 #include <ours/mm/vm_page_splice_list.hpp>
 #include <ours/mm/vmm.hpp>
+#include <ours/object/job_dispatcher.hpp>
+#include <ours/object/process_dispatcher.hpp>
+#include <ours/object/vma_dispatcher.hpp>
 #include <ours/sync/event.hpp>
 #include <ours/sync/mutex.hpp>
 #include <ours/task/thread.hpp>
@@ -776,6 +779,17 @@ namespace {
         return thread;
     }
 
+    /// Puts a zero marker at page |index| of |vmo|'s own pages.
+    ///
+    /// The analysis cannot tie the node's lock to the one add_zero_marker_locked()
+    /// requires; it is held from the guard to the end.
+    TA_NO_THREAD_SAFETY_ANALYSIS
+    auto mark_zero(mm::VmObjectPaged &vmo, usize const index) -> bool {
+        auto &node = const_cast<ustl::Arc<mm::VmCowPages> &>(vmo.cow_pages());
+        Guard guard{node->lock(), node->lock_order()};
+        return node->add_zero_marker_locked(index) == Status::Ok;
+    }
+
     /// A mapping made with Commit over pages nobody has supplied.
     auto check_commit(mm::VmAspace &aspace, Rig &rig) -> void {
         constexpr u64 P = PAGE_SIZE;
@@ -837,12 +851,31 @@ namespace {
             EXPECT_TRUE(elsewhere.is_ok() && root->unmap(where + 4 * P, P) == Status::Ok,
                         "the rest of the address space can be used meanwhile");
 
+            auto seen_in_walk = [&](VirtAddr const target) -> bool {
+                struct Probe {
+                    VirtAddr target;
+                    bool found = false;
+                } probe{target, false};
+                auto const status = aspace.for_each_node(
+                    &probe, [](void *const ctx, mm::VmAreaOrMapping &node, usize) {
+                        auto &p = *static_cast<Probe *>(ctx);
+                        if (node.is_mapping() && node.base() == p.target) {
+                            p.found = true;
+                        }
+                    });
+                EXPECT_OK(status);
+                return probe.found;
+            };
+            EXPECT_FALSE(seen_in_walk(where),
+                         "for_each_node hides a mapping that is still Publishing");
+
             EXPECT_TRUE(supply(*vmo, P, P) == Status::Ok, "page 1 is supplied");
             auto const done = thread != nullptr && finish(thread, source);
             EXPECT_TRUE(done && waiting.status == Status::Ok && in_tables(aspace, where) &&
                             in_tables(aspace, where + P) && provider.nr_queued() == 0 &&
                             aspace.find_mapping(where, &found) == Status::Ok,
                         "the commit succeeds, with both pages in the page tables");
+            EXPECT_TRUE(seen_in_walk(where), "for_each_node exposes the mapping once it is Active");
             found.reset();
             Access reader{.va = where + P};
             auto *const read = start(&aspace, &reader);
@@ -851,6 +884,78 @@ namespace {
                         "and the supplied bytes are read through it");
             EXPECT_TRUE(root->unmap(where, 2 * P) == Status::Ok && !in_tables(aspace, where + P),
                         "it is unmapped as any other");
+        }
+
+        // INFO_PROCESS_MAPS hides Publishing mappings, and a concurrent zero-dedup eviction during
+        // ShouldWait causes Commit to re-verify [0, done) so earlier pages are never published
+        // absent.
+        {
+            object::KernelHandle<object::ProcessDispatcher> process;
+            object::KernelHandle<object::VmaDispatcher> proc_root;
+            auto proc_rights = Rights::None;
+            auto vma_rights = Rights::None;
+            auto root_job = object::JobDispatcher::root_job();
+            ASSERT_OK(object::ProcessDispatcher::create(root_job, "pagesource.maps", process,
+                                                        proc_rights, proc_root, vma_rights),
+                      "create a process to query INFO_PROCESS_MAPS");
+
+            Rig evict_rig;
+            ASSERT_OK(make_rig(&evict_rig), "make a source for eviction-during-commit check");
+            ustl::Arc<mm::VmObjectPaged> evict_vmo;
+            ASSERT_OK(mm::VmObjectPaged::with_source(evict_rig.source, mm::ALLOC_USER, 2 * P,
+                                                     mm::VmoFlags::Lazy, &evict_vmo),
+                      "make a 2-page VMO with a source");
+            EXPECT_TRUE(mark_zero(*evict_vmo, 0),
+                        "page 0 is a zero marker (ZeroFork on commit), page 1 is unsupplied");
+
+            auto proc_aspace = process.dispatcher()->aspace();
+            auto proc_vma = proc_aspace->root_vma();
+            auto const proc_where = proc_vma->base() + 16_mb;
+
+            auto const maps_contains = [&](VirtAddr const target) -> bool {
+                ktl::Vec<InfoMaps> records;
+                usize avail = 0;
+                EXPECT_OK(process.dispatcher()->get_maps(32, &records, &avail));
+                for (auto const &rec: records) {
+                    if (rec.type == InfoMapsType::Mapping &&
+                        rec.base == std::to_underlying(target)) {
+                        return true;
+                    }
+                }
+                return false;
+            };
+
+            Commit committing{
+                .area = proc_vma, .vmo = evict_vmo, .where = proc_where, .size = 2 * P};
+            auto *const thread = start(&committing);
+            auto const waited = poll_until([&] { return evict_rig.source->nr_raised() == 1; }) &&
+                                is(evict_rig.provider->take(), P, P);
+            EXPECT_TRUE(waited, "commit mapped page 0 and sleeps waiting for page 1");
+            EXPECT_FALSE(maps_contains(proc_where),
+                         "INFO_PROCESS_MAPS hides a mapping while it is Publishing");
+
+            PhysAddr pa0{};
+            mm::MmuFlags flags0{};
+            EXPECT_OK(proc_aspace->arch_aspace().query(proc_where, &pa0, &flags0),
+                      "page 0 was mapped during pass 1");
+            auto const evicted = const_cast<ustl::Arc<mm::VmCowPages> &>(evict_vmo->cow_pages())
+                                     ->dedup_zero_page(PgOff{0}, mm::phys_to_frame(pa0));
+            EXPECT_EQ(evicted, mm::VmCowPages::ReclaimResult::Evicted,
+                      "zero-dedup evicts page 0 while Commit sleeps on page 1");
+            EXPECT_FALSE(in_tables(*proc_aspace, proc_where),
+                         "page 0 was unmapped from the Publishing mapping");
+
+            EXPECT_OK(supply(*evict_vmo, P, P), "supply page 1 so Commit resumes");
+            auto const done = thread != nullptr && finish(thread, *evict_rig.source);
+            EXPECT_TRUE(done && committing.status == Status::Ok,
+                        "commit finishes after re-verifying [0, done)");
+            EXPECT_TRUE(in_tables(*proc_aspace, proc_where) &&
+                            in_tables(*proc_aspace, proc_where + P),
+                        "both page 0 and page 1 are present in the page tables after Commit");
+            EXPECT_TRUE(maps_contains(proc_where),
+                        "INFO_PROCESS_MAPS exposes the mapping once it is Active");
+            EXPECT_OK(proc_vma->unmap(proc_where, 2 * P));
+            process.dispatcher()->kill(0);
         }
 
         // The address space goes first.
@@ -945,17 +1050,6 @@ namespace {
                     "the resumed pin holds each page exactly once");
 
         auto _ = root->unmap(base, 2 * P);
-    }
-
-    /// Puts a zero marker at page |index| of |vmo|'s own pages.
-    ///
-    /// The analysis cannot tie the node's lock to the one add_zero_marker_locked()
-    /// requires; it is held from the guard to the end.
-    TA_NO_THREAD_SAFETY_ANALYSIS
-    auto mark_zero(mm::VmObjectPaged &vmo, usize const index) -> bool {
-        auto &node = const_cast<ustl::Arc<mm::VmCowPages> &>(vmo.cow_pages());
-        Guard guard{node->lock(), node->lock_order()};
-        return node->add_zero_marker_locked(index) == Status::Ok;
     }
 
     /// take_pages() out of an anonymous object and supply_pages() of what it

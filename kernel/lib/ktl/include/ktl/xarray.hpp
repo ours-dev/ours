@@ -185,14 +185,16 @@ namespace xarray {
 
       private:
         auto alloc_node() -> NodePtrMut {
-            return payload_.get_allocator().allocate();
+            return payload_.get_allocator().try_allocate(1).unwrap_or(nullptr);
         }
 
-        struct Payload: public Allocator {
+        struct Payload {
             auto get_allocator() -> Allocator & {
-                return *this;
+                return allocator;
             }
 
+            [[no_unique_address]]
+            Allocator allocator{};
             Entry entry;
         } payload_;
     };

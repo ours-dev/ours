@@ -68,6 +68,29 @@ namespace {
         }
     }
 
+    KTEST(CpuLocal, ObjectReadReadsCallingCpusField) {
+        struct Observed {
+            std::array<CpuNum, MAX_CPU> cpus{};
+            std::array<u32, MAX_CPU> seeds{};
+        } observed{};
+
+        IpiService::sync_exec(
+            Cpu::online_mask(),
+            [](void *const context) {
+                auto &out = *static_cast<Observed *>(context);
+                auto const id = Cpu::id();
+                out.cpus[id] = PINNED_OBJECTS.read<&PinnedToItsCpu::cpu>();
+                out.seeds[id] = PINNED_OBJECTS.read<&PinnedToItsCpu::seed>();
+            },
+            &observed);
+
+        Cpu::online_mask().for_each([&observed](CpuNum const cpu) {
+            EXPECT_EQ(observed.cpus[cpu], cpu, "read<Field>() reads the calling CPU's cpu field");
+            EXPECT_EQ(observed.seeds[cpu], SEED,
+                      "read<Field>() reads the calling CPU's seed field");
+        });
+    }
+
     KTEST(CpuLocal, OnlyThePossibleCpusHaveAUnit) {
         auto num_units = usize{0};
         mm::CpuLocal::for_each_unit([&num_units](CpuNum const cpu) {

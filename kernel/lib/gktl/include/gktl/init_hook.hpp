@@ -17,10 +17,13 @@
 /// Behavior: the descriptor is a constant. What the boot sorts is a table of pointers to the
 /// descriptors, since a constant object must not be written to.
 #define GKTL_INIT_HOOK(NAME, HOOK, LEVEL)                                                          \
+    static_assert((LEVEL) != ::gktl::InitLevel::Complete,                                          \
+                  "InitLevel::Complete runs no hooks: register at an earlier level");              \
     LINK_SECTION(".init.rodata.gktl.init_hook")                                                    \
-    FORCE_USED constexpr static gktl::InitHook const GKTL_INIT_HOOK_##NAME = {HOOK, LEVEL, #NAME}; \
+    FORCE_USED constexpr static ::gktl::InitHook const GKTL_INIT_HOOK_##NAME = {HOOK, LEVEL,       \
+                                                                                #NAME};            \
     LINK_SECTION(".init.data.gktl.init_hooks")                                                     \
-    FORCE_USED constinit static gktl::InitHook const *GKTL_INIT_HOOK_ENTRY_##NAME =                \
+    FORCE_USED constinit static ::gktl::InitHook const *GKTL_INIT_HOOK_ENTRY_##NAME =              \
         &GKTL_INIT_HOOK_##NAME;
 
 namespace gktl {

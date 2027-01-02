@@ -9,6 +9,7 @@
 #include <ktest/session.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <format>
 #include <source_location>
 #include <span>
@@ -202,6 +203,65 @@ TEST(KtestSession, ATestPublishedInsideAnotherLeavesItsResultsAlone) {
     EXPECT_FALSE(test.skipped());
     EXPECT_EQ(outer_reporter.names, std::vector<std::string>{"Outer"});
     EXPECT_EQ(inner_reporter.names, (std::vector<std::string>{"Inner", "Inner"}));
+}
+
+/// Thread-safe reporter used to stress publish/unpublish races against concurrent workers.
+class AtomicReporter final: public ::hsien::Reporter {
+  public:
+    auto report(::hsien::Failure const &) -> void override {
+        reported.fetch_add(1, std::memory_order_relaxed);
+    }
+    std::atomic<usize> reported{0};
+};
+
+TEST(KtestSession, ConcurrentUnpublishNeverDereferencesNullReporter) {
+    static AtomicReporter RACING_REPORTER;
+    RACING_REPORTER.reported.store(0, std::memory_order_relaxed);
+
+    auto &test = ktest::internal::ACTIVE_TEST;
+    std::atomic<bool> stop{false};
+    std::thread worker{[&] {
+        while (!stop.load(std::memory_order_acquire)) {
+            test.record_failure(std::source_location::current(), "racing failure");
+            test.skip("racing skip from worker");
+        }
+    }};
+
+    for (auto i = 0; i < 2000; ++i) {
+        ktest::internal::ActiveTest::Publish const published(test, "RacingTest", RACING_REPORTER);
+    }
+
+    stop.store(true, std::memory_order_release);
+    worker.join();
+}
+
+TEST(KtestSession, EntryIsMutuallyExclusiveAcrossThreads) {
+    static ktest::Run<FakeServices> CONCURRENT_RUN{FakeServices{}};
+    std::atomic<int> inside{0};
+    std::atomic<bool> overlap{false};
+    std::atomic<int> entered_count{0};
+
+    std::vector<std::thread> threads;
+    threads.reserve(4);
+    for (auto t = 0; t < 4; ++t) {
+        threads.emplace_back([&] {
+            for (auto i = 0; i < 1000; ++i) {
+                ktest::Run<FakeServices>::Entry const entry{CONCURRENT_RUN};
+                if (entry.entered()) {
+                    entered_count.fetch_add(1, std::memory_order_relaxed);
+                    if (inside.fetch_add(1, std::memory_order_acq_rel) != 0) {
+                        overlap.store(true, std::memory_order_release);
+                    }
+                    inside.fetch_sub(1, std::memory_order_acq_rel);
+                }
+            }
+        });
+    }
+    for (auto &thread: threads) {
+        thread.join();
+    }
+    EXPECT_FALSE(overlap.load(std::memory_order_acquire));
+    EXPECT_GT(entered_count.load(std::memory_order_relaxed), 0);
 }
 // NOLINTEND(modernize-use-trailing-return-type)
 

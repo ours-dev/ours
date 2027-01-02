@@ -79,5 +79,19 @@ TEST(InitSequence, AnEmptyTableRunsNothing) {
     sequence.advance_to(InitLevel::Complete);
     EXPECT_EQ(sequence.num_waiting(), 0U);
 }
+
+TEST(InitSequence, HookAtCompleteNeverRuns) {
+    RAN.clear();
+    static constexpr auto HOOKS = std::array{
+        InitHook{.fn = run<'p'>, .level = InitLevel::Platform, .name = "p"},
+        InitHook{.fn = run<'c'>, .level = InitLevel::Complete, .name = "c"},
+    };
+    auto table = std::array{HOOKS.data(), &HOOKS[1]};
+    auto sequence = InitSequence{table};
+
+    sequence.advance_to(InitLevel::Complete);
+    EXPECT_EQ(RAN, "p");
+    EXPECT_EQ(sequence.num_waiting(), 1U);
+}
 // NOLINTEND(modernize-use-trailing-return-type)
 } // namespace

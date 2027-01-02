@@ -98,9 +98,13 @@ class ActiveTest final {
             framework_error("an assertion ran with no test running");
             return;
         }
+        auto *const reporter = m_reporter.load(std::memory_order_acquire);
+        if (reporter == nullptr) {
+            framework_error("an assertion ran with no test running");
+            return;
+        }
         m_failed_checks.fetch_add(1, std::memory_order_relaxed);
-        m_reporter.load(std::memory_order_relaxed)
-            ->report({.test_name = name, .location = location, .message = message.data()});
+        reporter->report({.test_name = name, .location = location, .message = message.data()});
     }
 
     /// Marks the test skipped.
@@ -108,7 +112,7 @@ class ActiveTest final {
     /// Behavior: only the test's own thread may, since the others have no say in whether the
     /// machine can exercise it; from another it is a framework error.
     auto skip(std::string_view const reason) -> void {
-        if (m_name.load(std::memory_order_relaxed) == nullptr) {
+        if (m_name.load(std::memory_order_acquire) == nullptr) {
             framework_error("KTEST_SKIP ran with no test running");
             return;
         }
@@ -143,12 +147,23 @@ class ActiveTest final {
   private:
     auto set(char const *const name, ::hsien::Reporter *const reporter, void const *const owner,
              usize const failed_checks, bool const skipped, SkipReason const &skip_reason) -> void {
-        m_reporter.store(reporter, std::memory_order_relaxed);
+        if (name == nullptr) {
+            // Unpublish the name first so concurrent checkers stop seeing an active test before
+            // the reporter pointer is cleared.
+            m_name.store(nullptr, std::memory_order_release);
+            m_owner.store(owner, std::memory_order_relaxed);
+            m_failed_checks.store(failed_checks, std::memory_order_relaxed);
+            m_skipped = skipped;
+            m_skip_reason = skip_reason;
+            m_reporter.store(reporter, std::memory_order_release);
+            return;
+        }
+        m_reporter.store(reporter, std::memory_order_release);
         m_owner.store(owner, std::memory_order_relaxed);
         m_failed_checks.store(failed_checks, std::memory_order_relaxed);
         m_skipped = skipped;
         m_skip_reason = skip_reason;
-        // Last, so that a thread that finds the name finds its reporter.
+        // Last, so that a thread that finds the name finds its reporter and owner.
         m_name.store(name, std::memory_order_release);
     }
 

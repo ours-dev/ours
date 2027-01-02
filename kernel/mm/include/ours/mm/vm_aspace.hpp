@@ -92,13 +92,16 @@ class VmAspace final: public ustl::RefCounted<VmAspace, ustl::sync::ThreadSafePo
     /// given, under the space's lock.
     using NodeVisitor = void (*)(void *context, VmAreaOrMapping &node, usize depth);
 
-    /// Calls |visit| for the root area, at depth 1, and for every area and
-    /// mapping under it, depth first in address order (VmArea::TreeEnumerator),
-    /// all under the space's lock: the shape of a dump of the space. |visit|
-    /// runs with that lock held, so it must not copy to or from user memory,
-    /// allocate, or take any lock but an object's, which nests inside it; it
-    /// reads nodes, nothing else. BadState once the space is destroyed: its
-    /// root area is gone.
+    /// Calls |visit| for the root area at depth 1 and every active area and mapping under it,
+    /// depth first in address order, under the space's lock.
+    ///
+    /// Behavior: mappings still in State::Publishing are skipped. |visit| runs with the space's
+    /// lock held, so it must not copy to or from user memory, allocate, or take any lock other
+    /// than an object's, which nests inside it.
+    ///
+    /// Returns:
+    /// - Ok: every active node was visited
+    /// - BadState: the address space has been destroyed and its root area is gone
     auto for_each_node(void *context, NodeVisitor visit) -> Status;
 
     /// The mapping that holds |va|, into |out|, with a reference of its own,
