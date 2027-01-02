@@ -21,6 +21,7 @@ using Section = Traits::Section;
 
 constexpr u16 ET_REL = 1;
 constexpr u16 ET_EXEC = 2;
+constexpr u16 ET_DYN = 3;
 constexpr u16 ET_CORE = 4;
 
 template <typename T, usize Size>
@@ -141,7 +142,9 @@ auto make_big_endian_image_with_section() -> std::array<u8, 512> {
 auto make_big_endian_image_with_note_section() -> std::array<u8, 512> {
     auto image = make_big_endian_image_with_section();
     constexpr usize NOTE_OFFSET = 0x180;
-    constexpr usize NOTE_SIZE = 24;
+    // No name, so the one byte of descriptor follows the header, and is padded to a word.
+    constexpr usize DESCRIPTOR_OFFSET = NOTE_OFFSET + sizeof(eftl::elf::ElfNoteHeader);
+    constexpr usize NOTE_SIZE = sizeof(eftl::elf::ElfNoteHeader) + 4;
     constexpr usize SECTION_OFFSET = sizeof(Header) + sizeof(Section);
     put_big_endian_u32(image, SECTION_OFFSET + offsetof(Section, sh_type),
                        static_cast<u32>(eftl::elf::SectionType::Note));
@@ -149,7 +152,7 @@ auto make_big_endian_image_with_note_section() -> std::array<u8, 512> {
     put_big_endian_u32(image, NOTE_OFFSET, 0);
     put_big_endian_u32(image, NOTE_OFFSET + 4, 1);
     put_big_endian_u32(image, NOTE_OFFSET + 8, 7);
-    image[NOTE_OFFSET + 16] = 0xab;
+    image[DESCRIPTOR_OFFSET] = 0xab;
     return image;
 }
 
@@ -533,6 +536,7 @@ auto test_load_mapping_excludes_zero_fill() -> int {
 auto test_load_mapping_preserves_separate_file_backed_intervals() -> int {
     auto image = make_empty_image(ET_EXEC);
     auto header = make_header(ET_EXEC);
+    header.e_entry = 0x400100;
     header.e_phoff = sizeof(Header);
     header.e_phentsize = sizeof(Segment);
     header.e_phnum = 2;
@@ -787,42 +791,95 @@ auto test_elf32_resolves_extended_program_count() -> int {
 }
 
 auto test_runtime_parser_dispatches_elf64() -> int {
-    auto const image = make_empty_image(ET_EXEC);
+    Segment load{};
+    load.p_type = static_cast<u32>(eftl::elf::SegType::Load);
+    load.p_flags = static_cast<u32>(eftl::elf::SegPerms::Executable);
+    load.p_offset = 0x100;
+    load.p_vaddr = 0x400100;
+    load.p_filesz = 0x10;
+    load.p_memsz = 0x10;
+    load.p_align = 8;
+    auto const image = make_image_with_segment(ET_EXEC, load, 0x400104);
     auto const parsed = eftl::elf::Parser::parse(image.data(), image.size());
     if (parsed.is_err()) {
         return 1;
     }
-
-    auto const file = parsed.unwrap();
-    auto const structural = file.type() == ET_EXEC && file.native_image().is_none();
-    if (!structural) {
+    auto const &file = parsed.value();
+    if (file.type() != ET_EXEC || file.class_type() != eftl::elf::Class::Elf64) {
         return 2;
     }
     return 0;
 }
 
-auto test_runtime_parser_dispatches_elf32_without_program_table() -> int {
+auto test_runtime_binary_holds_its_own_file() -> int {
+    Segment load{};
+    load.p_type = static_cast<u32>(eftl::elf::SegType::Load);
+    load.p_memsz = 0x10;
+    auto const image = make_image_with_segment(ET_DYN, load);
+    auto const parsed = eftl::elf::Parser::parse(image.data(), image.size());
+    if (parsed.is_err()) {
+        return 1;
+    }
+    // The parser returned it by value and this copies it again: what it reads the file through
+    // has to have moved with it.
+    auto const binary = parsed.value();
+    auto const file = binary.with_impl([](auto const &images) {
+        return ustl::visit(
+            [](auto const &native) { return reinterpret_cast<uintptr_t>(&native.elf_file()); },
+            images);
+    });
+    auto const begin = reinterpret_cast<uintptr_t>(&binary);
+    if (file < begin || file >= begin + sizeof(binary)) {
+        return 2;
+    }
+    return 0;
+}
+
+auto test_runtime_parser_dispatches_elf32() -> int {
     using Traits32 = eftl::elf::Traits32;
     using Header32 = Traits32::Header;
+    using Segment32 = Traits32::Segment;
 
-    std::array<u8, sizeof(Header32)> image{};
+    std::array<u8, 512> image{};
     Header32 header{};
     std::memcpy(header.e_ident, eftl::elf::ELF_MAGIC, sizeof(eftl::elf::ELF_MAGIC));
     header.e_ident[4] = Traits32::ELF_CLASS;
     header.e_ident[5] = 1;
     header.e_ident[6] = 1;
-    header.e_type = ET_REL;
+    header.e_type = ET_DYN;
     header.e_version = 1;
     header.e_ehsize = sizeof(Header32);
-    std::memcpy(image.data(), &header, sizeof(header));
+    header.e_phoff = sizeof(Header32);
+    header.e_phentsize = sizeof(Segment32);
+    header.e_phnum = 1;
+    put(image, 0, header);
+    Segment32 load{};
+    load.p_type = static_cast<u32>(eftl::elf::SegType::Load);
+    load.p_offset = 0x100;
+    load.p_vaddr = 0x4100;
+    load.p_filesz = 0x10;
+    load.p_memsz = 0x10;
+    load.p_align = 4;
+    put(image, sizeof(Header32), load);
 
     auto const parsed = eftl::elf::Parser::parse(image.data(), image.size());
     if (parsed.is_err()) {
         return 1;
     }
-
-    if (parsed.unwrap().class_type() != eftl::elf::Class::Elf32) {
+    if (parsed.value().class_type() != eftl::elf::Class::Elf32 ||
+        parsed.value().imagebase() != 0x4100) {
         return 2;
+    }
+    return 0;
+}
+
+auto test_runtime_parser_rejects_what_cannot_be_loaded() -> int {
+    for (auto const type: {ET_REL, ET_EXEC}) {
+        auto const image = make_empty_image(type);
+        auto const parsed = eftl::elf::Parser::parse(image.data(), image.size());
+        if (parsed.is_ok() || parsed.unwrap_err() != eftl::elf::ParseError::NotLoadable) {
+            return 1;
+        }
     }
     return 0;
 }
@@ -934,9 +991,14 @@ auto main() -> int {
     if (auto const result = test_runtime_parser_dispatches_elf64(); result != 0) {
         return 120 + result;
     }
-    if (auto const result = test_runtime_parser_dispatches_elf32_without_program_table();
-        result != 0) {
+    if (auto const result = test_runtime_binary_holds_its_own_file(); result != 0) {
+        return 125 + result;
+    }
+    if (auto const result = test_runtime_parser_dispatches_elf32(); result != 0) {
         return 130 + result;
+    }
+    if (auto const result = test_runtime_parser_rejects_what_cannot_be_loaded(); result != 0) {
+        return 135 + result;
     }
     if (auto const result = test_runtime_parser_rejects_invalid_identity(); result != 0) {
         return 140 + result;

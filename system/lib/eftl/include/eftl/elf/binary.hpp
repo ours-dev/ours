@@ -1785,7 +1785,9 @@ class BasicImage final: public eftl::Binary {
         return ustl::some(static_cast<usize>(value));
     }
 
-    File const &m_file;
+    /// A copy: the file is a view of the input bytes, and an image that referred to one would
+    /// not survive its move.
+    File m_file;
     u64 m_image_base{0};
 };
 
@@ -1799,33 +1801,10 @@ auto FileImpl<Traits>::native_image() const noexcept -> ustl::Option<BasicImage<
 /// validates loadability, and returns a Binary that directly implements eftl::Binary.
 class Binary final: public eftl::Binary {
   public:
-    using FileVariant = ustl::Variant<FileImpl<Traits32>, FileImpl<Traits64>>;
     using ImageVariant = ustl::Variant<BasicImage<Traits32>, BasicImage<Traits64>>;
 
-    /// Constructs a Binary from a parsed FileImpl.  Creates the BasicImage
-    /// internally so the FileImpl outlives the BasicImage that references it.
-    explicit constexpr Binary(FileVariant file) noexcept
-        : m_file(std::move(file)), m_image(make_image(m_file)) {}
+    explicit constexpr Binary(ImageVariant image) noexcept : m_image(std::move(image)) {}
 
-  private:
-    [[nodiscard]]
-    static auto make_image(FileVariant const &file) -> ImageVariant {
-        return ustl::visit(
-            [](auto const &f) -> ImageVariant {
-                using Impl = std::remove_cvref_t<decltype(f)>;
-                if constexpr (std::is_same_v<Impl, FileImpl<Traits32>>) {
-                    return BasicImage<Traits32>::from(f).value();
-                } else {
-                    return BasicImage<Traits64>::from(f).value();
-                }
-            },
-            file);
-    }
-
-    FileVariant m_file;
-    ImageVariant m_image;
-
-  public:
     /// Invokes fn with the underlying typed BasicImage for advanced callers.
     template <typename F>
     [[nodiscard]]
@@ -1926,12 +1905,19 @@ class Binary final: public eftl::Binary {
                            m_image);
     }
 
-    /// Access the underlying typed FileImpl variant for advanced use.
+    /// Invokes fn with the underlying typed FileImpl.
     template <typename F>
     [[nodiscard]]
     auto with_file(F &&fn) const -> decltype(auto) {
-        return ustl::visit(std::forward<F>(fn), m_file);
+        return ustl::visit(
+            [&fn](auto const &img) -> decltype(auto) {
+                return std::forward<F>(fn)(img.elf_file());
+            },
+            m_image);
     }
+
+  private:
+    ImageVariant m_image;
 };
 } // namespace eftl::elf
 
