@@ -36,21 +36,36 @@ class DomainRegistry final {
     [[nodiscard]]
     auto unregister_domain(DomainId id) -> Status;
     [[nodiscard]]
-    auto domain_for(VIrqNum line, sync::RcuReadGuard const &guard) const -> Domain *;
+    auto domain_for(VIrqNum line, sync::RcuReadGuard const &guard [[clang::lifetimebound]]) const
+        -> Domain *;
+    auto domain_for(VIrqNum line, sync::RcuReadGuard const &&guard) const
+        -> Domain * = delete ("name the guard");
+
     [[nodiscard]]
-    auto find(DomainId id, sync::RcuReadGuard const &guard) const -> Domain *;
+    auto find(DomainId id, sync::RcuReadGuard const &guard [[clang::lifetimebound]]) const
+        -> Domain *;
+    auto find(DomainId id, sync::RcuReadGuard const &&guard) const
+        -> Domain * = delete ("name the guard");
+
     [[nodiscard]]
     auto irq_for_source(DomainId id, HIrqNum source, sync::RcuReadGuard const &guard) const
         -> VIrqNum;
+    auto irq_for_source(DomainId id, HIrqNum source, sync::RcuReadGuard const &&guard) const
+        -> VIrqNum = delete ("name the guard");
 
     [[nodiscard]]
-    auto find_line(VIrqNum line, sync::RcuReadGuard const &guard) const -> ktl::Result<Line *>;
+    auto find_line(VIrqNum line, sync::RcuReadGuard const &guard [[clang::lifetimebound]]) const
+        -> ktl::Result<Line *>;
+    auto find_line(VIrqNum line, sync::RcuReadGuard const &&guard) const
+        -> ktl::Result<Line *> = delete ("name the guard");
 
     /// Internal test seam for publication/reclamation checks. Production
     /// controller code can only dispatch through the endpoint.
     [[nodiscard]]
-    static auto published_domain(DomainEndpoint const &endpoint, sync::RcuReadGuard const &guard)
-        -> Domain *;
+    static auto published_domain(DomainEndpoint const &endpoint, sync::RcuReadGuard const &guard
+                                 [[clang::lifetimebound]]) -> Domain *;
+    static auto published_domain(DomainEndpoint const &endpoint, sync::RcuReadGuard const &&guard)
+        -> Domain * = delete ("name the guard");
 
   private:
     struct Entry {

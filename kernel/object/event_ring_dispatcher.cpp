@@ -461,7 +461,7 @@ auto EventRingDispatcher::place_group_locked(std::span<Message> const messages,
                                              EventRingReservation &answers) -> bool {
     auto *const badge = messages.front().badge;
     // The badge's own lock decides: a revocation finds the calls on the list, or is seen here.
-    if (badge != nullptr && !(*badge)->add_calls(calls)) {
+    if (badge != nullptr && !(*badge)->add_calls({}, calls)) {
         return false;
     }
     auto next_call = calls.begin();
@@ -505,7 +505,7 @@ auto EventRingDispatcher::end_calls_locked(std::span<CallSlot *const> const slot
                 rest, [&](CallSlot const *const slot) { return slot->call.badge == badge; }) -
             rest.begin());
         if (badge) {
-            badge->remove_calls(rest.first(same));
+            badge->remove_calls({}, rest.first(same));
         }
         rest = rest.subspan(same);
     }

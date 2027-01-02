@@ -64,7 +64,9 @@ class ChannelDispatcher final: public ChannelDispatcherBase {
               ustl::Box<MessagePacket> *out) -> Status;
 
     /// PeeredDispatcher's hooks, called under the shared lock.
+    TA_REQUIRES(peer_lock())
     auto on_zero_handles_locked() -> void;
+    TA_REQUIRES(peer_lock())
     auto on_peer_zero_handles_locked() -> void;
 
     ~ChannelDispatcher();

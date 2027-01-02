@@ -649,13 +649,14 @@ namespace {
         ClockEventDevice *global = nullptr;
     };
 
-    auto find_global(ClockEventDevice &device, void *context) -> bool {
-        auto &find = *static_cast<Find *>(context);
-        if (!device.is_failed() && device.has_feature(ClockEventDevice::Feature::Oneshot) &&
-            device.cpumask().count() > 1 && &device == time::global_clock_event()) {
-            find.global = &device;
-        }
-        return true;
+    auto find_global(Find &find) -> void {
+        ClockEventDevice::for_each_enrolled([&](ClockEventDevice &device) -> bool {
+            if (!device.is_failed() && device.has_feature(ClockEventDevice::Feature::Oneshot) &&
+                device.cpumask().count() > 1 && &device == time::global_clock_event()) {
+                find.global = &device;
+            }
+            return true;
+        });
     }
 
     /// Raises the fake device's interrupt here, which is the CPU that runs
@@ -693,7 +694,7 @@ namespace {
             KTEST_SKIP("kernel.time.oneshot is off");
         }
         Find find;
-        ClockEventDevice::for_each_enrolled(find_global, &find);
+        find_global(find);
         auto const num_cpus = Cpu::num_online_cpus();
         if (find.global == nullptr || num_cpus < 2) {
             KTEST_SKIP("needs a global timer device and a CPU besides the boot CPU");

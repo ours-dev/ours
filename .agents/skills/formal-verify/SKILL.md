@@ -1,6 +1,6 @@
 ---
 name: formal-verify
-description: Formal modeling and explicit-state verification workflow for high-risk kernel state machines, concurrency protocols, lock/wait-queue interleavings, reclamation races, and critical invariants using Python explicit-state model checking, TLA+, or Lean. Load when designing or auditing mechanisms where missed states, subtle races, deadlocks, lost wakeups, or invariant violations cannot be ruled out by unit tests or code inspection alone.
+description: Formal modeling and explicit-state verification workflow for high-risk kernel state machines, concurrency protocols, lock/wait-queue interleavings, reclamation races, and critical invariants using Python explicit-state model checking, TLA+, or Lean ("形式化验证", "模型检验", "TLA+ 建模", "穷举状态交错", "prove no deadlock or lost wakeup"). Load when missed states, subtle races, deadlocks, or lost wakeups cannot be ruled out by unit tests alone.
 ---
 
 # Formal Verification

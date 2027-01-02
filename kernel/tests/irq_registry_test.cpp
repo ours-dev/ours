@@ -118,14 +118,25 @@ namespace {
         return registry.irq_for_source(id, HIrqNum{hirqnum}, guard);
     }
 
-    auto owner_of(DomainRegistry const &registry, auto const virq) -> irq::Domain * {
+    auto owner_addr(DomainRegistry const &registry, auto const virq) -> usize {
         RcuReadGuard const guard;
-        return registry.domain_for(static_cast<VIrqNum>(virq), guard);
+        auto const *const domain = registry.domain_for(static_cast<VIrqNum>(virq), guard);
+        return std::bit_cast<usize>(domain);
     }
 
-    auto find_in(DomainRegistry const &registry, DomainId const id) -> irq::Domain * {
+    auto find_addr(DomainRegistry const &registry, DomainId const id) -> usize {
         RcuReadGuard const guard;
-        return registry.find(id, guard);
+        auto const *const domain = registry.find(id, guard);
+        return std::bit_cast<usize>(domain);
+    }
+
+    auto with_domain(DomainRegistry const &registry, DomainId const id, auto &&op) -> Status {
+        RcuReadGuard const guard;
+        auto *const domain = registry.find(id, guard);
+        if (domain == nullptr) {
+            return Status::NotFound;
+        }
+        return op(*domain);
     }
 
     /// Clean-up: the domains of a check are removed, so that a run leaves no
@@ -134,9 +145,9 @@ namespace {
         auto _ = registry.unregister_domain(id);
     }
 
-    auto slot_holds(DomainEndpoint const &slot, irq::Domain const *const table) -> bool {
+    auto slot_holds(DomainEndpoint const &slot, usize const table_addr) -> bool {
         RcuReadGuard const guard;
-        return DomainRegistry::published_domain(slot, guard) == table;
+        return reinterpret_cast<usize>(DomainRegistry::published_domain(slot, guard)) == table_addr;
     }
 
     struct ControllerInstance {
@@ -245,16 +256,16 @@ namespace {
                         virq_in(registry, DomainId{1}, 3) == VIrqNum{35},
                     "and the second a block above it, so the same pin has two different virqs");
 
-        auto *const table_a = find_in(registry, DomainId{1});
-        auto *const table_b = find_in(registry, DomainId{2});
-        EXPECT_TRUE(table_a != nullptr && table_b != nullptr && table_a != table_b,
+        auto const table_a = find_addr(registry, DomainId{1});
+        auto const table_b = find_addr(registry, DomainId{2});
+        EXPECT_TRUE(table_a != 0 && table_b != 0 && table_a != table_b,
                     "each domain has a table of its own");
-        EXPECT_TRUE(owner_of(registry, 32) == table_a && owner_of(registry, 35) == table_a &&
-                        owner_of(registry, 64) == table_b && owner_of(registry, 67) == table_b,
+        EXPECT_TRUE(owner_addr(registry, 32) == table_a && owner_addr(registry, 35) == table_a &&
+                        owner_addr(registry, 64) == table_b && owner_addr(registry, 67) == table_b,
                     "a virq finds the table of its domain, at both ends of the block");
-        EXPECT_TRUE(owner_of(registry, 36) == nullptr && owner_of(registry, 63) == nullptr &&
-                        owner_of(registry, 68) == nullptr && owner_of(registry, 0) == nullptr &&
-                        owner_of(registry, static_cast<u32>(VIrqNum::Invalid)) == nullptr,
+        EXPECT_TRUE(owner_addr(registry, 36) == 0 && owner_addr(registry, 63) == 0 &&
+                        owner_addr(registry, 68) == 0 && owner_addr(registry, 0) == 0 &&
+                        owner_addr(registry, static_cast<u32>(VIrqNum::Invalid)) == 0,
                     "and the hole between the blocks, past them, and the invalid number find none");
         EXPECT_TRUE(virq_in(registry, DomainId{9}, 0) == VIrqNum::Invalid &&
                         virq_in(registry, DomainId{1}, 99) == VIrqNum::Invalid,
@@ -288,7 +299,7 @@ namespace {
         EXPECT_TRUE(registry.register_domain(DomainId{1}, span(TWICE), CHIP, slot) ==
                         Status::AlreadyExists,
                     "a number given twice is refused");
-        EXPECT_TRUE(find_in(registry, DomainId{1}) == nullptr &&
+        EXPECT_TRUE(find_addr(registry, DomainId{1}) == 0 &&
                         virq_in(registry, DomainId{1}, 1) == VIrqNum::Invalid,
                     "and none of them keeps anything");
 
@@ -297,8 +308,7 @@ namespace {
         EXPECT_TRUE(registry.register_domain(DomainId{2}, span(ONE), CHIP, slot) ==
                         Status::BadState,
                     "a slot that holds a table is refused, in every build");
-        EXPECT_TRUE(find_in(registry, DomainId{2}) == nullptr,
-                    "and the refusal registered nothing");
+        EXPECT_TRUE(find_addr(registry, DomainId{2}) == 0, "and the refusal registered nothing");
         EXPECT_TRUE(registry.register_domain(DomainId{1}, span(ONE), CHIP, other) ==
                         Status::AlreadyExists,
                     "an id in use is refused");
@@ -339,16 +349,15 @@ namespace {
                     "an unknown id is NotFound");
         EXPECT_TRUE(registry.unregister_domain(DomainId::Root) == Status::NotSupported,
                     "Root is NotSupported");
-        EXPECT_TRUE(find_in(registry, DomainId::Root) != nullptr, "and stays registered");
+        EXPECT_TRUE(find_addr(registry, DomainId::Root) != 0, "and stays registered");
 
         auto const before = virq_in(registry, DomainId{2}, 0);
         EXPECT_TRUE(registry.unregister_domain(DomainId{2}) == Status::Ok, "a domain is removed");
-        EXPECT_TRUE(find_in(registry, DomainId{2}) == nullptr &&
-                        owner_of(registry, before) == nullptr &&
+        EXPECT_TRUE(find_addr(registry, DomainId{2}) == 0 && owner_addr(registry, before) == 0 &&
                         virq_in(registry, DomainId{2}, 0) == VIrqNum::Invalid &&
-                        slot_holds(slot_b, nullptr),
+                        slot_holds(slot_b, 0),
                     "its lookups and its slot find nothing");
-        EXPECT_TRUE(find_in(registry, DomainId{1}) != nullptr && owner_of(registry, 32) != nullptr,
+        EXPECT_TRUE(find_addr(registry, DomainId{1}) != 0 && owner_addr(registry, 32) != 0,
                     "the others are untouched");
         EXPECT_TRUE(registry.unregister_domain(DomainId{2}) == Status::NotFound,
                     "removing it again is NotFound");
@@ -358,7 +367,7 @@ namespace {
         auto const after = virq_in(registry, DomainId{2}, 0);
         EXPECT_TRUE(after != before &&
                         after >= static_cast<VIrqNum>(static_cast<u32>(before) + FOUR.size()) &&
-                        owner_of(registry, before) == nullptr,
+                        owner_addr(registry, before) == 0,
                     "in a block above everything given out; the dead block stays dead");
         drop(registry, DomainId{1});
         drop(registry, DomainId{2});
@@ -401,8 +410,8 @@ namespace {
                         virq_in(registry, DomainId{1}, 9) ==
                             static_cast<VIrqNum>(static_cast<u32>(first) + 2) &&
                         virq_in(registry, DomainId{1}, 3) == VIrqNum::Invalid &&
-                        owner_of(registry, static_cast<VIrqNum>(static_cast<u32>(first) + 3)) ==
-                            nullptr,
+                        owner_addr(registry, static_cast<VIrqNum>(static_cast<u32>(first) + 3)) ==
+                            0,
                     "has consecutive virqs for its pins, none for the pins it lacks, and none "
                     "past them");
 
@@ -411,8 +420,7 @@ namespace {
                     "another domain with a far pin is registered after it");
         auto const second = virq_in(registry, DomainId{2}, 0);
         EXPECT_TRUE(second >= static_cast<VIrqNum>(static_cast<u32>(first) + SPARSE.size()) &&
-                        owner_of(registry, first) == nullptr &&
-                        owner_of(registry, second) != nullptr,
+                        owner_addr(registry, first) == 0 && owner_addr(registry, second) != 0,
                     "in a block above the dead one, which still finds no table");
         EXPECT_TRUE(registry.register_domain(DomainId{3}, span(SPARSE), CHIP, slot_c) == Status::Ok,
                     "and a third like the first");
@@ -438,56 +446,69 @@ namespace {
         }
         auto const registered =
             permanent_registry->register_domain(DomainId{1}, span(TWO), CHIP, *leaked_slot);
-        auto *const table = find_in(*permanent_registry, DomainId{1});
+        auto const table_addr = find_addr(*permanent_registry, DomainId{1});
         auto const virq0 = virq_in(*permanent_registry, DomainId{1}, 0);
         auto const virq1 = virq_in(*permanent_registry, DomainId{1}, 1);
-        auto attached = Status::NotFound;
-        if (table != nullptr) {
-            attached = irq::with_line(*table, virq1, [&](irq::Line &resolved) {
+        auto const attached = with_domain(*permanent_registry, DomainId{1}, [&](irq::Domain &dom) {
+            return irq::with_line(dom, virq1, [&](irq::Line &resolved) {
                 return resolved.attach(permanent->action);
             });
-        }
+        });
         EXPECT_TRUE(registered == Status::Ok && attached == Status::Ok,
                     "a domain with a Permanent action on one line");
         EXPECT_TRUE(permanent_registry->unregister_domain(DomainId{1}) == Status::AlreadyBound,
                     "is not removed");
         Hooked probe(irq::RegistrationOptions::None, &hooked_cancel);
-        EXPECT_TRUE(find_in(*permanent_registry, DomainId{1}) == table &&
+        EXPECT_TRUE(find_addr(*permanent_registry, DomainId{1}) == table_addr &&
                         permanent->told.load() == 0 &&
-                        irq::with_line(*table, virq0,
-                                       [&](irq::Line &resolved) { return resolved.unmask(); }) ==
-                            Status::Ok &&
-                        irq::with_line(*table, virq0,
-                                       [&](irq::Line &resolved) {
-                                           return resolved.attach(probe.action);
-                                       }) == Status::Ok,
+                        with_domain(*permanent_registry, DomainId{1},
+                                    [&](irq::Domain &dom) {
+                                        return irq::with_line(dom, virq0, [&](irq::Line &resolved) {
+                                            return resolved.unmask();
+                                        });
+                                    }) == Status::Ok &&
+                        with_domain(*permanent_registry, DomainId{1},
+                                    [&](irq::Domain &dom) {
+                                        return irq::with_line(dom, virq0, [&](irq::Line &resolved) {
+                                            return resolved.attach(probe.action);
+                                        });
+                                    }) == Status::Ok,
                     "and works as before: no mark is left on its other line, and nothing was told");
-        auto _ = table->detach(probe.action); // Clean-up; the check above is the result.
+        auto _ = with_domain(*permanent_registry, DomainId{1}, [&](irq::Domain &dom) {
+            return dom.detach(probe.action);
+        }); // Clean-up; the check above is the result.
 
         Hooked hookless(irq::RegistrationOptions::None, nullptr);
         Hooked hooked(irq::RegistrationOptions::None, &hooked_cancel);
         auto const ok =
             registry.register_domain(DomainId{1}, span(TWO), CHIP, hookless_slot) == Status::Ok;
-        auto *const second = find_in(registry, DomainId{1});
         auto const v0 = virq_in(registry, DomainId{1}, 0);
         auto const v1 = virq_in(registry, DomainId{1}, 1);
         auto const both = ok &&
-                          irq::with_line(*second, v0,
-                                         [&](irq::Line &resolved) {
-                                             return resolved.attach(hooked.action);
-                                         }) == Status::Ok &&
-                          irq::with_line(*second, v1, [&](irq::Line &resolved) {
-                              return resolved.attach(hookless.action);
+                          with_domain(registry, DomainId{1},
+                                      [&](irq::Domain &dom) {
+                                          return irq::with_line(dom, v0, [&](irq::Line &resolved) {
+                                              return resolved.attach(hooked.action);
+                                          });
+                                      }) == Status::Ok &&
+                          with_domain(registry, DomainId{1}, [&](irq::Domain &dom) {
+                              return irq::with_line(dom, v1, [&](irq::Line &resolved) {
+                                  return resolved.attach(hookless.action);
+                              });
                           }) == Status::Ok;
         EXPECT_TRUE(both, "a domain with an action with a hook and one without");
         EXPECT_TRUE(registry.unregister_domain(DomainId{1}) == Status::AlreadyBound,
                     "is not removed either");
         EXPECT_TRUE(hooked.told.load() == 0 && hooked.action.is_attached() &&
-                        irq::with_line(*second, v0,
-                                       [&](irq::Line &resolved) { return resolved.unmask(); }) ==
-                            Status::Ok,
+                        with_domain(registry, DomainId{1},
+                                    [&](irq::Domain &dom) {
+                                        return irq::with_line(dom, v0, [&](irq::Line &resolved) {
+                                            return resolved.unmask();
+                                        });
+                                    }) == Status::Ok,
                     "its hooked action is left on its line, untold, and the line unmasks");
-        auto const dropped = second->detach(hookless.action);
+        auto const dropped = with_domain(
+            registry, DomainId{1}, [&](irq::Domain &dom) { return dom.detach(hookless.action); });
         EXPECT_TRUE(registry.unregister_domain(DomainId{1}) == Status::Ok,
                     "once the hookless action is gone it is removed");
         EXPECT_TRUE(dropped == Status::Ok && hooked.told.load() == 1 &&
@@ -507,13 +528,14 @@ namespace {
         Hooked *const all[] = {&one, &two, &three, &four};
 
         auto ready = registry.register_domain(DomainId{1}, span(FOUR), CHIP, slot) == Status::Ok;
-        auto *const table = find_in(registry, DomainId{1});
-        ready &= table != nullptr;
+        ready &= find_addr(registry, DomainId{1}) != 0;
         for (usize pin = 0; ready && pin < FOUR.size(); ++pin) {
-            ready &= irq::with_line(*table, virq_in(registry, DomainId{1}, static_cast<u32>(pin)),
-                                    [&](irq::Line &resolved) {
-                                        return resolved.attach(all[pin]->action);
-                                    }) == Status::Ok;
+            auto const virq = virq_in(registry, DomainId{1}, static_cast<u32>(pin));
+            ready &= with_domain(registry, DomainId{1}, [&](irq::Domain &dom) {
+                         return irq::with_line(dom, virq, [&](irq::Line &resolved) {
+                             return resolved.attach(all[pin]->action);
+                         });
+                     }) == Status::Ok;
         }
         EXPECT_TRUE(ready, "an action on each of four lines, the last without a hook");
         if (!ready) {
@@ -525,7 +547,8 @@ namespace {
                         one.action.is_attached() && two.action.is_attached() &&
                         three.action.is_attached() && four.action.is_attached(),
                     "and nothing was told or taken off");
-        auto const dropped = table->detach(four.action);
+        auto const dropped = with_domain(registry, DomainId{1},
+                                         [&](irq::Domain &dom) { return dom.detach(four.action); });
         EXPECT_TRUE(registry.unregister_domain(DomainId{1}) == Status::Ok,
                     "without it the domain is removed");
         EXPECT_TRUE(dropped == Status::Ok && one.told.load() == 1 && two.told.load() == 1 &&
@@ -601,7 +624,7 @@ namespace {
         // unpublished it, and it then waits for the reader.
         auto gone = false;
         while (time::SteadyClock::now() < give_up) {
-            if (find_in(*registry, DomainId{1}) == nullptr) {
+            if (find_addr(*registry, DomainId{1}) == 0) {
                 gone = true;
                 break;
             }
@@ -699,7 +722,8 @@ namespace {
                   "each registered and removed its id every round, none refused for an id nobody "
                   "held");
         EXPECT_EQ(overlaps, u32{0}, "and no two blocks given out overlap");
-        EXPECT_TRUE(!find_in(*registry, WRITERS[0].id) && !find_in(*registry, WRITERS[1].id),
+        EXPECT_TRUE(find_addr(*registry, WRITERS[0].id) == 0 &&
+                        find_addr(*registry, WRITERS[1].id) == 0,
                     "nothing is left registered");
     }
 

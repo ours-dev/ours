@@ -307,13 +307,14 @@ auto Handle::make_from_existing(ustl::Arc<Dispatcher> dispatcher, Rights const r
     return make_counted(std::move(dispatcher), rights, charge, {});
 }
 
-auto Handle::clone(Self const &source, Rights const rights) -> ustl::Box<Self> {
+auto Handle::clone(ustl::util::Key<HandleTable>, Self const &source, Rights const rights)
+    -> ustl::Box<Self> {
     DEBUG_ASSERT(source.has_rights(rights), "a clone may not widen its source's rights");
     return make_counted(source.m_dispatcher, rights, Charge::CurrentProcess, source.m_badge);
 }
 
-auto Handle::mint(Self const &source, ustl::Arc<Dispatcher> target, Rights const rights,
-                  ustl::Arc<Badge> badge) -> ustl::Box<Self> {
+auto Handle::mint(ustl::util::Key<HandleTable>, Self const &source, ustl::Arc<Dispatcher> target,
+                  Rights const rights, ustl::Arc<Badge> badge) -> ustl::Box<Self> {
     DEBUG_ASSERT(source.has_rights(rights), "a mint may not widen its source's rights");
     return make_counted(std::move(target), rights, Charge::CurrentProcess, std::move(badge));
 }
@@ -332,7 +333,7 @@ auto Handle::make_counted(ustl::Arc<Dispatcher> dispatcher, Rights const rights,
     return reservation.build(std::move(dispatcher), rights, std::move(badge));
 }
 
-auto Handle::narrow(Rights const rights) -> void {
+auto Handle::narrow(ustl::util::Key<HandleTable>, Rights const rights) -> void {
     DEBUG_ASSERT(table_koid() == 0, "a handle is narrowed while a table lends it out");
     DEBUG_ASSERT(has_rights(rights), "a handle is narrowed to rights it does not have");
     m_rights = rights;

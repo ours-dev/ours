@@ -27,7 +27,7 @@ struct ClockSourceTestAccess {
         }
         source.m_flags &= ~ClockSource::Flags::Enrolled;
 
-        auto *const best = ClockSource::select_best_source(false);
+        auto *const best = ClockSource::select_best_source(ClockSource::SelectPolicy::Any);
         if (best != nullptr &&
             best != ClockSource::CURRENT_CLKSRC.load(std::memory_order_relaxed)) {
             auto const status = SteadyClock::notify(best);

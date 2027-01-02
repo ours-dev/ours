@@ -6,9 +6,11 @@ Standing rules for coding agents in this repository.
 
 Agent-facing resources live under `.agents/`:
 
-- `.agents/skills/` — Project skills (`SKILL.md` per skill, at the top
-  level or under category subdirectories). This is the source of truth
-  for repository skills.
+- `.agents/skills/` — Project skills (`<name>/SKILL.md` directly at the
+  top level so every agent host discovers all skills without missing
+  nested folders). This is the source of truth for repository skills;
+  whenever you load one or more project skills, list them explicitly at
+  the start of your reply as `[skills: <name>, ...]`.
 - `.agents/tasks/` — Per-task working records under `<topic>/`. Follow
   `.agents/tasks/TEMPLATE.md` for document names and structure; accepted
   designs that outlive a task graduate to `docs/design/`. List them with
@@ -44,20 +46,29 @@ given by `--agent` or `OURS_AGENT`.
 ## Branches and Batching
 
 Branches follow a 5-tier model: `<type>/<task>` -> `batch/<name>` ->
-`develop` (latest daily integration trunk; falls back to newest
-`baseline/*` while `develop` does not yet exist) -> `main` (most
-qualified latest stable trunk, updated from `develop` after `--full` /
-CI green) -> `baseline/<YYYYMMDD>` (frozen milestone snapshot cut from
-`main` at stable stages).
+`develop` (latest daily integration trunk) -> `main` (most qualified
+latest stable trunk, updated from `develop` after `--full` / CI green)
+-> `baseline/<YYYYMMDD>` (frozen milestone snapshot cut from `main` at
+stable stages).
+
+**Mandatory worktree isolation:** never develop or commit new features,
+bug fixes, or refactors directly in the `develop` or `main` checkout.
+Before changing files for any new task, create an isolated worktree
+first (`./ours wt <type>/<task>` or `./ours wt batch/<name>`), which
+automatically links `prebuilt/`, wires the shared `ccache` build cache,
+and enables `.githooks`. Land back onto `develop` via `./ours merge`
+(`merge` skill); once a `develop` merge passes `--after`, automatically
+clean up merged clean worktrees/branches, run `./ours ticket sync` for
+any closed tickets, and push `origin/develop` without stopping to ask.
 
 When an agent takes a batch of multiple tasks (possibly dispatching
 parallel subagents), create one `batch/<name>` integration branch off
-`develop` (or current baseline). Every task in the batch merges into
-`batch/<name>` after task-level scoped verification — never directly
-into `develop` or `baseline/*` one by one. Only after all tasks in the
-batch have landed on `batch/<name>`, pull `develop` into `batch/<name>`
-once, run one batch-level verification (`./ours commit --base develop`),
-and merge `batch/<name>` back once via the `merge` skill.
+`develop`. Every task in the batch merges into `batch/<name>` after
+task-level scoped verification — never directly into `develop` one by
+one. Only after all tasks in the batch have landed on `batch/<name>`,
+pull `develop` into `batch/<name>` once, run one batch-level
+verification (`./ours commit --base develop`), and merge `batch/<name>`
+back once via the `merge` skill.
 
 ## Talking Loop
 

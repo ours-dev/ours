@@ -207,7 +207,9 @@ class MemoryWatchdog final {
     /// While one is alive the watchdog arms nothing: for a test that drives
     /// the PMM's gate and signal by hand. The guard is what lockdep records.
     /// It is dropped before the signal, so the woken thread can take the mutex.
-    class TA_SCOPED_CAPABILITY Hold final {
+    class [[nodiscard(
+        "name the hold so the watchdog stays paused for the scope")]] TA_SCOPED_CAPABILITY
+        Hold final {
       public:
         explicit Hold(MemoryWatchdog &watchdog) TA_ACQUIRE(watchdog.m_lock)
             : m_guard(watchdog.m_lock) {}

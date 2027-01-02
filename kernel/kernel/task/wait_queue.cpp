@@ -299,7 +299,7 @@ auto WaitQueueBase::handle_timeout(time::Timer *timer, Thread *thread) -> void {
 
 TA_NO_THREAD_SAFETY_ANALYSIS
 auto WaitQueue::park_thread(Thread *thread, time::Deadline deadline, ThreadSignals sigmask,
-                            Interruptible interruptible, ParkCheck const &check) -> Status {
+                            Interruptible interruptible, ParkCheck const check) -> Status {
     verify_type(Type::Plain);
 
     using Transaction = kconcurrent::ChainLockTransaction;
@@ -349,7 +349,7 @@ auto WaitQueue::assert_may_notify() -> void {
 /// Two halves. Under the queue's lock the waiters are committed: off the queue, with their status,
 /// so that no timeout can still claim one. They are woken with the lock dropped, because a wake
 /// takes the thread's PI lock, which is the outer of the two.
-auto WaitQueue::notify_up_to(usize const max_wake, Status const status, NotifyStep const &step)
+auto WaitQueue::notify_up_to(usize const max_wake, Status const status, NotifyStep const step)
     -> void {
     verify_type(Type::Plain);
     assert_may_notify();
@@ -370,11 +370,11 @@ auto WaitQueue::notify_up_to(usize const max_wake, Status const status, NotifySt
     Scheduler::unpark_thread(std::move(woken));
 }
 
-auto WaitQueue::notify_one_with(Status const status, NotifyStep const &step) -> void {
+auto WaitQueue::notify_one_with(Status const status, NotifyStep const step) -> void {
     notify_up_to(1, status, step);
 }
 
-auto WaitQueue::notify_all_with(Status const status, NotifyStep const &step) -> void {
+auto WaitQueue::notify_all_with(Status const status, NotifyStep const step) -> void {
     notify_up_to(ustl::NumericLimits<usize>::max(), status, step);
 }
 } // namespace ours::task

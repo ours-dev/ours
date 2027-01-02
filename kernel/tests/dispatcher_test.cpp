@@ -164,12 +164,11 @@ namespace {
         EXPECT_FALSE(static_cast<bool>(vmo));
 
         // remove_as<Wrong> leaves the handle in the table.
-        ustl::Box<Handle> removed;
-        EXPECT_EQ(table->remove_as<PortDispatcher>(uandle, &removed), Status::BadType);
-        EXPECT_FALSE(static_cast<bool>(removed));
+        auto wrong = table->remove_as<PortDispatcher>(uandle);
+        EXPECT_TRUE(wrong.is_err() && wrong.unwrap_err() == Status::BadType);
 
-        EXPECT_EQ(table->remove_as<VmoDispatcher>(uandle, &removed), Status::Ok);
-        EXPECT_TRUE(static_cast<bool>(removed));
+        auto removed = table->remove_as<VmoDispatcher>(uandle);
+        EXPECT_TRUE(removed.is_ok() && static_cast<bool>(*removed));
     }
 
     KTEST(Dispatcher, StaticLifecycleDispatch) {
@@ -279,18 +278,25 @@ namespace {
     KTEST(Dispatcher, AHandleDroppedOnAFailureLeavesALiveObjectAlone) {
         Ends ends;
         ASSERT_TRUE(ends.make(), "make a channel");
-        auto const live = Handle::make(std::move(ends.held), ends.rights, Handle::Charge::Nobody);
+        auto const end = ends.held.dispatcher();
+        auto table = ustl::Arc<HandleTable>::adopt(new (mm::ALLOC_KERNEL) HandleTable());
+        ASSERT_TRUE(static_cast<bool>(table), "make a table for duplicate()");
+        auto const dup_rights = ends.rights | Rights::Duplicate;
+        auto live = Handle::make(std::move(ends.held), dup_rights, Handle::Charge::Nobody);
         ASSERT_TRUE(static_cast<bool>(live), "the kernel's holder becomes a handle");
-        EXPECT_EQ(live->dispatcher()->handle_count(), 1u, "in its place, not beside it");
+        EXPECT_EQ(end->handle_count(), 1u, "in its place, not beside it");
+        auto const live_uandle = table->add(std::move(live));
 
         // What bti_pin and uandle_duplicate do when the value cannot be written out.
         {
-            auto const copy = Handle::clone(*live, ends.rights);
-            auto const other = Handle::make_from_existing(live->dispatcher(), ends.rights);
-            EXPECT_EQ(live->dispatcher()->handle_count(), 3u);
+            ustl::Box<Handle> copy;
+            ASSERT_EQ(table->duplicate(live_uandle, dup_rights, &copy), Status::Ok);
+            auto const other = Handle::make_from_existing(end, ends.rights);
+            EXPECT_EQ(end->handle_count(), 3u);
         }
-        EXPECT_EQ(live->dispatcher()->handle_count(), 1u);
+        EXPECT_EQ(end->handle_count(), 1u);
         EXPECT_FALSE(ends.first_is_gone(), "the object is not told of them");
+        table->clean();
     }
 
     KTEST(Dispatcher, AMovedHolderIsOneHolder) {

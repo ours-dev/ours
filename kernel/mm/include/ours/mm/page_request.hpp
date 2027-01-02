@@ -86,7 +86,7 @@ class PageProvider: public ustl::RefCounted<PageProvider, ustl::sync::ThreadSafe
     /// provider decides, because only it knows whether the wait may be
     /// interrupted, and a user pager may want to report a waiter that never
     /// wakes.
-    virtual auto wait_on_event(sync::Event *event, bool suspendable) -> Status = 0;
+    virtual auto wait_on_event(sync::Event *event, task::Interruptible interruptible) -> Status = 0;
 
     /// The VMO no longer takes pages: every outstanding request has been
     /// completed, and no new one will be sent.
@@ -122,7 +122,7 @@ class PageRequest final {
     /// failed, and says which. Called with no lock held, after the source
     /// answered ShouldWait. A wait that ends any other way (the thread was
     /// interrupted) withdraws the request.
-    auto wait(bool suspendable) -> Status;
+    auto wait(task::Interruptible interruptible) -> Status;
 
     /// Withdraws the request; nothing if it is not raised.
     auto cancel() -> void;
@@ -335,7 +335,7 @@ class MultiPageRequest final {
     using Self = MultiPageRequest;
 
   public:
-    auto wait(bool suspendable) -> Status;
+    auto wait(task::Interruptible interruptible) -> Status;
 
     auto anonymous() -> AnonymousPageRequest * {
         return &m_anonymous;
@@ -414,7 +414,7 @@ class PageSource final: public ustl::RefCounted<PageSource, ustl::sync::ThreadSa
     explicit PageSource(ustl::Arc<PageProvider> provider);
     ~PageSource();
 
-    auto wait_on_request(PageRequest *request, bool suspendable) -> Status;
+    auto wait_on_request(PageRequest *request, task::Interruptible interruptible) -> Status;
     auto cancel_request(PageRequest *request) -> void;
 
     TA_REQUIRES(m_lock)

@@ -1,6 +1,6 @@
 ---
 name: incremental-implementation
-description: Delivers multi-file kernel and system changes in verified vertical slices. Use when implementing a feature or refactor spanning multiple files, when turning a PLAN.md into commits, or whenever a change feels too large to land safely in one step.
+description: Delivers multi-file kernel and system changes in verified vertical slices. Use when implementing a feature or refactor spanning multiple files, turning a PLAN.md into small atomic commits, or when a change feels too large to land in one step ("拆成小步", "分步实现", "按计划逐步落地", "break this refactor into incremental commits").
 ---
 
 # Incremental Implementation

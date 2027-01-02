@@ -15,7 +15,7 @@ namespace ours::task {
 /// switches away. Requests to other CPUs are still delivered immediately; AutoEagerReschedDisabler
 /// batches those too. Pass `Defer` to construct one without disabling anything yet, and call
 /// disable() later.
-class AutoPreemptDisabler {
+class [[nodiscard("name the guard so preemption stays off for the scope")]] AutoPreemptDisabler {
   public:
     enum DeferType { Defer };
 
@@ -72,7 +72,8 @@ class AutoPreemptDisabler {
 ///
 /// Preemption of this thread is off as well while the eager count is raised
 /// (is_preemption_enabled()). Blocking operations remain allowed.
-class AutoEagerReschedDisabler {
+class [[nodiscard("name the guard so eager rescheduling stays off for the scope")]]
+AutoEagerReschedDisabler {
   public:
     enum DeferType { Defer };
 

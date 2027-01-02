@@ -80,15 +80,16 @@ auto PmNode::alloc_frames(AllocRequest const &request, AdmissionPass const pass)
     DEBUG_ASSERT(!request.may_block() || may_block_here(),
                  "an allocation with Gaf::CanBlock where the caller cannot block");
 
+    auto const blocking = request.may_block() ? Blocking::Yes : Blocking::No;
     ShortSet depleted;
     for (auto &zone: m_zone_list.candidates(request)) {
         // Taking the block would leave the zone's buddy below the pass's floor.
         // Short for this request, unless the zone's caches make it up: passed
         // over, and recorded in the failure set so every short zone is drained
         // and reclaimed should the walk fail.
-        if (!zone.admits(request.order(), pass, request.may_block(), request.highest_zone())) {
-            if (auto const cached = zone.alloc_cached(request.order(), pass, request.may_block(),
-                                                      request.highest_zone())) {
+        if (!zone.admits(request.order(), pass, blocking, request.highest_zone())) {
+            if (auto const cached =
+                    zone.alloc_cached(request.order(), pass, blocking, request.highest_zone())) {
                 return ustl::ok(&cached.value());
             }
             depleted.add(zone);

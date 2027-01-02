@@ -13,7 +13,7 @@ namespace gktl {
 /// destructor would happen after the lock was released and could drop a Kill another CPU had just
 /// set.
 template <typename Invocable_>
-class DeferredAction final {
+class [[nodiscard("name the DeferredAction so it runs at scope exit")]] DeferredAction final {
     using Self = DeferredAction;
 
   public:
@@ -62,6 +62,7 @@ template <typename Invocable>
 DeferredAction(Invocable invocable) -> DeferredAction<Invocable>;
 
 template <typename Invocable>
+[[nodiscard("name the DeferredAction so it runs at scope exit")]]
 auto defer(Invocable invocable) -> DeferredAction<Invocable> {
     return DeferredAction<Invocable>(invocable);
 }

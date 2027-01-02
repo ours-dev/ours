@@ -20,6 +20,7 @@
 #include <ktl/name.hpp>
 #include <ktl/result.hpp>
 #include <ustl/collections/intrusive/list.hpp>
+#include <ustl/function/function_ref.hpp>
 #include <ustl/rc.hpp>
 #include <ustl/util/enum_bits.hpp>
 
@@ -88,9 +89,8 @@ class VmAspace final: public ustl::RefCounted<VmAspace, ustl::sync::ThreadSafePo
         return m_size;
     }
 
-    /// What for_each_node() calls for each node, with the context it was
-    /// given, under the space's lock.
-    using NodeVisitor = void (*)(void *context, VmAreaOrMapping &node, usize depth);
+    /// What for_each_node() calls for each node under the space's lock.
+    using NodeVisitor = ustl::function::FunctionRef<void(VmAreaOrMapping &node, usize depth)>;
 
     /// Calls |visit| for the root area at depth 1 and every active area and mapping under it,
     /// depth first in address order, under the space's lock.
@@ -102,7 +102,7 @@ class VmAspace final: public ustl::RefCounted<VmAspace, ustl::sync::ThreadSafePo
     /// Returns:
     /// - Ok: every active node was visited
     /// - BadState: the address space has been destroyed and its root area is gone
-    auto for_each_node(void *context, NodeVisitor visit) -> Status;
+    auto for_each_node(NodeVisitor visit) -> Status;
 
     /// The mapping that holds |va|, into |out|, with a reference of its own,
     /// so that it and its object outlive the lock this takes and drops.

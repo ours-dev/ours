@@ -12,6 +12,7 @@ namespace ours::irq {
 namespace {
     /// The machine's directory of interrupt domains, constant-initialized at
     /// namespace scope so IRQ-off lookups never enter `__cxa_guard_acquire`.
+    [[clang::no_destroy]]
     constinit DomainRegistry REGISTRY;
 } // namespace
 

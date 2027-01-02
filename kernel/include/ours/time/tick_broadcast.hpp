@@ -85,12 +85,17 @@ class TickBroadcast {
     [[nodiscard]]
     auto has_member(CpuNum cpu) -> bool;
 
-    /// Only for_device() makes groups; the constructor is public for the storage it
-    /// keeps them in.
-    TickBroadcast();
-
   private:
     friend struct TickBroadcastTestAccess;
+
+    /// Only for_device() makes groups inside static GROUPS storage.
+    TickBroadcast();
+
+    /// The HPET is the only device that can be a group today; two leaves room for a second channel.
+    static constexpr usize MAX_GROUPS = 2;
+
+    static Lock<sync::SpinLock> GROUPS_LOCK;
+    static TickBroadcast GROUPS[MAX_GROUPS];
 
     /// What the device is armed for when nothing is known about it: after a refusal, and before the
     /// first arming. The same stand-in as TimerQueue's.

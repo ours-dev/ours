@@ -81,7 +81,10 @@ class Domain final {
 
     /// Internal borrow valid only inside the supplied reader scope.
     [[nodiscard]]
-    auto find_line(VIrqNum line, sync::RcuReadGuard const &guard) -> ktl::Result<Line *>;
+    auto find_line(VIrqNum line, sync::RcuReadGuard const &guard [[clang::lifetimebound]])
+        -> ktl::Result<Line *>;
+    auto find_line(VIrqNum line, sync::RcuReadGuard const &&guard)
+        -> ktl::Result<Line *> = delete ("name the guard");
 
   private:
     struct Storage {

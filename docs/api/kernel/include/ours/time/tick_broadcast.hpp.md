@@ -106,12 +106,3 @@ static auto num_ipis_sent() -> usize;
 
 Timer IPIs the groups have sent since boot, and deadlines their devices refused.
 For tests and diagnosis.
-
-## ours::time::TickBroadcast::TickBroadcast
-
-```cpp
-TickBroadcast();
-```
-
-Only for_device() makes groups; the constructor is public for the storage it
-keeps them in.

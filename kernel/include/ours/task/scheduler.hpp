@@ -461,7 +461,6 @@ class Scheduler {
     TA_REQUIRES(get_lock())
     auto account_dequeue(DequeueOptions options) -> void;
 
-    TA_EXCLUDES(m_migrating_threads_lock)
     auto drain_migrations() -> void;
 
     static auto finish_migration(Thread *thread, CpuMask &pending) -> void;
@@ -510,10 +509,9 @@ class Scheduler {
     sched_domain::SchedDomain const *m_sched_domain = nullptr;
     sched_domain::SchedDomain const *m_llc_domain = nullptr;
 
-    /// Held with interrupts off, like m_rqlock. Guards running threads that left this CPU and wait
-    /// until switch_context() switches off their stacks before drain_migrations() re-places them.
-    lockdep::Lock<sync::SpinLock> m_migrating_threads_lock{
-        lockdep::lock_class<struct MigratingThreadsLock>};
+    /// Accessed only by the owning CPU with interrupts off: running threads that left this CPU
+    /// wait here until switch_context() switches off their stacks before drain_migrations()
+    /// re-places them.
     Thread::MigratingList m_migrating_threads;
 
     static constexpr auto NUM_STATE = std::to_underlying(State::Count);

@@ -109,16 +109,17 @@ namespace {
     };
 
     /// The best global device that can be armed for one instant.
-    auto find_global(ClockEventDevice &device, void *context) -> bool {
-        auto &find = *static_cast<Find *>(context);
-        if (device.is_failed() || !device.has_feature(ClockEventDevice::Feature::Oneshot) ||
-            device.cpumask().count() <= 1) {
+    auto find_global(Find &find) -> void {
+        ClockEventDevice::for_each_enrolled([&](ClockEventDevice &device) -> bool {
+            if (device.is_failed() || !device.has_feature(ClockEventDevice::Feature::Oneshot) ||
+                device.cpumask().count() <= 1) {
+                return true;
+            }
+            if (find.best == nullptr || device.rating() > find.best->rating()) {
+                find.best = &device;
+            }
             return true;
-        }
-        if (find.best == nullptr || device.rating() > find.best->rating()) {
-            find.best = &device;
-        }
-        return true;
+        });
     }
 
     /// Looks at the group's record from the member's CPU and adds to the findings.
@@ -274,7 +275,7 @@ namespace {
             KTEST_SKIP("kernel.time.oneshot is off");
         }
         Find find;
-        ClockEventDevice::for_each_enrolled(find_global, &find);
+        find_global(find);
         if (find.best == nullptr) {
             KTEST_SKIP("no global device can be armed for one instant");
         }
@@ -347,7 +348,7 @@ namespace {
             KTEST_SKIP("kernel.time.oneshot is off");
         }
         Find find;
-        ClockEventDevice::for_each_enrolled(find_global, &find);
+        find_global(find);
         if (find.best == nullptr) {
             KTEST_SKIP("no global device can be armed for one instant");
         }

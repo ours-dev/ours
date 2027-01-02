@@ -250,7 +250,7 @@ auto VmMapping::populate(VmObject &vmo, MmuFlags const access, MapOptions const 
             Status::ShouldWait != status) {
             return status;
         }
-        if (auto const waited = request.wait(true); Status::Ok != waited) {
+        if (auto const waited = request.wait(task::Interruptible::Yes); Status::Ok != waited) {
             return waited;
         }
     }

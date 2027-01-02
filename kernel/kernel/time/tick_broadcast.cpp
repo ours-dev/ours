@@ -16,17 +16,12 @@ GKTL_COUNTER(TICK_BROADCAST_PROGRAM_REFUSED, "tick.broadcast.program_refused");
 GKTL_COUNTER(TICK_BROADCAST_IPI_SENT, "tick.broadcast.ipi_sent");
 
 namespace ours::time {
-namespace {
-    /// The HPET is the only device that can be a group today, and a second is
-    /// the PIT, which cannot while the HPET holds the legacy timer line. Two
-    /// leaves room for a second HPET channel.
-    constexpr usize MAX_GROUPS = 2;
-
-    // NOLINTNEXTLINE(readability-identifier-naming): UPPER_CASE, as every namespace-scope object.
-    lockdep::Lock<sync::SpinLock> GROUPS_LOCK{lockdep::lock_class<struct TickBroadcastGroupsLock>};
-    // NOLINTNEXTLINE(readability-identifier-naming): as above.
-    TickBroadcast GROUPS[MAX_GROUPS];
-} // namespace
+// NOLINTNEXTLINE(readability-identifier-naming): UPPER_CASE static storage matching kernel style.
+lockdep::Lock<sync::SpinLock> TickBroadcast::GROUPS_LOCK{
+    lockdep::lock_class<struct TickBroadcastGroupsLock>};
+// NOLINTNEXTLINE(readability-identifier-naming): as above.
+[[clang::no_destroy]]
+TickBroadcast TickBroadcast::GROUPS[TickBroadcast::MAX_GROUPS];
 
 TickBroadcast::TickBroadcast() : m_device(nullptr), m_members(), m_armed(UNKNOWN_DEADLINE) {
     for (auto &deadline: m_deadlines) {

@@ -70,7 +70,7 @@ auto ClockSource::enroll(Self *self, usize hz, Rating rating) -> Status {
     self->m_flags |= Flags::Enrolled;
     enqueue_source(self);
 
-    auto *const best = select_best_source(false);
+    auto *const best = select_best_source(SelectPolicy::Any);
     if (!best || CURRENT_CLKSRC.load(std::memory_order_relaxed) == best) {
         return Status::Ok;
     }
@@ -103,12 +103,12 @@ auto ClockSource::enqueue_source(Self *self) -> void {
 /// ruled out: a source marked Unstable (the watchdog's verdict, once there is one), or, while the
 /// tick device runs in oneshot mode, a source without HpClock, since a coarse source cannot drive
 /// high-resolution timers.
-auto ClockSource::select_best_source(bool skipcur) -> Self * {
+auto ClockSource::select_best_source(SelectPolicy const policy) -> Self * {
     auto const oneshot = TickDevice::Current::is_mode_oneshot();
     auto *const current = CURRENT_CLKSRC.load(std::memory_order_relaxed);
 
     for (auto &source: REGISTERED_SOURCES) {
-        if (skipcur && &source == current) {
+        if (policy == SelectPolicy::SkipCurrent && &source == current) {
             continue;
         }
         if (!!(source.m_flags & Flags::Unstable)) {

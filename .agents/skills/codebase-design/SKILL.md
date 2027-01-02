@@ -1,6 +1,6 @@
 ---
 name: codebase-design
-description: Shared vocabulary for designing deep modules. Use when the user wants to design or improve a module's interface, find deepening opportunities, decide where a seam goes, make code more testable or AI-navigable, or when another skill needs the deep-module vocabulary.
+description: Deep-module refactoring playbook and shared vocabulary for module boundaries. Use when improving a module's interface, diagnosing shallow wrappers or information leakage, deciding where a testable seam goes ("接口太浅", "接缝放哪", "改成深模块", "拆出可测 seam", "deepen this module"), or when another skill needs deep-module vocabulary. Not for cross-service architecture (system-architecture) or IPC wire contracts (protocol-and-api-design).
 ---
 
 # Codebase Design

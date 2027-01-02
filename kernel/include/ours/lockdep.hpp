@@ -31,7 +31,8 @@ using lockdep::ScopedGuard;
 /// the exclusive `Guard<LockType>`, so ordering cycles through reader or writer locks are checked
 /// uniformly.
 template <typename LockType>
-class TA_SCOPED_CAPABILITY SharedGuard final {
+class [[nodiscard("name the guard so the lock stays held for the scope")]] TA_SCOPED_CAPABILITY
+    SharedGuard final {
     using Policy = lockdep::PolicyFor<LockType, lockdep::NoOption>;
 
   public:

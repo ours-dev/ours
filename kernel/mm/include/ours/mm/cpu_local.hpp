@@ -410,7 +410,8 @@ class CpuLocal::Object final {
 /// the table directly rather than through offset_of(), whose "this CPU has a unit" assertion is
 /// false before CpuLocal::init_early(), when the boot CPU runs on the template with offset 0 and an
 /// NMI is no less possible.
-class CpuLocal::ScopedInstall final {
+class [[nodiscard(
+    "name the guard so the CPU base is restored at scope exit")]] CpuLocal::ScopedInstall final {
   public:
     FORCE_INLINE
     explicit ScopedInstall(CpuNum cpu)
@@ -622,7 +623,8 @@ auto CpuLocal::allocate(usize n, usize align) -> PerCpu<T> {
 /// which is what Current<T>::get() does for a T that fits in a register. Pinning is for a copy the
 /// caller goes on using.
 template <typename T, auto Option>
-class CpuLocal::Pinned final {
+class [[nodiscard("name the guard so the CPU stays pinned for the scope")]]
+CpuLocal::Pinned final {
   public:
     /// The calling CPU's copy of a CPU_LOCAL variable.
     FORCE_INLINE

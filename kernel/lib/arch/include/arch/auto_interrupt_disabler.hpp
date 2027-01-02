@@ -7,7 +7,8 @@
 
 namespace arch {
 /// RAII object to save/restore the current CPU's interrupt-enable state.
-class AutoInterruptDisabler {
+class [[nodiscard("name the disabler so interrupts stay off for the scope")]]
+AutoInterruptDisabler {
     using Self = AutoInterruptDisabler;
 
   public:
@@ -16,6 +17,9 @@ class AutoInterruptDisabler {
     AutoInterruptDisabler() : m_restore(true), m_state(local_irq_save_state()) {}
 
     AutoInterruptDisabler(Defer) : m_restore(false) {}
+
+    AutoInterruptDisabler(Self const &) = delete ("one scope restores interrupts once");
+    auto operator=(Self const &) -> Self & = delete ("one scope restores interrupts once");
 
     ~AutoInterruptDisabler() {
         reenable();
