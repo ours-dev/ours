@@ -304,7 +304,7 @@ vmours: file format elf64-x86-64
 0x000001d0: DW_TAG_class_type
               DW_AT_name\t("WaiterState")
               DW_AT_byte_size\t(0x78)
-              DW_AT_decl_file\t("./kernel/include/ours/task/wait_queue_base.hpp")
+              DW_AT_decl_file\t("./kernel/include/ours/task/wait_queue.hpp")
 0x000001d1:   DW_TAG_member
                 DW_AT_name\t("m_waitqueue")
                 DW_AT_data_member_location\t(0x08)

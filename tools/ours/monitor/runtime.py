@@ -53,7 +53,7 @@ STRUCT_SPECS = (
     ("DeadlineParams", "DeadlineParams", "ours/task/scheduler_profiles.hpp",
      ("capacity", "deadline", "utilization")),
     ("PlacementValue", "Value", "ours/task/scheduler_state.hpp", ("cpu", "state")),
-    ("WaiterState", "WaiterState", "ours/task/wait_queue_base.hpp", ("m_waitqueue",)),
+    ("WaiterState", "WaiterState", "ours/task/wait_queue.hpp", ("m_waitqueue",)),
     ("PmNode", "PmNode", "ours/mm/pm_node.hpp",
      ("m_canary", "m_id", "m_hard_affinity", "m_work_cpus", "m_start_pfn", "m_spanned_frames",
       "m_short_zones")),
