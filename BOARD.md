@@ -126,3 +126,4 @@ Written by `./ours ticket`; do not edit.
 | T-0120 | High | done | 2027-01-04 | agents/antigravity/54e8bc40 | kernel/object | [Review Fix 2/3] Fix EventRing commit TOCTOU rights escalation and stale receiver, malformed chain tail execution, InterruptDispatcher NeedAck, and ThreadDispatcher::current UB |
 | T-0121 | High | done | 2027-01-04 | agents/antigravity/54e8bc40 | kernel/lib/ktest | [Review Fix 3/3] Fix ActiveTest unpublish NULL deref, Vec overflow/launder/Hints, VMM Publishing exposure, and CpuLocal::Object::read UB |
 | T-0122 | Low | open | 2027-03-02 | - | kernel/lib | [V2-01/12] Delete broken gktl/dyn.hpp and ktl/xarray, unify container_of, and clean bare bool APIs and dead helpers |
+| T-0123 | Medium | open | 2027-01-15 | - | kernel | [V2-02/12] Enforce compile-time RAII guard, RCU proof-token, Box::make, TSA, and no_destroy safety rails across kernel/ |
