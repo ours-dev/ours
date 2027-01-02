@@ -437,10 +437,10 @@ auto PmZone::alloc_frames(usize const order) -> ustl::Option<PmFrame &> {
     });
 }
 
-auto PmZone::alloc_cached(usize const order, AdmissionPass const pass, bool const can_block,
+auto PmZone::alloc_cached(usize const order, AdmissionPass const pass, Blocking const blocking,
                           ZoneType const highest) -> ustl::Option<PmFrame &> {
     auto const stock = num_free_frames() + num_pcpu_cached_frames();
-    if (!mm::admits(stock, order, floor_of(pass, can_block, highest))) {
+    if (!mm::admits(stock, order, floor_of(pass, blocking, highest))) {
         return ustl::NONE;
     }
     if (order <= MAX_PCPU_CACHE_ORDER && pcpu_ready()) {
@@ -450,12 +450,12 @@ auto PmZone::alloc_cached(usize const order, AdmissionPass const pass, bool cons
         }
     }
 
-    if (can_block) {
+    if (blocking == Blocking::Yes) {
         drain_every_pcpu();
     } else {
         drain_local_pcpu();
     }
-    if (!admits(order, pass, can_block, highest)) {
+    if (!admits(order, pass, blocking, highest)) {
         return ustl::NONE;
     }
     return alloc_frames(order);

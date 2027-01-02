@@ -113,49 +113,6 @@ auto VmCowPages::file_dirty_locked(VmPage *const page, PgOff const index) -> voi
     }
 }
 
-auto VmCowPages::reclaim_page(PgOff const index, VmPage *const page) -> ReclaimResult {
-    Guard guard{m_lock, lock_order()};
-
-    auto const *const slot = m_pages.lookup(index);
-    if (!slot || !slot->is_page() || slot->page() != page) {
-        return ReclaimResult::Gone;
-    }
-    auto &queues = queues_of(page);
-    if (PageQueues::PageKind::Reclaimable != queues.kind_of(*page)) {
-        // Written, or pinned, since the reclaimer chose it: not on the ring any more.
-        return ReclaimResult::Kept;
-    }
-    if (is_hidden() || !m_page_source || m_page_source->is_detached()) {
-        // Nothing files such a page as reclaimable, and detach_source_locked()
-        // moves existing pages off the reclaimable queues under this lock. If
-        // one ever reaches here anyway, move it to anonymous so the reclaimer
-        // cannot spin on it.
-        queues.set_anonymous(page, this, index);
-        return ReclaimResult::Kept;
-    }
-    if (nr_children_locked() != 0) {
-        // COW children may hold read-only mappings to this clean source page,
-        // and bottom-up lock order forbids locking children from the parent.
-        // Move to the back of the MRU reclaimable queue so reclaim() can make
-        // progress on other VMOs, while keeping the page reclaimable once all
-        // clones are gone.
-        queues.set_reclaimable(page, this, index);
-        return ReclaimResult::Kept;
-    }
-
-    // The entries go first, as in take_pages_locked(): a frame that leaves
-    // must leave no mapping behind. No fault can map the page again until the
-    // lock is let go, since every fault takes it to find the page, and by
-    // then the slot is a hole.
-    range_change_locked(usize(index) << PAGE_SHIFT, PAGE_SIZE, RangeOp::Unmap);
-
-    [[maybe_unused]]
-    auto *const removed = m_pages.remove_page(index);
-    DEBUG_ASSERT(removed == page, "the page at {} left the list under the lock", index);
-    free_page(page);
-    return ReclaimResult::Evicted;
-}
-
 auto VmCowPages::dedup_zero_page(PgOff const index, VmPage *const page) -> ReclaimResult {
     Guard guard{m_lock, lock_order()};
 

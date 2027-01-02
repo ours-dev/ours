@@ -20,6 +20,7 @@
 #include <gktl/vtable_packer.hpp>
 #include <lockdep/lock_class.hpp>
 #include <mtl/ratio.hpp>
+#include <ustl/function/function_ref.hpp>
 #include <ustl/mem/container_of.hpp>
 #include <ustl/traits/invoke_args.hpp>
 #include <ustl/util/enum_bits.hpp>
@@ -256,8 +257,8 @@ class ClockEventDevice {
     /// Calls |visit| on every enrolled device, in the order they enrolled, until it answers false.
     /// From any context, interrupt handlers included: it reads a table that is only ever appended
     /// to, without a lock. A device that enrols while it runs may or may not be visited.
-    using Visitor = auto (*)(Self &device, void *context) -> bool;
-    static auto for_each_enrolled(Visitor visit, void *context) -> void;
+    using Visitor = ustl::function::FunctionRef<bool(Self &device)>;
+    static auto for_each_enrolled(Visitor visit) -> void;
 
   protected:
     friend class TickDevice;

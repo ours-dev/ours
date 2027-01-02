@@ -62,7 +62,7 @@ Withdraws the request if it is still raised.
 ## ours::mm::PageRequest::wait
 
 ```cpp
-auto wait(bool suspendable) -> Status;
+auto wait(task::Interruptible interruptible) -> Status;
 ```
 
 Blocks until the pages this request asked for have been supplied or failed, and

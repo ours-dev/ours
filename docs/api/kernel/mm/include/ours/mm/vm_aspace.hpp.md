@@ -36,7 +36,7 @@ Where the space starts and how large it is; fixed when it is built.
 ## ours::mm::VmAspace::for_each_node
 
 ```cpp
-auto for_each_node(void *context, NodeVisitor visit) -> Status;
+auto for_each_node(NodeVisitor visit) -> Status;
 ```
 
 Calls |visit| for the root area at depth 1 and every active area and mapping

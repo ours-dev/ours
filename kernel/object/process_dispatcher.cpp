@@ -524,9 +524,7 @@ namespace {
     /// range for a mapping. Under the address space's lock, so it reads nodes and
     /// takes only an object's lock, to count committed pages, and only for a
     /// record it will keep.
-    auto visit_maps_node(void *const context, mm::VmAreaOrMapping &node, usize const depth)
-        -> void {
-        auto &pass = *static_cast<MapsPass *>(context);
+    auto visit_maps_node(MapsPass &pass, mm::VmAreaOrMapping &node, usize const depth) -> void {
         if (!node.is_mapping()) {
             InfoMaps record{};
             copy_name(record.name, node.name());
@@ -583,7 +581,9 @@ auto ProcessDispatcher::get_maps(usize const max, ktl::Vec<InfoMaps> *const reco
 
     // The address space's own record, which no walk visits, is counted here.
     auto counting = MapsPass{nullptr, 1};
-    if (auto const status = m_aspace->for_each_node(&counting, &visit_maps_node);
+    if (auto const status = m_aspace->for_each_node([&](mm::VmAreaOrMapping &node, usize depth) {
+            visit_maps_node(counting, node, depth);
+        });
         status != Status::Ok) {
         return status;
     }
@@ -599,7 +599,8 @@ auto ProcessDispatcher::get_maps(usize const max, ktl::Vec<InfoMaps> *const reco
     aspace.depth = 0;
     aspace.type = InfoMapsType::Aspace;
     keep(filling, aspace);
-    if (auto const status = m_aspace->for_each_node(&filling, &visit_maps_node);
+    if (auto const status = m_aspace->for_each_node(
+            [&](mm::VmAreaOrMapping &node, usize depth) { visit_maps_node(filling, node, depth); });
         status != Status::Ok) {
         return status;
     }

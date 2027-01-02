@@ -129,14 +129,12 @@ class PageQueues final {
     /// period from now. For tests, which want an age without waiting for it.
     auto rotate() -> void;
 
-    /// Gives back up to |target_frames| frames of this node's reclaimable pages, the oldest first,
-    /// each evicted by the node that holds it (VmCowPages::reclaim_page()); returns how many frames
-    /// it gave back, fewer when the queues run out or hold pages that stay. A page is found with no
-    /// lock of its owner's held, so the queues know the owner only as a raw pointer, made a
-    /// reference under the queue lock with Rc::try_adopt(): that gives none for an owner that has
-    /// lost its last reference, whose destructor takes its pages off the queues, under this lock,
-    /// before its storage goes. The reference is dropped after the owner's lock and this one, and
-    /// may be the last. Takes locks that sleep: not for interrupt context or under a spin lock.
+    /// Evicts up to |target_frames| oldest reclaimable pages on this node via
+    /// VmCowPages::reclaim_pages() and returns the count evicted.
+    ///
+    /// Behavior: each candidate is adopted via Rc::try_adopt() under the queue lock, and dropped
+    /// after releasing both the node and queue locks. Takes sleeping locks; never call from
+    /// interrupt context or under a spin lock.
     auto reclaim(usize target_frames) -> usize;
 
     /// Turns up to |target_frames| of this node's anonymous pages that are all

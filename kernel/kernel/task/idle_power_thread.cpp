@@ -7,6 +7,7 @@
 #include <ours/ipi_service.hpp>
 #include <ours/koid.hpp>
 #include <ours/lockdep.hpp>
+#include <ours/sync/seqlock.hpp>
 #include <ours/task/auto_preempt_disabler.hpp>
 #include <ours/task/idle_power_thread.hpp>
 #include <ours/task/schedule.hpp>
@@ -36,12 +37,12 @@ namespace {
     /// after, and a reader that saw it odd, or saw it change across its reads, reads again. Every
     /// field is an atomic, so a read that loses the race is a retry, never a torn value.
     struct HaltClock {
-        std::atomic<u32> sequence;
+        sync::SeqCount seq{};
         /// The halts that have ended, in nanoseconds.
-        std::atomic<i64> halted_ns;
+        std::atomic<i64> halted_ns{};
         /// When the halt in progress began, in nanoseconds of SteadyClock;
         /// 0 when none is.
-        std::atomic<i64> since_ns;
+        std::atomic<i64> since_ns{};
     };
 
     CPU_LOCAL
@@ -51,40 +52,25 @@ namespace {
         return static_cast<i64>(Nanoseconds(at.time_since_epoch()).count());
     }
 
-    /// Opens a write: the sequence goes odd, and the release fence keeps the
-    /// field stores that follow from being seen before it.
-    auto begin_write(HaltClock &clock) -> u32 {
-        auto const sequence = clock.sequence.load(std::memory_order_relaxed) + 1;
-        clock.sequence.store(sequence, std::memory_order_relaxed);
-        std::atomic_thread_fence(std::memory_order_release);
-        return sequence;
-    }
-
-    /// Closes it: the sequence goes even, published after the field stores.
-    auto end_write(HaltClock &clock, u32 const sequence) -> void {
-        clock.sequence.store(sequence + 1, std::memory_order_release);
-    }
-
     /// Records that a halt begins now, and answers when that is.
     auto start_halt() -> TimePoint<> {
         auto &clock = CpuLocal::access(HALT_CLOCK);
         auto const now = time::SteadyClock::now();
-        auto const sequence = begin_write(clock);
-        clock.since_ns.store(ns_of(now), std::memory_order_relaxed);
-        end_write(clock, sequence);
+        clock.seq.write([&]() { clock.since_ns.store(ns_of(now), std::memory_order_relaxed); });
         return now;
     }
 
     /// Records that the halt has ended, and answers how long it lasted.
     auto end_halt() -> Duration {
         auto &clock = CpuLocal::access(HALT_CLOCK);
-        auto const sequence = begin_write(clock);
-        auto const since = clock.since_ns.load(std::memory_order_relaxed);
-        auto const halted = clock.halted_ns.load(std::memory_order_relaxed);
-        auto const lasted = ns_of(time::SteadyClock::now()) - since;
-        clock.halted_ns.store(halted + lasted, std::memory_order_relaxed);
-        clock.since_ns.store(0, std::memory_order_relaxed);
-        end_write(clock, sequence);
+        auto lasted = i64{0};
+        clock.seq.write([&]() {
+            auto const since = clock.since_ns.load(std::memory_order_relaxed);
+            auto const halted = clock.halted_ns.load(std::memory_order_relaxed);
+            lasted = ns_of(time::SteadyClock::now()) - since;
+            clock.halted_ns.store(halted + lasted, std::memory_order_relaxed);
+            clock.since_ns.store(0, std::memory_order_relaxed);
+        });
         return Nanoseconds(lasted);
     }
 
@@ -108,29 +94,23 @@ auto IdlePowerThread::num_halts(CpuNum const cpu) -> u64 {
 }
 
 auto IdlePowerThread::halted_time(CpuNum const cpu, TimePoint<> const now) -> Duration {
-    // The acquire load of the sequence orders the field loads after it, and the
-    // acquire fence orders them before the second load of the sequence: if both
-    // loads see the same even count, no write overlapped the reads.
     auto const &clock = CpuLocal::access(HALT_CLOCK, cpu);
-    for (;;) {
-        auto const before = clock.sequence.load(std::memory_order_acquire);
-        if ((before & 1) != 0) {
-            arch::spin_hint();
-            continue;
-        }
-        auto const halted = clock.halted_ns.load(std::memory_order_relaxed);
-        auto const since = clock.since_ns.load(std::memory_order_relaxed);
-        std::atomic_thread_fence(std::memory_order_acquire);
-        if (clock.sequence.load(std::memory_order_relaxed) != before) {
-            continue;
-        }
-        auto const at = ns_of(now);
-        auto in_progress = i64{0};
-        if (since != 0 && at > since) {
-            in_progress = at - since;
-        }
-        return Nanoseconds(halted + in_progress);
+    struct Sample {
+        i64 halted;
+        i64 since;
+    };
+    auto const sample = clock.seq.read([&]() -> Sample {
+        return {
+            .halted = clock.halted_ns.load(std::memory_order_relaxed),
+            .since = clock.since_ns.load(std::memory_order_relaxed),
+        };
+    });
+    auto const at = ns_of(now);
+    auto in_progress = i64{0};
+    if (sample.since != 0 && at > sample.since) {
+        in_progress = at - sample.since;
     }
+    return Nanoseconds(sample.halted + in_progress);
 }
 
 CPU_LOCAL_OBJECT(IdlePowerThread, IdlePowerThread::PER_CPU, cpu);

@@ -192,7 +192,7 @@ namespace {
         auto send_async_request(mm::PageRequest *) -> void override {}
         auto clear_async_request(mm::PageRequest *) -> void override {}
         auto swap_async_request(mm::PageRequest *, mm::PageRequest *) -> void override {}
-        auto wait_on_event(sync::Event *, bool) -> Status override {
+        auto wait_on_event(sync::Event *, task::Interruptible) -> Status override {
             return Status::TimeOut;
         }
         auto on_detach() -> void override {}
