@@ -83,7 +83,7 @@ Written by `./ours ticket`; do not edit.
 | T-0077 | Medium | done | 2027-01-14 | agents/claude/kernel-refactor | kernel/arch/x86 | [Refactor 11/14] Build early CpuTopology before SRAT, add typed CPU_LOCAL_OBJECT constructors, fix InitHook UB, and unmap boot/init RWX |
 | T-0078 | Medium | done | 2027-01-14 | agents/claude/kernel-refactor | kernel/kernel/time | [Refactor 12/14] Replace userabi HPET mapping with hardware-agnostic VdsoTimePage, single SteadyClock anchor, and atomic ClockEventDevice callbacks |
 | T-0079 | Medium | done | 2027-01-14 | agents/antigravity/54e8bc40 | kernel/mm | [Refactor 13/14] Support COW clones over PageSource roots, preserve source-dirty frame identity, and reclaim empty user page tables |
-| T-0080 | Medium | claimed | 2027-01-14 | agents/antigravity/54e8bc40 | kernel/platform | [Refactor 14/14] Unify Handoff::uart console driver, make logz4 ring preemption/panic-safe, isolate x86 headers, and support sparse HIrqNum |
+| T-0080 | Medium | done | 2027-01-14 | agents/antigravity/54e8bc40 | kernel/platform | [Refactor 14/14] Unify Handoff::uart console driver, make logz4 ring preemption/panic-safe, isolate x86 headers, and support sparse HIrqNum |
 | T-0081 | Low | open | 2027-03-01 | - | kernel/object | Reading the maps of a process with over 43,690 mappings answers NoMemory |
 | T-0082 | Medium | open | 2027-01-15 | - | kernel/task | Count CPU time in user mode and in kernel mode per CPU (cpu.user_ns, cpu.kernel_ns) for the monitor's classic tab |
 | T-0083 | Medium | open | 2027-01-15 | - | kernel/task | Count thread wake-ups and the wait from wake-up to first run (schedule.wakes, schedule.wake_ns) |
