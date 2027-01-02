@@ -56,8 +56,10 @@ bug fixes, or refactors directly in the `develop` or `main` checkout.
 Before changing files for any new task, create an isolated worktree
 first (`./ours wt <type>/<task>` or `./ours wt batch/<name>`), which
 automatically links `prebuilt/`, wires the shared `ccache` build cache,
-and enables `.githooks`. Land back onto `develop` only via `./ours
-merge` (`merge` skill).
+and enables `.githooks`. Land back onto `develop` via `./ours merge`
+(`merge` skill); once a `develop` merge passes `--after`, automatically
+clean up merged clean worktrees/branches, run `./ours ticket sync` for
+any closed tickets, and push `origin/develop` without stopping to ask.
 
 When an agent takes a batch of multiple tasks (possibly dispatching
 parallel subagents), create one `batch/<name>` integration branch off
