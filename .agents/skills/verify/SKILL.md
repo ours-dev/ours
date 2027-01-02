@@ -21,8 +21,8 @@ Load only what the current task needs:
 |------|-----------|
 | Profiles, sanitizers, NUMA/SLIT/MEMLESS/SOCKETS/high-mem topologies, `--repeat`, coverage | [references/profiles-and-numa.md](references/profiles-and-numa.md) |
 | Reading a lockup report and symbolising `+0x...` offsets | [references/lockup-and-debugging.md](references/lockup-and-debugging.md) |
-| Live `lldb` MCP debugging, `./ours debug`, `$current`/`$sched`/`$cpu` | [references/debugging.md](references/debugging.md) |
-| Multi-session slot queue (`./ours emu`), `ccache`, CI/nightly/release, host setup | [references/ci-and-env.md](references/ci-and-env.md) |
+| Live `lldb` MCP debugging, `./ours run debug`, `$current`/`$sched`/`$cpu` | [references/debugging.md](references/debugging.md) |
+| Multi-session slot queue (`./ours run`), `ccache`, CI/nightly/release, host setup | [references/ci-and-env.md](references/ci-and-env.md) |
 
 ## What to run (two-tier verification)
 
@@ -33,7 +33,7 @@ Load only what the current task needs:
 | **Task-level local check** (default) | `./ours test` or `./ours commit -m MSG PATH...` | Auto-scoped by changed files: host-only paths run only matching host tests (0 QEMU boots); internal kernel `.cpp` files matching `modules` in `build/test_scopes.json` boot `dbg` only + run only those 1–6 module `ktest` suites + matching host tests; public headers (`.hpp`/`.h`) or `BUILD.gn` automatically widen to subsystem scopes + both boots |
 | **Batch integration gate** (before merging `batch/<name>` -> `develop` / `baseline/*`) | `./ours commit --base develop` (or `--base baseline/20260824`) | Full affected subsystem `scopes`, **both** `dbg` + `rel` boots, and **all** host tests |
 | **Stable promotion** (`develop` -> `main`) | `./ours commit --full` (or `./ours test --all`) | Every host test, both boots, and every `ktest` suite |
-| Specific `ktest` on `dbg` | `./ours ktest --out out/<dir> 'ktest sel=Sched.*:-Sched.Slow'` | Runs selected kernel suites on already-built `dbg` |
+| Specific `ktest` on `dbg` | `./ours test ktest --out out/<dir> 'ktest sel=Sched.*:-Sched.Slow'` | Runs selected kernel suites on already-built `dbg` |
 
 `./ours commit` runs `./ours check` plus the exact tier from
 `build/test_scopes.json` (and skips already-passed images/suites by artifact
@@ -62,18 +62,18 @@ windows). Paste the summary lines as evidence.
 - After the first console line, 15 s of silence before the end marker sends
   QEMU an `nmi`, triggering the lockup detector's per-CPU dump and panic.
 - Builds and QEMU boots queue on the shared host gate (`host_gate.py`); wait
-  time can be minutes, so **run `./ours test` and `./ours ktest` in the
+  time can be minutes, so **run `./ours test` and `./ours test ktest` in the
   background**. Always build via `./ours build`, never raw `ninja`.
 
 ## Reading a failure
 
 A failed kernel test or panicked boot prints a `look:` line with the exact
-`./ours debug` command to reproduce and stop at the failure. Run it before
+`./ours run debug` command to reproduce and stop at the failure. Run it before
 trawling logs.
 
 | Summary says | Meaning | Next step |
 |--------------|---------|-----------|
-| `error-level line` | Panic or failed `ASSERT` | Run the printed `look:` command (`./ours debug --break vpanic ...`); for stepping, see [references/debugging.md](references/debugging.md) |
+| `error-level line` | Panic or failed `ASSERT` | Run the printed `look:` command (`./ours run debug --break vpanic ...`); for stepping, see [references/debugging.md](references/debugging.md) |
 | `dbg` FAIL, `rel` PASS | `DEBUG_ASSERT` caught a bug `rel` silently ran past | Fix the assertion's root cause, never relax the assertion |
 | Both FAIL at same stage | Real fault unmasked by assertions | Inspect `reached:` stage and backtrace |
 | `no "--- end ---" within Ns` | Hang or livelock | Check `reached:`; rerun with `--smp 1` to separate SMP races |
@@ -82,7 +82,7 @@ trawling logs.
 | `no "<line>" within Ns` | Missing `routing_checks: passed` or `pc-ps2: key` on `rel` | Search `rel.log` with `grep -a` for `init:`/`pc-ps2:`; check `rel.monitor.log` |
 | `routing_checks: disk checks not run` with `DISK` | Block stack or volume mount broke | Check `volume-manager:`, `btreefs:`, `routing_checks:` in `rel.log` (`grep -a`) |
 | `host-tests FAIL` | Host test exited non-zero | Inspect `host-tests.log`; rerun `cd out/<dir> && ./host/obj/<path>` |
-| `QEMU exited` | Reset or triple fault (`-no-reboot`) | Attach gdbstub via `./ours debug` |
+| `QEMU exited` | Reset or triple fault (`-no-reboot`) | Attach gdbstub via `./ours run debug` |
 
 ## Daily gotchas
 
@@ -92,7 +92,7 @@ trawling logs.
 - **Boot logs contain NUL bytes:** plain BSD `grep` treats them as binary and
   silently prints zero matches (exit 1). Always use `grep -a` (or Python
   `errors="replace"`).
-- **Never run `./ours emu start --console` in the foreground:** QEMU never
+- **Never run `./ours run start --console` in the foreground:** QEMU never
   exits and hangs the agent session.
 - **Isolate shared worktrees:** never share `--out` with another active
   session; use `--out out/<your-lane>`. If a rename leaves stale objects

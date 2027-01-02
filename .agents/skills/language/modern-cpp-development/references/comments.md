@@ -143,7 +143,7 @@ After writing or changing a comment in a header, and when a feature is done,
 regenerate the documents of the headers it touched:
 
 ```bash
-./ours docs PATH/TO/header.hpp...
+./ours check api PATH/TO/header.hpp...
 ```
 
 Each header's public types and commented functions go to
@@ -153,13 +153,13 @@ and run it again.
 
 ## Checking
 
-`./ours docs` checks the slots, their order and their limits. These check
+`./ours check api` checks the slots, their order and their limits. These check
 part of the Never list. Neither can tell whether a sentence is true.
 
-- `./ours check eyesight PATH...` on paths you touch; use
+- `./ours check comments eyesight PATH...` on paths you touch; use
   `--fix` only after the report looks right.
 - On production paths, add `--discouragement`; it must be clean before commit.
-- `./ours check external-refs PATH...` reports comments
+- `./ours check comments external-refs PATH...` reports comments
   that name another system.
 - `./ours check comments` checks all non-test C++
   under `kernel/` and `system/`.

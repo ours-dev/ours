@@ -195,7 +195,7 @@ class Boot:
         env["OURS_EMU_KIND"] = f"boot-{self.tag}"
         # `./ours qemu` execs QEMU, so this pid becomes QEMU itself, and the
         # inherited descriptor stays open across the exec.
-        self.proc = subprocess.Popen(command("qemu", *qemu_args, root=Path()),
+        self.proc = subprocess.Popen(command("run", "qemu", *qemu_args, root=Path()),
                                      cwd=self.root, env=env,
                                      stdin=subprocess.DEVNULL,
                                      pass_fds=[far.fileno(), *(s.fileno() for s in self.slots)],

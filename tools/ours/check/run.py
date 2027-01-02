@@ -205,13 +205,13 @@ def lint(root: Path, files: list[str], fix: bool) -> bool:
         verdict(name, ok, f"rewrote {', '.join(rewritten)}" if rewritten else "")
 
     # It finds its own files: |files| has no deleted header, whose document must go too.
-    verdict("api-docs", step(root, ["docs", "--check"], [])[0])
+    verdict("api-docs", step(root, ["check", "api", "--check"], [])[0])
 
     touched = [path for path in files if path.endswith(ci.SOURCE_SUFFIXES + ci.GN_SUFFIXES)]
     if not touched:
         verdict("comments", True, "no such files")
     else:
-        ok, _ = step(root, ["check", "eyesight"], [*(["--fix"] if fix else []), *touched])
+        ok, _ = step(root, ["check", "comments", "eyesight"], [*(["--fix"] if fix else []), *touched])
         if any(path.startswith(("kernel/", "system/")) and path.endswith(ci.SOURCE_SUFFIXES)
                for path in touched):
             ok = step(root, ["check", "comments"], [])[0] and ok

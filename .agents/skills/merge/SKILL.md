@@ -17,7 +17,7 @@ description: Integrating task, batch, and trunk branches across the 5-tier branc
 
 In all commands below, `<trunk>` means `develop` once present locally, or the
 newest `baseline/*` branch (`baseline/20260824`) until `develop` is created.
-`./ours merge-check` detects `<trunk>` automatically unless `--into TARGET` is
+`./ours merge` detects `<trunk>` automatically unless `--into TARGET` is
 passed.
 
 ## Batch integration protocol (mandatory for multi-task batches)
@@ -26,7 +26,7 @@ When an agent receives a batch of multiple tasks (whether executed serially or
 by parallel subagents):
 
 1. **Create one batch branch off `<trunk>`:**
-   `./ours worktree batch/<name>` (from `<trunk>`; automatically runs
+   `./ours wt batch/<name>` (from `<trunk>`; automatically runs
    `./ours setup hooks` in the new worktree).
 1. **Run each task off `batch/<name>`:** every subagent or task branch
    (`<type>/<task>`) branches from `batch/<name>` in its own worktree, verifies
@@ -38,7 +38,7 @@ by parallel subagents):
      all conflicts in one pass.
    - Verify the whole integrated batch once on `batch/<name>`:
      `./ours commit --base <trunk>`.
-   - Run `./ours merge-check batch/<name>` and land `batch/<name>` into
+   - Run `./ours merge batch/<name>` and land `batch/<name>` into
      `<trunk>` once with `git merge --no-ff batch/<name>`.
 
 Why: `<trunk>` moves rapidly under parallel agents. Landing tasks one by one
@@ -63,7 +63,7 @@ batches to other agents.
    - If the branch touches disk/filesystem code, attach the disk
      (`DISK=<file> ./ours commit --base <trunk>`).
 1. **Source branch into the target, in the target's checkout.**
-   Run `./ours merge-check <branch> [--into <target>]` first (it stops if
+   Run `./ours merge <branch> [--into <target>]` first (it stops if
    `<target>` is not yet merged into `<branch>`). Then merge with
    `git merge --no-ff <branch>` so `<target>` keeps one clear integration
    commit and `<branch>` remains clean. Use `--ff-only` only for a one-off
@@ -74,7 +74,7 @@ batches to other agents.
 The `<trunk>` checkout often carries other sessions' uncommitted work. Staged
 entries would ride into your merge commit and dirty collisions block git.
 
-1. Run `./ours merge-check <branch> [--into <target>]` from any worktree. It
+1. Run `./ours merge <branch> [--into <target>]` from any worktree. It
    changes nothing and exits with a verdict:
    - **`0` (merge now):** merge immediately. If uncommitted paths exist in
      `<branch>`'s own worktree, decide whether they belong in the branch first.
@@ -94,7 +94,7 @@ entries would ride into your merge commit and dirty collisions block git.
      another session's index).
 1. **Hard verification gate (`.githooks/pre-merge-commit`):**
    Merges into `develop`, `main`, or `baseline/*` are also enforced by the
-   `pre-merge-commit` git hook (which calls `./ours merge-check
+   `pre-merge-commit` git hook (which calls `./ours merge
    --pre-merge-hook`). `./ours setup hooks` (run automatically by `./ours
    worktree`, or across existing worktrees with `--all-worktrees`) also sets
    `--no-ff` on protected trunks so plain `git merge` cannot bypass the hook via
@@ -104,7 +104,7 @@ entries would ride into your merge commit and dirty collisions block git.
    Docs-only branches and task merges into `batch/<name>` pass without a boot
    gate.
 1. After merging (and popping/dropping stashes), run the printed
-   `./ours merge-check --after <branch> [--into <target>] --dirty N`.
+   `./ours merge --after <branch> [--into <target>] --dirty N`.
    - Exit `0`: landed byte-identical to `<branch>`'s verified tree (no second
      boot needed).
    - Exit `3` (new tree): boot and verify in the target worktree's own `--out`.

@@ -109,8 +109,8 @@ class CiError(Exception):
 # The checkers that judge the lines of the files they are given: the `./ours`
 # command that only reports, and the files it takes. `./ours check`
 # (`./ours check`) runs these over your changes.
-CHECKS = (("format-cpp", ["fmt", "cpp", "--check"], SOURCE_SUFFIXES),
-          ("format-gn", ["fmt", "gn", "--check"], GN_SUFFIXES),
+CHECKS = (("format-cpp", ["check", "fmt", "cpp", "--check"], SOURCE_SUFFIXES),
+          ("format-gn", ["check", "fmt", "gn", "--check"], GN_SUFFIXES),
           ("lint-docs", ["check", "docs", "--changed"], (".md",)))
 
 
@@ -219,7 +219,7 @@ def check(base: str) -> bool:
             continue
         results.append(run_step(name, command(*words, *chosen), env))
     # Not one of CHECKS: it finds its own files, because |paths| has no deleted header.
-    results.append(run_step("api-docs", command("docs", "--check"), env))
+    results.append(run_step("api-docs", command("check", "api", "--check"), env))
     if any(path.endswith(SOURCE_SUFFIXES) for path in paths):
         results.append(run_step("verify-comments", command("check", "comments")))
     else:

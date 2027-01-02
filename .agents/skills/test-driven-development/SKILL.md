@@ -21,7 +21,7 @@ Always push logic to the cheapest tier that genuinely exercises the contract:
 |------|---------------|-------------|------------|
 | **1. Compile-time proof** | `static_assert` / `consteval` | Layout, offsets, concept satisfaction, `= delete`, padding, table completeness, `is_trivially_copyable_v` | `./ours build` (0 runtime cost) |
 | **2. Host unit test (`gtest`)** | Host binary (`//...:test` in `//:default`), supports ASan/TSan/LSan | Pure algorithms, data structures (`ustl`, `eftl`, `sched_domain`, `sched_balance`, `sampler:core`, `obi`, `wire`) | `./ours test //path/to:target` or `./ours test 'Suite.Case'` (`--profile asan`/`tsan`/`lsan`) |
-| **3. Kernel test (`KTEST`)** | Inside booted `dbg` QEMU image (`//kernel/lib/ktest`) | Real locks, IRQ/preemption context, page tables, PMM/VMM, scheduler, `ChainLock`, syscalls/dispatchers | `./ours test 'Suite.Case'` or `./ours ktest --out out/<dir> 'ktest sel=Suite.*'` |
+| **3. Kernel test (`KTEST`)** | Inside booted `dbg` QEMU image (`//kernel/lib/ktest`) | Real locks, IRQ/preemption context, page tables, PMM/VMM, scheduler, `ChainLock`, syscalls/dispatchers | `./ours test 'Suite.Case'` or `./ours test ktest --out out/<dir> 'ktest sel=Suite.*'` |
 | **4. Multi-topology / boot integration** | Full `dbg` + `rel` QEMU boots (`routing_checks`, PS/2, NUMA, high-mem, UBSan) | End-to-end boot, component routing, disk/filesystem stack, NUMA/SRAT/SLIT, >4 GiB RAM | `./ours test`, `--profile numa`, `--profile high-mem`, `--profile kernel-ubsan` |
 
 **Design for host testability:** separate pure policy/algorithms into a

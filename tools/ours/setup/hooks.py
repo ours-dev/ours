@@ -45,7 +45,7 @@ HOOKS_DIR = ".githooks"
 REQUIRED = (".githooks/pre-commit", "tools/ours/__init__.py", "tools/ours/cli.py", "tools/ours/check/__init__.py",
             "tools/ours/check/format.py", "tools/ours/check/docs.py", "tools/ours/check/comments.py",
             "tools/ours/common/__init__.py", "tools/ours/common/gitdiff.py", "tools/ours/common/claude_hook.py")
-TOOLS = (("fmt", "cpp"), ("fmt", "gn"), ("check", "docs"), ("check", "eyesight"))  # the commands it runs
+TOOLS = (("check", "fmt", "cpp"), ("check", "fmt", "gn"), ("check", "docs"), ("check", "comments", "eyesight"))  # the commands it runs
 # What the current pre-commit names. An older one formatted whole files itself, or ran scripts/.
 CURRENT_MARKER = "tools/ours/cli.py"
 

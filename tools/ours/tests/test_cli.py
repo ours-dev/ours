@@ -100,7 +100,7 @@ class Tests(unittest.TestCase):
     def test_build_configures_a_new_directory_first(self):
         self.assertEqual(self.run_cli("build")[0], 0)
         self.assertEqual(self.ran, [
-            self.tool("configure", "bringup.x86", "--out", "$/out/bringup.x86"),
+            self.tool("build", "config", "bringup.x86", "--out", "$/out/bringup.x86"),
             self.ninja(),
         ])
 
@@ -137,7 +137,7 @@ class Tests(unittest.TestCase):
 
     def test_coverage_is_a_gn_target(self):
         self.put("out/bringup.x86/build.ninja")
-        self.run_cli("coverage")
+        self.run_cli("test", "cov")
         self.assertEqual(self.ran, [self.ninja("coverage")])
 
     def test_a_failing_step_stops_and_gives_its_status(self):
@@ -172,7 +172,7 @@ class Tests(unittest.TestCase):
         # The firmware under the checkout's prebuilt/ is the macOS table's.
         with mock.patch.object(qemu_boot, "build_esp", self.fake_disk), \
                 mock.patch.object(qemu_boot.platform, "system", return_value="Darwin"):
-            self.assertEqual(self.run_cli("package", "--tag", "ours:t")[0], 0)
+            self.assertEqual(self.run_cli("build", "package", "--tag", "ours:t")[0], 0)
         context = self.out / "docker-runtime"
         self.assertEqual((context / "esp.img").read_text(), "shim+image")
         self.assertEqual((context / "code.fd").read_text(), "code")
@@ -186,12 +186,12 @@ class Tests(unittest.TestCase):
     def test_context_only_does_not_call_docker(self):
         self.make_bootable()
         with mock.patch.object(qemu_boot, "build_esp", self.fake_disk):
-            self.assertEqual(self.run_cli("package", "--context-only")[0], 0)
+            self.assertEqual(self.run_cli("build", "package", "--context-only")[0], 0)
         self.assertEqual(self.ran, [self.ninja()])
 
     def test_a_forwarded_command_runs_its_module_with_the_rest_as_given(self):
         self.assertEqual(self.run_cli("perf", "stats", "a.txt", "--help")[0], 0)
-        self.run_cli("ktest", "--out", "out/x", "vmosnapshot.test")
+        self.run_cli("test", "ktest", "--out", "out/x", "vmosnapshot.test")
         self.assertEqual(self.ran, [
             ["perf.stats", "a.txt", "--help"],
             ["test.kshell", "--out", "out/x", "vmosnapshot.test"],
@@ -205,10 +205,10 @@ class Tests(unittest.TestCase):
 
     def test_a_forwarded_command_gives_its_status(self):
         self.status = 7
-        self.assertEqual(self.run_cli("docs")[0], 7)
+        self.assertEqual(self.run_cli("check", "api")[0], 7)
 
     def test_coverage_of_one_side_is_its_module(self):
-        self.run_cli("coverage", "kernel", "--html")
+        self.run_cli("test", "cov", "kernel", "--html")
         self.assertEqual(self.ran, [["coverage.kernel", "--html"]])
 
     def test_a_group_alone_lists_its_commands(self):
@@ -217,12 +217,41 @@ class Tests(unittest.TestCase):
         self.assertIn("flamegraph", printed)
         self.assertEqual(self.ran, [])
 
-    def test_the_help_lists_every_forwarded_command(self):
-        printed = io.StringIO()
-        with contextlib.redirect_stdout(printed), self.assertRaises(SystemExit):
-            cli.main(["--help"], root=self.root)
-        for words in cli.FORWARDS:
-            self.assertIn(" ".join(words), printed.getvalue())
+    def test_the_help_lists_every_command_with_all(self):
+        status, printed = self.run_cli("--help", "--all")
+        self.assertEqual(status, 0)
+        for words in cli.command_names():
+            self.assertIn("ours " + " ".join(words), printed)
+
+    def test_default_help_is_concise_and_run_group_help_lists_subcommands(self):
+        status, brief = self.run_cli("--help")
+        self.assertEqual(status, 0)
+        for cmd in ("build", "test", "check", "commit", "merge", "run", "wt", "ticket", "perf", "setup"):
+            self.assertIn(cmd, brief)
+        self.assertNotIn("tools/ours/", brief)
+        run_status, run_help = self.run_cli("run", "--help")
+        self.assertEqual(run_status, 0)
+        for sub in ("qemu", "start", "debug", "monitor", "disk"):
+            self.assertIn(sub, run_help)
+        bad_status, bad_out = self.run_cli("nope")
+        self.assertEqual(bad_status, 2)
+        self.assertIn("unknown command 'nope'", bad_out)
+        self.assertIn("wt", bad_out)
+
+    def test_setup_link_installs_and_removes_global_launcher(self):
+        from ours.setup import link as setup_link
+
+        bindir = self.root / "bin"
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(setup_link.main(["--dir", str(bindir)]), 0)
+        launcher = bindir / "ours"
+        self.assertTrue(launcher.is_file())
+        self.assertTrue(setup_link.is_ours_launcher(launcher))
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(setup_link.main(["--dir", str(bindir), "--check"]), 0)
+            self.assertEqual(setup_link.main(["--dir", str(bindir), "--uninstall"]), 0)
+        self.assertFalse(launcher.exists())
 
     def test_the_boot_check_takes_its_own_options(self):
         self.run_cli("test", "--only", "dbg")

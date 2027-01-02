@@ -601,7 +601,7 @@ class Pool {
 };
 ```
 
-Fits when `./ours perf code-size` shows duplicate instantiations (`MemCache`
+Fits when `./ours perf size` shows duplicate instantiations (`MemCache`
 under `ObjectCache<T>`). Does not fit a 5-line body or one where knowing `T` at
 compile time enables vectorisation or constant folding.
 

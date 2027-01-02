@@ -440,7 +440,7 @@ def check_documents(root: Path, headers: list[str], staged: bool) -> int:
             items = parse((root / rel).read_text(encoding="utf-8"))
             expected = render(rel, items) if items else None
             if actual != expected:
-                problems.append(f"{name}: not what `./ours docs` generates from {rel}")
+                problems.append(f"{name}: not what `./ours check api` generates from {rel}")
                 regenerate.append(rel)
                 add.append(name)
                 continue
@@ -460,7 +460,7 @@ def check_documents(root: Path, headers: list[str], staged: bool) -> int:
         return 0
     commands = [["git", "rm", *remove]] if remove else []
     if regenerate:
-        commands.append(["./ours", "docs", *dict.fromkeys(regenerate)])
+        commands.append(["./ours", "check", "api", *dict.fromkeys(regenerate)])
     if staged and add:
         commands.append(["git", "add", *dict.fromkeys(add)])
     print("\n".join(problems))

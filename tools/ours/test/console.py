@@ -122,7 +122,7 @@ class Console:
         # waited for here, before any deadline for the boot is set.
         self.slots = emu_instances.acquire()
         env = emu_instances.child_env(env, self.slots, log=logdir / f"{tag}.log")
-        self.proc = subprocess.Popen([*command("qemu"),
+        self.proc = subprocess.Popen([*command("run", "qemu"),
                                       "-chardev", f"socket,id=monitor,fd={far.fileno()}",
                                       "-monitor", "chardev:monitor", *qemu_args], cwd=ROOT, env=env,
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE,

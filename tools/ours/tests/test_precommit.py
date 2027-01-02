@@ -77,10 +77,10 @@ class PreCommit(unittest.TestCase):
         self.write(".agents/TOOLS.md", catalogue)
         self.git("add", "-A")
         self.git("commit", "-q", "--no-verify", "-m", "the catalogues")  # old skills break today's layout rules
-        self.write(".agents/TOOLS.md", catalogue.replace("./ours tasks", "tasks"))
+        self.write(".agents/TOOLS.md", catalogue.replace("./ours ticket tasks", "tasks"))
         result = self.commit(".agents/TOOLS.md")
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("does not name `./ours tasks`", result.stderr)
+        self.assertIn("does not name `./ours ticket tasks`", result.stderr)
         self.write(".agents/TOOLS.md", catalogue + "\nOne more line.\n")
         result = self.commit(".agents/TOOLS.md")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -94,7 +94,7 @@ class PreCommit(unittest.TestCase):
         self.git("commit", "-q", "--no-verify", "-m", "a documented header")
 
     def regenerate(self, rel):
-        subprocess.run([sys.executable, "tools/ours/cli.py", "docs", rel], cwd=self.top, env=self.env, check=True,
+        subprocess.run([sys.executable, "tools/ours/cli.py", "check", "api", rel], cwd=self.top, env=self.env, check=True,
                        capture_output=True)
 
     def test_a_documented_header_needs_its_regenerated_document_in_the_commit(self):
@@ -102,7 +102,7 @@ class PreCommit(unittest.TestCase):
         self.write("k/a.hpp", API_HEADER.replace("Makes it.", "Builds it."))
         refused = self.commit("k/a.hpp")
         self.assertNotEqual(refused.returncode, 0)
-        self.assertIn("./ours docs k/a.hpp", refused.stderr)
+        self.assertIn("./ours check api k/a.hpp", refused.stderr)
         self.regenerate("k/a.hpp")
         refused = self.commit("k/a.hpp")                            # regenerated, and forgotten
         self.assertNotEqual(refused.returncode, 0)
@@ -124,7 +124,7 @@ class PreCommit(unittest.TestCase):
         self.with_an_api_document()
         document = self.top / "docs/api/k/a.hpp.md"
         document.write_text(document.read_text() + "\nMore.\n")
-        self.assertIn("./ours docs k/a.hpp", self.commit("docs/api/k/a.hpp.md").stderr)
+        self.assertIn("./ours check api k/a.hpp", self.commit("docs/api/k/a.hpp.md").stderr)
         self.git("reset", "-q", "--hard")
         self.git("rm", "-q", "k/a.hpp")
         refused = self.git("commit", "-m", "x", check=False)
@@ -152,14 +152,14 @@ class PreCommit(unittest.TestCase):
         result = self.commit("a.cpp")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("a.cpp", result.stderr)
-        self.assertIn("./ours fmt cpp a.cpp", result.stderr)
+        self.assertIn("./ours check fmt cpp a.cpp", result.stderr)
         self.assertEqual(p.read_text(), BAD)                       # the hook reports, it never reformats
         self.assertEqual(self.git("diff", "--cached", "--name-only").stdout.split(), ["a.cpp"])   # still staged as it was
 
     def test_the_suggested_fix_gets_the_commit_through(self):
         p = self.write("a.cpp", BAD)
         self.assertNotEqual(self.commit("a.cpp").returncode, 0)
-        subprocess.run([sys.executable, "tools/ours/cli.py", "fmt", "cpp", "a.cpp"], cwd=self.top, env=self.env, check=True, capture_output=True)
+        subprocess.run([sys.executable, "tools/ours/cli.py", "check", "fmt", "cpp", "a.cpp"], cwd=self.top, env=self.env, check=True, capture_output=True)
         self.assertEqual(p.read_text(), GOOD)
         self.assertEqual(self.commit("a.cpp").returncode, 0)
 
@@ -231,13 +231,13 @@ class PreCommit(unittest.TestCase):
         result = self.commit("kernel/BUILD.gn")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("kernel/BUILD.gn: formatted: would change", result.stderr)
-        self.assertIn("./ours fmt gn kernel/BUILD.gn", result.stderr)
+        self.assertIn("./ours check fmt gn kernel/BUILD.gn", result.stderr)
         self.assertEqual(p.read_text(), GN_BAD)                    # reports, never reformats
 
     def test_the_suggested_gn_fix_gets_the_commit_through(self):
         p = self.write("kernel/BUILD.gn", GN_BAD)
         self.assertNotEqual(self.commit("kernel/BUILD.gn").returncode, 0)
-        subprocess.run([sys.executable, "tools/ours/cli.py", "fmt", "gn", "kernel/BUILD.gn"], cwd=self.top, env=self.env, check=True,
+        subprocess.run([sys.executable, "tools/ours/cli.py", "check", "fmt", "gn", "kernel/BUILD.gn"], cwd=self.top, env=self.env, check=True,
                        capture_output=True)
         self.assertEqual(p.read_text(), GN_GOOD)
         self.assertEqual(self.commit("kernel/BUILD.gn").returncode, 0)
@@ -251,7 +251,7 @@ class PreCommit(unittest.TestCase):
         result = self.commit("BUILD.gn")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("ERROR at BUILD.gn:1:", result.stderr)
-        self.assertNotIn("./ours fmt gn", result.stderr)            # there is no command that fixes a parse error
+        self.assertNotIn("./ours check fmt gn", result.stderr)            # there is no command that fixes a parse error
 
     def test_a_gn_file_gn_would_rewrite_beyond_layout_is_let_through(self):
         self.write("BUILD.gn", GN_BEYOND_LAYOUT)

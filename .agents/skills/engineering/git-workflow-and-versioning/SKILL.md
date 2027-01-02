@@ -12,7 +12,7 @@ history as architectural documentation.
 
 Branches follow a 5-tier hierarchy (`merge` skill):
 - **`<type>/<task>`** (`feat/T-0123`, `fix/T-0124`, `refactor/T-0118`): single
-  task in its own worktree (`./ours worktree`).
+  task in its own worktree (`./ours wt`).
 - **`batch/<name>`** (e.g. `batch/mm-cleanup`): batch integration branch cut
   from `develop` (or newest `baseline/*` until `develop` exists). When working
   on a multi-task batch, every task branch cuts from and merges back into
@@ -24,12 +24,12 @@ Branches follow a 5-tier hierarchy (`merge` skill):
 - **`baseline/<YYYYMMDD>`**: frozen milestone snapshot cut from `main` at a
   stable stage (hotfixes only).
 
-- **Isolate parallel work with `./ours worktree`:** never share a dirty branch
+- **Isolate parallel work with `./ours wt`:** never share a dirty branch
   checkout across unrelated tasks. Each worktree gets its own branch and its
   own `--out out/<lane>` build directory; clean up finished worktrees once
   merged.
 - **Integrating upward:** always follow the `merge` skill (target into source
-  first, verify on source, `./ours merge-check <branch> [--into <target>]`,
+  first, verify on source, `./ours merge <branch> [--into <target>]`,
   then `git merge --no-ff <branch>`).
 
 ## Atomic commits and scope discipline
@@ -77,7 +77,7 @@ Use `./ours commit -m MSG PATH...` as the default commit command:
 
 ## Debugging regressions with `git bisect`
 
-Run `git bisect` in a dedicated worktree (`./ours worktree`) so you never
+Run `git bisect` in a dedicated worktree (`./ours wt`) so you never
 disturb the main checkout:
 
 ```bash

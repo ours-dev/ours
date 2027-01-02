@@ -204,7 +204,7 @@ auto op_add(DispatchState &state, u8 const *pc) -> Status {
 - **Keep headers lean:** prefer [thin templates](techniques.md#thin-template)
   over giant header templates; use `extern template` when a heavy template is
   instantiated for a small fixed set of types across many `.cpp` files.
-- **Verify code size:** run `./ours perf code-size` and inspect hot functions
+- **Verify code size:** run `./ours perf size` and inspect hot functions
   with `prebuilt/clang/llvm-23/bin/llvm-objdump -d`.
 
 ## Clang static safety toolchain

@@ -26,7 +26,7 @@ def look(root: Path, out: Path, arguments: str) -> str:
         settings.append(f"OUT={shlex.quote(os.path.relpath(out, root))}")
     settings += [f"{name}={shlex.quote(os.environ[name])}" for name in MACHINE
                  if os.environ.get(name)]
-    return " ".join([*settings, "./ours debug", arguments])
+    return " ".join([*settings, "./ours run debug", arguments])
 
 
 def kernel_tests(root: Path, out: Path, serial: str) -> list[str]:

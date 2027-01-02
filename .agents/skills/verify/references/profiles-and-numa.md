@@ -8,11 +8,11 @@ shell commands or CI YAML.
 ```bash
 ./ours test --profile up
 ./ours test --profile numa 'Steal.*' --repeat 20
-./ours emu start --profile numa
+./ours run start --profile numa
 ```
 
-A profile's machine settings override `./ours qemu` environment variables, and
-explicit CLI flags (`--smp N`, `--mem MB`, `--numa [N]`, `--memless K`,
+A profile's machine settings override `./ours run qemu` environment variables,
+and explicit CLI flags (`--smp N`, `--mem MB`, `--numa [N]`, `--memless K`,
 `--slit`, `--disk FILE`) override both. Profiles needing distinct GN args
 build into a subdirectory inside `--out` (e.g. `out/bringup.x86/verify-numa`).
 
@@ -33,7 +33,7 @@ run.
 ./ours test --profile verify       # or: prebuilt/ninja/ninja -C out/bringup.x86 verify
 ./ours test --profile full         # adds high-mem (3 GiB) and NUMA profiles
 prebuilt/ninja/ninja -C out/bringup.x86 coverage
-./ours coverage kernel
+./ours test cov kernel
 ```
 
 - **`verify` set:** plain host tests, ASan+UBSan, TSan, LSan host tests, plus
@@ -61,12 +61,12 @@ and compiles SRAT/SLIT parsing) **and** the QEMU firmware topology (`NUMA=...`
 env var). Either alone tests a single node. Check `dbg.log` with `grep -a` for
 `numa: the ACPI SRAT describes` to confirm a real NUMA boot.
 
-`--profile numa` configures both; standalone `./ours ktest` does not take
+`--profile numa` configures both; standalone `./ours test ktest` does not take
 `--profile`, so pass the env vars and the profile's build directory explicitly:
 
 ```bash
 ./ours test --profile numa
-NUMA=1 ./ours ktest --out out/bringup.x86/verify-numa 'ktest sel=PmNode.*'
+NUMA=1 ./ours test ktest --out out/bringup.x86/verify-numa 'ktest sel=PmNode.*'
 ```
 
 | Machine knobs | Topology produced | What it exercises |
@@ -80,9 +80,9 @@ NUMA=1 ./ours ktest --out out/bringup.x86/verify-numa 'ktest sel=PmNode.*'
 ## Kernel shell test commands
 
 ```bash
-./ours ktest --out out/<dir> 'ktest sel=list'
-./ours ktest --out out/<dir> 'ktest sel=all'
-./ours ktest --out out/<dir> 'ktest sel=Sched.*:-Sched.Slow'
+./ours test ktest --out out/<dir> 'ktest sel=list'
+./ours test ktest --out out/<dir> 'ktest sel=all'
+./ours test ktest --out out/<dir> 'ktest sel=Sched.*:-Sched.Slow'
 ```
 
 - Logs go to `$TMPDIR/ours-kshell-<out>-<hash>/` (printed by the runner).

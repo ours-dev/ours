@@ -163,7 +163,7 @@ def ensure_configured(root: Path, out: Path) -> None:
     if not (out / "build.ninja").is_file():
         print(f"configure  {out} is not configured; running `./ours configure`")
         result = subprocess.run(
-            [*command("configure", "bringup.x86", root=Path()), "--out", str(out), "--variant", VARIANT],
+            [*command("build", "config", "bringup.x86", root=Path()), "--out", str(out), "--variant", VARIANT],
             cwd=root, capture_output=True, text=True)
         if result.returncode != 0:
             raise KernelCovError("configure failed:\n" + (result.stdout + result.stderr)[-2000:])

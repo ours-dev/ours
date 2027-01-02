@@ -83,7 +83,7 @@ def check_format(root: Path, paths: list[str]) -> int:
         return 0
     if missing(root, "format.py", "format check"):
         return 0
-    result = run_tool(root, "fmt", "cpp", "--check", *cpp)
+    result = run_tool(root, "check", "fmt", "cpp", "--check", *cpp)
     if result.returncode == 0:
         return 0
     if result.returncode == TOOL_FAILED:
@@ -97,7 +97,7 @@ def check_format(root: Path, paths: list[str]) -> int:
     for path in dirty:
         print(f"  {path}", file=sys.stderr)
     print("Format the lines you changed, then commit again:\n"
-          f"  ./ours fmt cpp {' '.join(dirty)}", file=sys.stderr)
+          f"  ./ours check fmt cpp {' '.join(dirty)}", file=sys.stderr)
     return 1
 
 
@@ -107,7 +107,7 @@ def check_gn(root: Path, paths: list[str]) -> int:
         return 0
     if missing(root, "format.py", "GN check"):
         return 0
-    result = run_tool(root, "fmt", "gn", "--check", *gn)
+    result = run_tool(root, "check", "fmt", "gn", "--check", *gn)
     if result.returncode == 0:
         return 0
     # One "path: status: detail" line per file, a parse error's detail running on for several lines.
@@ -122,7 +122,7 @@ def check_gn(root: Path, paths: list[str]) -> int:
     dirty = [line.split(":", 1)[0] for line in report if line.endswith(": formatted: would change")]
     if dirty:
         print("Format them, then commit again:\n"
-              f"  ./ours fmt gn {' '.join(dirty)}", file=sys.stderr)
+              f"  ./ours check fmt gn {' '.join(dirty)}", file=sys.stderr)
     return 1
 
 
@@ -132,7 +132,7 @@ def check_eyesight_comments(root: Path, paths: list[str]) -> int:
         return 0
     if missing(root, "comments.py", "eyesight comment check"):
         return 0
-    result = run_tool(root, "check", "eyesight", "--changed", "--staged")
+    result = run_tool(root, "check", "comments", "eyesight", "--changed", "--staged")
     if result.returncode == 0:
         return 0
     if not result.stdout.strip():
@@ -148,7 +148,7 @@ def check_eyesight_comments(root: Path, paths: list[str]) -> int:
     print(result.stdout.rstrip(), file=sys.stderr)
     print(
         "Remove them or say why in a real comment, then commit again:\n"
-        "  ./ours check eyesight --changed --fix",
+        "  ./ours check comments eyesight --changed --fix",
         file=sys.stderr,
     )
     return 1
@@ -196,7 +196,7 @@ def check_api_docs(root: Path) -> int:
         return 0
     if missing(root, "api_docs.py", "API document check"):
         return 0
-    result = run_tool(root, "docs", "--check", "--staged")
+    result = run_tool(root, "check", "api", "--check", "--staged")
     if result.returncode == 0:
         return 0
     if not result.stdout.strip():

@@ -157,7 +157,7 @@ class Emu(unittest.TestCase):
         got[0].close()
 
     def attach(self, *argv: str, stdin=subprocess.PIPE) -> subprocess.Popen:
-        client = subprocess.Popen(command("emu", "console", *argv), stdin=stdin,
+        client = subprocess.Popen(command("run", "console", *argv), stdin=stdin,
                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0)
         self.addCleanup(client.wait)
         self.addCleanup(client.kill)

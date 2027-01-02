@@ -11,14 +11,14 @@ reading code only produces stories.
   `--profile asan`, `--profile tsan`, or `--profile lsan` for memory/race bugs).
 - **One kernel test suite:**
   `./ours test 'Suite.Name'` (builds and boots `dbg` only), or
-  `./ours ktest --out out/<lane> 'ktest sel=Suite.Name'` when already built.
+  `./ours test ktest --out out/<lane> 'ktest sel=Suite.Name'` when built.
 - **Boot / panic / userspace check:**
   `./ours test --out out/<lane> --no-tests` (boots `dbg` and `rel`).
 - **One-shot debugger capture at panic or breakpoint:**
-  `./ours debug --break vpanic --run cpus --run kthread` (or add
+  `./ours run debug --break vpanic --run cpus --run kthread` (or add
   `--type 'ktest sel=Suite.Name'`).
 - **"It used to work":** `git bisect run` in a separate worktree
-  (`./ours worktree`), returning exit code `125` (`git bisect skip`) on commits
+  (`./ours wt`), returning exit code `125` (`git bisect skip`) on commits
   that do not build.
 
 What each command prints and how to read a lockup report are in
@@ -44,14 +44,14 @@ Raise the trigger rate until it fails reliably in seconds, using `--repeat N`
 ./ours test --profile tsan //path/to:host_test
 ```
 
-For raw kernel-shell commands outside `ktest`, cap a loop over `./ours ktest`
-and stop on the first non-zero exit. Adding CPUs (`--smp`), enabling
-`--profile numa`, or narrowing the window around the suspected race increases
-hit rate.
+For raw kernel-shell commands outside `ktest`, cap a loop over
+`./ours test ktest` and stop on the first non-zero exit. Adding CPUs (`--smp`),
+enabling `--profile numa`, or narrowing the window around the suspected race
+increases hit rate.
 
 ## Probe cleanly
 
-- Prefer `./ours debug` breakpoints and `$current` / `$sched` / `$cpu` / `cl`
+- Prefer `./ours run debug` breakpoints and `$current`/`$sched`/`$cpu`/`cl`
   inspection before adding logs (logs perturb race timing).
 - When temporary logs are necessary, give every line one unique prefix so a
   single search removes all of them before committing.

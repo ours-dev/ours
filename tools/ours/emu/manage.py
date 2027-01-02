@@ -43,7 +43,7 @@ from ours.test import profiles
 from ours.emu.logdir import log_directory
 from ours.test.serial_log import END_MARKER, IMAGES
 
-LAUNCHER = command("qemu")
+LAUNCHER = command("run", "qemu")
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
 

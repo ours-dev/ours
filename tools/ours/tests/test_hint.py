@@ -31,7 +31,7 @@ class Hint(unittest.TestCase):
                      "ktest: FAIL Steal.Idle ../../kernel/sched/test/steal_test.cpp:92: c",
                      "ktest: FAILED Steal.Idle (failed checks: 2)")
         self.assertEqual(hint.kernel_tests(ROOT, OUT, log),
-                         ["./ours debug --type 'ktest sel=Steal.Idle' --break steal_test.cpp:88"])
+                         ["./ours run debug --type 'ktest sel=Steal.Idle' --break steal_test.cpp:88"])
 
     def test_no_more_than_three_failed_tests_are_named(self):
         log = serial(*(f"ktest: FAIL Suite.Case{i} a/b.cpp:{i}: x" for i in range(5)))
@@ -41,7 +41,7 @@ class Hint(unittest.TestCase):
         log = serial("ktest: RUN A.One", "ktest: PASSED A.One", "ktest: RUN A.Two",
                      "OURS KERNEL PANIC", "ktest: RUN A.One")
         self.assertEqual(hint.kernel_tests(ROOT, OUT, log),
-                         ["./ours debug --type 'ktest sel=A.Two' --break vpanic"])
+                         ["./ours run debug --type 'ktest sel=A.Two' --break vpanic"])
 
     def test_nothing_is_suggested_for_a_failure_no_breakpoint_explains(self):
         self.assertEqual(hint.kernel_tests(ROOT, OUT, serial("ktest: RUN A.One")), [])
@@ -50,11 +50,11 @@ class Hint(unittest.TestCase):
         os.environ.update(NUMA="1", SMP="8", DISK="/tmp/a disk")
         line = hint.boot(ROOT, ROOT / "out/bringup.x86/verify-numa", "dbg")
         self.assertEqual(line, "OUT=out/bringup.x86/verify-numa SMP=8 NUMA=1 DISK='/tmp/a disk' "
-                               "./ours debug --break vpanic")
+                               "./ours run debug --break vpanic")
 
     def test_the_rel_image_is_named(self):
         self.assertEqual(hint.boot(ROOT, OUT, "rel"),
-                         "./ours debug bringup x86 dbg.0 --break vpanic")
+                         "./ours run debug bringup x86 dbg.0 --break vpanic")
 
 
 if __name__ == "__main__":

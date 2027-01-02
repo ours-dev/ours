@@ -122,7 +122,7 @@ def configure(root: Path, out: Path, product: str, gn_args: tuple[str, ...]) -> 
             and (not gn_args or (marker.is_file() and marker.read_text() == wanted)):
         return True
     print(f"configure  running ./ours configure {product} --out {out}", flush=True)
-    setting = command("configure", product, "--out", out, root=root)
+    setting = command("build", "config", product, "--out", out, root=root)
     for arg in gn_args:
         setting += ["--args", arg]
     done = subprocess.run(setting, cwd=root, capture_output=True, text=True)
