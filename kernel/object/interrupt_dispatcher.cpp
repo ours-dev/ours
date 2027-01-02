@@ -13,6 +13,8 @@
 #include <atomic>
 #include <utility>
 
+#include <cstring>
+
 #include <gktl/defer.hpp>
 
 namespace ours::object {
@@ -82,7 +84,7 @@ auto InterruptDispatcher::begin_wait(Instant *const out_timestamp) -> WaitStart 
     // IrqSave alone: nothing here wakes a thread, so no reschedule can be
     // asked for under the lock. unsignal() only takes the event's queue lock.
     Guard const guard{m_spinlock, IrqSave};
-    if (m_port || m_ring_sink.bound()) {
+    if (m_port || is_bound_to_ring()) {
         return {.answer = Status::BadState};
     }
     // Before the waiter: a wait on a destroyed object is told so, even while
@@ -258,7 +260,7 @@ auto InterruptDispatcher::deliver_locked() -> void {
         }
         return;
     }
-    if (m_ring_sink.bound()) {
+    if (is_bound_to_ring()) {
         if (m_state != State::NeedAck) {
             auto _ = deliver_ring_locked();
             m_state = State::NeedAck;
@@ -294,13 +296,22 @@ auto InterruptDispatcher::send_packet_locked() -> bool {
 
 auto InterruptDispatcher::deliver_ring_locked() -> bool {
     DEBUG_ASSERT(m_timestamp.is_some(), "a ring interrupt sent with no time recorded");
-    auto const ts = *m_timestamp;
-    auto const position =
-        m_ring_sink.deliver(m_ring_sink.context, m_ring_sink.ring_id, m_ring_sink.key, ts);
-    if (position.is_none()) {
+    CompletionEntry cqe{
+        .kind = CompletionKind::IrqFired,
+        .mode = PayloadMode::Inline,
+        .inline_size = sizeof(Instant),
+        .status = 0,
+        .correlation_id = 0,
+        .sender_badge = m_ring.key,
+        .reply = ours::Uandle::Invalid,
+        .ordinal = 0,
+    };
+    std::memcpy(cqe.payload.data(), &*m_timestamp, sizeof(Instant));
+    auto const position = m_ring.slot.post_and_keep(cqe);
+    if (!position) {
         return false;
     }
-    m_ring_position = position;
+    m_ring.last_position = position;
     m_timestamp.reset();
     return true;
 }
@@ -337,9 +348,6 @@ auto InterruptDispatcher::destroy() -> Status {
     // have no line to detach.
     unregister_interrupt_handler();
 
-    RingSink::ReleaseFn ring_release = nullptr;
-    void *ring_context = nullptr;
-    u64 ring_id = 0;
     {
         Guard const guard{m_spinlock, IrqSaveAndPreemptDisable};
 
@@ -355,21 +363,15 @@ auto InterruptDispatcher::destroy() -> Status {
             }
             return Status::Ok;
         }
-        if (m_ring_sink.bound()) {
-            ring_release = std::exchange(m_ring_sink.release, nullptr);
-            ring_context = m_ring_sink.context;
-            ring_id = m_ring_sink.ring_id;
-        } else {
-            // Wakes the parked waiter -- one at most, as m_waiter keeps it -- which
-            // then finds Destroyed and answers Cancelled; with none parked, the
-            // signal is latched and the next wait finds Destroyed before it would
-            // park.
-            m_event.signal();
+        if (is_bound_to_ring()) {
+            m_ring.slot.give_back();
             return Status::Ok;
         }
-    }
-    if (ring_release != nullptr) {
-        ring_release(ring_context, ring_id);
+        // Wakes the parked waiter -- one at most, as m_waiter keeps it -- which
+        // then finds Destroyed and answers Cancelled; with none parked, the
+        // signal is latched and the next wait finds Destroyed before it would
+        // park.
+        m_event.signal();
     }
     return Status::Ok;
 }
@@ -398,10 +400,8 @@ auto InterruptDispatcher::line_revoked() -> void {
         auto _ = m_port->remove_interrupt_packet(&m_port_packet);
         return;
     }
-    if (m_ring_sink.bound()) {
-        if (auto const release = std::exchange(m_ring_sink.release, nullptr); release != nullptr) {
-            release(m_ring_sink.context, m_ring_sink.ring_id);
-        }
+    if (is_bound_to_ring()) {
+        m_ring.slot.give_back();
         return;
     }
     m_event.signal();
@@ -422,7 +422,7 @@ auto InterruptDispatcher::bind(ustl::Arc<PortDispatcher> port, u64 const key) ->
     if (m_waiter != nullptr) {
         return Status::BadState;
     }
-    if (m_port || m_ring_sink.bound()) {
+    if (m_port || is_bound_to_ring()) {
         return Status::AlreadyBound;
     }
 
@@ -480,11 +480,9 @@ auto InterruptDispatcher::unbind(ustl::Arc<PortDispatcher> const &port) -> Statu
     return Status::Ok;
 }
 
-auto InterruptDispatcher::bind_ring(RingSink const sink) -> Status {
+auto InterruptDispatcher::bind_ring(EventRingReservation slot, u64 const key) -> Status {
     m_canary.verify<Self>();
-    if (!sink.bound()) {
-        return Status::InvArgs;
-    }
+    DEBUG_ASSERT(slot.num_slots() == 1, "an interrupt bound to a ring without a slot there");
 
     Guard const guard{m_spinlock, IrqSaveAndPreemptDisable};
     if (m_state == State::Destroyed) {
@@ -493,12 +491,13 @@ auto InterruptDispatcher::bind_ring(RingSink const sink) -> Status {
     if (m_waiter != nullptr) {
         return Status::BadState;
     }
-    if (m_port || m_ring_sink.bound()) {
+    if (m_port || is_bound_to_ring()) {
         return Status::AlreadyBound;
     }
 
-    m_ring_sink = sink;
-    m_ring_position.reset();
+    m_ring.slot = std::move(slot);
+    m_ring.key = key;
+    m_ring.last_position.reset();
     m_event.unsignal();
 
     if (m_state == State::Triggered) {
@@ -511,25 +510,16 @@ auto InterruptDispatcher::bind_ring(RingSink const sink) -> Status {
 auto InterruptDispatcher::unbind_ring() -> Status {
     m_canary.verify<Self>();
 
-    RingSink::ReleaseFn release_fn = nullptr;
-    void *context = nullptr;
-    u64 ring_id = 0;
-    {
-        Guard const guard{m_spinlock, IrqSave};
-        if (!m_ring_sink.bound()) {
-            return Status::NotFound;
-        }
-        if (m_state == State::Destroyed) {
-            return Status::Cancelled;
-        }
-        release_fn = m_ring_sink.release;
-        context = m_ring_sink.context;
-        ring_id = m_ring_sink.ring_id;
-        m_ring_sink = {};
+    // Ahead of the guard, so that the ring is let go of after it.
+    RingBinding unbound;
+    Guard const guard{m_spinlock, IrqSave};
+    if (!is_bound_to_ring()) {
+        return Status::NotFound;
     }
-    if (release_fn != nullptr) {
-        release_fn(context, ring_id);
+    if (m_state == State::Destroyed) {
+        return Status::Cancelled;
     }
+    unbound = std::exchange(m_ring, {});
     return Status::Ok;
 }
 
@@ -546,7 +536,7 @@ auto InterruptDispatcher::ack() -> Status {
     {
         // Preemption off: the next packet, if one goes out, may wake a thread.
         Guard const guard{m_spinlock, IrqSaveAndPreemptDisable};
-        if (!m_port && !m_ring_sink.bound()) {
+        if (!m_port && !is_bound_to_ring()) {
             return Status::BadState;
         }
         if (m_state == State::Destroyed) {
@@ -557,8 +547,8 @@ auto InterruptDispatcher::ack() -> Status {
         }
         // Folding into the unread completion, as a port does, would lose an interrupt: the
         // program may have looked at it already and not yet published its head.
-        if (m_ring_sink.bound() && m_ring_position.is_some() &&
-            m_ring_sink.unread(m_ring_sink.context, m_ring_sink.ring_id, *m_ring_position)) {
+        if (is_bound_to_ring() && m_ring.last_position &&
+            m_ring.slot.is_unread(*m_ring.last_position)) {
             return Status::ShouldWait;
         }
 

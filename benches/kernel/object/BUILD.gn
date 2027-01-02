@@ -7,7 +7,7 @@ if (is_kernel) {
       "pinned_slot.hpp",
     ]
     deps = [
-      "//kernel/lib/ecs_cap:headers",
+      "//system/lib/ecs_cap:headers",
       "//kernel/lib/heap:headers",
     ]
   }
@@ -21,7 +21,7 @@ if (is_host_toolchain) {
       "pinned_slot.hpp",
     ]
     deps = [
-      "//kernel/lib/ecs_cap:headers",
+      "//system/lib/ecs_cap:headers",
       "//system/public",
     ]
     visibility = [ "*" ]

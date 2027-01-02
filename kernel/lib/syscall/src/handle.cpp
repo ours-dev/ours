@@ -3,10 +3,10 @@
 #include <syscall/handlers.hpp>
 
 #include "publish.hpp"
-#include <event_ring_k/cap_uandle.hpp>
-#include <event_ring_k/event_broker.hpp>
+#include <ours/object/event_ring_dispatcher.hpp>
 #include <ours/object/handle_table.hpp>
 #include <ours/object/process_dispatcher.hpp>
+#include <ours/object/reply_name.hpp>
 #include <ours/status.hpp>
 #include <ours/types.hpp>
 
@@ -23,9 +23,8 @@ auto uandle_close(ours::Uandle const handle) -> Status {
     // from a user process's vDSO before a handler runs.
     auto *const process = object::ProcessDispatcher::current();
 
-    if (event_ring_k::is_reply_uandle(handle)) {
-        return event_ring_k::EventBroker::global().cancel_reply_handle(process->handle_table(),
-                                                                       handle);
+    if (object::is_reply_uandle(handle)) {
+        return object::EventRingDispatcher::cancel_reply(process->handle_table(), handle);
     }
 
     // remove() returns the object::Handle rather than destroying it, and it
@@ -44,10 +43,6 @@ auto uandle_close(ours::Uandle const handle) -> Status {
 /// that cannot be published dies after every lock.
 auto uandle_duplicate(ours::Uandle const handle, Rights const rights,
                       user_copy::UserOutPtr<ours::Uandle> const out) -> Status {
-    if (event_ring_k::is_reply_uandle(handle)) {
-        return Status::AccessDenied;
-    }
-
     auto *const process = object::ProcessDispatcher::current();
     auto &table = process->handle_table();
     ustl::Box<object::Handle> duplicate;

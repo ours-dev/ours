@@ -81,7 +81,7 @@ group("host_tests") {
       "//kernel/lib/acpi:tests",
       "//kernel/lib/arch:tests",
       "//kernel/lib/crashlog:tests",
-      "//kernel/lib/ecs_cap:tests",
+      "//system/lib/ecs_cap:tests",
       "//kernel/lib/gktl:tests",
       "//kernel/lib/kshell:tests($host_toolchain)",
       "//kernel/lib/ktest:tests($host_toolchain)",

@@ -5,7 +5,9 @@
 #include <ours/mm/alloc_flags.hpp>
 #include <ours/object/handle_table.hpp>
 #include <ours/object/port_dispatcher.hpp>
+#include <ours/object/reply_name.hpp>
 
+#include <algorithm>
 #include <utility>
 
 #include <heap/new.hpp>
@@ -23,6 +25,7 @@ auto RevocationTarget::revoke() -> Status {
         return Status::BadHandle;
     }
     object->cancel_badged(*badge);
+    badge->cancel_calls();
     return Status::Ok;
 }
 
@@ -72,15 +75,18 @@ auto HandleTable::value_of(Handle const &handle) const -> ours::Uandle {
 
 auto HandleTable::add(ustl::Box<Handle> handle) -> ours::Uandle {
     DEBUG_ASSERT(handle);
+    auto const value = value_of(*handle);
+    Guard guard{m_lock};
+    link_locked(std::move(handle));
+    return value;
+}
+
+auto HandleTable::link_locked(ustl::Box<Handle> handle) -> void {
     auto *const raw = handle.into_raw();
     DEBUG_ASSERT(raw->table_koid() == 0, "a handle is in at most one table");
-    auto const value = value_of(*raw);
-
-    Guard guard{m_lock};
     raw->set_table_koid(m_koid);
     m_handles.push_back(*raw);
     m_count += 1;
-    return value;
 }
 
 /// Takes |handle| out of this table and hands it to the caller: unlinked, table koid 0, its waits
@@ -200,6 +206,9 @@ auto HandleTable::get_untyped(ours::Uandle const value, ustl::Arc<Dispatcher> *c
 
 auto HandleTable::duplicate(ours::Uandle const value, Rights rights, ustl::Box<Handle> *const out)
     -> Status {
+    if (is_reply_uandle(value)) {
+        return Status::AccessDenied;
+    }
     Guard guard{m_lock};
     auto *const source = lookup_locked(value);
     if (source == nullptr) {
@@ -222,6 +231,9 @@ auto HandleTable::duplicate(ours::Uandle const value, Rights rights, ustl::Box<H
 
 auto HandleTable::mint(ours::Uandle const value, Rights const mask, u64 const badge,
                        ustl::Box<Handle> *const out) -> Status {
+    if (is_reply_uandle(value)) {
+        return Status::AccessDenied;
+    }
     Guard guard{m_lock};
     auto *const source = lookup_locked(value);
     if (source == nullptr) {
@@ -262,6 +274,9 @@ auto HandleTable::mint(ours::Uandle const value, Rights const mask, u64 const ba
 }
 
 auto HandleTable::get_revocable(ours::Uandle const value, RevocationTarget *const out) -> Status {
+    if (is_reply_uandle(value)) {
+        return Status::AccessDenied;
+    }
     Guard guard{m_lock};
     auto const *const handle = lookup_locked(value);
     if (handle == nullptr) {
@@ -345,6 +360,52 @@ auto HandleTable::attach_port_observer(ours::Uandle const value, ours::Uandle co
         auto refused = ustl::Box<PortObserver>::from_raw(observer);
     }
     return status;
+}
+
+TA_NO_THREAD_SAFETY_ANALYSIS
+HandleTable::Exchange::Exchange(std::span<HandleTable *const> const tables) {
+    DEBUG_ASSERT(tables.size() <= MAX_TABLES, "{} tables in one exchange", tables.size());
+    std::array<HandleTable *, MAX_TABLES> sorted{};
+    auto const all = std::span{sorted}.first(tables.size());
+    std::ranges::copy(tables, all.begin());
+    std::ranges::sort(all);
+    HandleTable const *last = nullptr;
+    for (auto *const table: all) {
+        if (table == last) {
+            continue;
+        }
+        m_guards[m_num_guards].emplace(table->m_lock,
+                                       LockOrder{reinterpret_cast<usize>(&table->m_lock)});
+        m_num_guards += 1;
+        last = table;
+    }
+}
+
+TA_NO_THREAD_SAFETY_ANALYSIS
+HandleTable::Exchange::~Exchange() {
+    while (m_num_guards != 0) {
+        m_num_guards -= 1;
+        m_guards[m_num_guards].reset();
+    }
+}
+
+auto HandleTable::Exchange::find(HandleTable &table, ours::Uandle const value) const -> Handle * {
+    table.m_lock.assert_held();
+    return table.lookup_locked(value);
+}
+
+auto HandleTable::Exchange::move(HandleTable &from, Handle &handle, HandleTable &to,
+                                 Rights const rights) -> void {
+    from.m_lock.assert_held();
+    to.m_lock.assert_held();
+    auto taken = from.unlink_locked(&handle);
+    taken->narrow(rights);
+    to.link_locked(std::move(taken));
+}
+
+auto HandleTable::Exchange::give(HandleTable &to, ustl::Box<Handle> handle) -> void {
+    to.m_lock.assert_held();
+    to.link_locked(std::move(handle));
 }
 
 auto HandleTable::lookup_locked(ours::Uandle const value) const -> Handle * {

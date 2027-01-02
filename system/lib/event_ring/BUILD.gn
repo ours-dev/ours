@@ -16,7 +16,7 @@ cpp_interface("router") {
   public = [ "include/event_ring/router.hpp" ]
   public_deps = [
     ":headers",
-    "//kernel/lib/ecs_cap:headers",
+    "//system/lib/ecs_cap:headers",
   ]
   visibility = [ "*" ]
 }

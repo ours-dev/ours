@@ -7,7 +7,7 @@ executable("event-ring-ipc-bench") {
   testonly = true
   sources = [ "event_ring_ipc_bench.cpp" ]
   deps = [
-    "//kernel/lib/ecs_cap:headers",
+    "//system/lib/ecs_cap:headers",
     "//system/lib/event_ring:headers",
     "//system/lib/event_ring:router",
     "//system/lib/loop",

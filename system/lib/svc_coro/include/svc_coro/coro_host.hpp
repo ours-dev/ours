@@ -9,13 +9,13 @@
 #include <array>
 #include <bit>
 #include <coroutine>
-#include <expected>
 #include <type_traits>
 #include <utility>
 
 #include <cstddef>
 
 #include <svc_coro/contract.hpp>
+#include <ustl/result.hpp>
 
 namespace svc_coro {
 namespace detail {
@@ -420,9 +420,9 @@ class HandlerContext final {
         }
 
         [[nodiscard]]
-        auto await_resume() const noexcept -> std::expected<u64, ours::RingErr> {
+        auto await_resume() const noexcept -> ustl::Result<u64, ours::RingErr> {
             if (!enqueue_ok) {
-                return std::unexpected(ours::RingErr::RingFull);
+                return ustl::err(ours::RingErr::RingFull);
             }
             return hooks.resumed_cqe(slot).read_inline<u64>();
         }
@@ -455,9 +455,9 @@ class HandlerContext final {
 
         [[nodiscard]]
         auto await_resume() const noexcept
-            -> std::expected<ours::SignalObservedPayload, ours::RingErr> {
+            -> ustl::Result<ours::SignalObservedPayload, ours::RingErr> {
             if (!enqueue_ok) {
-                return std::unexpected(ours::RingErr::RingFull);
+                return ustl::err(ours::RingErr::RingFull);
             }
             return hooks.resumed_cqe(slot).read_inline<ours::SignalObservedPayload>();
         }
@@ -490,9 +490,9 @@ class HandlerContext final {
 
         [[nodiscard]]
         auto await_resume() const noexcept
-            -> std::expected<typename SubMethod::Response, ours::RingErr> {
+            -> ustl::Result<typename SubMethod::Response, ours::RingErr> {
             if (!enqueue_ok) {
-                return std::unexpected(ours::RingErr::RingFull);
+                return ustl::err(ours::RingErr::RingFull);
             }
             return detail::decode_cqe_payload<typename SubMethod::Response>(
                 hooks.resumed_cqe(slot));

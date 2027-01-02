@@ -352,44 +352,17 @@ namespace {
         }
     }
 
-    KTEST(HandleRevoke, MintingARingYieldsItsEndpointAndClosingRunsTeardown) {
+    KTEST(HandleRevoke, MintingARingYieldsItsEndpointAndItsLastHandleClosesIt) {
         auto table = ustl::Arc<HandleTable>::adopt(new (mm::ALLOC_KERNEL) HandleTable());
         ASSERT_TRUE(static_cast<bool>(table), "make a handle table");
 
-        KernelHandle<VmoDispatcher> vmo;
-        Rights vmo_rights = Rights::None;
-        ASSERT_TRUE(VmoDispatcher::create_resident(PAGE_SIZE, vmo, vmo_rights) == Status::Ok,
-                    "make backing VMO");
+        auto made = EventRingDispatcher::create(table, EventRingCreateOptions::None);
+        ASSERT_TRUE(made.is_ok(), "make a ring");
+        auto const ring = made->ring.dispatcher();
+        auto const endpoint_koid = ring->related_koid();
 
-        KernelHandle<EndpointDispatcher> endpoint;
-        Rights endpoint_rights = Rights::None;
-        ASSERT_TRUE(EndpointDispatcher::create(&endpoint, &endpoint_rights) == Status::Ok,
-                    "make ring endpoint");
-        auto const endpoint_koid = endpoint.dispatcher()->koid();
-
-        u64 torn_down_id = 0;
-        u32 teardown_count = 0;
-        struct TeardownState {
-            u64 *id;
-            u32 *count;
-        } state{&torn_down_id, &teardown_count};
-        auto const on_teardown = [](void *const ctx, u64 const id) -> void {
-            auto *const s = static_cast<TeardownState *>(ctx);
-            *s->id = id;
-            *s->count += 1;
-        };
-
-        constexpr u64 RING_ID = 0x1'0000'0003ull;
-        KernelHandle<EventRingDispatcher> ring;
-        Rights ring_rights = Rights::None;
-        ASSERT_TRUE(EventRingDispatcher::create(RING_ID, std::move(endpoint),
-                                                vmo.dispatcher()->paged(), on_teardown, &state,
-                                                &ring, &ring_rights) == Status::Ok,
-                    "make ring dispatcher");
-        EXPECT_TRUE(ring.dispatcher()->related_koid() == endpoint_koid,
-                    "ring relates to its endpoint");
-
-        auto ring_handle = Handle::make(std::move(ring), ring_rights, Handle::Charge::Nobody);
+        auto ring_handle =
+            Handle::make(std::move(made->ring), made->ring_rights, Handle::Charge::Nobody);
         ASSERT_TRUE(static_cast<bool>(ring_handle), "make ring handle");
         auto const ring_val = table->add(std::move(ring_handle));
 
@@ -432,10 +405,10 @@ namespace {
         // Closing the receiving ring handles tears down the ring even while minted endpoint handles
         // remain open (D2).
         EXPECT_TRUE(static_cast<bool>(table->close(dup_val)), "close duplicate ring handle");
-        EXPECT_TRUE(teardown_count == 0, "teardown waits for the last ring handle");
+        EXPECT_TRUE(ring->is_open(), "a ring is open while it has a handle");
         EXPECT_TRUE(static_cast<bool>(table->close(ring_val)), "close last ring handle");
-        EXPECT_TRUE(teardown_count == 1 && torn_down_id == RING_ID,
-                    "last ring handle runs teardown while endpoints stay alive");
+        EXPECT_FALSE(ring->is_open(),
+                     "the last ring handle closes it, whatever endpoints there are");
         EXPECT_TRUE(table->get_dispatcher<EndpointDispatcher>(badged_val, Rights::Write,
                                                               &found_ep) == Status::Ok,
                     "endpoint handle stays valid after ring closes");
