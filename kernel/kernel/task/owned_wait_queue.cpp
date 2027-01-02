@@ -145,15 +145,55 @@ namespace {
         node_lock(head).release();
     }
 
-    /// One attempt at |lock| that never waits: a lock anybody holds, older or
-    /// younger, is Backoff. See OwnedWaitQueue::Waiting.
-    auto take_without_waiting(sync::ChainLock &lock) -> sync::ChainLock::Result {
+    /// One attempt at |lock|: waits only for a younger holder when |wait_for_younger| is true,
+    /// otherwise answers Backoff whenever anybody holds it. See OwnedWaitQueue::Waiting.
+    auto acquire_chain_lock(sync::ChainLock &lock, bool const wait_for_younger)
+        -> sync::ChainLock::Result {
         using Result = sync::ChainLock::Result;
-        auto const result = lock.try_acquire();
-        if (result == Result::Retry) {
-            return Result::Backoff;
+        if (wait_for_younger) {
+            return lock.acquire_in_chain();
         }
-        return result;
+        auto const result = lock.try_acquire();
+        return result == Result::Retry ? Result::Backoff : result;
+    }
+
+    /// Applies one propagation delta to |inherited|, recomputing |min_deadline| across |sources|
+    /// only when the withdrawn deadline could have been the active minimum.
+    template <typename Sources, typename ProfileOf>
+    auto apply_inherited_delta(InheritedProfile &inherited, Weight const delta_weight,
+                               Utilization const delta_util, SchedDuration const added_min_deadline,
+                               SchedDuration const lost_min_deadline, Sources const &sources,
+                               ProfileOf &&profile_of) -> void {
+        inherited.inherited_weight += delta_weight;
+        inherited.uncapped_utilization += delta_util;
+        if (inherited.uncapped_utilization <= Utilization{0}) {
+            inherited.uncapped_utilization = Utilization{0};
+            inherited.min_deadline = SchedDuration::max();
+        } else if (lost_min_deadline <= inherited.min_deadline) {
+            auto min_dl = SchedDuration::max();
+            for (auto const &source: sources) {
+                auto const &part = profile_of(source);
+                if (part.uncapped_utilization > Utilization{0}) {
+                    min_dl = std::min(min_dl, part.min_deadline);
+                }
+            }
+            inherited.min_deadline = min_dl != SchedDuration::max()
+                                         ? min_dl
+                                         : std::min(inherited.min_deadline, added_min_deadline);
+        } else {
+            inherited.min_deadline = std::min(inherited.min_deadline, added_min_deadline);
+        }
+    }
+
+    template <OwnedWaitQueue::PropagateOp Op, typename Upstream, typename Target>
+    auto notify_pi_graph_change(Upstream &upstream, Target &target) -> void {
+        if constexpr (Op == OwnedWaitQueue::PropagateOp::AddSingleEdge) {
+            Scheduler::join_node_to_pi_graph(upstream, target);
+        } else if constexpr (Op == OwnedWaitQueue::PropagateOp::RemoveSingleEdge) {
+            Scheduler::split_node_from_pi_graph(upstream, target);
+        } else {
+            Scheduler::upstream_thread_base_profile_changed(upstream, target);
+        }
     }
 
     /// Profile values a thread lends downstream when blocking on an owned wait queue.
@@ -259,16 +299,7 @@ OwnedWaitQueue::lock_for_wake_operation_locked(usize const max_wake, INotifyRequ
     }
     ASSERT(chain.cycle_at == nullptr, "an owner does not wait, down a chain, on its own queue");
 
-    auto waiting = Waiting::Never;
-    if (m_owner == nullptr || m_owner == Thread::Current::get()) {
-        waiting = Waiting::ForYounger;
-    }
-    auto const take = [waiting](sync::ChainLock &lock) -> Result {
-        if (waiting == Waiting::Never) {
-            return take_without_waiting(lock);
-        }
-        return lock.acquire_in_chain();
-    };
+    bool const wait_for_younger = m_owner == nullptr || m_owner == Thread::Current::get();
 
     UnparkThreads threads;
     usize taken = 0;
@@ -285,7 +316,7 @@ OwnedWaitQueue::lock_for_wake_operation_locked(usize const max_wake, INotifyRequ
         }
 
         auto *const thread = Thread::of(&waiter);
-        auto const result = take(node_lock(*thread));
+        auto const result = acquire_chain_lock(node_lock(*thread), wait_for_younger);
         if (result != Result::Ok) {
             ASSERT(result == Result::Backoff, "a waiter is not on its queue owner's chain");
             while (!threads.empty()) {
@@ -601,6 +632,32 @@ auto OwnedWaitQueue::lock_for_owner_replacement(Thread *const new_owner,
     Thread *const old_owner = m_owner;
     bool const old_owner_parks = blocking_thread != nullptr && old_owner == blocking_thread;
 
+    // Takes |old_owner|'s PI lock and the chain after it, stopping at any cycle. Returns the stop
+    // point (|old_owner| itself when already held on the new owner's chain, |chain.cycle_at| when
+    // the walk meets an already-held node, or null), or Backoff with nothing taken here still held.
+    auto const lock_old_owner_chain =
+        [old_owner](Waiting const waiting)
+            TA_NO_THREAD_SAFETY_ANALYSIS -> ustl::Result<void const *, ReplacementError> {
+        auto const head = acquire_chain_lock(node_lock(*old_owner), waiting == Waiting::ForYounger);
+        if (head == Result::Backoff) {
+            return ustl::err(ReplacementError::Backoff);
+        }
+        if (head == Result::Cycle) {
+            ASSERT(waiting == Waiting::Never,
+                   "the transaction holds no owner's lock but the parking thread's");
+            return ustl::ok(static_cast<void const *>(old_owner));
+        }
+
+        auto const chain = lock_pi_chain_common<LockingBehavior::StopAtCycle>(old_owner, waiting);
+        if (chain.result != Result::Ok) {
+            node_lock(*old_owner).release();
+            return ustl::err(ReplacementError::Backoff);
+        }
+        DEBUG_ASSERT(!chain.walk_took_cycle_node,
+                     "the old owner's chain meets an outer lock and does not loop on itself");
+        return ustl::ok(chain.cycle_at);
+    };
+
     // A thread cannot own the queue it parks in: it would wait on itself.
     if (blocking_thread != nullptr && replacement.new_owner == blocking_thread) {
         replacement.new_owner = nullptr;
@@ -612,25 +669,21 @@ auto OwnedWaitQueue::lock_for_owner_replacement(Thread *const new_owner,
         }
         DEBUG_ASSERT(!old_owner_parks, "an owner that parks is never kept");
 
-        auto const head = node_lock(*old_owner).acquire_in_chain();
-        if (head == Result::Backoff) {
-            return ustl::err(ReplacementError::Backoff);
+        auto const stop = lock_old_owner_chain(Waiting::ForYounger);
+        if (stop.is_err()) {
+            return ustl::err(stop.unwrap_err());
         }
-        ASSERT(head == Result::Ok,
-               "the transaction holds no owner's lock but the parking thread's");
-        auto const chain = lock_pi_chain_common<LockingBehavior::StopAtCycle>(old_owner);
-        if (chain.result != Result::Ok) {
-            node_lock(*old_owner).release();
-            return ustl::err(ReplacementError::Backoff);
-        }
-        if (chain.cycle_at == nullptr) {
+        if (stop.unwrap() == nullptr) {
             return ustl::ok(replacement);
         }
 
-        DEBUG_ASSERT(chain.cycle_at == blocking_thread,
+        // The owner waits, down a chain, on the parking thread: keep the already-locked chain and
+        // drop the owner instead of closing a loop.
+        DEBUG_ASSERT(stop.unwrap() == blocking_thread,
                      "a chain from the owner loops back only through the thread that parks");
-        unlock_chain_from(*old_owner, chain.stop_point());
         replacement.new_owner = nullptr;
+        replacement.stop_point = stop.unwrap();
+        return ustl::ok(replacement);
     }
 
     if (replacement.new_owner != nullptr) {
@@ -682,29 +735,15 @@ auto OwnedWaitQueue::lock_for_owner_replacement(Thread *const new_owner,
             // the old owner or on its chain, and gives way to nobody. So the
             // old chain is taken without waiting: a lock anybody holds sends
             // the whole transaction back.
-            auto const old_head = take_without_waiting(node_lock(*old_owner));
-            if (old_head == Result::Backoff) {
+            auto const stop = lock_old_owner_chain(Waiting::Never);
+            if (stop.is_err()) {
                 unlock_chain_from(head, nullptr);
-                return ustl::err(ReplacementError::Backoff);
+                return ustl::err(stop.unwrap_err());
             }
-            if (old_head == Result::Cycle) {
-                // The new owner's chain runs through the old owner, and holds
-                // it and all that follows.
-                replacement.stop_point = old_owner;
-                return ustl::ok(replacement);
-            }
-
-            auto const chain =
-                lock_pi_chain_common<LockingBehavior::StopAtCycle>(old_owner, Waiting::Never);
-            if (chain.result != Result::Ok) {
-                node_lock(*old_owner).release();
-                unlock_chain_from(head, nullptr);
-                return ustl::err(ReplacementError::Backoff);
-            }
-            DEBUG_ASSERT(!chain.walk_took_cycle_node && chain.cycle_at != this,
+            DEBUG_ASSERT(stop.unwrap() != this,
                          "the old owner's chain meets the new one's or the parking thread, and "
                          "does not loop");
-            replacement.stop_point = chain.cycle_at;
+            replacement.stop_point = stop.unwrap();
             return ustl::ok(replacement);
         }
     }
@@ -717,19 +756,13 @@ auto OwnedWaitQueue::lock_for_owner_replacement(Thread *const new_owner,
         return ustl::ok(replacement);
     }
 
-    auto const head = node_lock(*old_owner).acquire_in_chain();
-    if (head == Result::Backoff) {
-        return ustl::err(ReplacementError::Backoff);
+    auto const stop = lock_old_owner_chain(Waiting::ForYounger);
+    if (stop.is_err()) {
+        return ustl::err(stop.unwrap_err());
     }
-    ASSERT(head == Result::Ok, "the transaction holds no owner's lock but the parking thread's");
-    auto const chain = lock_pi_chain_common<LockingBehavior::StopAtCycle>(old_owner);
-    if (chain.result != Result::Ok) {
-        node_lock(*old_owner).release();
-        return ustl::err(ReplacementError::Backoff);
-    }
-    DEBUG_ASSERT(chain.cycle_at == nullptr || chain.cycle_at == blocking_thread,
+    DEBUG_ASSERT(stop.unwrap() == nullptr || stop.unwrap() == blocking_thread,
                  "the chain from an owner that goes meets nothing but the parking thread");
-    replacement.stop_point = chain.cycle_at;
+    replacement.stop_point = stop.unwrap();
     return ustl::ok(replacement);
 }
 
@@ -1001,40 +1034,13 @@ auto OwnedWaitQueue::complete_propagate(Upstream &upstream, Downstream &downstre
             queue = nullptr;
             owq.get_lock().assert_held();
 
-            owq.m_ipv.inherited_weight += delta_weight;
-            owq.m_ipv.uncapped_utilization += delta_util;
-            if (owq.m_ipv.uncapped_utilization <= Utilization{0}) {
-                owq.m_ipv.uncapped_utilization = Utilization{0};
-                owq.m_ipv.min_deadline = SchedDuration::max();
-            } else if (lost_min_deadline <= owq.m_ipv.min_deadline) {
-                auto min_dl = SchedDuration::max();
-                for (auto const &w: owq.m_waiters) {
-                    if (w.m_has_pi_edge && w.m_pi_profile.uncapped_utilization > Utilization{0}) {
-                        min_dl = std::min(min_dl, w.m_pi_profile.min_deadline);
-                    }
-                }
-                owq.m_ipv.min_deadline = min_dl != SchedDuration::max()
-                                             ? min_dl
-                                             : std::min(owq.m_ipv.min_deadline, added_min_deadline);
-            } else {
-                owq.m_ipv.min_deadline = std::min(owq.m_ipv.min_deadline, added_min_deadline);
-            }
-
-            if constexpr (Op == PropagateOp::AddSingleEdge) {
-                Scheduler::join_node_to_pi_graph(upstream, owq);
-            } else if constexpr (Op == PropagateOp::RemoveSingleEdge) {
-                Scheduler::split_node_from_pi_graph(upstream, owq);
-            } else {
-                Scheduler::upstream_thread_base_profile_changed(upstream, owq);
-            }
-
-            DEBUG_ASSERT(cycle_at != nullptr || is_sum_of(owq.m_ipv, owq.m_waiters,
-                                                          [](WaiterState const &waiter) {
-                                                              if (!waiter.m_has_pi_edge) {
-                                                                  return InheritedProfile{};
-                                                              }
-                                                              return waiter.m_pi_profile;
-                                                          }),
+            auto const waiter_profile = [](WaiterState const &waiter) -> InheritedProfile {
+                return waiter.m_has_pi_edge ? waiter.m_pi_profile : InheritedProfile{};
+            };
+            apply_inherited_delta(owq.m_ipv, delta_weight, delta_util, added_min_deadline,
+                                  lost_min_deadline, owq.m_waiters, waiter_profile);
+            notify_pi_graph_change<Op>(upstream, owq);
+            DEBUG_ASSERT(cycle_at != nullptr || is_sum_of(owq.m_ipv, owq.m_waiters, waiter_profile),
                          "a queue's profile is its waiters' profiles");
 
             thread = owq.m_owner;
@@ -1046,34 +1052,12 @@ auto OwnedWaitQueue::complete_propagate(Upstream &upstream, Downstream &downstre
         target.get_pi_lock().assert_held();
 
         auto &profile = target.scheduler_state().m_profile;
-        profile.inherited.inherited_weight += delta_weight;
-        profile.inherited.uncapped_utilization += delta_util;
-        if (profile.inherited.uncapped_utilization <= Utilization{0}) {
-            profile.inherited.uncapped_utilization = Utilization{0};
-            profile.inherited.min_deadline = SchedDuration::max();
-        } else if (lost_min_deadline <= profile.inherited.min_deadline) {
-            auto min_dl = SchedDuration::max();
-            for (auto const &owned: target.m_owned_wait_queues) {
-                if (owned.m_ipv.uncapped_utilization > Utilization{0}) {
-                    min_dl = std::min(min_dl, owned.m_ipv.min_deadline);
-                }
-            }
-            profile.inherited.min_deadline =
-                min_dl != SchedDuration::max()
-                    ? min_dl
-                    : std::min(profile.inherited.min_deadline, added_min_deadline);
-        } else {
-            profile.inherited.min_deadline =
-                std::min(profile.inherited.min_deadline, added_min_deadline);
-        }
-
-        if constexpr (Op == PropagateOp::AddSingleEdge) {
-            Scheduler::join_node_to_pi_graph(upstream, target);
-        } else if constexpr (Op == PropagateOp::RemoveSingleEdge) {
-            Scheduler::split_node_from_pi_graph(upstream, target);
-        } else {
-            Scheduler::upstream_thread_base_profile_changed(upstream, target);
-        }
+        auto const owned_profile = [](OwnedWaitQueue const &owned) -> InheritedProfile const & {
+            return owned.m_ipv;
+        };
+        apply_inherited_delta(profile.inherited, delta_weight, delta_util, added_min_deadline,
+                              lost_min_deadline, target.m_owned_wait_queues, owned_profile);
+        notify_pi_graph_change<Op>(upstream, target);
         if (delta_util > Utilization{} ||
             (delta_util == Utilization{} && delta_weight > Weight{})) {
             PI_PROMOTIONS.add(1);
@@ -1082,8 +1066,7 @@ auto OwnedWaitQueue::complete_propagate(Upstream &upstream, Downstream &downstre
             PI_DEMOTIONS.add(1);
         }
         DEBUG_ASSERT(cycle_at != nullptr ||
-                         is_sum_of(profile.inherited, target.m_owned_wait_queues,
-                                   [](OwnedWaitQueue const &owned) { return owned.m_ipv; }),
+                         is_sum_of(profile.inherited, target.m_owned_wait_queues, owned_profile),
                      "a thread's inherited profile is its owned queues' profiles");
 
         auto &waiter = target.waiter_state();
@@ -1131,13 +1114,7 @@ TA_NO_THREAD_SAFETY_ANALYSIS auto OwnedWaitQueue::lock_pi_chain_common(Applicant
     // How many locks this walk holds, which says whether a node it comes back
     // to is one of them.
     usize taken = 0;
-
-    auto const take = [waiting](sync::ChainLock &lock) -> Result {
-        if (waiting == Waiting::Never) {
-            return take_without_waiting(lock);
-        }
-        return lock.acquire_in_chain();
-    };
+    bool const wait_for_younger = waiting == Waiting::ForYounger;
 
     while (next_thread != nullptr || next_queue != nullptr) {
         // Every pointer read below is read under the lock of the node before
@@ -1147,7 +1124,7 @@ TA_NO_THREAD_SAFETY_ANALYSIS auto OwnedWaitQueue::lock_pi_chain_common(Applicant
         auto result = Result::Ok;
         if (next_thread != nullptr) {
             node = next_thread;
-            result = take(node_lock(*next_thread));
+            result = acquire_chain_lock(node_lock(*next_thread), wait_for_younger);
             if (result == Result::Ok) {
                 ++taken;
                 waiter = next_thread;
@@ -1157,7 +1134,7 @@ TA_NO_THREAD_SAFETY_ANALYSIS auto OwnedWaitQueue::lock_pi_chain_common(Applicant
         } else {
             node = next_queue;
             auto &queue_lock = node_lock(*next_queue);
-            result = take(queue_lock);
+            result = acquire_chain_lock(queue_lock, wait_for_younger);
             if (result == Result::Ok) {
                 // The queue was read under the waiter's lock alone, and a wake
                 // takes a waiter off under the queue's alone: it may have
