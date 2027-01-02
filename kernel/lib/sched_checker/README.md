@@ -12,6 +12,7 @@ On the kernel shell, `schedcheck on`, `schedcheck off` and `schedcheck status`; 
 
 ## Building and testing
 
-The library is `//kernel/lib/sched_checker`; the judgement alone is
+The library is `//kernel/lib/sched_checker`; the count log alone is
+`//kernel/lib/sched_checker:count_log` and the judgement alone is
 `//kernel/lib/sched_checker:judge`. Its host tests live under `//kernel/lib/sched_checker/test`, the
 kernel's are the `SchedChecker` suite.

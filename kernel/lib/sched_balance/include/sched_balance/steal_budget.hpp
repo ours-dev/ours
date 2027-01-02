@@ -2,14 +2,14 @@
 /// Copyright (c) 2026 ours Developers
 ///
 /// Pure work-stealing knob definitions and load-pulling budget arithmetic.
-#ifndef OURS_TASK_STEAL_BUDGET_HPP
-#define OURS_TASK_STEAL_BUDGET_HPP 1
+#ifndef SCHED_BALANCE_STEAL_BUDGET_HPP
+#define SCHED_BALANCE_STEAL_BUDGET_HPP 1
 
 #include <ours/types.hpp>
 
 #include <string_view>
 
-namespace ours::task {
+namespace sched_balance {
 /// Upper bound on threads moved in one cross-CPU pull batch.
 inline constexpr usize MAX_BATCH = 8;
 
@@ -186,6 +186,7 @@ class PullBudget {
   private:
     /// Whether moving a thread of |load| lowers the busier of the two loads by at least a quarter of
     /// |load|.
+    [[nodiscard]]
     constexpr auto fits_the_gap(Load const &load) const -> bool {
         // A thread as heavy as the gap would only swap which CPU is the busier. The quarter keeps a
         // light thread that is awake for a moment from tipping CPUs that are one thread apart.
@@ -199,6 +200,6 @@ class PullBudget {
     usize m_taken = 0;
 };
 
-} // namespace ours::task
+} // namespace sched_balance
 
-#endif // #ifndef OURS_TASK_STEAL_BUDGET_HPP
+#endif // #ifndef SCHED_BALANCE_STEAL_BUDGET_HPP

@@ -2,8 +2,8 @@
 /// Copyright (c) 2026 ours Developers
 ///
 /// Pure record of how a run queue's thread count changed while it was watched.
-#ifndef OURS_TASK_COUNT_LOG_HPP
-#define OURS_TASK_COUNT_LOG_HPP 1
+#ifndef SCHED_CHECKER_COUNT_LOG_HPP
+#define SCHED_CHECKER_COUNT_LOG_HPP 1
 
 #include <ours/chrono.hpp>
 #include <ours/types.hpp>
@@ -12,13 +12,13 @@
 
 #include <ustl/collections/static_vec.hpp>
 
-namespace ours::task {
+namespace sched_checker {
 /// The bounds of a run queue's thread count since a watch began, and its earliest changes.
 class CountLog {
   public:
     /// One change: when it happened, and the count it left.
     struct Entry {
-        TimePoint<> at;
+        ours::TimePoint<> at;
         usize count;
     };
 
@@ -54,7 +54,7 @@ class CountLog {
     ///
     /// Behavior: the bounds take in every change. A full log keeps the entries it has and only
     /// counts this one.
-    auto record(TimePoint<> const at, usize const count) -> void {
+    auto record(ours::TimePoint<> const at, usize const count) -> void {
         if (count < m_lowest) {
             m_lowest = count;
         }
@@ -96,6 +96,6 @@ class CountLog {
     usize m_num_dropped = 0;
     ustl::collections::StaticVec<Entry, CAPACITY> m_entries{};
 };
-} // namespace ours::task
+} // namespace sched_checker
 
-#endif // #ifndef OURS_TASK_COUNT_LOG_HPP
+#endif // #ifndef SCHED_CHECKER_COUNT_LOG_HPP

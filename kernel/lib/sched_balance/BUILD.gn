@@ -1,0 +1,22 @@
+# Pure work-stealing knob definitions and load-pulling budget arithmetic.
+# Header-only and kernel-free, so it builds in the host toolchain too, where
+# its tests run.
+group("sched_balance") {
+  public_deps = [ ":headers" ]
+  visibility = [ "*" ]
+}
+
+# The headers are a target of their own so that a dependant needing only
+# the declarations does not pull in any sources -- see
+# //build/cpp/cpp_interface.gni.
+cpp_interface("headers") {
+  public = [ "include/sched_balance/steal_budget.hpp" ]
+  public_deps = [ "//system/public" ]
+  visibility = [ "*" ]
+}
+
+# Host unit tests; wired into //:default.
+group("tests") {
+  testonly = true
+  public_deps = [ "test:steal_budget($host_toolchain)" ]
+}

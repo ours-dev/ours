@@ -6,12 +6,27 @@
 #define OURS_TASK_STEAL_POLICY_HPP 1
 
 #include <ours/chrono.hpp>
-#include <ours/task/steal_budget.hpp>
 #include <ours/types.hpp>
 
+#include <sched_balance/steal_budget.hpp>
 #include <sched_domain/sched_domain.hpp>
 
 namespace ours::task {
+using sched_balance::find_knob;
+using sched_balance::Knob;
+using sched_balance::knob_accepts;
+using sched_balance::knob_info;
+using sched_balance::KnobInfo;
+using sched_balance::MAX_BATCH;
+using sched_balance::max_batch_knob;
+using sched_balance::MAX_MIN_RUNNABLE;
+using sched_balance::MAX_SCAN;
+using sched_balance::MIN_MIN_RUNNABLE;
+using sched_balance::min_runnable_knob;
+using sched_balance::NUM_KNOBS;
+using sched_balance::pull_amount;
+using sched_balance::PullBudget;
+
 /// Runtime values of the work-stealing knobs (`kernel.sched.steal.<name>`).
 ///
 /// Initialized at InitLevel::Threading from boot options and adjustable via `steal.policy`. Each

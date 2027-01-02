@@ -1,7 +1,7 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
-#ifndef OURS_TASK_IRQ_RCU_HPP
-#define OURS_TASK_IRQ_RCU_HPP 1
+#ifndef OURS_SYNC_IRQ_RCU_HPP
+#define OURS_SYNC_IRQ_RCU_HPP 1
 
 #include <ours/assert.hpp>
 #include <ours/task/auto_preempt_disabler.hpp>
@@ -12,7 +12,7 @@
 #include <arch/auto_interrupt_disabler.hpp>
 #include <arch/interrupt.hpp>
 
-namespace ours::task {
+namespace ours::sync {
 /// Read-copy-update for state read with interrupts off and removed rarely: the interrupt
 /// controllers' directory (.agents/tasks/irq-multi-arch/DESIGN.md, "Reclaiming a removed domain").
 ///
@@ -41,10 +41,10 @@ namespace ours::task {
 /// (a handler, or inside a spin lock), in which case it changes nothing.
 class IrqRcuReadGuard final {
   public:
-    IrqRcuReadGuard() : m_preempt(AutoPreemptDisabler::Defer) {
+    IrqRcuReadGuard() : m_preempt(task::AutoPreemptDisabler::Defer) {
         // After interrupts are off, so the current thread cannot change under the check; before the
         // first thread there is none.
-        if (Thread::Current::get() != nullptr) {
+        if (task::Thread::Current::get() != nullptr) {
             m_preempt.disable();
         }
     }
@@ -57,7 +57,7 @@ class IrqRcuReadGuard final {
     /// Declared in this order on purpose: members are destroyed last first, so a reschedule that
     /// waited for the read to end is delivered with interrupts still off and nothing left open.
     arch::AutoInterruptDisabler m_irqs;
-    AutoPreemptDisabler m_preempt;
+    task::AutoPreemptDisabler m_preempt;
 };
 
 /// Returns once every read that began before the call has ended, so every pointer a writer
@@ -116,6 +116,6 @@ class IrqRcuPointer final {
   private:
     std::atomic<T *> m_object{nullptr};
 };
-} // namespace ours::task
+} // namespace ours::sync
 
-#endif // #ifndef OURS_TASK_IRQ_RCU_HPP
+#endif // #ifndef OURS_SYNC_IRQ_RCU_HPP

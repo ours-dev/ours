@@ -2,7 +2,7 @@
 /// Copyright (c) 2026 ours Developers
 //
 // IrqRcu.GuardPointerAndSynchronize: task::IrqRcuReadGuard, task::IrqRcuPointer
-// and task::irq_rcu_synchronize() (.agents/tasks/irq-multi-arch/PLAN.md, step
+// and sync::irq_rcu_synchronize() (.agents/tasks/irq-multi-arch/PLAN.md, step
 // 8). dbg image only: it is the one with a kernel shell. What it checks, in
 // order:
 //
@@ -35,10 +35,10 @@
 // It needs two online CPUs for the barrier and the stress, and says so
 // if there is one.
 #include <ours/cpu.hpp>
+#include <ours/cpu_hotplug.hpp>
 #include <ours/cpu_mask.hpp>
 #include <ours/status.hpp>
-#include <ours/task/cpu_hotplug.hpp>
-#include <ours/task/irq_rcu.hpp>
+#include <ours/sync/irq_rcu.hpp>
 #include <ours/task/scheduler_common.hpp>
 #include <ours/task/thread.hpp>
 #include <ours/time/clock.hpp>
@@ -54,8 +54,8 @@
 
 namespace ours {
 namespace {
-    using task::IrqRcuPointer;
-    using task::IrqRcuReadGuard;
+    using sync::IrqRcuPointer;
+    using sync::IrqRcuReadGuard;
     using task::Thread;
 
     constexpr auto LOST_AFTER = Seconds(5);
@@ -162,10 +162,10 @@ namespace {
 
     auto check_idle() -> void {
         auto const first = time::SteadyClock::now();
-        task::irq_rcu_synchronize();
+        sync::irq_rcu_synchronize();
         auto const first_took = elapsed_since(first);
         auto const second = time::SteadyClock::now();
-        task::irq_rcu_synchronize();
+        sync::irq_rcu_synchronize();
         auto const second_took = elapsed_since(second);
         log::info("irqrcu: no reader: {} us, then {} us", first_took.count() / 1000,
                   second_took.count() / 1000);
@@ -212,7 +212,7 @@ namespace {
     auto barrier_writer(void *) -> i32 {
         BARRIER.entered_at = time::SteadyClock::now();
         BARRIER.entered.store(true, std::memory_order_release);
-        task::irq_rcu_synchronize();
+        sync::irq_rcu_synchronize();
         BARRIER.returned.store(true, std::memory_order_release);
         return 0;
     }
@@ -323,7 +323,7 @@ namespace {
             STRESS.pointer.publish(&probe);
             auto _ = Thread::Current::sleep_for(Microseconds(200), task::Interruptible::No);
             auto *const gone = STRESS.pointer.retract();
-            task::irq_rcu_synchronize();
+            sync::irq_rcu_synchronize();
             // What a writer does once the object is no longer in use; never
             // undone, so a reader that is late finds it dead.
             gone->alive.store(false, std::memory_order_release);
@@ -353,7 +353,7 @@ namespace {
 
     auto check_offline(CpuNum const cpu, CpuNum const writer_cpu) -> void {
         auto const deadline = time::Deadline::at(time::SteadyClock::now() + LOST_AFTER);
-        auto const taken = task::take_cpu_offline(cpu, deadline);
+        auto const taken = take_cpu_offline(cpu, deadline);
         if (taken == Status::NotSupported) {
             KTEST_SKIP("no CPU hotplug in this build, the offline case is skipped");
         }
@@ -363,9 +363,9 @@ namespace {
             return;
         }
         auto const start = time::SteadyClock::now();
-        task::irq_rcu_synchronize();
+        sync::irq_rcu_synchronize();
         EXPECT_TRUE(elapsed_since(start) < Duration(PROMPT), "synchronize() returns with it away");
-        auto const back = task::bring_cpu_online(cpu);
+        auto const back = bring_cpu_online(cpu);
         EXPECT_TRUE(back == Status::Ok && Cpu::online_mask().test(cpu), "and the CPU comes back");
         if (back == Status::Ok) {
             // The CPU is waited for again: a reader there keeps the call out.

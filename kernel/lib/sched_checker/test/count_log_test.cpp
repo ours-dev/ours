@@ -1,13 +1,12 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
-#include <ours/task/count_log.hpp>
-
 #include <gtest/gtest.h>
+#include <sched_checker/count_log.hpp>
 
 namespace {
 using ours::Duration;
 using ours::TimePoint;
-using ours::task::CountLog;
+using sched_checker::CountLog;
 
 auto at(i64 const ns) -> TimePoint<> {
     return TimePoint<>{Duration{ns}};
@@ -77,6 +76,7 @@ TEST(CountLog, ALogBegunAgainHoldsNothingOfTheLastWatch) {
     EXPECT_TRUE(log.entries().empty());
     EXPECT_EQ(log.num_dropped(), 0U);
 }
+
 TEST(CountLog, ACopyHoldsWhatTheLogHeld) {
     CountLog log{2};
     log.record(at(10), 3);

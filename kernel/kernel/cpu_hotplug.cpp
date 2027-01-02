@@ -2,12 +2,12 @@
 /// Copyright (c) 2026 ours Developers
 #include <ours/arch/mp.hpp>
 #include <ours/cpu.hpp>
+#include <ours/cpu_hotplug.hpp>
 #include <ours/cpu_hotplug_hook.hpp>
 #include <ours/cpu_mask.hpp>
 #include <ours/dpc.hpp>
 #include <ours/lockdep.hpp>
 #include <ours/sync/mutex.hpp>
-#include <ours/task/cpu_hotplug.hpp>
 #include <ours/task/idle_power_thread.hpp>
 #include <ours/task/scheduler.hpp>
 #include <ours/time/clock.hpp>
@@ -19,7 +19,7 @@
 #include <arch/spin_hint.hpp>
 #include <logz4/log.hpp>
 
-namespace ours::task {
+namespace ours {
 namespace {
     /// One CPU goes offline or comes back at a time: each step below
     /// assumes the CPU stays as the step before left it.
@@ -77,7 +77,7 @@ auto take_cpu_offline(CpuNum const cpu, [[maybe_unused]] time::Deadline const de
     if (!Cpu::is_online(cpu)) {
         return Status::BadState;
     }
-    auto others = Scheduler::peek_active_mask();
+    auto others = task::Scheduler::peek_active_mask();
     others.set(cpu, false);
     if (others.none()) {
         return Status::BadState;
@@ -86,8 +86,8 @@ auto take_cpu_offline(CpuNum const cpu, [[maybe_unused]] time::Deadline const de
     if (auto const status = DpcRunner::stop_workers(cpu, deadline); status != Status::Ok) {
         return status;
     }
-    auto const status =
-        IdlePowerThread::Current::get(cpu).transition(IdlePowerThread::State::Offline, deadline);
+    auto const status = task::IdlePowerThread::Current::get(cpu).transition(
+        task::IdlePowerThread::State::Offline, deadline);
     if (status != Status::Ok) {
         // Refused before it was asked for, or withdrawn at |deadline| before
         // the CPU took it up: either way the CPU is as it was.
@@ -98,7 +98,7 @@ auto take_cpu_offline(CpuNum const cpu, [[maybe_unused]] time::Deadline const de
     // The CPU halts straight after it says it is offline; reset it only once it has, so no lock it
     // took is left held. Not bounded by |deadline|: what is left is a cache write-back and a store,
     // with interrupts off.
-    auto &idler = IdlePowerThread::Current::get(cpu);
+    auto &idler = task::IdlePowerThread::Current::get(cpu);
     while (!idler.has_halted()) {
         arch::spin_hint();
     }
@@ -119,12 +119,12 @@ auto bring_cpu_online(CpuNum const cpu) -> Status {
     return Status::NotSupported;
 #else
     Guard guard{HOTPLUG_LOCK};
-    auto &idler = IdlePowerThread::Current::get(cpu);
-    if (idler.state() != IdlePowerThread::State::Offline) {
+    auto &idler = task::IdlePowerThread::Current::get(cpu);
+    if (idler.state() != task::IdlePowerThread::State::Offline) {
         return Status::BadState;
     }
     if (auto const status =
-            idler.transition(IdlePowerThread::State::Running,
+            idler.transition(task::IdlePowerThread::State::Running,
                              time::Deadline::at(time::SteadyClock::now() + COMING_BACK_WITHIN));
         status != Status::Ok) {
         // Either it never arrived, or it did and halted again because a hook failed: in both cases
@@ -187,4 +187,4 @@ auto run_online_hooks() -> Status {
     }
     return Status::Ok;
 }
-} // namespace ours::task
+} // namespace ours

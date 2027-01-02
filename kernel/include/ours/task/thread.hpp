@@ -19,13 +19,12 @@
 #include <ours/sync/chain_lock.hpp>
 #include <ours/sync/event.hpp>
 #include <ours/sync/spin_lock.hpp>
-#include <ours/task/config.hpp>
 #include <ours/task/owned_wait_queue.hpp>
 #include <ours/task/preemption_state.hpp>
 #include <ours/task/scheduler_state.hpp>
 #include <ours/task/types.hpp>
-#include <ours/task/user_thread_callbacks.hpp>
-#include <ours/task/wait_queue_base.hpp>
+#include <ours/task/user_thread.hpp>
+#include <ours/task/wait_queue.hpp>
 
 #include <gktl/canary.hpp>
 #include <ktl/name.hpp>

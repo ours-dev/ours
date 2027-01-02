@@ -10,7 +10,6 @@
 //                      the two CPUs, the thread that waited, and each CPU's thread count changes
 //                      across the window, at the times the log lines are stamped with
 #include <ours/cpu.hpp>
-#include <ours/task/count_log.hpp>
 
 #include <string_view>
 
@@ -19,6 +18,7 @@
 #include <gktl/report.hpp>
 #include <logz4/log.hpp>
 #include <sched_checker/checker.hpp>
+#include <sched_checker/count_log.hpp>
 
 namespace ours {
 namespace {
@@ -49,7 +49,7 @@ namespace {
         return "?";
     }
 
-    auto show_log(CpuNum const cpu, task::CountLog const &counts) -> void {
+    auto show_log(CpuNum const cpu, sched_checker::CountLog const &counts) -> void {
         log::info("schedcheck: cpu{} held from {} to {} threads, {} changes not kept", cpu,
                   counts.lowest(), counts.highest(), counts.num_dropped());
         for (auto const &entry: counts.entries()) {

@@ -24,12 +24,12 @@
 #include <ours/cpu.hpp>
 #include <ours/ipi_service.hpp>
 #include <ours/lockdep.hpp>
+#include <ours/mm/cpu_node_map.hpp>
 #include <ours/task/auto_preempt_disabler.hpp>
 #include <ours/task/idle_power_thread.hpp>
 #include <ours/task/schedule.hpp>
 #include <ours/task/scheduler.hpp>
 #include <ours/task/scheduler_state.hpp>
-#include <ours/task/steal_budget.hpp>
 #include <ours/task/thread.hpp>
 #include <ours/time/clock.hpp>
 #include <ours/time/timer_queue.hpp>
@@ -41,10 +41,14 @@
 #include <arch/auto_interrupt_disabler.hpp>
 #include <arch/spin_hint.hpp>
 #include <gktl/counter.hpp>
+#include <gktl/init_hook.hpp>
 #include <heap/new.hpp>
 #include <kconcurrent/chain_lock_transaction.hpp>
 #include <kernel/kernel/task/scheduler_impl.hpp>
 #include <ktl/rwonce.hpp>
+#include <sched_balance/steal_budget.hpp>
+#include <sched_checker/count_log.hpp>
+#include <sched_domain/sched_domain.hpp>
 
 using ours::sync::SpinLock;
 
@@ -163,7 +167,7 @@ auto ISchedule::Puller::pull_from(CpuNum const victim_cpu, SelectFn const &selec
     DEBUG_ASSERT(Thread::Current::preemption_state().is_held_off_by_scope(),
                  "Scheduler::balance() holds preemption off for every pull");
 
-    std::array<Thread *, MAX_BATCH> batch{};
+    std::array<Thread *, sched_balance::MAX_BATCH> batch{};
     usize count = 0;
     {
         auto &victim = Scheduler::of(victim_cpu);
@@ -231,7 +235,7 @@ auto Scheduler::waiter_for(CpuNum const thief) -> ustl::Option<Waiter> {
         CpuMask active;
         usize num_left;
         ustl::Option<Thread &> found;
-    } walk{thief, peek_active_mask(), MAX_SCAN, ustl::NONE};
+    } walk{thief, peek_active_mask(), sched_balance::MAX_SCAN, ustl::NONE};
     m_fair.for_each_waiting([&walk](Thread &queued) -> bool {
         if (is_movable(queued, walk.thief, walk.active)) {
             walk.found = ustl::Option<Thread &>{queued};
@@ -441,22 +445,6 @@ auto Scheduler::balance(BalanceMode const mode, CpuMask const &victims) -> usize
     return total_pulled;
 }
 
-auto Scheduler::num_steal_looks(CpuNum const cpu) -> u64 {
-    return static_cast<u64>(SCHEDULE_STEAL_LOOKS.get(cpu));
-}
-
-auto Scheduler::num_steals(CpuNum const cpu) -> u64 {
-    return static_cast<u64>(SCHEDULE_STEALS.get(cpu));
-}
-
-auto Scheduler::steal_nanoseconds(CpuNum const cpu) -> u64 {
-    return static_cast<u64>(SCHEDULE_STEAL_NS.get(cpu));
-}
-
-auto Scheduler::longest_steal_nanoseconds(CpuNum const cpu) -> u64 {
-    return static_cast<u64>(SCHEDULE_STEAL_MAX_NS.get(cpu));
-}
-
 auto Scheduler::Impl::assert_thread_in_scheduler(Scheduler &self, Thread *thread) -> void {
     [[maybe_unused]]
     auto &ctx = thread->scheduler_state();
@@ -659,7 +647,7 @@ auto Scheduler::account_dequeue(DequeueOptions const options) -> void {
     }
 }
 
-auto Scheduler::watch_count(CountLog &log) -> ustl::Option<CountWatch> {
+auto Scheduler::watch_count(sched_checker::CountLog &log) -> ustl::Option<CountWatch> {
     m_canary.verify<Self>();
 
     Guard guard{get_lock(), IrqSave};
@@ -667,7 +655,7 @@ auto Scheduler::watch_count(CountLog &log) -> ustl::Option<CountWatch> {
         return ustl::NONE;
     }
     // Under the lock, so no change falls between the count the log begins with and its first entry.
-    log = CountLog{num_runnable()};
+    log = sched_checker::CountLog{num_runnable()};
     m_count_log = &log;
     return CountWatch{*this};
 }
@@ -1004,6 +992,22 @@ auto Scheduler::num_switches(CpuNum const cpu) -> u64 {
     return static_cast<u64>(SCHEDULE_CONTEXT_SWITCHES.get(cpu));
 }
 
+auto Scheduler::num_steal_looks(CpuNum const cpu) -> u64 {
+    return static_cast<u64>(SCHEDULE_STEAL_LOOKS.get(cpu));
+}
+
+auto Scheduler::num_steals(CpuNum const cpu) -> u64 {
+    return static_cast<u64>(SCHEDULE_STEALS.get(cpu));
+}
+
+auto Scheduler::steal_nanoseconds(CpuNum const cpu) -> u64 {
+    return static_cast<u64>(SCHEDULE_STEAL_NS.get(cpu));
+}
+
+auto Scheduler::longest_steal_nanoseconds(CpuNum const cpu) -> u64 {
+    return static_cast<u64>(SCHEDULE_STEAL_MAX_NS.get(cpu));
+}
+
 auto Scheduler::Impl::num_kept(CpuNum const cpu) -> u64 {
     return static_cast<u64>(SCHEDULE_KEPT.get(cpu));
 }
@@ -1092,5 +1096,21 @@ auto Scheduler::on_preemption_deadline() -> void {
 auto Timeslice::evaluate() -> bool {
     return false;
 }
+
+namespace {
+    constinit sched_domain::TopologyStorage TOPOLOGY{};
+
+    auto build_all_domains() -> void {
+        auto const &possible = Cpu::possible_mask();
+        DEBUG_ASSERT(possible.any(), "the table is built before the possible CPUs are known");
+        sched_domain::build_node_topology(
+            TOPOLOGY, possible, [](CpuNum const cpu) { return mm::CpuNodeMap::node_of(cpu); });
+        possible.for_each([](CpuNum const cpu) {
+            Scheduler::of(cpu).set_topology(TOPOLOGY.sched_domain(cpu), TOPOLOGY.llc_domain(cpu));
+        });
+    }
+
+    GKTL_INIT_HOOK(InitSchedDomains, build_all_domains, gktl::InitLevel::Threading);
+} // namespace
 
 } // namespace ours::task

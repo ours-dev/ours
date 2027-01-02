@@ -9,7 +9,6 @@
 #include <ours/task/schedule.hpp>
 #include <ours/task/scheduler_common.hpp>
 #include <ours/task/scheduler_state.hpp>
-#include <ours/task/scheduler_types.hpp>
 
 #include <array>
 #include <atomic>

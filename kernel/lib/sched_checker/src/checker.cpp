@@ -37,7 +37,6 @@ namespace sched_checker {
 using ours::CpuMask;
 using ours::CpuNum;
 using ours::MAX_CPU;
-using ours::task::CountLog;
 using ours::task::Scheduler;
 using ours::task::StealPolicy;
 

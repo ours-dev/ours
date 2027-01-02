@@ -1,6 +1,6 @@
 #include <ours/irq/mod.hpp>
 #include <ours/irq/registration.hpp>
-#include <ours/task/irq_rcu.hpp>
+#include <ours/sync/irq_rcu.hpp>
 
 #include <kernel/kernel/irq/domain.hpp>
 #include <kernel/kernel/irq/domain_registry.hpp>
@@ -22,7 +22,7 @@ namespace {
     /// up. InvArgs for VIrqNum::Invalid, NoResource for a number no registered
     /// domain owns.
     [[nodiscard]]
-    auto find_table(VIrqNum const id, task::IrqRcuReadGuard const &guard) -> ktl::Result<Domain *> {
+    auto find_table(VIrqNum const id, sync::IrqRcuReadGuard const &guard) -> ktl::Result<Domain *> {
         if (id == VIrqNum::Invalid) {
             return ustl::err(Status::InvArgs);
         }
@@ -59,7 +59,7 @@ auto attach(VIrqNum const id, Registration &registration, ustl::Option<LineMode>
 /// number alone cannot say which registration to remove. VIrqNum::Invalid, which a registration on
 /// no line holds, is in no domain's block and answers NotFound.
 auto detach(Registration &registration) -> Status {
-    task::IrqRcuReadGuard const guard;
+    sync::IrqRcuReadGuard const guard;
     auto *const table = get_domain_registry()->domain_for(registration.line_id(), guard);
     if (table == nullptr) {
         return Status::NotFound;
@@ -68,7 +68,7 @@ auto detach(Registration &registration) -> Status {
 }
 
 auto finalize_oneshot(VIrqNum const id, Registration const &registration) -> void {
-    task::IrqRcuReadGuard const guard;
+    sync::IrqRcuReadGuard const guard;
     auto *const table = get_domain_registry()->domain_for(id, guard);
     if (table == nullptr) {
         return;
@@ -100,12 +100,12 @@ auto is_masked_for_test(VIrqNum const id) -> ktl::Result<bool> {
 auto irq_for_source(DomainId const id, HIrqNum const source) -> VIrqNum {
     // One read of the directory; the answer is a plain number, good after the guard closes because
     // a virq is never reused.
-    task::IrqRcuReadGuard const guard;
+    sync::IrqRcuReadGuard const guard;
     return get_domain_registry()->irq_for_source(id, source, guard);
 }
 
 auto source_for_irq(VIrqNum const id) -> HIrqNum {
-    task::IrqRcuReadGuard const guard;
+    sync::IrqRcuReadGuard const guard;
     auto *const table = get_domain_registry()->domain_for(id, guard);
     if (table == nullptr) {
         return HIrqNum::Invalid;
@@ -118,7 +118,7 @@ auto source_for_irq(VIrqNum const id) -> HIrqNum {
 /// call: the guard covers the lookup and the flow both. A number that is no line becomes
 /// HIrqNum::Invalid, which has no line.
 auto handle_irq_for_test(VIrqNum const id) -> IrqReturn {
-    task::IrqRcuReadGuard const guard;
+    sync::IrqRcuReadGuard const guard;
     auto *const table = get_domain_registry()->domain_for(id, guard);
     if (table == nullptr) {
         return IrqReturn::None;
@@ -131,7 +131,7 @@ auto handle_irq_for_test(VIrqNum const id) -> IrqReturn {
 }
 
 auto revoke_line_for_test(VIrqNum const id) -> Status {
-    task::IrqRcuReadGuard const guard;
+    sync::IrqRcuReadGuard const guard;
     auto const table = find_table(id, guard);
     if (table.is_err()) {
         return table.unwrap_err();
@@ -140,7 +140,7 @@ auto revoke_line_for_test(VIrqNum const id) -> Status {
 }
 
 auto unmark_dying_for_test(VIrqNum const id) -> void {
-    task::IrqRcuReadGuard const guard;
+    sync::IrqRcuReadGuard const guard;
     auto *const table = get_domain_registry()->domain_for(id, guard);
     if (table == nullptr) {
         return;
@@ -149,7 +149,7 @@ auto unmark_dying_for_test(VIrqNum const id) -> void {
 }
 
 auto spurious_count(VIrqNum const id) -> ustl::Option<u64> {
-    task::IrqRcuReadGuard const guard;
+    sync::IrqRcuReadGuard const guard;
     auto *const table = get_domain_registry()->domain_for(id, guard);
     if (table == nullptr) {
         return ustl::none();
@@ -158,7 +158,7 @@ auto spurious_count(VIrqNum const id) -> ustl::Option<u64> {
 }
 
 auto is_kernel_owned(VIrqNum const id) -> bool {
-    task::IrqRcuReadGuard const guard;
+    sync::IrqRcuReadGuard const guard;
     auto *const table = get_domain_registry()->domain_for(id, guard);
     if (table == nullptr) {
         return false;
@@ -167,7 +167,7 @@ auto is_kernel_owned(VIrqNum const id) -> bool {
 }
 
 auto root_source_exists_for_test(HIrqNum const source) -> bool {
-    task::IrqRcuReadGuard const guard;
+    sync::IrqRcuReadGuard const guard;
     return get_domain_registry()->irq_for_source(DomainId::Root, source, guard) != VIrqNum::Invalid;
 }
 

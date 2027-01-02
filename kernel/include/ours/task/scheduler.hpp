@@ -8,12 +8,10 @@
 #include <ours/mm/cpu_local.hpp>
 #include <ours/platform/timer.hpp>
 #include <ours/sync/spin_lock.hpp>
-#include <ours/task/count_log.hpp>
 #include <ours/task/deadline.hpp>
 #include <ours/task/fair.hpp>
 #include <ours/task/schedule.hpp>
-#include <ours/task/scheduler_config.hpp>
-#include <ours/task/scheduler_types.hpp>
+#include <ours/task/scheduler_common.hpp>
 #include <ours/task/thread.hpp>
 #include <ours/time/clock.hpp>
 #include <ours/time/timer.hpp>
@@ -27,6 +25,10 @@
 #include <ustl/chrono/duration.hpp>
 #include <ustl/function/function.hpp>
 #include <ustl/option.hpp>
+
+namespace sched_checker {
+class CountLog;
+} // namespace sched_checker
 
 namespace sched_domain {
 class SchedDomain;
@@ -94,7 +96,8 @@ class Scheduler {
     ///   - |log| outlives the watch.
     ///   - Nothing reads |log| until the watch has ended.
     [[nodiscard]]
-    TA_EXCLUDES(get_lock()) auto watch_count(CountLog &log) -> ustl::Option<CountWatch>;
+    TA_EXCLUDES(get_lock()) auto watch_count(sched_checker::CountLog &log)
+        -> ustl::Option<CountWatch>;
 
     /// A thread that waits on a CPU's queue, copied out: the thread is the queue's to read only
     /// while its lock is held.
@@ -499,7 +502,7 @@ class Scheduler {
     static_assert(decltype(m_num_runnable)::is_always_lock_free);
 
     /// The log of the watch on this CPU, or null when nothing watches it.
-    CountLog *m_count_log TA_GUARDED(m_rqlock) = nullptr;
+    sched_checker::CountLog *m_count_log TA_GUARDED(m_rqlock) = nullptr;
 
     Thread *m_prev_thread;
 

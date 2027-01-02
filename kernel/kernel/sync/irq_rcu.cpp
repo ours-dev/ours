@@ -2,19 +2,19 @@
 /// Copyright (c) 2026 ours Developers
 #include <ours/assert.hpp>
 #include <ours/cpu.hpp>
+#include <ours/cpu_hotplug.hpp>
 #include <ours/cpu_mask.hpp>
 #include <ours/ipi_service.hpp>
 #include <ours/lockdep.hpp>
+#include <ours/sync/irq_rcu.hpp>
 #include <ours/sync/mutex.hpp>
-#include <ours/task/cpu_hotplug.hpp>
-#include <ours/task/irq_rcu.hpp>
 #include <ours/task/thread.hpp>
 
 #include <atomic>
 
 #include <arch/interrupt.hpp>
 
-namespace ours::task {
+namespace ours::sync {
 namespace {
     /// What each CPU runs. It does nothing: that a CPU ran it, from its
     /// interrupt handler, is the fact the caller wants.
@@ -25,9 +25,9 @@ auto irq_rcu_synchronize() -> void {
     // Checked in the release image too: a call from inside a read would return while the read is
     // open, and free what its frames still use.
     ASSERT(!arch::irqs_disabled());
-    ASSERT(Thread::Current::preemption_state().is_preemption_enabled());
-    DEBUG_ASSERT(!Thread::Current::get()->is_idle_thread());
-    DEBUG_ASSERT(cpu_hotplug_lock().lock().holder() != Thread::Current::get());
+    ASSERT(task::Thread::Current::preemption_state().is_preemption_enabled());
+    DEBUG_ASSERT(!task::Thread::Current::get()->is_idle_thread());
+    DEBUG_ASSERT(cpu_hotplug_lock().lock().holder() != task::Thread::Current::get());
 
     // The CPUs that go or come with the lock held stay as they are until the end
     // (cpu_hotplug_lock()).
@@ -53,4 +53,4 @@ auto irq_rcu_synchronize() -> void {
         asked |= pending;
     }
 }
-} // namespace ours::task
+} // namespace ours::sync

@@ -1,7 +1,7 @@
 /// SPDX-License-Identifier: MIT
 /// Copyright (c) 2026 ours Developers
-#ifndef OURS_TASK_CPU_HOTPLUG_HPP
-#define OURS_TASK_CPU_HOTPLUG_HPP 1
+#ifndef OURS_CPU_HOTPLUG_HPP
+#define OURS_CPU_HOTPLUG_HPP 1
 
 #include <ours/status.hpp>
 #include <ours/sync/mutex.hpp>
@@ -10,7 +10,7 @@
 
 #include <lockdep/lock_class.hpp>
 
-namespace ours::task {
+namespace ours {
 /// Takes |cpu| offline from any CPU, |cpu| included.
 ///
 /// Behavior: stops Dpc workers within |deadline|, asks IdlePowerThread::transition() to drain
@@ -68,6 +68,6 @@ auto run_offline_hooks() -> void;
 ///   - Called on the returning CPU in IdlePowerThread::come_back() with interrupts off.
 [[nodiscard]]
 auto run_online_hooks() -> Status;
-} // namespace ours::task
+} // namespace ours
 
-#endif // #ifndef OURS_TASK_CPU_HOTPLUG_HPP
+#endif // #ifndef OURS_CPU_HOTPLUG_HPP

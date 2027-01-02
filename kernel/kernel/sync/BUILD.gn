@@ -3,6 +3,7 @@ source_set("sync") {
     "basic_lock_policy.cpp",
     "chain_lock.cpp",
     "event.cpp",
+    "irq_rcu.cpp",
     "local_lock.cpp",
     "mutex.cpp",
     "rwlock.cpp",
@@ -11,10 +12,10 @@ source_set("sync") {
   ]
   deps = [
     # ours/task/thread.hpp holds a sampler::StackSampleRequest.
-    "//kernel/lib/sampler:request",
     "//kernel/lib/gktl:headers",
     "//kernel/lib/kconcurrent",
     "//kernel/lib/ktl:headers",
+    "//kernel/lib/sampler:request",
     "//kernel/mm:headers",
     "//system/lib/concurrent:headers",
     "//system/lib/lockdep",

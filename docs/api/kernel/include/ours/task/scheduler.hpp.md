@@ -30,7 +30,8 @@ taken off and put back to apply a new profile.
 
 ```cpp
 [[nodiscard]]
- auto watch_count(CountLog &log) -> ustl::Option<CountWatch>;
+ auto watch_count(sched_checker::CountLog &log)
+    -> ustl::Option<CountWatch>;
 ```
 
 Watches this CPU's thread count, beginning |log| anew with the count it holds.

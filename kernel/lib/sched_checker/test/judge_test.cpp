@@ -4,7 +4,7 @@
 #include <sched_checker/judge.hpp>
 
 namespace {
-using ours::task::CountLog;
+using sched_checker::CountLog;
 using sched_checker::Evidence;
 using sched_checker::Verdict;
 

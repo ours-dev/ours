@@ -1,7 +1,7 @@
 #include <ours/assert.hpp>
+#include <ours/cpu_hotplug.hpp>
 #include <ours/lockdep.hpp>
 #include <ours/mm/alloc_flags.hpp>
-#include <ours/task/cpu_hotplug.hpp>
 #include <ours/task/thread.hpp>
 
 #include <utility>
@@ -102,7 +102,7 @@ auto DomainRegistry::register_domain(DomainId const id,
 auto DomainRegistry::unregister_domain(DomainId const id) -> Status {
     ASSERT(!arch::irqs_disabled());
     ASSERT(task::Thread::Current::preemption_state().is_preemption_enabled());
-    ASSERT(task::cpu_hotplug_lock().lock().holder() != task::Thread::Current::get());
+    ASSERT(cpu_hotplug_lock().lock().holder() != task::Thread::Current::get());
     if (id == DomainId::Root) {
         return Status::NotSupported;
     }
@@ -136,7 +136,7 @@ auto DomainRegistry::unregister_domain(DomainId const id) -> Status {
     [[maybe_unused]]
     auto *const from_registry = m_published[index].retract();
     DEBUG_ASSERT(from_endpoint == entry->domain.as_ptr_mut() && from_registry == entry);
-    task::irq_rcu_synchronize();
+    sync::irq_rcu_synchronize();
 
     // Remove ownership and release the id together. Destruction outside the
     // lock cannot race another writer inspecting a Removing entry.
@@ -149,7 +149,7 @@ auto DomainRegistry::unregister_domain(DomainId const id) -> Status {
     return Status::Ok;
 }
 
-auto DomainRegistry::domain_for(VIrqNum const line, task::IrqRcuReadGuard const &guard) const
+auto DomainRegistry::domain_for(VIrqNum const line, sync::IrqRcuReadGuard const &guard) const
     -> Domain * {
     for (auto const &publication: m_published) {
         auto *const entry = publication.read(guard);
@@ -160,7 +160,7 @@ auto DomainRegistry::domain_for(VIrqNum const line, task::IrqRcuReadGuard const 
     return nullptr;
 }
 
-auto DomainRegistry::find(DomainId const id, task::IrqRcuReadGuard const &guard) const -> Domain * {
+auto DomainRegistry::find(DomainId const id, sync::IrqRcuReadGuard const &guard) const -> Domain * {
     for (auto const &publication: m_published) {
         auto *const entry = publication.read(guard);
         if (entry != nullptr && entry->id == id) {
@@ -171,7 +171,7 @@ auto DomainRegistry::find(DomainId const id, task::IrqRcuReadGuard const &guard)
 }
 
 auto DomainRegistry::irq_for_source(DomainId const id, HIrqNum const source,
-                                    task::IrqRcuReadGuard const &guard) const -> VIrqNum {
+                                    sync::IrqRcuReadGuard const &guard) const -> VIrqNum {
     auto *const domain = find(id, guard);
     if (domain == nullptr) {
         return VIrqNum::Invalid;
@@ -179,7 +179,7 @@ auto DomainRegistry::irq_for_source(DomainId const id, HIrqNum const source,
     return domain->irq_for_source(source);
 }
 
-auto DomainRegistry::find_line(VIrqNum const line, task::IrqRcuReadGuard const &guard) const
+auto DomainRegistry::find_line(VIrqNum const line, sync::IrqRcuReadGuard const &guard) const
     -> ktl::Result<Line *> {
     if (line == VIrqNum::Invalid) {
         return ustl::err(Status::InvArgs);
@@ -192,12 +192,12 @@ auto DomainRegistry::find_line(VIrqNum const line, task::IrqRcuReadGuard const &
 }
 
 auto DomainRegistry::published_domain(DomainEndpoint const &endpoint,
-                                      task::IrqRcuReadGuard const &guard) -> Domain * {
+                                      sync::IrqRcuReadGuard const &guard) -> Domain * {
     return endpoint.m_domain.read(guard);
 }
 
 auto DomainEndpoint::dispatch(HIrqNum const source) const -> ustl::Option<IrqReturn> {
-    task::IrqRcuReadGuard const guard;
+    sync::IrqRcuReadGuard const guard;
     auto *const domain = m_domain.read(guard);
     if (domain == nullptr) {
         return ustl::none();

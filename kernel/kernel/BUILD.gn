@@ -1,13 +1,23 @@
 source_set("kernel") {
-  sources = [ "cpu.cpp" ]
+  sources = [
+    "cpu.cpp",
+    "cpu_hotplug.cpp",
+    "dpc.cpp",
+    "ipi_service.cpp",
+  ]
 
   deps = [
     "//kernel/kernel/irq",
     "//kernel/kernel/sync",
     "//kernel/kernel/task",
     "//kernel/kernel/time",
+    "//kernel/lib/gktl:headers",
     "//kernel/lib/heap",
+    "//kernel/lib/kconcurrent",
     "//kernel/lib/ktl",
     "//kernel/lib/libc",
+    "//kernel/lib/sampler:request",
+    "//kernel/mm:headers",
+    "//system/lib/lockdep",
   ]
 }

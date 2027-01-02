@@ -12,13 +12,13 @@
 #include <heap/new.hpp>
 #include <logz4/log.hpp>
 #include <ours/cpu.hpp>
+#include <ours/cpu_hotplug.hpp>
 #include <ours/cpu_hotplug_hook.hpp>
 #include <ours/ipi_service.hpp>
 #include <ours/irq/entry.hpp>
 #include <ours/mm/alloc_flags.hpp>
 #include <ours/object/process_dispatcher.hpp>
 #include <ours/object/thread_dispatcher.hpp>
-#include <ours/task/cpu_hotplug.hpp>
 #include <ours/task/thread.hpp>
 #include <ours/time/clock.hpp>
 #include <unwind/fde_index.hpp>
@@ -313,7 +313,7 @@ Session::~Session() {
 auto Session::start() -> Status {
     // The CPU hotplug lock first, so that no CPU goes or comes while every
     // online CPU is armed or disarmed; see on_cpu_offline().
-    Guard hotplug{task::cpu_hotplug_lock()};
+    Guard hotplug{ours::cpu_hotplug_lock()};
     Guard guard{LOCK};
     // Starting empties the buffers, which a read in flight is copying from.
     if (m_state != State::Configured || m_readers != 0) {
@@ -348,7 +348,7 @@ auto Session::start() -> Status {
 auto Session::stop() -> Status {
     // The CPU hotplug lock first, so that no CPU goes or comes while every
     // online CPU is armed or disarmed; see on_cpu_offline().
-    Guard hotplug{task::cpu_hotplug_lock()};
+    Guard hotplug{ours::cpu_hotplug_lock()};
     Guard guard{LOCK};
     if (m_state != State::Running) {
         return Status::BadState;
@@ -377,7 +377,7 @@ auto Session::stop_locked() -> void {
 auto Session::release() -> void {
     // The CPU hotplug lock first, so that no CPU goes or comes while every
     // online CPU is armed or disarmed; see on_cpu_offline().
-    Guard hotplug{task::cpu_hotplug_lock()};
+    Guard hotplug{ours::cpu_hotplug_lock()};
     Guard guard{LOCK};
     if (m_state == State::Released) {
         return;

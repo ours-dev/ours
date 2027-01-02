@@ -22,7 +22,7 @@
 #include <ours/sync/event.hpp>
 #include <ours/task/owned_wait_queue.hpp>
 #include <ours/task/thread.hpp>
-#include <ours/task/user_thread_callbacks.hpp>
+#include <ours/task/user_thread.hpp>
 #include <ours/time/clock.hpp>
 #include <ours/time/timer.hpp>
 
