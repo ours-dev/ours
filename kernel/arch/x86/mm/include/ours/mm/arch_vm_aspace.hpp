@@ -130,6 +130,11 @@ class ArchVmAspace {
     /// the TLB shootdown. See the definition.
     auto invalidate(VirtAddr va, usize n) -> void;
 
+    /// Invalidates [va, va + n pages), synchronizes all online CPUs so any
+    /// lockless IRQ-RCU single-PT walk has completed, and frees the unlinked
+    /// user page-table frames in |reclaimed|.
+    auto invalidate_and_reclaim(VirtAddr va, usize n, PmFrame::List &reclaimed) -> void;
+
     gktl::Canary m_canary;
 
     u16 m_pcid;
@@ -190,9 +195,11 @@ class TlbShootdownBatch final {
     };
 
     auto record(ArchVmAspace &aspace, VirtAddr va, usize pages) -> void;
+    auto defer_tables(PmFrame::List &tables) -> void;
 
     std::array<AspaceEntry, MAX_ASPACES> m_entries{};
     usize m_count = 0;
+    PmFrame::List m_reclaimed_tables;
 };
 
 } // namespace ours::mm

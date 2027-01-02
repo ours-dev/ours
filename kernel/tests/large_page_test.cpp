@@ -42,8 +42,10 @@
 #include <ours/arch/aspace_layout.hpp>
 #include <ours/lockdep.hpp>
 #include <ours/mm/memmap.hpp>
+#include <ours/mm/memory_reclaimer.hpp>
 #include <ours/mm/page_request.hpp>
 #include <ours/mm/page_table_deposits.hpp>
+#include <ours/mm/pm_zone.hpp>
 #include <ours/mm/pmm.hpp>
 #include <ours/mm/priv/alloc_failure.hpp>
 #include <ours/mm/vm_area.hpp>
@@ -52,6 +54,7 @@
 #include <ours/mm/vm_fault.hpp>
 #include <ours/mm/vm_mapping.hpp>
 #include <ours/mm/vm_object_paged.hpp>
+#include <ours/sync/spin_lock.hpp>
 #include <ours/task/auto_preempt_disabler.hpp>
 #include <ours/task/thread.hpp>
 
@@ -541,18 +544,23 @@ namespace {
                             !translate(*aspace, va).present,
                         "the rest of the range is unmapped");
 
-            // The split range stays small: its second-level entry now points at
-            // a table, and unmapping never frees one, so mapping the block there
-            // again fills that table with small entries and sets nothing aside.
+            // Unmapping the entire split 2 MiB range reclaims the emptied
+            // level-1 PT (and intermediate tables), so the second-level slot
+            // becomes empty again and remapping the 2 MiB block creates a
+            // 2 MiB large leaf with a table set aside.
             auto const remapped =
                 arch.map(va, pa, LARGE / PAGE_SIZE, rw,
                          mm::ArchMapOptions::ErrorIfExisting | mm::ArchMapOptions::UndoOnFailure,
                          nullptr) == Status::Ok;
-            EXPECT_TRUE(remapped && is_small_to(*aspace, va + 7 * PAGE_SIZE, pa + 7 * PAGE_SIZE) &&
-                            mm::PageTableDeposits::nr_held() == held_before &&
+            auto const remapped_leaf = translate(*aspace, va + 7 * PAGE_SIZE);
+            EXPECT_TRUE(remapped && remapped_leaf.present && remapped_leaf.size == LARGE &&
+                            remapped_leaf.pa == pa + 7 * PAGE_SIZE &&
+                            mm::PageTableDeposits::nr_held() == held_before + 1 &&
                             arch.unmap(va, LARGE / PAGE_SIZE, mm::UnmapOptions::None, nullptr) ==
-                                Status::Ok,
-                        "the split range mapped again stays small entries");
+                                Status::Ok &&
+                            mm::PageTableDeposits::nr_held() == held_before,
+                        "after unmapping a split range whole, its empty PT is reclaimed and "
+                        "remapping forms a 2 MiB leaf again");
 
             // A leaf mapped in the next 2 MiB, never split, and unmapped whole
             // gives its table back.
@@ -594,6 +602,79 @@ namespace {
 
         check_blocks();
         check_mappings();
+    }
+
+    KTEST(LargePage, SparseUnmapReclaimsEmptyUserPageTables) {
+        constexpr usize ONE_GIB = 1_gb;
+        constexpr usize SPARSE_SLOTS = 16;
+        constexpr usize ROUNDS = 4;
+
+        auto const rw = mm::MmuFlags::Readable | mm::MmuFlags::Writable | mm::MmuFlags::User;
+
+        auto *const backing = mm::alloc_frames(mm::ALLOC_KERNEL | mm::Gaf::Zero).value_or(nullptr);
+        ASSERT_NONNULL(backing, "allocate one backing frame for sparse PT reclaim test");
+        auto const pa = mm::frame_to_phys(backing);
+
+        mm::MemoryReclaimer::Pause const pause{mm::MemoryReclaimer::get()};
+
+        ustl::Arc<mm::VmAspace> aspace;
+        ASSERT_OK(mm::VmAspace::create(USER_ASPACE_BASE, USER_ASPACE_RESTRICTED_SIZE,
+                                       mm::VmasKind::User, mm::VmasFlags::None,
+                                       "largepage.ptreclaim", &aspace),
+                  "create user address space for sparse PT reclaim test");
+
+        auto &arch = aspace->arch_aspace();
+        auto const map_opts =
+            mm::ArchMapOptions::ErrorIfExisting | mm::ArchMapOptions::UndoOnFailure;
+
+        // Warm-up round to settle any unrelated boot/background allocations.
+        for (usize slot = 0; slot < SPARSE_SLOTS; ++slot) {
+            auto const va = USER_ASPACE_BASE + (slot + 1) * ONE_GIB;
+            ASSERT_OK(arch.map(va, pa, 1, rw, map_opts, nullptr), "warm-up sparse map");
+            ASSERT_OK(arch.unmap(va, 1, mm::UnmapOptions::None, nullptr), "warm-up sparse unmap");
+        }
+        mm::PmZone::drain_local_all_zones();
+        auto const free_baseline = mm::approx_free_frame_count();
+
+        // Repeatedly map and unmap 16 sparse 1 GiB-spaced pages across multiple
+        // rounds. Each slot requires a PD and PT (and shares a PDPT), so leaking
+        // empty user PT frames would consume ~32 frames per round (128+ frames).
+        for (usize round = 0; round < ROUNDS; ++round) {
+            for (usize slot = 0; slot < SPARSE_SLOTS; ++slot) {
+                auto const va = USER_ASPACE_BASE + (slot + 1) * ONE_GIB + round * LARGE;
+                ASSERT_OK(arch.map(va, pa, 1, rw, map_opts, nullptr), "map sparse 1 GiB slot");
+                EXPECT_EQ(sync::SpinLock::num_held_cpu(), 0U,
+                          "ptl spinlock accounting returns to zero after map");
+            }
+            for (usize slot = 0; slot < SPARSE_SLOTS; ++slot) {
+                auto const va = USER_ASPACE_BASE + (slot + 1) * ONE_GIB + round * LARGE;
+                ASSERT_OK(arch.unmap(va, 1, mm::UnmapOptions::None, nullptr),
+                          "unmap sparse 1 GiB slot");
+                EXPECT_EQ(sync::SpinLock::num_held_cpu(), 0U,
+                          "ptl spinlock accounting returns to zero after unmap");
+                EXPECT_TRUE(arch.large_leaf_slot_empty(va),
+                            "emptied 2 MiB slot is reclaimed and available for large leaves");
+            }
+        }
+
+        mm::PmZone::drain_local_all_zones();
+        auto const free_after = mm::approx_free_frame_count();
+        // Allow small tolerance for unrelated background kernel activity, while
+        // proving the 128+ intermediate/leaf PT frames were reclaimed rather than leaked.
+        EXPECT_TRUE(free_after + 8 >= free_baseline,
+                    "repeated sparse 1 GiB map/unmap has zero steady-state PT frame growth "
+                    "(before={}, after={})",
+                    free_baseline, free_after);
+
+        // Destroying the empty address space should only tear down the single root PML4 table,
+        // proving zero leaf or intermediate PT frames remained leaked in the hierarchy.
+        EXPECT_OK(aspace->destroy(), "destroy sparse test address space");
+        auto const teardown = aspace->arch_aspace().destroy();
+        EXPECT_EQ(teardown.tables, 1U, "only the root PML4 remains at teardown");
+        EXPECT_EQ(teardown.leaves, 0U, "zero leaves remain at teardown");
+
+        aspace.reset();
+        mm::free_frames(backing);
     }
 } // namespace
 } // namespace ours

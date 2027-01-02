@@ -241,12 +241,18 @@ namespace {
         EXPECT_TRUE(again && word == pattern(0) && filed_at(*vmo, 0).kind == Kind::Reclaimable,
                     "supplied again, an evicted page reads as before and is reclaimable");
 
-        // Page 3 written: it is the VMO's own now, not the source's.
+        // Page 3 written: it stays on the source-dirty queue (PagerDirty),
+        // preserving its source-backed dirty identity without collapsing to
+        // plain Anonymous, and is not evictable.
         u64 const mine = 0x0dd5'ca1e'0dd5'ca1e;
+        auto const anon_before = queues.count(Kind::Anonymous);
+        auto const dirty_before = queues.count(Kind::PagerDirty);
         auto const wrote = vmo->write(&mine, 3 * P, sizeof(mine)) == Status::Ok;
         auto const dirty = filed_at(*vmo, 3);
-        EXPECT_TRUE(wrote && dirty.kind == Kind::Anonymous,
-                    "a page written leaves the reclaimable queues");
+        EXPECT_TRUE(wrote && dirty.kind == Kind::PagerDirty &&
+                        queues.count(Kind::PagerDirty) == dirty_before + 1 &&
+                        queues.count(Kind::Anonymous) == anon_before,
+                    "a page written moves from Reclaimable to PagerDirty, not Anonymous");
 
         auto const rest = queues.reclaim(100);
         u64 back = 0;
@@ -315,8 +321,8 @@ namespace {
         *reinterpret_cast<u64 *>(mm::PhysMap::phys_to_virt(mm::frame_to_phys(page))) = device;
 
         auto const unpinned = vmo->unpin_range(0, P) == Status::Ok;
-        EXPECT_TRUE(unpinned && filed_at(*vmo, 0).kind == Kind::Anonymous,
-                    "a page unpinned is written, not reclaimable");
+        EXPECT_TRUE(unpinned && filed_at(*vmo, 0).kind == Kind::PagerDirty,
+                    "a page unpinned is PagerDirty, preserving source-backed dirty identity");
 
         auto const freed = queues_of(*page).reclaim(100);
         u64 back = 0;

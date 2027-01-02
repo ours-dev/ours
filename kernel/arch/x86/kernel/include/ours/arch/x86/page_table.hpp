@@ -4,6 +4,7 @@
 #define OURS_ARCH_X86_PAGE_TABLE_HPP 1
 
 #include <ours/mm/page_table_deposits.hpp>
+#include <ours/mm/pm_frame.hpp>
 #include <ours/mm/types.hpp>
 #include <ours/status.hpp>
 #include <ours/sync/spin_lock.hpp>
@@ -84,14 +85,16 @@ class PageTable final: public ::page_tables::X86PageTableImpl<PageTable> {
     }
 
     auto map_pages(VirtAddr va, PhysAddr pa, usize n, MmuFlags flags, ArchMapOptions options,
-                   usize *mapped) -> Status;
+                   usize *mapped, PmFrame::List *reclaimed = nullptr) -> Status;
 
-    auto remap_page(VirtAddr va, PhysAddr pa, MmuFlags flags, RemapFlush *out_flush) -> Status;
+    auto remap_page(VirtAddr va, PhysAddr pa, MmuFlags flags, RemapFlush *out_flush,
+                    PmFrame::List *reclaimed = nullptr) -> Status;
 
     auto map_pages_bulk(VirtAddr va, PhysAddr *pa, usize n, MmuFlags flags, ArchMapOptions options,
-                        usize *mapped) -> Status;
+                        usize *mapped, PmFrame::List *reclaimed = nullptr) -> Status;
 
-    auto unmap_pages(VirtAddr va, usize n, UnmapOptions options, usize *unmapped) -> Status;
+    auto unmap_pages(VirtAddr va, usize n, UnmapOptions options, usize *unmapped,
+                     PmFrame::List *reclaimed = nullptr) -> Status;
 
     /// Takes permissions away and never gives one; see
     /// X86PageTableImpl::protect().
@@ -169,9 +172,24 @@ class PageTable final: public ::page_tables::X86PageTableImpl<PageTable> {
 
     /// Per-level-1-PT lock hooks for user address spaces (SplitsLargeLeaves).
     /// Always called with interrupts disabled (either under m_lock's IrqSave or
-    /// under AutoInterruptDisabler on the lockless single-PT fast paths).
+    /// under IrqRcuReadGuard on the lockless single-PT fast paths).
     auto lock_last_level(PhysAddr pt) const -> void;
+    [[nodiscard]]
+    auto try_lock_last_level(PhysAddr pt) const -> bool;
     auto unlock_last_level(PhysAddr pt) const -> void;
+    auto unlock_last_level_dead(PhysAddr pt) const -> void;
+
+    /// Empty user PT reclamation hooks backed by page::MmuBody::live_entries.
+    [[nodiscard]]
+    auto reclaims_empty_tables() const -> bool {
+        return splits_large_leaves();
+    }
+    auto table_add_live(PhysAddr pt, usize delta) -> void;
+    auto table_sub_live(PhysAddr pt, usize delta) -> usize;
+    [[nodiscard]]
+    auto table_live_count(PhysAddr pt) const -> usize;
+    auto table_set_live(PhysAddr pt, usize count) -> void;
+    auto on_table_reclaimed(PhysAddr pt) -> void;
 
     /// Held with interrupts off. Its holders include the page fault path,
     /// which reaches it from the #PF handler with interrupts still off, and
@@ -181,6 +199,10 @@ class PageTable final: public ::page_tables::X86PageTableImpl<PageTable> {
     /// let a holder be preempted, and the next thread on this CPU to map or
     /// fault in the same address space spin on a lock its own CPU holds.
     lockdep::Lock<sync::SpinLock> m_lock{lockdep::lock_class<struct PageTableLock>};
+    /// Stack-owned list receiving unlinked empty user PT frames while m_lock is
+    /// held; cleared before m_lock drops so frames are freed strictly after TLB
+    /// shootdown and online-CPU synchronization.
+    PmFrame::List *m_reclaim_sink TA_GUARDED(m_lock) = nullptr;
     PhysAddr m_pgd_phys{};
     Flags m_flags = Flags::None;
 };

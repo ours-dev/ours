@@ -108,10 +108,12 @@ class HostTable final: public page_tables::X86PageTableImpl<HostTable> {
     using X86PageTableImpl::map;
     using X86PageTableImpl::map_frames;
     using X86PageTableImpl::protect;
+    using X86PageTableImpl::prune_empty_path;
     using X86PageTableImpl::query;
     using X86PageTableImpl::remap_one;
     using X86PageTableImpl::second_level_empty;
     using X86PageTableImpl::try_harvest_single_pt;
+    using X86PageTableImpl::try_unmap_single_pt;
     using X86PageTableImpl::unmap;
 
     /// Lets |count| more tables be allocated, and fails every one after.
@@ -138,6 +140,33 @@ class HostTable final: public page_tables::X86PageTableImpl<HostTable> {
         return m_freed;
     }
 
+    /// The tables reclaimed by unmap() / prune_empty_path() / map() error undo so far.
+    [[nodiscard]]
+    auto reclaimed() const -> usize {
+        return m_reclaimed;
+    }
+
+    /// Total tables allocated via allocate_table() or owner().
+    [[nodiscard]]
+    auto allocated() const -> usize {
+        return m_allocated;
+    }
+
+    /// Live (allocated minus reclaimed/freed) tables below the root.
+    [[nodiscard]]
+    auto live_tables() const -> usize {
+        return m_allocated - m_reclaimed - m_freed;
+    }
+
+    /// Optional observer invoked right before a new child table is published
+    /// into a parent entry, allowing tests to verify split PTs are finalized
+    /// before publication.
+    using PublishObserver = void (*)(void *, PhysAddr child, page_tables::Pte const *entries);
+    auto set_publish_observer(PublishObserver const fn, void *const ctx) -> void {
+        m_publish_observer = fn;
+        m_publish_ctx = ctx;
+    }
+
     /// The root's entry at |at|.
     [[nodiscard]]
     auto root_entry(usize const at) const -> PteVal {
@@ -152,7 +181,12 @@ class HostTable final: public page_tables::X86PageTableImpl<HostTable> {
         while (at != level) {
             auto &slot = table(pa)[page_tables::index(at, va)].value;
             if (!page_tables::is_present(slot)) {
-                slot = MmuFormat::table_entry(m_arena.make());
+                auto const child = m_arena.make();
+                m_allocated += 1;
+                slot = MmuFormat::table_entry(child);
+                if (at != top_level()) {
+                    m_live[pa] += 1;
+                }
             }
             pa = page_tables::address(slot);
             at = page_tables::lower(at);
@@ -166,8 +200,12 @@ class HostTable final: public page_tables::X86PageTableImpl<HostTable> {
     auto leaf(VirtAddr const va, PageTableLevel const level, PhysAddr const pa,
               MmuFlags const flags) -> void {
         auto const in = owner(va, level);
-        table(in)[page_tables::index(level, va)].value =
-            MmuFormat::leaf(pa, MmuFormat::leaf_bits(level, flags));
+        auto &slot = table(in)[page_tables::index(level, va)].value;
+        auto const was_present = page_tables::is_present(slot);
+        slot = MmuFormat::leaf(pa, MmuFormat::leaf_bits(level, flags));
+        if (!was_present && level != top_level()) {
+            m_live[in] += 1;
+        }
         if (level == PageTableLevel::PageDirectory && m_splits) {
             auto _ = m_deposits.reserve(in);
         }
@@ -231,7 +269,47 @@ class HostTable final: public page_tables::X86PageTableImpl<HostTable> {
         return m_splits;
     }
 
+    [[nodiscard]]
+    auto reclaims_empty_tables() const -> bool {
+        return m_splits;
+    }
+
+    auto table_add_live(PhysAddr const pa, usize const delta) -> void {
+        m_live[pa] += delta;
+    }
+
+    auto table_sub_live(PhysAddr const pa, usize const delta) -> usize {
+        auto &count = m_live[pa];
+        EXPECT_GE(count, delta);
+        count -= delta;
+        return count;
+    }
+
+    [[nodiscard]]
+    auto table_live_count(PhysAddr const pa) const -> usize {
+        auto const it = m_live.find(pa);
+        return it == m_live.end() ? 0 : it->second;
+    }
+
+    auto table_set_live(PhysAddr const pa, usize const count) -> void {
+        m_live[pa] = count;
+    }
+
+    auto on_table_reclaimed(PhysAddr const pa) -> void {
+        EXPECT_EQ(table_live_count(pa), 0U);
+        m_reclaimed += 1;
+    }
+
+    auto publish_table_entry(page_tables::Pte &entry, PhysAddr const child) -> void {
+        if (m_publish_observer != nullptr) {
+            m_publish_observer(m_publish_ctx, child, table(child));
+        }
+        std::atomic_ref<PteVal>(entry.value)
+            .store(MmuFormat::table_entry(child), std::memory_order_release);
+    }
+
     auto withdraw_table(PhysAddr const owner) -> PhysAddr {
+        m_allocated += 1;
         return m_deposits.withdraw(owner);
     }
 
@@ -256,15 +334,21 @@ class HostTable final: public page_tables::X86PageTableImpl<HostTable> {
             return PhysAddr{0};
         }
         m_allocations_left -= 1;
+        m_allocated += 1;
         return m_arena.make();
     }
 
     Arena m_arena;
     HostDeposits m_deposits;
+    std::map<PhysAddr, usize> m_live;
     PhysAddr m_root;
     bool m_splits;
     usize m_allocations_left = ~usize{0};
+    usize m_allocated = 0;
     usize m_freed = 0;
+    usize m_reclaimed = 0;
+    PublishObserver m_publish_observer = nullptr;
+    void *m_publish_ctx = nullptr;
 };
 
 using Engine =
@@ -942,9 +1026,10 @@ TEST(SecondLevelEmpty, IsWhetherA2MibLeafCouldGoThere) {
     EXPECT_FALSE(table.second_level_empty(VirtAddr{1 * GB + 4 * MB})); // under a 1 GiB leaf
     EXPECT_TRUE(table.second_level_empty(VirtAddr{0x80'0000'0000}));   // no table at all
 
-    // A table emptied by an unmap is still a table.
+    // A table emptied by an unmap is reclaimed in a user (splitting) table, so
+    // the second-level slot becomes empty again for future 2 MiB leaves.
     ASSERT_EQ(table.unmap(VirtAddr{0x40'0000}, 1), Status::Ok);
-    EXPECT_FALSE(table.second_level_empty(VirtAddr{0x40'0000}));
+    EXPECT_TRUE(table.second_level_empty(VirtAddr{0x40'0000}));
 }
 
 TEST(SecondLevelEmpty, AgreesWithTheEngine) {
@@ -1121,5 +1206,164 @@ TEST(Remap, ClassifiesAbsentWideningFrameChangeAndLargeLeafSplit) {
     EXPECT_EQ(phys(table, VirtAddr{0x60'2000}), PhysAddr{0x4000'2000U});
     EXPECT_EQ(leaf_size(table, VirtAddr{0x60'2000}), 4 * KB);
 }
+
+// NOLINTBEGIN(modernize-use-trailing-return-type): TEST expands to a definition without a trailing return type.
+TEST(SplitPublication, AppliesUnmapProtectAndOverwriteBeforePublishingPde) {
+    // 1. Unmap of page 3 inside a 2 MiB leaf: the split PT already has slot 3
+    //    cleared at the exact moment its physical address is stored into the PDE.
+    {
+        HostTable table(true);
+        table.leaf(VirtAddr{0x60'0000}, PageTableLevel::PageDirectory, PhysAddr{0x4000'0000},
+                   USER_RWX);
+        struct Obs {
+            usize publishes = 0;
+            bool slot3_absent = false;
+            bool slot0_present = false;
+        } obs;
+        table.set_publish_observer(
+            [](void *const raw, PhysAddr, page_tables::Pte const *const entries) {
+                auto &o = *static_cast<Obs *>(raw);
+                o.publishes += 1;
+                o.slot3_absent = !page_tables::is_present(entries[3].value);
+                o.slot0_present = page_tables::is_present(entries[0].value);
+            },
+            &obs);
+        EXPECT_EQ(table.unmap(VirtAddr{0x60'3000}, 1), Status::Ok);
+        EXPECT_EQ(obs.publishes, 1U);
+        EXPECT_TRUE(obs.slot3_absent);
+        EXPECT_TRUE(obs.slot0_present);
+    }
+
+    // 2. Protect narrowing page 5 inside a 2 MiB leaf: the split PT already has
+    //    slot 5 narrowed to read-only before PDE publication.
+    {
+        HostTable table(true);
+        table.leaf(VirtAddr{0x60'0000}, PageTableLevel::PageDirectory, PhysAddr{0x4000'0000},
+                   USER_RWX);
+        struct Obs {
+            usize publishes = 0;
+            bool slot5_ro = false;
+            bool slot4_rw = false;
+        } obs;
+        table.set_publish_observer(
+            [](void *const raw, PhysAddr, page_tables::Pte const *const entries) {
+                auto &o = *static_cast<Obs *>(raw);
+                o.publishes += 1;
+                auto const f5 =
+                    MmuFormat::to_mmu_flags(entries[5].value, PageTableLevel::PageTable);
+                auto const f4 =
+                    MmuFormat::to_mmu_flags(entries[4].value, PageTableLevel::PageTable);
+                o.slot5_ro = !(f5 & MmuFlags::Writable) && !(f5 & MmuFlags::Executable);
+                o.slot4_rw = !!(f4 & MmuFlags::Writable) && !!(f4 & MmuFlags::Executable);
+            },
+            &obs);
+        EXPECT_EQ(table.protect(VirtAddr{0x60'5000}, 1, MmuFlags::Readable), Status::Ok);
+        EXPECT_EQ(obs.publishes, 1U);
+        EXPECT_TRUE(obs.slot5_ro);
+        EXPECT_TRUE(obs.slot4_rw);
+    }
+
+    // 3. Overwrite of page 1 inside a 2 MiB leaf: the split PT already maps
+    //    slot 1 to the new frame before PDE publication.
+    {
+        HostTable table(true);
+        table.leaf(VirtAddr{0x60'0000}, PageTableLevel::PageDirectory, PhysAddr{0x4000'0000},
+                   USER_RWX);
+        struct Obs {
+            usize publishes = 0;
+            PhysAddr slot1_pa{};
+            PhysAddr slot2_pa{};
+        } obs;
+        table.set_publish_observer(
+            [](void *const raw, PhysAddr, page_tables::Pte const *const entries) {
+                auto &o = *static_cast<Obs *>(raw);
+                o.publishes += 1;
+                o.slot1_pa = page_tables::address(entries[1].value);
+                o.slot2_pa = page_tables::address(entries[2].value);
+            },
+            &obs);
+        EXPECT_EQ(table.map(VirtAddr{0x60'1000}, PhysAddr{0x1230'0000}, 1, USER_RWX, OVERWRITE_UNDO,
+                            nullptr),
+                  Status::Ok);
+        EXPECT_EQ(obs.publishes, 1U);
+        EXPECT_EQ(obs.slot1_pa, PhysAddr{0x1230'0000U});
+        EXPECT_EQ(obs.slot2_pa, PhysAddr{0x4000'2000U});
+    }
+}
+
+TEST(ReclaimEmptyTables, UnmapReclaimsLeafAndIntermediateTables) {
+    HostTable table(true);
+
+    // Map two pages in two different 2 MiB slots under the same 1 GiB PD.
+    ASSERT_EQ(table.map(VirtAddr{0x40'0000}, PhysAddr{0x10'0000}, 1, USER_RWX, ERROR_UNDO, nullptr),
+              Status::Ok);
+    ASSERT_EQ(table.map(VirtAddr{0x60'0000}, PhysAddr{0x20'0000}, 1, USER_RWX, ERROR_UNDO, nullptr),
+              Status::Ok);
+    // PDPT + PD + 2 PTs = 4 tables live.
+    EXPECT_EQ(table.live_tables(), 4U);
+
+    // Unmapping the first page reclaims its PT only; PD and PDPT stay alive.
+    EXPECT_EQ(table.unmap(VirtAddr{0x40'0000}, 1), Status::Ok);
+    EXPECT_EQ(table.reclaimed(), 1U);
+    EXPECT_EQ(table.live_tables(), 3U);
+    EXPECT_TRUE(table.second_level_empty(VirtAddr{0x40'0000}));
+
+    // Unmapping the second page via the single-PT fast path flags needs_prune;
+    // prune_empty_path() reclaims the PT, PD, and PDPT.
+    bool needs_prune = false;
+    auto const fast = table.try_unmap_single_pt(VirtAddr{0x60'0000}, 1, &needs_prune);
+    ASSERT_TRUE(fast.is_some());
+    EXPECT_EQ(*fast, Status::Ok);
+    EXPECT_TRUE(needs_prune);
+    table.prune_empty_path(VirtAddr{0x60'0000});
+    EXPECT_EQ(table.reclaimed(), 4U);
+    EXPECT_EQ(table.live_tables(), 0U);
+    EXPECT_EQ(table.root_entry(0), 0U);
+}
+
+TEST(ReclaimEmptyTables, SplitLargeLeafThenUnmapAllReclaimsAllTables) {
+    HostTable table(true);
+    ASSERT_EQ(
+        table.map(VirtAddr{0x60'0000}, PhysAddr{0x4000'0000}, 512, USER_RWX, ERROR_UNDO, nullptr),
+        Status::Ok);
+    EXPECT_EQ(table.live_tables(), 2U); // PDPT + PD (plus 1 deposit)
+    EXPECT_EQ(table.deposits().held(), 1U);
+
+    // Unmap 1 page -> splits into deposited PT (live tables = PDPT + PD + PT = 3).
+    ASSERT_EQ(table.unmap(VirtAddr{0x60'0000}, 1), Status::Ok);
+    EXPECT_EQ(table.deposits().held(), 0U);
+    EXPECT_EQ(table.live_tables(), 3U);
+
+    // Unmap the remaining 511 pages -> PT, PD, and PDPT are all reclaimed.
+    ASSERT_EQ(table.unmap(VirtAddr{0x60'1000}, 511), Status::Ok);
+    EXPECT_EQ(table.live_tables(), 0U);
+    EXPECT_TRUE(table.second_level_empty(VirtAddr{0x60'0000}));
+    EXPECT_EQ(table.root_entry(0), 0U);
+}
+
+TEST(ReclaimEmptyTables, RepeatedSparseOneGibMapUnmapHasZeroSteadyStateGrowth) {
+    HostTable table(true);
+    for (usize round = 0; round < 32; ++round) {
+        auto const va = VirtAddr{(round + 1) * GB + 0x20'0000};
+        ASSERT_EQ(table.map(va, PhysAddr{0x10'0000}, 1, USER_RWX, ERROR_UNDO, nullptr), Status::Ok);
+        EXPECT_GT(table.live_tables(), 0U);
+        ASSERT_EQ(table.unmap(va, 1), Status::Ok);
+        EXPECT_EQ(table.live_tables(), 0U) << "round " << round;
+    }
+    auto const teardown = table.free_tables(0, 255);
+    EXPECT_EQ(teardown.tables, 0U);
+    EXPECT_EQ(teardown.leaves, 0U);
+}
+
+TEST(ReclaimEmptyTables, FailedMapAllocationLeavesNoEmptyTables) {
+    HostTable table(true);
+    // Allow PDPT and PD, fail on PT allocation.
+    table.fail_allocations_after(2);
+    EXPECT_EQ(table.map(VirtAddr{0x40'0000}, PhysAddr{0x10'0000}, 1, USER_RWX, ERROR_UNDO, nullptr),
+              Status::NoMemory);
+    EXPECT_EQ(table.live_tables(), 0U);
+    EXPECT_EQ(table.root_entry(0), 0U);
+}
+// NOLINTEND(modernize-use-trailing-return-type)
 
 } // namespace

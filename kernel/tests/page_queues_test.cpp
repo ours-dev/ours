@@ -252,6 +252,29 @@ namespace {
                     "a page a page source supplied is reclaimable, the VMO's, at its index");
     }
 
+    auto check_pager_dirty(FiledPages &filings) -> void {
+        auto vmo = supplied_vmo();
+        if (!vmo) {
+            FAIL("allocate a supplied VMO for PagerDirty check");
+            return;
+        }
+        auto const clean = filings.at(*vmo, 0);
+        ASSERT_TRUE(clean.page && clean.kind == Kind::Reclaimable,
+                    "supplied page starts Reclaimable");
+        auto &queues = mm::find_node(clean.page->nid())->page_queues();
+        auto const anon_before = queues.count(Kind::Anonymous);
+        auto const dirty_before = queues.count(Kind::PagerDirty);
+
+        auto const wrote = write_word(*vmo, 0, 0xd1a7'1234'5678'9abc);
+        auto const dirty = filings.at(*vmo, 0);
+        EXPECT_TRUE(wrote && dirty.page == clean.page && dirty.kind == Kind::PagerDirty &&
+                        dirty.owner == node_of(*vmo) && dirty.index == 0 &&
+                        queues.count(Kind::PagerDirty) == dirty_before + 1 &&
+                        queues.count(Kind::Anonymous) == anon_before,
+                    "dirtying a PageSource page transitions it to PagerDirty rather than "
+                    "collapsing to plain Anonymous");
+    }
+
     auto check_aging_thread() -> void {
         // The next rotation is due at most a period after the last one, so
         // waiting a period and a second sees one, whenever the last one was.
@@ -494,6 +517,7 @@ namespace {
         leaves_nothing_filed("anonymous", check_anonymous);
         leaves_nothing_filed("pinned", check_pinned);
         leaves_nothing_filed("reclaimable", check_reclaimable);
+        leaves_nothing_filed("pager-dirty", check_pager_dirty);
         check_aging_thread();
 #if MM_TEST_ALLOC_FAILURE
         check_aging_start_failure();

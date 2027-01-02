@@ -93,6 +93,9 @@ auto VmCowPages::file_page_locked(VmPage *const page, PgOff const index, Fill co
         DEBUG_ASSERT(m_page_source && !m_page_source->is_detached(),
                      "filing a reclaimable page without an attached page source");
         queues.set_reclaimable(page, this, index);
+    } else if (Fill::PagerDirty == fill) {
+        DEBUG_ASSERT(m_page_source, "filing a pager-dirty page without a page source");
+        queues.set_pager_dirty(page, this, index);
     } else if (Fill::ZeroFork == fill) {
         queues.set_anonymous_zero_fork(page, this, index);
     } else {
@@ -106,7 +109,7 @@ auto VmCowPages::file_dirty_locked(VmPage *const page, PgOff const index) -> voi
     }
     auto &queues = queues_of(page);
     if (PageQueues::PageKind::Reclaimable == queues.kind_of(*page)) {
-        queues.set_anonymous(page, this, index);
+        queues.set_pager_dirty(page, this, index);
     }
 }
 
@@ -128,6 +131,15 @@ auto VmCowPages::reclaim_page(PgOff const index, VmPage *const page) -> ReclaimR
         // one ever reaches here anyway, move it to anonymous so the reclaimer
         // cannot spin on it.
         queues.set_anonymous(page, this, index);
+        return ReclaimResult::Kept;
+    }
+    if (nr_children_locked() != 0) {
+        // COW children may hold read-only mappings to this clean source page,
+        // and bottom-up lock order forbids locking children from the parent.
+        // Move to the back of the MRU reclaimable queue so reclaim() can make
+        // progress on other VMOs, while keeping the page reclaimable once all
+        // clones are gone.
+        queues.set_reclaimable(page, this, index);
         return ReclaimResult::Kept;
     }
 
@@ -200,6 +212,7 @@ auto VmCowPages::reclaim_pages(ustl::views::Span<ReclaimItem const> const items)
     std::array<ReclaimItem, PageQueues::RECLAIM_BATCH_SIZE> valid{};
     usize valid_count = 0;
     bool const can_evict = !is_hidden() && m_page_source && !m_page_source->is_detached();
+    bool const has_children = nr_children_locked() != 0;
 
     for (auto const &item: items) {
         auto const *const slot = m_pages.lookup(item.index);
@@ -212,6 +225,10 @@ auto VmCowPages::reclaim_pages(ustl::views::Span<ReclaimItem const> const items)
         }
         if (!can_evict) {
             queues.set_anonymous(item.page, this, item.index);
+            continue;
+        }
+        if (has_children) {
+            queues.set_reclaimable(item.page, this, item.index);
             continue;
         }
         DEBUG_ASSERT(valid_count < valid.size());
@@ -486,13 +503,20 @@ auto VmCowPages::LockedPath::find(u64 offset) -> FoundContent {
         if (auto const *const slot = node->m_pages.lookup(PgOff(offset >> PAGE_SHIFT))) {
             return {.page = slot->page(),
                     .zero_marker = slot->is_zero(),
+                    .source_miss = false,
                     .owner = node,
                     .offset = offset,
+                    .source_limit = 0,
                     .held = {}};
         }
         if (!node->m_parent || offset >= node->m_parent_limit) {
-            return {
-                .page = nullptr, .zero_marker = false, .owner = nullptr, .offset = 0, .held = {}};
+            return {.page = nullptr,
+                    .zero_marker = false,
+                    .source_miss = false,
+                    .owner = nullptr,
+                    .offset = 0,
+                    .source_limit = 0,
+                    .held = {}};
         }
         offset += node->m_parent_offset;
         node = node->m_parent.as_ptr_mut();
@@ -1020,7 +1044,8 @@ auto VmCowPages::create(Gaf alloc_flags, usize size, ustl::Arc<VmCowPages> *out)
 
 auto VmCowPages::create(Gaf const alloc_flags, usize const size, Flags const flags,
                         ustl::Arc<VmCowPages> *const out) -> Status {
-    DEBUG_ASSERT(!(flags & Flags::Hidden), "a node with no relatives is never hidden");
+    DEBUG_ASSERT(!(flags & (Flags::Hidden | Flags::BackedByPageSource)),
+                 "a plain root node is neither hidden nor source-backed");
 
     return make_node(alloc_flags, size, ustl::Arc<VmCowPages>{}, 0, 0, flags, LOCK_ORDER_FIRST_ANON,
                      out);
@@ -1031,7 +1056,9 @@ auto VmCowPages::with_source(ustl::Arc<PageSource> src, Gaf const alloc_flags, u
     DEBUG_ASSERT(src);
 
     ustl::Arc<VmCowPages> node;
-    if (auto const status = create(alloc_flags, size, &node); Status::Ok != status) {
+    if (auto const status = make_node(alloc_flags, size, ustl::Arc<VmCowPages>{}, 0, 0,
+                                      Flags::BackedByPageSource, LOCK_ORDER_ROOT, &node);
+        Status::Ok != status) {
         return status;
     }
     // Before anyone else can see the node, so no lock on the node: nothing can
@@ -1051,14 +1078,6 @@ auto VmCowPages::create_child(ustl::Arc<VmCowPages> parent, u64 const parent_off
                               u64 const parent_limit, usize const size, Flags const flags,
                               ustl::Arc<VmCowPages> *out) -> Status {
     DEBUG_ASSERT(parent);
-
-    // A lookup from a child walks up and stops at the root; it never asks the
-    // root's source, so a child would read every page not yet supplied as zero.
-    // The source is set when the node is made and never changes, so it is read
-    // without the lock.
-    if (parent->m_page_source) {
-        return Status::NotSupported;
-    }
 
     if (!ustl::is_aligned(parent_offset, PAGE_SIZE) || !ustl::is_aligned(parent_limit, PAGE_SIZE) ||
         !ustl::is_aligned(size, PAGE_SIZE)) {
@@ -1081,13 +1100,14 @@ auto VmCowPages::create_child(ustl::Arc<VmCowPages> parent, u64 const parent_off
     // exist yet, and what it borrows is the parent's.
     auto const alloc_flags = parent->m_alloc_flags;
     auto const order = order_below(parent->m_lock_order);
+    auto const child_flags = flags | (parent->m_flags & Flags::BackedByPageSource);
 
     // Held before it is linked, so that whatever happens between the two steps
     // the node has an owner, and the destructor that would take it off the list
     // is the one that runs.
     ustl::Arc<VmCowPages> node;
     if (auto const status = make_node(alloc_flags, size, std::move(parent), parent_offset, limit,
-                                      flags, order, &node);
+                                      child_flags, order, &node);
         Status::Ok != status) {
         return status;
     }
@@ -1126,16 +1146,11 @@ auto VmCowPages::create_clone_locked(u64 const offset, usize const size, u64 con
     if (is_hidden() || !!(m_flags & Flags::Pinned)) {
         return Status::BadState;
     }
-    // Not yet: see create_child().
-    if (m_page_source) {
-        return Status::NotSupported;
-    }
     if (!ustl::is_aligned(offset, PAGE_SIZE) || !ustl::is_aligned(size, PAGE_SIZE)) {
         return Status::InvArgs;
     }
-    // A clone makes this node's pages shared, by moving them under a hidden
-    // node, and a pinned page must stay in the frame a device writes: the whole
-    // node, and not only the window, since the hidden node takes all it holds.
+    // A clone makes this node's pages shared (or visible to a COW child), and
+    // a pinned page must stay in the frame a device writes.
     if (m_nr_pinned_pages != 0) {
         return Status::BadState;
     }
@@ -1147,6 +1162,26 @@ auto VmCowPages::create_clone_locked(u64 const offset, usize const size, u64 con
     if (offset < window_end) {
         visible = std::min<u64>(size, window_end - offset);
     }
+
+    // Unidirectional COW child directly under a PageSource root: the root's
+    // pages stay in place so supply_pages() and PageSource stay attached to
+    // the root. Read misses on the child walk up and issue PageRequests against
+    // this root's source; writes privatize anonymous frames in the child
+    // without touching the root.
+    if (m_page_source) {
+        ustl::Arc<VmCowPages> clone;
+        if (auto const status =
+                make_node(m_alloc_flags, size, ustl::Arc<VmCowPages>::adopt(this), offset, visible,
+                          Flags::BackedByPageSource, order_below(m_lock_order), &clone);
+            Status::Ok != status) {
+            return status;
+        }
+        m_children.push_back(*clone);
+        *out = std::move(clone);
+        return Status::Ok;
+    }
+
+    auto const inherited = m_flags & Flags::BackedByPageSource;
 
     // The shares of every page the clone will see change, and a page is shadowed
     // by nodes in between, so the whole chain is held from here on.
@@ -1184,7 +1219,7 @@ auto VmCowPages::create_clone_locked(u64 const offset, usize const size, u64 con
         // translated into that node's coordinates by the walk above.
         if (auto const status =
                 make_node(m_alloc_flags, size, ustl::Arc<VmCowPages>::adopt(chosen), at, visible,
-                          Flags::None, order_below(chosen->m_lock_order), &clone);
+                          inherited, order_below(chosen->m_lock_order), &clone);
             Status::Ok != status) {
             return status;
         }
@@ -1219,9 +1254,9 @@ auto VmCowPages::create_clone_locked(u64 const offset, usize const size, u64 con
             old_parent ? old_parent->m_lock_order - LOCK_ORDER_DELTA : LOCK_ORDER_ROOT;
         auto hidden_node = ustl::Arc<VmCowPages>::adopt(
             new (raw_hidden) VmCowPages(m_alloc_flags, m_size, std::move(m_parent), m_parent_offset,
-                                        m_parent_limit, Flags::Hidden, hidden_order));
+                                        m_parent_limit, Flags::Hidden | inherited, hidden_order));
         clone = ustl::Arc<VmCowPages>::adopt(new (raw_clone) VmCowPages(
-            m_alloc_flags, size, hidden_node, at, visible, Flags::None, order_below(hidden_order)));
+            m_alloc_flags, size, hidden_node, at, visible, inherited, order_below(hidden_order)));
 
         // Held while it takes this node's pages: a reclaimer can reach it
         // through a page's owner. Above every order held here.
@@ -1626,7 +1661,7 @@ auto VmCowPages::take_pages_locked(usize const offset, usize const len,
     if (!!(m_flags & Flags::Pinned)) {
         return Status::BadState;
     }
-    if (m_page_source) {
+    if (has_root_page_source()) {
         return Status::NotSupported;
     }
 
@@ -1863,7 +1898,8 @@ auto VmCowPages::resize_locked(usize const new_size) -> Status {
 }
 
 auto VmCowPages::shows_ancestor_page_locked(u64 const offset) -> bool {
-    return find_above(offset).page != nullptr;
+    auto const found = find_above(offset);
+    return found.page != nullptr || found.source_miss;
 }
 
 auto VmCowPages::commit_range_locked(usize const offset, usize const size, CommitMode const mode,
@@ -1936,11 +1972,10 @@ auto VmCowPages::unpin_range_locked(usize const offset, usize const size) -> Sta
             // pages go back on the pinned queue. A pager's page does not become
             // reclaimable: the pin handed it to a device that may have written
             // it, which is why committing it for pinning went through
-            // require_owned_page() and so marked it written. Only the pinned
-            // queue held that mark meanwhile, and an unpin that filed the page
-            // as the source's content would let the reclaimer evict what the
-            // device wrote and read the old content back.
-            file_page_locked(page, index, Fill::Anonymous);
+            // require_owned_page() and so marked it written. Filing it as
+            // PagerDirty preserves its source-backed dirty identity while
+            // keeping it non-evictable until writeback exists.
+            file_page_locked(page, index, m_page_source ? Fill::PagerDirty : Fill::Anonymous);
         }
     }
     return Status::Ok;
@@ -1950,8 +1985,19 @@ auto VmCowPages::find_content(u64 const offset) -> FoundContent {
     if (auto const *const slot = m_pages.lookup(PgOff(offset >> PAGE_SHIFT))) {
         return {.page = slot->page(),
                 .zero_marker = slot->is_zero(),
+                .source_miss = false,
                 .owner = this,
                 .offset = offset,
+                .source_limit = 0,
+                .held = {}};
+    }
+    if (m_page_source) {
+        return {.page = nullptr,
+                .zero_marker = false,
+                .source_miss = true,
+                .owner = this,
+                .offset = offset,
+                .source_limit = m_size - offset,
                 .held = {}};
     }
     return find_above(offset);
@@ -1960,11 +2006,13 @@ auto VmCowPages::find_content(u64 const offset) -> FoundContent {
 auto VmCowPages::find_above(u64 offset) -> FoundContent {
     auto *node = this;
     LockedNode held;
+    u64 window_left = ~u64{0};
 
     // |offset| is in the coordinates of |node|; the limit and the parent offset
     // are that node's own, so the offset is compared with the limit first and
     // only then moved into the parent's coordinates.
     while (node->m_parent && offset < node->m_parent_limit) {
+        window_left = std::min<u64>(window_left, node->m_parent_limit - offset);
         offset += node->m_parent_offset;
         auto *const parent = node->m_parent.as_ptr_mut();
         // The parent's lock, then the child's is let go.
@@ -1973,12 +2021,29 @@ auto VmCowPages::find_above(u64 offset) -> FoundContent {
         if (auto const *const slot = node->m_pages.lookup(PgOff(offset >> PAGE_SHIFT))) {
             return {.page = slot->page(),
                     .zero_marker = slot->is_zero(),
+                    .source_miss = false,
                     .owner = node,
                     .offset = offset,
+                    .source_limit = 0,
+                    .held = std::move(held)};
+        }
+        if (node->m_page_source) {
+            return {.page = nullptr,
+                    .zero_marker = false,
+                    .source_miss = true,
+                    .owner = node,
+                    .offset = offset,
+                    .source_limit = std::min<u64>(window_left, node->m_size - offset),
                     .held = std::move(held)};
         }
     }
-    return {.page = nullptr, .zero_marker = false, .owner = nullptr, .offset = 0, .held = {}};
+    return {.page = nullptr,
+            .zero_marker = false,
+            .source_miss = false,
+            .owner = nullptr,
+            .offset = 0,
+            .source_limit = 0,
+            .held = {}};
 }
 
 auto VmCowPages::cow_page(u64 const offset, FoundContent found, AnonymousPageRequest *const request,
@@ -2144,32 +2209,26 @@ auto VmCowPages::Cursor::require_owned_page(usize nr_pages, MultiPageRequest *re
             free_frames(page);
             return ktl::err(status);
         }
-        m_target->file_page_locked(page, index(), Fill::ZeroFork);
+        m_target->file_page_locked(page, index(),
+                                   m_target->m_page_source ? Fill::PagerDirty : Fill::ZeroFork);
         m_target->range_change_locked(m_offset, PAGE_SIZE, RangeOp::Unmap);
         advance();
         return ktl::ok(handed_out({.page = page, .writable = true}));
     }
 
+    // A page-source miss in this node or an ancestor PageSource root: raise a
+    // read request against the source while holding its lock (bottom-up order),
+    // then return ShouldWait so the caller drops locks, waits, and retries.
+    if (found.source_miss) {
+        return ktl::err(create_read_request(*found.owner, found.offset, found.source_limit,
+                                            nr_pages, request->read()));
+    }
+
     // What is left to decide needs no ancestor, and allocating must not hold one.
     found.held.reset();
 
-    // Nothing here, or a zero marker further up. Who answers that depends on
-    // whether anyone can:
-    //
-    //   - With a page source and nothing here, the content lives somewhere this
-    //     kernel cannot reach synchronously, so the only honest answer is to
-    //     raise a request and tell the caller to wait: ShouldWait, and the
-    //     caller drops its locks, waits on the request and comes back. A write
-    //     needs the content too, so it raises the same read request.
-    //   - Anonymous, or under an ancestor's zero marker, there is no one to ask
-    //     and nothing to: the content is zero, and zero is something this
-    //     kernel can produce on the spot. So the answer is an allocation,
-    //     synchronous, never ShouldWait. The ancestor's marker stays, for the
-    //     other nodes that see it.
-    if (m_target->m_page_source && !found.zero_marker) {
-        return ktl::err(create_read_request(nr_pages, request->read()));
-    }
-
+    // Anonymous, or under an ancestor's zero marker, or past a source-backed
+    // clone's parent limit: the content is zero, so allocate synchronously.
     // A node that takes 2 MiB blocks fills the hole with the block it lies in,
     // when one fits; otherwise, and for every other node, with one page.
     if (!found.zero_marker) {
@@ -2227,6 +2286,13 @@ auto VmCowPages::Cursor::require_read_page(usize nr_pages, MultiPageRequest *req
     if (found.zero_marker) {
         advance();
         return ktl::ok(handed_out({.page = get_zero_page(), .writable = false}));
+    }
+
+    // A page-source miss in this node or an ancestor PageSource root: issue a
+    // read request against that root's source without writing to the root.
+    if (found.source_miss) {
+        return ktl::err(create_read_request(*found.owner, found.offset, found.source_limit,
+                                            nr_pages, request->read()));
     }
 
     // Nothing there. Any ordinary anonymous node -- standalone, under a parent,
@@ -2399,26 +2465,32 @@ auto VmCowPages::Cursor::skip_additional_absent(usize const max_bytes) -> usize 
 
 /// What the cursor is currently sitting on, in the node's own slot.
 ///
-/// The run asked for starts at the cursor and is no longer than |nr_pages|,
-/// the cursor's range or the node, and stops before the first slot the node
-/// already has content in, a page or a zero marker: a request for it would be
-/// answered by a supply the node throws away.
-auto VmCowPages::Cursor::create_read_request(usize const nr_pages, PageRequest *const page_request)
-    -> Status {
-    DEBUG_ASSERT(m_target->m_page_source);
+/// The run asked for starts at |source_offset| in |source_node| and is no
+/// longer than |nr_pages|, the cursor's range, |source_limit|, or |source_node|,
+/// and stops before the first slot already populated in |source_node| (or in
+/// |m_target| for a COW child): a request for it would be answered by a supply
+/// the node throws away.
+auto VmCowPages::Cursor::create_read_request(VmCowPages &source_node, u64 const source_offset,
+                                             u64 const source_limit, usize const nr_pages,
+                                             PageRequest *const page_request) -> Status {
+    source_node.lock().assert_held();
+    DEBUG_ASSERT(source_node.m_page_source);
     DEBUG_ASSERT(nr_pages > 0);
-    DEBUG_ASSERT(m_target->m_pages.lookup(index()) == nullptr,
+    DEBUG_ASSERT(source_limit >= PAGE_SIZE);
+    DEBUG_ASSERT(source_node.m_pages.lookup(PgOff(source_offset >> PAGE_SHIFT)) == nullptr,
                  "a read request for a page that is there");
 
-    auto const limit =
-        std::min<u64>({nr_pages * PAGE_SIZE, m_end - m_offset, m_target->m_size - m_offset});
+    auto const limit = std::min<u64>(
+        {nr_pages * PAGE_SIZE, m_end - m_offset, source_limit, source_node.m_size - source_offset});
     u64 len = PAGE_SIZE;
     while (len < limit &&
-           m_target->m_pages.lookup(PgOff((m_offset + len) >> PAGE_SHIFT)) == nullptr) {
+           source_node.m_pages.lookup(PgOff((source_offset + len) >> PAGE_SHIFT)) == nullptr &&
+           (&source_node == m_target ||
+            m_target->m_pages.lookup(PgOff((m_offset + len) >> PAGE_SHIFT)) == nullptr)) {
         len += PAGE_SIZE;
     }
 
-    return m_target->m_page_source->request_pages(m_offset, len, page_request);
+    return source_node.m_page_source->request_pages(source_offset, len, page_request);
 }
 
 INIT_CODE

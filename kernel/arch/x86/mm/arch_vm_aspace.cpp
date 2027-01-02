@@ -2,7 +2,9 @@
 #include <ours/init.hpp>
 #include <ours/ipi_service.hpp>
 #include <ours/mm/arch_vm_aspace.hpp>
+#include <ours/mm/memmap.hpp>
 #include <ours/mm/physmap.hpp>
+#include <ours/mm/pmm.hpp>
 #include <ours/mm/vm_aspace.hpp>
 #include <ours/time/clock.hpp>
 
@@ -47,6 +49,14 @@ namespace {
         IpiService::sync_exec(targets, flush, context);
         TLB_SHOOTDOWNS.add(1);
         TLB_SHOOTDOWN_NS.add((time::SteadyClock::now() - start).count());
+    }
+
+    auto free_reclaimed_tables(PmFrame::List &reclaimed) -> void {
+        while (!reclaimed.empty()) {
+            auto &frame = reclaimed.front().value();
+            reclaimed.pop_front();
+            free_page_table(frame_to_phys(&frame), PAGE_SIZE);
+        }
     }
 } // namespace
 
@@ -262,9 +272,13 @@ auto ArchVmAspace::map(VirtAddr va, PhysAddr pa, usize n, MmuFlags mmuf, ArchMap
     m_canary.verify<Self>();
     DEBUG_ASSERT(map_options_valid(options), "map options {:#x} are not one of each group",
                  std::to_underlying(options));
-    auto const status = m_page_table.map_pages(va, pa, n, mmuf, options, mapped);
-    if (!!(options & ArchMapOptions::OverwriteIfExisting) ||
-        (Status::Ok != status && !!(options & ArchMapOptions::UndoOnFailure))) {
+    PmFrame::List reclaimed;
+    auto const status = m_page_table.map_pages(va, pa, n, mmuf, options, mapped, &reclaimed);
+    auto const needs_flush = !!(options & ArchMapOptions::OverwriteIfExisting) ||
+                             (Status::Ok != status && !!(options & ArchMapOptions::UndoOnFailure));
+    if (!reclaimed.empty()) {
+        invalidate_and_reclaim(va, needs_flush ? n : 0, reclaimed);
+    } else if (needs_flush) {
         invalidate(va, n);
     }
     return status;
@@ -276,9 +290,13 @@ auto ArchVmAspace::map_bulk(VirtAddr va, PhysAddr *pa, usize n, MmuFlags flags,
     m_canary.verify<Self>();
     DEBUG_ASSERT(map_options_valid(options), "map options {:#x} are not one of each group",
                  std::to_underlying(options));
-    auto const status = m_page_table.map_pages_bulk(va, pa, n, flags, options, mapped);
-    if (!!(options & ArchMapOptions::OverwriteIfExisting) ||
-        (Status::Ok != status && !!(options & ArchMapOptions::UndoOnFailure))) {
+    PmFrame::List reclaimed;
+    auto const status = m_page_table.map_pages_bulk(va, pa, n, flags, options, mapped, &reclaimed);
+    auto const needs_flush = !!(options & ArchMapOptions::OverwriteIfExisting) ||
+                             (Status::Ok != status && !!(options & ArchMapOptions::UndoOnFailure));
+    if (!reclaimed.empty()) {
+        invalidate_and_reclaim(va, needs_flush ? n : 0, reclaimed);
+    } else if (needs_flush) {
         invalidate(va, n);
     }
     return status;
@@ -287,8 +305,12 @@ auto ArchVmAspace::map_bulk(VirtAddr va, PhysAddr *pa, usize n, MmuFlags flags,
 auto ArchVmAspace::remap(VirtAddr const va, PhysAddr const pa, MmuFlags const flags) -> Status {
     m_canary.verify<Self>();
     PageTable::RemapFlush flush = PageTable::RemapFlush::None;
-    auto const status = m_page_table.remap_page(va, pa, flags, &flush);
-    if (status == Status::Ok && flush == PageTable::RemapFlush::Shootdown) {
+    PmFrame::List reclaimed;
+    auto const status = m_page_table.remap_page(va, pa, flags, &flush, &reclaimed);
+    auto const needs_shootdown = status == Status::Ok && flush == PageTable::RemapFlush::Shootdown;
+    if (!reclaimed.empty()) {
+        invalidate_and_reclaim(va, needs_shootdown ? 1 : 0, reclaimed);
+    } else if (needs_shootdown) {
         invalidate(va, 1);
     }
     return status;
@@ -298,13 +320,19 @@ auto ArchVmAspace::unmap(VirtAddr va, usize n, UnmapOptions options, usize *unma
                          TlbShootdownBatch *const batch) -> Status {
     m_canary.verify<Self>();
     usize done = 0;
-    auto const status = m_page_table.unmap_pages(va, n, options, &done);
-    if (status == Status::Ok) {
-        if (batch != nullptr) {
+    PmFrame::List reclaimed;
+    auto const status = m_page_table.unmap_pages(va, n, options, &done, &reclaimed);
+    if (batch != nullptr) {
+        if (status == Status::Ok) {
             batch->record(*this, va, done);
-        } else {
-            invalidate(va, done);
         }
+        if (!reclaimed.empty()) {
+            batch->defer_tables(reclaimed);
+        }
+    } else if (!reclaimed.empty()) {
+        invalidate_and_reclaim(va, status == Status::Ok ? done : n, reclaimed);
+    } else if (status == Status::Ok) {
+        invalidate(va, done);
     }
     if (unmapped) {
         *unmapped = done;
@@ -486,6 +514,52 @@ auto ArchVmAspace::invalidate(VirtAddr const va, usize const n) -> void {
     shoot_down(targets, invalidate_here, &range);
 }
 
+auto ArchVmAspace::invalidate_and_reclaim(VirtAddr const va, usize const n,
+                                          PmFrame::List &reclaimed) -> void {
+    DEBUG_ASSERT(m_kind == VmasKind::User, "only user page tables reclaim empty PT frames");
+    DEBUG_ASSERT(m_pcid == INVALID_PCID, "user TLB shootdown assumes no PCID");
+
+    // Full fence between clearing the parent PTE/PDE/PDPTE/PML4E and reading
+    // Cpu::online_mask(): every online CPU either receives the synchronous IPI
+    // below (draining any in-flight IrqRcuReadGuard fast-path walk AND flushing
+    // its TLB + paging-structure caches if running this CR3), or joins after
+    // the fence and never observes the unlinked frames.
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    auto const online = Cpu::online_mask();
+
+    struct ReclaimFlush {
+        PhysAddr pgd_phys;
+        VirtAddr va;
+        usize n;
+    };
+    ReclaimFlush ctx{.pgd_phys = pgd_phys(), .va = va, .n = n};
+    auto const flush_if_active = [](void *const raw) {
+        auto const &f = *static_cast<ReclaimFlush const *>(raw);
+        if (f.n == 0) {
+            return;
+        }
+        auto const current_pgd = PhysAddr{arch::Cr3::read().get<arch::Cr3::PageTableAddress>()};
+        if (current_pgd != f.pgd_phys) {
+            return;
+        }
+        if (f.n > SINGLE_PAGE_FLUSH_CEILING) {
+            arch::tlb_invalidate_all();
+        } else {
+            for (usize i = 0; i < f.n; ++i) {
+                arch::x86_invlpg(f.va + i * PAGE_SIZE);
+            }
+        }
+    };
+
+    if (online.count() <= 1) {
+        flush_if_active(&ctx);
+    } else {
+        shoot_down(online, flush_if_active, &ctx);
+    }
+
+    free_reclaimed_tables(reclaimed);
+}
+
 /// invalidate() for every page at once: each CPU in |m_active_cpus| reloads
 /// CR3, which drops every translation that is not Global. That is all of this
 /// address space's on that CPU because its leaves are never Global (only the
@@ -561,8 +635,13 @@ auto TlbShootdownBatch::record(ArchVmAspace &aspace, VirtAddr const va, usize co
     entry.total_pages = SINGLE_PAGE_FLUSH_CEILING + 1;
 }
 
+auto TlbShootdownBatch::defer_tables(PmFrame::List &tables) -> void {
+    m_reclaimed_tables.splice(m_reclaimed_tables.end(), tables);
+}
+
 auto TlbShootdownBatch::flush() -> void {
-    if (m_count == 0) {
+    bool const has_reclaimed = !m_reclaimed_tables.empty();
+    if (m_count == 0 && !has_reclaimed) {
         return;
     }
 
@@ -584,9 +663,6 @@ auto TlbShootdownBatch::flush() -> void {
         ++active_count;
     }
     m_count = 0;
-    if (active_count == 0) {
-        return;
-    }
 
     struct FlushContext {
         AspaceEntry const *entries;
@@ -595,6 +671,9 @@ auto TlbShootdownBatch::flush() -> void {
     FlushContext ctx{.entries = m_entries.data(), .count = active_count};
     auto const flush_here = [](void *const raw) {
         auto const &batch = *static_cast<FlushContext const *>(raw);
+        if (batch.count == 0) {
+            return;
+        }
         auto const current_pgd = PhysAddr{arch::Cr3::read().get<arch::Cr3::PageTableAddress>()};
         for (usize i = 0; i < batch.count; ++i) {
             auto const &entry = batch.entries[i];
@@ -614,6 +693,21 @@ auto TlbShootdownBatch::flush() -> void {
             return;
         }
     };
+
+    if (has_reclaimed) {
+        auto const online = Cpu::online_mask();
+        if (online.count() <= 1) {
+            flush_here(&ctx);
+        } else {
+            shoot_down(online, flush_here, &ctx);
+        }
+        free_reclaimed_tables(m_reclaimed_tables);
+        return;
+    }
+
+    if (active_count == 0) {
+        return;
+    }
     shoot_down(all_targets, flush_here, &ctx);
 }
 } // namespace ours::mm
