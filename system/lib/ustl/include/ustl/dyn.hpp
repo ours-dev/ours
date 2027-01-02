@@ -3,6 +3,8 @@
 #ifndef USTL_DYN_HPP
 #define USTL_DYN_HPP 1
 
+#include <ustl/util/type_list.hpp>
+
 #include <array>
 #include <memory>
 #include <new>
@@ -86,18 +88,6 @@ namespace detail {
     inline constexpr bool ALL_DISTINCT<Head, Tail...> =
         (!std::is_same_v<Head, Tail> && ...) && ALL_DISTINCT<Tail...>;
 
-    /// The method among |Methods| whose dispatch is |Dispatch|, or void.
-    template <typename Dispatch, typename... Methods>
-    struct FindMethod {
-        using Type = void;
-    };
-
-    template <typename Dispatch, typename Head, typename... Tail>
-    struct FindMethod<Dispatch, Head, Tail...> {
-        using Type = std::conditional_t<std::is_same_v<Dispatch, typename Head::Dispatcher>, Head,
-                                        typename FindMethod<Dispatch, Tail...>::Type>;
-    };
-
     /// A hand-written dispatch can supply an accessor or use only the tagged call.
     template <typename Access, typename Dispatch, typename Signature>
     struct MemberAccessor {};
@@ -171,20 +161,16 @@ class Dyn final {
     template <typename Dispatch>
     static constexpr bool HAS = (std::is_same_v<Dispatch, typename Methods::Dispatcher> || ...);
 
-    /// The method with this dispatch, void if there is none.
-    template <typename Dispatch>
-    using MethodOf = typename detail::FindMethod<Dispatch, Methods...>::Type;
-
-    /// The position of the method with this dispatch in the table.
+    /// The position of the method with this dispatch in the table, past the last one if there is
+    /// none.
     template <typename Dispatch>
     static consteval auto index_of() -> usize {
-        constexpr bool SAME[] = {std::is_same_v<Dispatch, typename Methods::Dispatcher>..., false};
-        auto index = usize{0};
-        while (!SAME[index]) {
-            index += 1;
-        }
-        return index;
+        return first_true({std::is_same_v<Dispatch, typename Methods::Dispatcher>...});
     }
+
+    /// The method with this dispatch, void if there is none.
+    template <typename Dispatch>
+    using MethodOf = TypeAt<index_of<Dispatch>(), Methods..., void>;
 
     /// The table of |T|, one per type, in read-only data.
     template <typename T>
