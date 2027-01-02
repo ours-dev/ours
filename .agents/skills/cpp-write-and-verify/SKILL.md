@@ -16,7 +16,10 @@ repo:
 
    For a new type, function signature or template, that means
    `references/techniques.md` before the first line: find the rules a caller
-   can break, and the technique that takes each one away.
+   can break, and the technique that takes each one away. When touching raw
+   memory, ABI boundaries, or atomics/locks, also check
+   `references/memory-abi-and-safety.md` and
+   `references/concurrency-and-locking.md`.
 
 2. **Run this repo's real `clang-format`/`clang-tidy` before calling the
    change done — not a description of running them, the actual commands.**

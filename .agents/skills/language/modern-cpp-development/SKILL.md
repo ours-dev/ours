@@ -1,6 +1,6 @@
 ---
 name: modern-cpp-development
-description: Style rules and this repo's actual C++26 kernel conventions — object orientation (encapsulation, one owner per invariant, composition not inheritance), error handling (ustl::Result/ours::Status), ownership (Rc/Arc/Weak, no unique_ptr), locking annotations, namespacing, build-time polymorphism, and hermetic C++ (C ABI outside, C++ inside). Use when writing, changing or refactoring any C++ in this repo, when shaping a C++ interface or type (what a fallible function returns, who owns an object, span, Option, concept or virtual), and when asked how this repo writes something or to turn C-like code into modern C++ ("按现代 C++ 改", "接口该返回什么类型", "太像 C 了").
+description: Style rules and this repo's actual C++26 kernel conventions — object orientation (encapsulation, one owner per invariant, composition not inheritance), error handling (ustl::Result/ours::Status), ownership (Box/Rc/Arc/Weak, no unique_ptr), advanced static polymorphism (CRTP, deducing this, hidden friends, type erasure), memory/ABI safety (implicit lifetime, trivial_abi, lifetimebound), locking annotations, concurrency, namespacing, build-time polymorphism, and hermetic C++ (C ABI outside, C++ inside). Use when writing, changing or refactoring any C++ in this repo, when shaping a C++ interface or type (what a fallible function returns, who owns an object, span, Option, concept or virtual), and when asked how this repo writes something or to turn C-like code into modern C++ ("按现代 C++ 改", "接口该返回什么类型", "太像 C 了").
 ---
 
 # Modern C++ Development
@@ -9,8 +9,8 @@ This is a freestanding microkernel built as C++26 (`ours_cxx_version` in
 `build/config/cxx_version.gni`), with no exceptions and no RTTI. C++ is used
 here to have the compiler hold what a C kernel holds in comments and review.
 The six principles below are how to decide that. They matter more than any
-single feature: reaching for `concept` or `span` without one of these reasons
-is decoration.
+single feature: reaching for `concept`, CRTP, or `span` without one of these
+reasons is decoration.
 
 Before writing, read what applies:
 
@@ -19,20 +19,35 @@ Before writing, read what applies:
 - [references/conventions.md](references/conventions.md) -- naming,
   declarations, enums, classes, namespaces, headers, macros, and the C-like
   shapes to replace.
-- [references/cpp26.md](references/cpp26.md) -- the C++20 to C++26 form that
-  replaces each older technique (CRTP, `void_t`, recursive packs), what this
-  compiler lacks, and when the old form stays. Read before writing a template
-  and before any modernising refactor.
-- [references/techniques.md](references/techniques.md) -- an index from the
-  question a design raises ("only Y may call this", "b() only after a()", "one
-  walk, many visitors") to the technique that answers it, when it fits and when
-  it does not. Read while shaping any interface or type, before the first line.
-- [references/combinations.md](references/combinations.md) -- whole examples of
-  techniques used together: a checked system call edge, a lookup under RCU, a
-  one-way transfer, a transaction, a driver family, a complete table.
 - [references/vocabulary.md](references/vocabulary.md) -- which library type
-  already does it: errors, ownership, allocation, locks, assertions, module
-  boundaries, and mechanisms already settled.
+  already does it: errors, ownership (`Box`/`Rc`/`Arc`/`Weak`), allocation,
+  locks, assertions, module boundaries, and mechanisms already settled.
+- [references/cpp26.md](references/cpp26.md) -- what this compiler accepts and
+  lacks (verified by `scripts/probe_cpp26.py`), which C++20 to C++26 form
+  replaces each older technique, deducing `this` vs CRTP, and P0848
+  conditionally trivial special members. Read before writing a template or
+  doing a modernising refactor.
+- [references/techniques.md](references/techniques.md) -- an index from the
+  question a design raises ("only Y may call this", "b() only after a()", "zero
+  allocation type erasure", "CRTP vs mixin") to the technique that answers it,
+  including advanced static polymorphism and compile-time patterns, when each
+  fits and when it does not. Read while shaping any interface or type.
+- [references/memory-abi-and-safety.md](references/memory-abi-and-safety.md) --
+  freestanding object lifetime (`start_lifetime_as`, implicit-lifetime types,
+  `std::launder`, `[[no_unique_address]]` tail-padding rules), freestanding
+  runtime landmines, ABI and register passing (`[[clang::trivial_abi]]`, P0848,
+  `[[clang::musttail]]`), and Clang's static safety toolchain
+  (`lifetimebound`, `lifetime_capture_by_this`, `noescape`, `reinitializes`,
+  `gsl::Owner`/`Pointer`, `-Wlifetime-safety`).
+- [references/concurrency-and-locking.md](references/concurrency-and-locking.md)
+  -- `volatile` vs `std::atomic`/`atomic_ref`, memory ordering and fences, SMP
+  false-sharing alignment, packed atomics and ABA tags, and the Clang
+  `-Wthread-safety` playbook and blind spots.
+- [references/combinations.md](references/combinations.md) -- whole examples of
+  techniques used together: a checked system call edge, a borrowed lookup, a
+  one-way transfer, a transaction, a driver family, a complete table, a thin
+  walk with `FunctionRef`, a register block, an implicit-lifetime DMA boundary,
+  a register-returned handle, and a `musttail` dispatch loop.
 
 The code outside this skill is the ground truth. Where the two disagree, fix
 the skill.
@@ -102,8 +117,12 @@ A value that may be absent is `ustl::Option<T>`; an operation that may fail
 with a value is `ktl::Result<T>`. A `Status` beside an out-parameter lets the
 caller read the parameter after a failure; the return type does not.
 
-Both are returned through memory today, which is a defect to measure and fix in
-`ustl` (`docs/repairs/261003/ustl.md`), not a reason to go back.
+Both are returned through memory today because their special members are
+unconditionally user-provided (`docs/repairs/261003/ustl.md`). Fix that in
+`ustl` with P0848 conditionally trivial special members (and
+`[[clang::trivial_abi]]` for non-trivial handles) rather than regressing
+signatures to out-parameters; see
+[memory-abi-and-safety.md](references/memory-abi-and-safety.md).
 
 ## 5. Choose dispatch by when the choice is known
 
@@ -115,10 +134,12 @@ Both are returned through memory today, which is a defect to measure and fix in
 | at run time, from an open set | `virtual`            | `mm::PageProvider`   |
 
 - Where the types in a fixed set share an interface, `ustl::Dyn` erases them
-  without a base class (`loop::Source`).
-- CRTP injects behaviour into unrelated types with no vtable
-  (`ustl::RefCounted`), where `this auto &self` cannot
-  ([cpp26.md](references/cpp26.md)).
+  without a base class (`loop::Source`). For a single synchronous callback, a
+  non-owning `FunctionRef` avoids both allocation and `Function`'s capture
+  limit.
+- CRTP injects behaviour, static members, and hidden-friend operators into
+  unrelated types with no vtable (`ustl::RefCounted`), where `this auto &&self`
+  cannot ([cpp26.md](references/cpp26.md)).
 - `virtual` is rare here. Ask the developer before introducing any base class,
   with the composition alternative spelled out (the user's standing rule).
 - Two places are already decided the other way: device-driver families use a

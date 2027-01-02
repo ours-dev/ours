@@ -9,8 +9,10 @@ before writing a type or a helper that may already exist.
 This repo has three library tiers, not one flat "the STL":
 
 - **`ustl`** (`system/lib/ustl/`) — the freestanding STL replacement:
-  containers, `Result`, `Rc`/`Arc`/`Weak`, intrusive collections, algorithms.
-  Usable from phys/host tools and the kernel proper alike.
+  containers, `Result`, `Option`, `Box`/`Rc`/`Arc`/`Weak`, `Dyn`, `Variant`,
+  `BitFields`, intrusive collections, `ustl::mem::start_lifetime_as`,
+  `ustl::SourceLocation`, algorithms. Usable from phys, host tools, and the
+  kernel alike.
 
 - **`ktl`** (`kernel/lib/ktl/`) — a thin kernel-space binding layer over `ustl`:
   fixes the allocator and fixes `ours::Status` as the `Result` error type, e.g.
@@ -38,9 +40,13 @@ This repo has three library tiers, not one flat "the STL":
    assuming either way.
 
 - Prefer freestanding-safe `std::` facilities (`std::atomic`,
-  `std::memory_order`, `<type_traits>`) over ustl wrappers. The exception is
-  optional values: use `ustl::Option`, which traps on empty access, never
-  `std::optional`.
+  `std::memory_order`, `<type_traits>`, `<bit>`, `std::span`,
+  `std::source_location`) over ustl wrappers. The exceptions are optional
+  values (`ustl::Option`, which traps on empty access rather than UB) and
+  `ustl::mem::start_lifetime_as` (`ustl/mem/lifetime.hpp`, because libc++ 23
+  does not ship `std::start_lifetime_as` yet). For concurrent shared RAM,
+  prefer `std::atomic` / `std::atomic_ref` over legacy `ktl::read_once` /
+  `write_once` (see [concurrency-and-locking.md](concurrency-and-locking.md)).
 
 ## Errors
 
@@ -69,30 +75,28 @@ This repo has three library tiers, not one flat "the STL":
 
 ## Ownership and allocation
 
-1. Ownership: never reach for `std::unique_ptr`/`std::shared_ptr` in kernel code
-   — they don't exist in this codebase's freestanding vocabulary. Use a raw
-   pointer for non-owning/borrowed access; `ustl::Rc<T>` for single-threaded
-   reference counting; `ustl::Arc<T>` (`= ustl::Rc<T,
-   ustl::sync::ThreadSafePolicy>`) when the object may be shared across CPUs;
-   `ustl::Weak<T>` for a non-owning reference that must not keep the object
-   alive. The full pattern and real examples are in the next item.
-   `std::unique_ptr`/`std::shared_ptr` are fine *only* in
-   host-toolchain-only code (`kernel/lib/obi/cli`, tests) — never under
-   `kernel/` proper, `arch/`, `phys/`, or freestanding `system/lib` code.
+1. Never reach for `std::unique_ptr`/`std::shared_ptr` in kernel code — they
+   belong only in host-toolchain tools (`kernel/lib/obi/cli`, host tests),
+   never under `kernel/`, `arch/`, `phys/`, or freestanding `system/lib/`.
+   Use this tree's ownership vocabulary instead:
+   - **raw pointer (`T *`)** — non-owning, borrowed access;
+   - **`ustl::Box<T>`** (`system/lib/ustl/include/ustl/box.hpp`) — unique
+     ownership of a single heap- or cache-allocated object (honors nested
+     `T::Disposer` when adopted via `Box::adopt()` / `Box::from_raw()`);
+   - **`ustl::Rc<T>`** (`system/lib/ustl/include/ustl/rc.hpp`) — single-domain
+     (non-atomic) reference counting;
+   - **`ustl::Arc<T>`** (`= ustl::Rc<T, ustl::sync::ThreadSafePolicy>`) —
+     cross-CPU atomic reference counting;
+   - **`ustl::Weak<T>`** — non-owning handle that does not keep the object
+     alive.
 
-1. Ownership vocabulary (see also "Ownership" under General style): raw pointer
-   for non-owning access; `ustl::Rc<T>` (single-threaded refcounting, the
-   default) for single-owner-domain sharing; `ustl::Arc<T>` (`= Rc<T,
-   ustl::sync::ThreadSafePolicy>`) when the object crosses CPUs; `ustl::Weak<T>`
-   for a non-owning handle that shouldn't keep the object alive.
-   `ustl::RefCounted<T, Policy>` (`system/lib/ustl/include/ustl/rc.hpp`) is the
-   CRTP mixin that gives a type `retain()`/`release()` — e.g. `class VmAspace:
-   public ustl::RefCounted<VmAspace, ustl::sync::ThreadSafePolicy>` with
+   `ustl::RefCounted<T, Policy>` is the CRTP mixin that gives a type
+   `retain()`/`release()` — e.g. `class VmAspace: public
+   ustl::RefCounted<VmAspace, ustl::sync::ThreadSafePolicy>` with
    `ustl::Arc<VmArea> m_root_vma;`
-   (`kernel/mm/include/ours/mm/vm_aspace.hpp:23,112`). Mixing policies is a
-   compile error by design (a `static_assert` in `Rc`'s constructor checks the
-   object's actual threading policy) — don't force-cast around it; pick the
-   right pointer type instead.
+   (`kernel/mm/include/ours/mm/vm_aspace.hpp:23,112`). Mixing threading
+   policies is a compile error by design (`static_assert` in `Rc`) — never
+   cast around it; pick the matching pointer type.
 
 1. Raw heap allocation uses heap::kmalloc(size, Gaf[, NodeId]) and
    heap::kfree(ptr), declared in `kernel/lib/heap/include/heap/kmalloc.hpp`. The

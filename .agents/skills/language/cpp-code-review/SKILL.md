@@ -46,10 +46,15 @@ The most critical mistakes are those which could introduce Undefined Behavior
 Carefully examine the lifecycle of objects and whether references or pointers to
 them can outlive the objects themselves.
 
-Look for places where nullability is not correctly checked.
+Look for places where nullability is not correctly checked, raw storage is cast
+without `ustl::mem::start_lifetime_as`, or `[[no_unique_address]]` subobjects
+are `memcpy`'d (check `modern-cpp-development`'s
+`references/memory-abi-and-safety.md`).
 
 Be on the lookout for concurrency mistakes. Scrutinize atomic operations very
-closely. Identify desired synchronization properties and ensure sync points are
+closely against `modern-cpp-development`'s
+`references/concurrency-and-locking.md`.
+Identify desired synchronization properties and ensure sync points are
 correctly paired with acquire & release orderings on the right sides of
 operations. Pay extra attention to relaxed or sequentially-consistent orderings,
 they can be a sign of underbaked concurrency abstractions.

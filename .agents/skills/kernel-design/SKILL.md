@@ -92,7 +92,11 @@ question in
 
 Several rules on one object usually mean a combination:
 [combinations.md](../language/modern-cpp-development/references/combinations.md)
-has whole ones. Only then write the interface in C++.
+has whole ones. For raw memory, ABI, or lifetime boundaries check
+[memory-abi-and-safety.md](../language/modern-cpp-development/references/memory-abi-and-safety.md);
+for atomics, fences, or lock annotations check
+[concurrency-and-locking.md](../language/modern-cpp-development/references/concurrency-and-locking.md).
+Only then write the interface in C++.
 
 Fails when a rule is held by an `ASSERT` or a comment and no technique is named
 that was looked at and why it does not fit. Fails also when a technique is in

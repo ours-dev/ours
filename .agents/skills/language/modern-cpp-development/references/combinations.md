@@ -1,9 +1,10 @@
 # Techniques together
 
-Most mechanisms need two or three entries of [techniques.md](techniques.md) at
-once. Each section here is one situation: the parts, a whole example that
-compiles with the kernel's flags, what each part refuses, and when less is
-enough.
+Most mechanisms need two or three entries of [techniques.md](techniques.md),
+[memory-abi-and-safety.md](memory-abi-and-safety.md), or
+[concurrency-and-locking.md](concurrency-and-locking.md) at once. Each section
+here is one situation: the parts, a whole example that compiles with the
+kernel's flags, what each part refuses, and when less is enough.
 
 | You are designing                                     | Start from                    |
 |-------------------------------------------------------|-------------------------------|
@@ -15,6 +16,9 @@ enough.
 | a table with a row for every enumerator               | [the complete table](#complete-table) |
 | one walk with different things to do at each step     | [the thin walk](#thin-walk)   |
 | a block of device registers                           | [the register block](#register-block) |
+| a raw DMA or firmware buffer mapped into typed records | [the implicit-lifetime boundary](#implicit-lifetime-boundary) |
+| a small owning handle returned in registers           | [the register-returned handle](#register-returned-handle) |
+| a zero-stack-growth opcode or state dispatcher        | [the tail-call dispatch machine](#tail-call-dispatch-machine) |
 
 Do not copy a whole combination because one part fits. Each part must refuse a
 mistake that somebody can make in the code you are writing.
@@ -212,7 +216,7 @@ auto create_ring() -> ktl::Result<Ring> {
 }
 ```
 
-- The undo runs in the reverse order, since the locals are destroyed that way.
+- The undo runs in reverse order, since locals are destroyed last-first.
 - A step added in the middle needs one `defer` and one `cancel`, and touches no
   error path.
 - Better still when each resource already has an owning type: then there is
@@ -279,8 +283,8 @@ static_assert(OPS_OF<Hpet>.suspend == nullptr);
 
 ## Complete table
 
-`enum class` + checked table + `template for`. One row for each enumerator, in
-order, so the lookup is an index. Forgetting the row stops the build.
+`enum class` + checked table + `views::enumerate`. One row for each enumerator,
+in order, so lookup is an index. Forgetting a row stops the build.
 
 ```cpp
 enum class FaultKind : u8 {
@@ -327,8 +331,9 @@ constexpr auto row_of(FaultKind const kind) -> FaultRow const & {
 
 ## Thin walk
 
-Concept at the edge + erased core + callback. The walk is long and is compiled
-once. The caller writes a lambda with its own types.
+Concept at the edge + erased core + non-owning `FunctionRef`. The walk is long
+and compiled once in a `.cpp` file. The caller passes any lambda of any capture
+size with zero allocation and zero wrapper lambda.
 
 ```cpp
 struct Leaf {
@@ -338,19 +343,35 @@ struct Leaf {
 
 enum class Walk : u8 { Continue, Stop };
 
-class PageTree {
+template <typename Sig>
+class FunctionRef;
+
+template <typename Ret, typename... Args>
+class FunctionRef<Ret(Args...)> final {
   public:
-    template <std::invocable<Leaf const &> Visit>
-        requires std::same_as<std::invoke_result_t<Visit &, Leaf const &>, Walk>
-    auto for_each_leaf(Visit &&visit) const -> void {
-        walk([&visit](Leaf const &leaf) -> Walk { return std::invoke(visit, leaf); });
+    template <typename Fn>
+        requires(!std::same_as<std::remove_cvref_t<Fn>, FunctionRef> &&
+                 std::is_invocable_r_v<Ret, Fn &, Args...>)
+    constexpr FunctionRef(Fn &&fn [[clang::lifetimebound]]) noexcept
+        : m_obj(const_cast<void *>(static_cast<void const *>(std::addressof(fn)))),
+          m_thunk([](void *const obj, Args... args) -> Ret {
+              return std::invoke(*static_cast<std::remove_reference_t<Fn> *>(obj),
+                                 std::forward<Args>(args)...);
+          }) {}
+
+    constexpr auto operator()(Args... args) const -> Ret {
+        return m_thunk(m_obj, std::forward<Args>(args)...);
     }
 
   private:
-    using Visitor = ustl::function::Function<auto(Leaf const &)->Walk>;
+    void *m_obj;
+    auto (*m_thunk)(void *, Args...) -> Ret;
+};
 
-    // In the .cpp: one copy, one indirect call for each leaf.
-    auto walk(Visitor const &visit) const -> void;
+class PageTree {
+  public:
+    // Out-of-line in .cpp: compiled once, passes visitor in two registers.
+    auto for_each_leaf(FunctionRef<Walk(Leaf const &)> visit [[clang::noescape]]) const -> void;
 };
 
 auto resident_bytes(PageTree const &tree) -> usize {
@@ -363,13 +384,13 @@ auto resident_bytes(PageTree const &tree) -> usize {
 }
 ```
 
-- `Walk` refuses the question of what `true` means. The inner lambda captures
-  one reference, so the caller's may be of any size.
-- In the tree: `mm::AccessedVisitor` and its `void *context` are passed through
-  the address space, the mappings and the page table, and each layer could pass
-  one `Visitor const &`.
-- Less is enough, a plain template, when the walk is short or one caller uses
-  it. Nothing erased is needed then.
+- `Walk` refuses the question of what `true` means. `FunctionRef` fits in two
+  registers and accepts captures of any size without a 24-byte SBO ceiling.
+- `[[clang::noescape]]` tells the compiler the visitor cannot outlive the call.
+- Use `ustl::function::Function` instead only if the callee stores the callback
+  after returning.
+- Less is enough, a plain header template, when the walk is short or has one
+  caller.
 
 ## Register block
 
@@ -413,3 +434,149 @@ auto restart_timer(std::uintptr_t const apic, TimerCount const count) -> void {
 - New device code starts from what the tree has, `arch/io/register_base.hpp` and
   `ustl::BitFields` for fields inside the word. This shows what the parts are
   for; it is not a second register library.
+
+## Implicit-lifetime boundary
+
+Layout proof + alignment check + `ustl::mem::start_lifetime_as_array` +
+`std::span`. Turns raw physical/DMA memory into a typed view without strict
+aliasing UB.
+
+```cpp
+struct RxDesc {
+    u64 phys_addr;
+    u32 length;
+    u32 status;
+};
+
+static_assert(std::is_implicit_lifetime_v<RxDesc>);
+static_assert(std::has_unique_object_representations_v<RxDesc>);
+static_assert(sizeof(RxDesc) == 16 && offsetof(RxDesc, status) == 12);
+
+[[nodiscard]]
+auto map_rx_ring(void *const raw_ring, usize const byte_len) -> ktl::Result<std::span<RxDesc>> {
+    if (raw_ring == nullptr || !std::is_sufficiently_aligned<alignof(RxDesc)>(raw_ring) ||
+        (byte_len % sizeof(RxDesc)) != 0) {
+        return ustl::err(Status::InvArgs);
+    }
+    auto const count = byte_len / sizeof(RxDesc);
+    auto *const first = ustl::mem::start_lifetime_as_array<RxDesc>(
+        std::assume_aligned<alignof(RxDesc)>(raw_ring), count);
+    return ustl::ok(std::span<RxDesc>{first, count});
+}
+```
+
+- `is_implicit_lifetime_v` refuses types that need a constructor to run.
+- `has_unique_object_representations_v` refuses structs with padding holes.
+- `start_lifetime_as_array` begins object lifetimes in place with zero copies
+  and zero emitted instructions, unlike bare `reinterpret_cast`.
+
+## Register-returned handle
+
+`[[clang::trivial_abi]]` + move-only RAII + `= delete("reason")` +
+`[[clang::reinitializes]]`. Returns an owning handle in a single register while
+preserving unique ownership and static use-after-move checks.
+
+```cpp
+auto release_port(u32 id) noexcept -> void;
+
+class [[nodiscard]] [[clang::trivial_abi]] PortHandle final {
+  public:
+    static constexpr u32 INVALID = ~u32{0};
+
+    constexpr PortHandle() noexcept = default;
+    explicit constexpr PortHandle(u32 const id) noexcept : m_id(id) {}
+
+    PortHandle(PortHandle &&other) noexcept : m_id(std::exchange(other.m_id, INVALID)) {}
+
+    auto operator=(PortHandle &&other) noexcept -> PortHandle & {
+        if (this != &other) {
+            reset();
+            m_id = std::exchange(other.m_id, INVALID);
+        }
+        return *this;
+    }
+
+    ~PortHandle() {
+        reset();
+    }
+
+    PortHandle(PortHandle const &) = delete ("port handle has a single owner");
+    auto operator=(PortHandle const &) -> PortHandle & = delete ("port handle has a single owner");
+
+    [[clang::reinitializes]]
+    auto reset(u32 const next = INVALID) noexcept -> void {
+        if (m_id != INVALID) {
+            release_port(m_id);
+        }
+        m_id = next;
+    }
+
+    [[nodiscard]]
+    constexpr auto id() const noexcept -> u32 {
+        return m_id;
+    }
+
+  private:
+    u32 m_id = INVALID;
+};
+```
+
+- `[[clang::trivial_abi]]` lets x86-64 return `PortHandle` directly in `%eax`
+  with no hidden stack slot.
+- `[[clang::reinitializes]]` tells `bugprone-use-after-move` that calling
+  `reset()` restores a moved-from handle to a valid state.
+- Never apply `[[clang::trivial_abi]]` to a type whose address is observed
+  across calls (intrusive nodes, locks, guards).
+
+## Tail-call dispatch machine
+
+Dense `enum class` + checked function-pointer table + `[[clang::musttail]]`.
+Executes an arbitrarily long opcode stream in O(1) kernel stack space.
+
+```cpp
+enum class Op : u8 {
+    Nop,
+    Add,
+    Halt,
+    COUNT,
+};
+
+struct VmState;
+using Handler = auto (*)(VmState &, u8 const *ip) -> Status;
+
+struct VmState {
+    Handler const *handlers;
+    u64 acc;
+};
+
+auto handle_nop(VmState &vm, u8 const *const ip) -> Status {
+    auto const next = ip[0];
+    [[clang::musttail]] return vm.handlers[next](vm, ip + 1);
+}
+
+auto handle_add(VmState &vm, u8 const *const ip) -> Status {
+    vm.acc += ip[0];
+    auto const next = ip[1];
+    [[clang::musttail]] return vm.handlers[next](vm, ip + 2);
+}
+
+auto handle_halt(VmState &, u8 const *) -> Status {
+    return Status::Ok;
+}
+
+inline constexpr auto HANDLERS = std::to_array<Handler>({
+    &handle_nop,
+    &handle_add,
+    &handle_halt,
+});
+
+static_assert(HANDLERS.size() == std::to_underlying(Op::COUNT),
+              "add a handler for each Op");
+```
+
+- `[[clang::musttail]]` guarantees every transition compiles to a direct jump
+  instead of growing the kernel stack.
+- Every handler stays free of non-trivial locals so the tail-call contract is
+  never silently broken by a destructor.
+- Less is enough, a plain `while` + `switch`, when branch-predictor pressure or
+  per-opcode code separation is not measured to matter.

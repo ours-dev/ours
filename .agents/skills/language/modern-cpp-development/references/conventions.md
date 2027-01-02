@@ -118,7 +118,8 @@ check them.
    iterator), but for one that owns something (a `Box`, an `Arc`, a guard) check
    that the later destruction changes nothing, or keep the cast and say why.
    Under a `case` label with another after it, brace the case: a declaration
-   cannot be jumped over.
+   cannot be jumped over. C++26 permits multiple `auto _` declarations in the
+   same block without colliding names.
 
 1. Using `[[nodiscard]]` attribute for functions that return a value that should
    not be ignored — `ustl::Result` itself is declared `[[nodiscard]]` at the
@@ -322,7 +323,7 @@ check them.
 1. Decline macros for *constants* too. `constexpr` defines constants; a macro's
    only sanctioned role as a value is carrying a build-time setting inward, and
    that setting should be consumed into a typed `constexpr` at its point of
-   definition. See "Constants and configuration" under General style for the
+   definition. See "Constants and configuration" under Declarations for the
    full rule and the `HZ` example.
 
 1. Macros remain the sanctioned tool for cross-cutting declarative annotations
@@ -343,7 +344,9 @@ check them.
 
 ## C-like shapes
 
-Much of the tree still has these. New code does not copy them.
+Much of the tree still has these. New code does not copy them. For older C++
+idioms replaced by C++20 to C++26 features, see
+[cpp26.md](cpp26.md#the-replacements).
 
 | About to write                        | Write                          |
 |---------------------------------------|--------------------------------|
@@ -354,10 +357,11 @@ Much of the tree still has these. New code does not copy them.
 | index loop only to reach each element | range-for                      |
 | hand-written find, fill, copy or any  | `std::ranges` algorithm        |
 | the same constraint on two templates  | a named `concept`              |
-| function pointer plus `void *`, used  | a template parameter           |
-| only during the call                  | constrained on invocability    |
+| function pointer plus `void *`, used  | a constrained template or      |
+| only during the call                  | `FunctionRef` (across `.cpp`)  |
 | the same, but stored for later        | `ustl::function::Function`     |
 | `memcpy` to reread an object's bytes  | `std::bit_cast`                |
+| `reinterpret_cast` on raw storage     | `ustl::mem::start_lifetime_as` |
 | tag overloads that choose by type     | `if constexpr` or a `requires` |
 
 Keep the left column where the right one does not fit: an out-parameter the
