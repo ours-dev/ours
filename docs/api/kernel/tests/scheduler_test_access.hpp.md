@@ -12,6 +12,24 @@ struct SchedulerTestAccess
 Test-only inspection and probe helpers over a CPU's Scheduler and FairScheduler
 under m_rqlock.
 
+## ours::task::SchedulerTestAccess::exited
+
+```cpp
+static auto exited(Thread &thread) -> sync::Event &;
+```
+
+What a join of |thread| waits for.
+
+## ours::task::SchedulerTestAccess::with_run_queue_held
+
+```cpp
+template <std::invocable F>
+static auto with_run_queue_held(CpuNum const cpu, F &&body) -> void;
+```
+
+Runs |body| with |cpu|'s run queue lock held and interrupts off, so that |cpu|
+finishes no switch meanwhile.
+
 ## ours::task::SchedulerTestAccess::num_spawned
 
 ```cpp

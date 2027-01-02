@@ -27,6 +27,7 @@
 // An in-kernel test rather than a unit test for the reason mutex.stress
 // gives: a join's slow path is the scheduler.
 #include <ours/cpu.hpp>
+#include <ours/cpu_mask.hpp>
 #include <ours/lockdep.hpp>
 #include <ours/mm/alloc_flags.hpp>
 #include <ours/mm/priv/alloc_failure.hpp>
@@ -37,9 +38,12 @@
 #include <atomic>
 #include <string_view>
 
+#include "scheduler_test_access.hpp"
+#include <arch/spin_hint.hpp>
 #include <gktl/counter.hpp>
 #include <heap/new.hpp>
 #include <ktest/ktest.hpp>
+#include <ktest/thread_group.hpp>
 #include <logz4/log.hpp>
 
 namespace ours {
@@ -426,6 +430,104 @@ namespace {
         EXPECT_EQ(destroyed_so_far() - destroyed, 1, "and destroyed");
     }
 #endif
+
+    /// A thread that exits while another CPU holds its run queue's lock, which keeps it on its
+    /// stack between its exit and the switch away from it.
+    struct HeldExit {
+        /// Ends an attempt whose thread was stopped short of its exit, by a tick of its CPU that
+        /// wanted the same lock.
+        static constexpr auto HOLD_LIMIT = Milliseconds(50);
+        /// Long enough for a join that does not wait for the switch to be back.
+        static constexpr auto HELD_PAST_THE_NEWS = Milliseconds(5);
+
+        CpuNum exits_on;
+        std::atomic<bool> at_its_end{false};
+        std::atomic<bool> held{false};
+        std::atomic<bool> told{false};
+        std::atomic<bool> let_go{false};
+    };
+
+    auto exit_once_held(void *arg) -> i32 {
+        auto &exit = *static_cast<HeldExit *>(arg);
+        exit.at_its_end.store(true, std::memory_order_release);
+        while (!exit.held.load(std::memory_order_acquire)) {
+            arch::spin_hint();
+        }
+        return 11;
+    }
+
+    auto hold_the_switch(void *arg) -> i32 {
+        auto &exit = *static_cast<HeldExit *>(arg);
+        while (!exit.at_its_end.load(std::memory_order_acquire)) {
+            arch::spin_hint();
+        }
+        task::SchedulerTestAccess::with_run_queue_held(exit.exits_on, [&exit] {
+            exit.held.store(true, std::memory_order_release);
+            auto const spin_until = [](TimePoint<> const end, auto const &condition) {
+                while (!condition() && time::SteadyClock::now() < end) {
+                    arch::spin_hint();
+                }
+            };
+            spin_until(time::SteadyClock::now() + HeldExit::HOLD_LIMIT,
+                       [&exit] { return exit.told.load(std::memory_order_acquire); });
+            spin_until(time::SteadyClock::now() + HeldExit::HELD_PAST_THE_NEWS,
+                       [] { return false; });
+            exit.let_go.store(true, std::memory_order_release);
+        });
+        return 0;
+    }
+
+    /// The exit itself tells the joiner, and the joiner frees the thread only once it is off its
+    /// stack.
+    KTEST(ThreadJoin, AJoinerToldOfTheExitWaitsForTheSwitch) {
+        constexpr auto ATTEMPTS = 10;
+        auto const online = CpuMask(Cpu::online_mask());
+        if (Cpu::num_online_cpus() < 3) {
+            KTEST_SKIP("needs a CPU each for the exit, the lock's holder and the joiner");
+        }
+        CpuNum cpus[3]{};
+        auto found = 0_usize;
+        online.for_each([&](CpuNum const cpu) {
+            if (found < 3) {
+                cpus[found++] = cpu;
+            }
+        });
+        Thread::Current::migrate_to(cpus[0]);
+
+        auto told_on_its_stack = false;
+        for (auto attempt = 0; attempt < ATTEMPTS && !told_on_its_stack; ++attempt) {
+            HeldExit exit{.exits_on = cpus[1]};
+            ktest::ThreadGroup threads;
+            auto *const holder =
+                threads.spawn("join-test/holder", hold_the_switch, &exit, task::DEFAULT_PRIORITY);
+            auto *const thread =
+                threads.spawn("join-test/held", exit_once_held, &exit, task::DEFAULT_PRIORITY);
+            ASSERT_NONNULL(holder);
+            ASSERT_NONNULL(thread);
+            holder->set_cpu_affinity_hard(CpuMask::of(cpus[2]));
+            thread->set_cpu_affinity_hard(CpuMask::of(cpus[1]));
+            auto _ = holder->resume();
+            auto _ = thread->resume();
+
+            // A wait whose deadline has passed is a look at the event.
+            auto &exited = task::SchedulerTestAccess::exited(*thread);
+            while (!exit.let_go.load(std::memory_order_acquire) && !told_on_its_stack) {
+                told_on_its_stack = exited.wait(time::Deadline::at(time::SteadyClock::now()),
+                                                task::Interruptible::No) == Status::Ok &&
+                                    !exit.let_go.load(std::memory_order_acquire);
+            }
+            exit.told.store(true, std::memory_order_release);
+
+            auto retcode = i32{-1};
+            EXPECT_OK(threads.join(thread, &retcode));
+            EXPECT_EQ(retcode, 11);
+            EXPECT_TRUE(exit.let_go.load(std::memory_order_acquire),
+                        "the join is back while the thread is on its stack");
+            EXPECT_OK(threads.join(holder));
+        }
+        Thread::Current::get()->set_cpu_affinity_hard(online);
+        EXPECT_TRUE(told_on_its_stack, "the exit told its joiner ahead of the switch");
+    }
 
     KTEST(ThreadJoin, JoinAndDetachFollowTheirContract) {
         check_join_after_exit();

@@ -19,15 +19,13 @@ FORCE_INLINE
 auto exited() -> sync::Event &;
 ```
 
-Signalled once, with Ok, by the switch away from a joinable thread for the last
-time.
+Signalled once, with Ok, by the exit of a joinable thread.
 
 **Behavior**
 
-until then the thread is running on its stack even if it is already Dead, so
-this, not the state, tells a joiner it may free the thread. Manual-reset: a join
-that comes after the signal returns at once. Not signalled by exit() itself,
-which holds the thread's PI lock, and nothing orders a joiner's inside it.
+the thread is Dead by then and its return code is set, but it may still be on
+its stack, which destroy() waits for. Manual-reset: a join that comes after the
+signal returns at once.
 
 ## ours::task::Thread::State
 
@@ -94,18 +92,23 @@ CpuLocal has installed only the running CPU's offset.
 auto join(i32 *retcode, time::Deadline deadline) -> Status;
 ```
 
-Waits until this thread has exited and left its stack, then reaps it: stores its
-return code in |retcode| when that is not null, takes it off SPAWNED_THREADS and
-destroys it. The caller must not be this thread.
+Waits until this thread has exited, then destroys it.
 
-At most one thread may reap a given thread. The first join() claims it
-(Flags::Joined); a second join(), or a join() of a detached thread, answers
-BadState and touches nothing. The wait is not interruptible and ends at
-|deadline|: on TimeOut the claim is given back and the thread is left as it was.
-It waits on TaskState::exited(), signalled only once the thread has switched out
-for the last time, since a Dead thread is still running on its stack until its
-final reschedule (.agents/tasks/thread-join/DESIGN.md; `threadjoin.test` checks
-this contract).
+**Behavior**
+
+the wait is not interruptible. Once the thread has exited, the call also waits,
+past |deadline| if need be, until it is off its stack.
+
+**Returns**
+
+- Ok: the thread is gone, and |retcode|, unless null, holds what it returned.
+- TimeOut: |deadline| came first; the thread is as it was and may be joined
+  again.
+- BadState: it is detached, or another join() of it is in progress.
+
+**Preconditions**
+
+- The caller is not this thread.
 
 ## ours::task::Thread::detach
 
