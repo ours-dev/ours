@@ -249,8 +249,9 @@ module is hermetic C++ when the symbols it exports are C.
   wide atomics) come from the toolchain's own library, `libclang_rt.builtins`
   under LLVM or `libgcc` under GCC. Never hand-write them.
 
-1. C++26 reflection (`std::meta`) is *not* an established alternative to macros
-   in this codebase yet, despite what "annotations after c++26" might suggest.
+1. C++26 reflection (`std::meta`) is not in the compiler this tree builds with
+   ([cpp26.md](cpp26.md)), so it is *not* an alternative to macros here yet,
+   despite what "annotations after c++26" might suggest.
    `kernel/lib/gktl/include/gktl/dyn.hpp` and `gktl/experiment.hpp` are
    explicitly-named exploratory sketches — one doesn't even compile as written —
    and nothing else in the repo includes either file. Don't build new features

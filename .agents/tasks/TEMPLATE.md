@@ -31,7 +31,7 @@ What is missing or wrong, why it matters now, and what forced it: a userspace re
 What this design must achieve, and what it deliberately does not try to.
 
 ## Design
-The mechanism: objects, interfaces, states, ownership and locking. When the mechanism is kernel-level, name the Linux or Zircon counterpart down to the function. Use a timeline or a diagram when concurrency is involved.
+The mechanism: objects, interfaces, states, ownership and locking. When the mechanism is kernel-level, name the Linux or Zircon counterpart down to the function. Use a timeline or a diagram when concurrency is involved. For C++, include the table of what holds each rule (`kernel-design`, step 7).
 
 ## Alternatives considered
 Each rejected option and the reason. A design without rejected options has not been thought through.

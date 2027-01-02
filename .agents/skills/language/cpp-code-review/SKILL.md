@@ -26,6 +26,7 @@ Review from several angles at once; a narrow review withholds input the user
 would have wanted. You are looking for:
 
 1. Ways the code is wrong.
+1. Rules that only a comment or an assertion holds, where the compiler could.
 1. Ways it drifts from the surrounding code and the repo's conventions.
 1. Teaching opportunities for the user's command of C++ and of operating
    systems.
@@ -61,7 +62,18 @@ against that counterpart (the local Fuchsia checkout, or Linux) and name the
 function you compared. A divergence is a finding only if it is not one of the
 documented ones.
 
-### 2. Matching local style & conventions
+### 2. Looking for rules nothing holds
+
+List what a caller must do, must not do, or must do first, from the comments,
+the `ASSERT`s on arguments and state, and the parameters whose meaning is not in
+their type (`bool`, a bare integer, `void *context`, an out-pointer). Look each
+up in `modern-cpp-development`'s `references/techniques.md`. It is a finding
+when a technique there fits: name the line, the mistake a caller can make today,
+the technique, and what the compiler would then refuse. Its "does not fit"
+entries decide too, and a technique with no mistake behind it is a finding
+against the code that uses it.
+
+### 3. Matching local style & conventions
 
 The authorities are `modern-cpp-development`, `.clang-format`, `.clang-tidy`
 and the surrounding files. Pay extra attention to this in your suggestions for
@@ -71,7 +83,7 @@ Identifying ways that local conventions could be improved or modernized is still
 great information for your review comments, as these are excellent things for
 the user to learn.
 
-### 3. Teaching opportunities
+### 4. Teaching opportunities
 
 If applicable, generate recommendations about idiomatic and defensive C++
 programming to help the user improve their understanding of the language.

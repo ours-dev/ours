@@ -5,7 +5,7 @@ description: Design judgments and settled decisions for the ours kernel and syst
 
 # Kernel Design
 
-A design is made in six steps. Each produces something the next one works
+A design is made in seven steps. Each produces something the next one works
 on, and each has a test that fails it. Do them in order; a step that fails
 goes back to the one that fed it, not forward with a note.
 
@@ -28,7 +28,7 @@ first, stop here. Hand over the requirements and the current state: the
 callers, the code and the settled decisions that bind it. Leave out how
 Zircon or Linux does it and every design or leaning of your own, and wait.
 
-When theirs is in, run steps 2 to 6 yourself. Put each step's "fails when"
+When theirs is in, run steps 2 to 7 yourself. Put each step's "fails when"
 to their design as well as to yours, say where the two differ in owner,
 states or lock, and add the row to the record in `docs/goals.md`.
 
@@ -79,11 +79,30 @@ user's.
 
 Fails when the second design is one nobody would build.
 
+## 7. What holds each rule
+
+Produce: a table of the chosen design's rules. They are already written: the
+invariants of step 2, every "cannot happen" of step 3, the lock and context of
+step 4, the undo of step 5. For each, say what holds it, looked up by its
+question in
+[techniques.md](../language/modern-cpp-development/references/techniques.md):
+
+| Rule | Who could break it | Held by | If not the compiler, why not |
+|---|---|---|---|
+
+Several rules on one object usually mean a combination:
+[combinations.md](../language/modern-cpp-development/references/combinations.md)
+has whole ones. Only then write the interface in C++.
+
+Fails when a rule is held by an `ASSERT` or a comment and no technique is named
+that was looked at and why it does not fit. Fails also when a technique is in
+the interface and no rule in the table asks for it.
+
 ## Writing it down
 
 A design that is not small goes in `.agents/tasks/<topic>/DESIGN.md`, with
 the step 3 table in it. For a risky interleaving in step 4, model it with
-`formal-verify`. To review a design or code, run the same six against what is
+`formal-verify`. To review a design or code, run the same seven against what is
 there, report what fails, and take the method from `cpp-code-review`.
 
 ## Settled decisions
