@@ -12,7 +12,6 @@
 #include <lockdep/lock_class.hpp>
 #include <ustl/rc.hpp>
 #include <ustl/util/enum_bits.hpp>
-#include <ustl/util/noncopyable.hpp>
 
 namespace ours::object {
 class ExceptionDispatcher;
@@ -32,7 +31,9 @@ class Exceptionate {
     /// dying first tells its reader.
     ~Exceptionate();
 
-    USTL_NO_MOVEABLE_AND_COPYABLE(Exceptionate);
+    Exceptionate(Exceptionate const &) = delete ("it is the one holder of its channel");
+    auto operator=(Exceptionate const &)
+        -> Exceptionate & = delete ("it is the one holder of its channel");
 
     /// Binds |channel|, the kernel's end of a fresh channel; the caller hands
     /// the other end to user space. |thread_rights| and |process_rights| are

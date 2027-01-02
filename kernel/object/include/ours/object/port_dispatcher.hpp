@@ -15,7 +15,6 @@
 #include <ustl/box.hpp>
 #include <ustl/collections/intrusive/list.hpp>
 #include <ustl/util/enum_bits.hpp>
-#include <ustl/util/noncopyable.hpp>
 
 namespace ours::object {
 /// Rights a freshly created port handle carries: Basic without Wait, because
@@ -74,7 +73,9 @@ class PortPacketOwner {
   protected:
     PortPacketOwner() = default;
     ~PortPacketOwner() = default;
-    USTL_NO_MOVEABLE_AND_COPYABLE(PortPacketOwner);
+    PortPacketOwner(PortPacketOwner const &) = delete ("its packet points to it");
+    auto operator=(PortPacketOwner const &)
+        -> PortPacketOwner & = delete ("its packet points to it");
 };
 
 /// One packet on a port's queue. Kernel-internal: what crosses the ABI is

@@ -31,7 +31,10 @@ class AutoPreemptDisabler {
     AutoPreemptDisabler(DeferType defer)
         : m_disabled(false) {}
 
-    USTL_NO_MOVEABLE_AND_COPYABLE(AutoPreemptDisabler);
+    AutoPreemptDisabler(AutoPreemptDisabler const &) =
+        delete ("one scope gives its count back once");
+    auto operator=(AutoPreemptDisabler const &)
+        -> AutoPreemptDisabler & = delete ("one scope gives its count back once");
 
     FORCE_INLINE
     ~AutoPreemptDisabler() {
@@ -84,7 +87,10 @@ class AutoEagerReschedDisabler {
     AutoEagerReschedDisabler(DeferType)
         : m_disabled(false) {}
 
-    USTL_NO_MOVEABLE_AND_COPYABLE(AutoEagerReschedDisabler);
+    AutoEagerReschedDisabler(AutoEagerReschedDisabler const &) =
+        delete ("one scope gives its count back once");
+    auto operator=(AutoEagerReschedDisabler const &)
+        -> AutoEagerReschedDisabler & = delete ("one scope gives its count back once");
 
     FORCE_INLINE
     ~AutoEagerReschedDisabler() {

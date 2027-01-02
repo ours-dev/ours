@@ -9,7 +9,6 @@
 #include <ours/task/irq_rcu.hpp>
 
 #include <ustl/option.hpp>
-#include <ustl/util/noncopyable.hpp>
 #include <ustl/views/span.hpp>
 
 namespace ours::irq {
@@ -22,7 +21,9 @@ class DomainRegistry;
 class DomainEndpoint final {
   public:
     DomainEndpoint() = default;
-    USTL_NO_MOVEABLE_AND_COPYABLE(DomainEndpoint);
+    DomainEndpoint(DomainEndpoint const &) = delete ("the registry points to it");
+    auto operator=(DomainEndpoint const &)
+        -> DomainEndpoint & = delete ("the registry points to it");
     ~DomainEndpoint() = default;
 
     /// Some means the source existed and its receiving-CPU interrupt was
