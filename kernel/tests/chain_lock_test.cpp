@@ -103,7 +103,7 @@ namespace {
                 lock.lock().assert_held();
                 EXPECT_TRUE(lock.lock().is_held(), "a try on a free lock takes it, as the holder");
                 EXPECT_EQ(sync::SpinLock::num_held_cpu(), held_before + 1, "and counts it");
-                lock.lock().release();
+                lock.release();
             } else {
                 FAIL("a try on a free lock takes it");
             }
