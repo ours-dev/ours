@@ -134,11 +134,6 @@ class Deadline {
         return x.m_time_point == y.m_time_point;
     }
 
-    FORCE_INLINE
-    constexpr friend auto operator!=(Self const &x, Self const &y) -> bool {
-        return x.m_time_point != y.m_time_point;
-    }
-
   private:
     FORCE_INLINE
     constexpr Deadline(TimePoint<> when, TimeSlack slack)

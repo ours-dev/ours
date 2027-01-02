@@ -14,7 +14,6 @@
 #include <user_copy/user_copy.hpp>
 #include <ustl/box.hpp>
 #include <ustl/collections/intrusive/list.hpp>
-#include <ustl/util/noncopyable.hpp>
 
 namespace ours::object {
 /// One channel message, in kernel memory. A message is copied in from the writer *before* the
@@ -78,7 +77,9 @@ class MessagePacket final {
     [[nodiscard]]
     auto copy_data_to(user_copy::UserOutPtr<u8> bytes) const -> Status;
 
-    USTL_NOCOPYABLE(MessagePacket);
+    MessagePacket(MessagePacket const &) = delete ("it owns the handles it carries");
+    auto operator=(MessagePacket const &)
+        -> MessagePacket & = delete ("it owns the handles it carries");
 
   private:
     MessagePacket(ktl::Vec<u8> data, ktl::Vec<ustl::Box<Handle>> handles);

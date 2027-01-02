@@ -13,7 +13,6 @@
 #include <atomic>
 
 #include <ustl/limits.hpp>
-#include <ustl/util/noncopyable.hpp>
 
 namespace ours::task {
 // Every byte a thread is made of has a name: a gap is a padding member, sized to be renamed into
@@ -161,7 +160,9 @@ class PreemptionState {
     constexpr static auto MAX_COUNT_VALUE = ustl::NumericLimits<u8>::max();
 
   private:
-    USTL_NO_MOVEABLE_AND_COPYABLE(PreemptionState);
+    PreemptionState(PreemptionState const &) = delete ("the counts are one thread's own");
+    auto operator=(PreemptionState const &)
+        -> PreemptionState & = delete ("the counts are one thread's own");
 
     static constexpr auto PREEMPT_MASK = u32{0xFF};
     static constexpr auto PREEMPT_STEP = u32{1};

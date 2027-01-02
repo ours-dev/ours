@@ -182,7 +182,9 @@ class VmObject: public ustl::RefCounted<VmObject, ustl::sync::ThreadSafePolicy> 
     VmObject(u32 magic, Type type, CachePolicy cache_policy, usize size);
 
     virtual ~VmObject() = default;
-    USTL_NO_MOVEABLE_AND_COPYABLE(VmObject);
+    VmObject(VmObject const &) = delete ("it is counted, and its mappings are linked into it");
+    auto operator=(VmObject const &)
+        -> VmObject & = delete ("it is counted, and its mappings are linked into it");
 
     TA_REQUIRES(m_mappings_lock)
     FORCE_INLINE

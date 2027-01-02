@@ -355,7 +355,8 @@ class PmNode {
 
     ~PmNode() = default;
 
-    USTL_NO_MOVEABLE_AND_COPYABLE(PmNode);
+    PmNode(PmNode const &) = delete ("there is one for each node");
+    auto operator=(PmNode const &) -> PmNode & = delete ("there is one for each node");
 
     /// Creates and registers a PmNode for every node in |nodes|; one of
     /// bootstrap()'s steps. See pm_node_init.cpp.

@@ -392,7 +392,7 @@ auto test_discovers_dynamic_strings_symbols_and_sysv_hash() -> int {
     } else {
         image = ustl::NONE;
     }
-    ustl::Option<ByteRange> strings;
+    ustl::Option<eftl::ByteRange> strings;
     if (image.is_some()) {
         strings = image->dynamic_strings();
     } else {
@@ -424,7 +424,7 @@ auto test_discovers_dynamic_strings_symbols_and_sysv_hash() -> int {
     } else {
         bar_index = ustl::NONE;
     }
-    ustl::Option<ByteRange> foo_name;
+    ustl::Option<eftl::ByteRange> foo_name;
     if (symbols.is_some()) {
         foo_name = symbols->symbol_name(1);
     } else {
@@ -467,7 +467,7 @@ auto test_discovers_big_endian_dynamic_linkage() -> int {
     } else {
         bar_index = ustl::NONE;
     }
-    ustl::Option<ByteRange> bar_name;
+    ustl::Option<eftl::ByteRange> bar_name;
     if (symbols.is_some()) {
         bar_name = symbols->symbol_name(2);
     } else {
@@ -565,31 +565,31 @@ auto test_observes_ordered_dynamic_linkage_metadata(bool big_endian) -> int {
     } else {
         linkage = ustl::NONE;
     }
-    ustl::Option<ByteRange> first_needed;
+    ustl::Option<eftl::ByteRange> first_needed;
     if (linkage.is_some()) {
         first_needed = linkage->needed_library_at(0);
     } else {
         first_needed = ustl::NONE;
     }
-    ustl::Option<ByteRange> second_needed;
+    ustl::Option<eftl::ByteRange> second_needed;
     if (linkage.is_some()) {
         second_needed = linkage->needed_library_at(1);
     } else {
         second_needed = ustl::NONE;
     }
-    ustl::Option<ByteRange> soname;
+    ustl::Option<eftl::ByteRange> soname;
     if (linkage.is_some()) {
         soname = linkage->soname();
     } else {
         soname = ustl::NONE;
     }
-    ustl::Option<ByteRange> rpath;
+    ustl::Option<eftl::ByteRange> rpath;
     if (linkage.is_some()) {
         rpath = linkage->rpath();
     } else {
         rpath = ustl::NONE;
     }
-    ustl::Option<ByteRange> runpath;
+    ustl::Option<eftl::ByteRange> runpath;
     if (linkage.is_some()) {
         runpath = linkage->runpath();
     } else {
@@ -841,19 +841,19 @@ auto test_discovers_dynamic_version_metadata() -> int {
     } else {
         selected_version = ustl::NONE;
     }
-    ustl::Option<ByteRange> definition_name;
+    ustl::Option<eftl::ByteRange> definition_name;
     if (definitions.is_some()) {
         definition_name = definitions->definition_name(0);
     } else {
         definition_name = ustl::NONE;
     }
-    ustl::Option<ByteRange> provider;
+    ustl::Option<eftl::ByteRange> provider;
     if (requirements.is_some()) {
         provider = requirements->file_name(0);
     } else {
         provider = ustl::NONE;
     }
-    ustl::Option<ByteRange> requirement_name;
+    ustl::Option<eftl::ByteRange> requirement_name;
     if (requirements.is_some()) {
         requirement_name = requirements->auxiliary_name(0, 0);
     } else {
@@ -909,13 +909,13 @@ auto test_discovers_big_endian_dynamic_version_metadata() -> int {
     } else {
         requirements = ustl::NONE;
     }
-    ustl::Option<ByteRange> definition_name;
+    ustl::Option<eftl::ByteRange> definition_name;
     if (definitions.is_some()) {
         definition_name = definitions->definition_name(0);
     } else {
         definition_name = ustl::NONE;
     }
-    ustl::Option<ByteRange> requirement_name;
+    ustl::Option<eftl::ByteRange> requirement_name;
     if (requirements.is_some()) {
         requirement_name = requirements->auxiliary_name(0, 0);
     } else {

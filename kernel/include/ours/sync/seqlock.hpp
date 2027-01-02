@@ -34,7 +34,6 @@
 #include <arch/interrupt.hpp>
 #include <arch/spin_hint.hpp>
 #include <ustl/function/invoke.hpp>
-#include <ustl/util/noncopyable.hpp>
 
 namespace ours::sync {
 /// The counter on its own, for callers that already have a single writer.
@@ -90,7 +89,9 @@ class SeqCount {
     }
 
   private:
-    USTL_NO_MOVEABLE_AND_COPYABLE(SeqCount);
+    SeqCount(SeqCount const &) = delete ("readers and the writer share one counter");
+    auto operator=(SeqCount const &)
+        -> SeqCount & = delete ("readers and the writer share one counter");
 
     auto read_begin() const -> Sequence {
         for (;;) {
@@ -165,7 +166,9 @@ class SeqLock {
     }
 
   private:
-    USTL_NO_MOVEABLE_AND_COPYABLE(SeqLock);
+    SeqLock(SeqLock const &) = delete ("a lock is the one object all its users share");
+    auto operator=(SeqLock const &)
+        -> SeqLock & = delete ("a lock is the one object all its users share");
 
     SeqCount m_seq;
     Lock<SpinLock> m_lock{lock_class<struct SeqLockSpinLock, lockdep::ValidationOptions::Leaf>};

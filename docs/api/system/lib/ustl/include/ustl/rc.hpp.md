@@ -36,7 +36,7 @@ the single-threaded policy with a plain integer.
 ## ustl::detail::ThreadPolicyOf
 
 ```cpp
-template <typename T, typename = void>
+template <typename T>
 struct ThreadPolicyOf
 ```
 

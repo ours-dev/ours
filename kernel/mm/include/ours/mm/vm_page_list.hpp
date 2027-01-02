@@ -19,7 +19,6 @@
 #include <ustl/collections/btree.hpp>
 #include <ustl/option.hpp>
 #include <ustl/traits/const_like.hpp>
-#include <ustl/util/noncopyable.hpp>
 
 namespace ours::mm {
 /// Move-only RAII owner of a single VMO page-list entry: empty, an owned
@@ -1069,13 +1068,15 @@ class VmPageList final {
     }
 
   private:
-    USTL_NO_MOVEABLE_AND_COPYABLE(VmPageList);
+    VmPageList(VmPageList const &) = delete ("it owns its pages");
+    auto operator=(VmPageList const &) -> VmPageList & = delete ("it owns its pages");
 
     class Node final {
       public:
         Node() noexcept = default;
         ~Node() noexcept = default;
-        USTL_NO_MOVEABLE_AND_COPYABLE(Node);
+        Node(Node const &) = delete ("its list owns it, and it owns its pages");
+        auto operator=(Node const &) -> Node & = delete ("its list owns it, and it owns its pages");
 
         [[nodiscard]]
         auto at(this auto &self, usize const index) noexcept

@@ -555,7 +555,9 @@ class VmCowPages: public ustl::RefCounted<VmCowPages, ustl::sync::ThreadSafePoli
         ~LockedChain();
 
       private:
-        USTL_NO_MOVEABLE_AND_COPYABLE(LockedChain);
+        LockedChain(LockedChain const &) = delete ("it releases the locks it took once");
+        auto operator=(LockedChain const &)
+            -> LockedChain & = delete ("it releases the locks it took once");
 
         VmCowPages *m_first{nullptr};
     };
@@ -707,7 +709,9 @@ class VmCowPages: public ustl::RefCounted<VmCowPages, ustl::sync::ThreadSafePoli
         auto find(u64 offset) -> FoundContent;
 
       private:
-        USTL_NO_MOVEABLE_AND_COPYABLE(LockedPath);
+        LockedPath(LockedPath const &) = delete ("it releases the locks it took once");
+        auto operator=(LockedPath const &)
+            -> LockedPath & = delete ("it releases the locks it took once");
 
         VmCowPages *m_from;
         VmCowPages *m_first{nullptr};

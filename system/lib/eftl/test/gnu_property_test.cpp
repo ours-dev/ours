@@ -13,6 +13,8 @@ namespace {
 constexpr usize SECTION_TABLE_OFFSET = 0x80;
 constexpr usize NOTE_OFFSET = 0x200;
 constexpr usize PROGRAM_HEADER_OFFSET = 0x40;
+/// The note's header and its name, "GNU" with the null.
+constexpr usize NOTE_PREFIX_SIZE = sizeof(eftl::elf::ElfNoteHeader) + 4;
 constexpr u32 PROPERTY_TYPE_ONE = 0xc0000000;
 constexpr u32 PROPERTY_TYPE_TWO = 0xc0000001;
 
@@ -85,12 +87,12 @@ auto make_gnu_property_image(bool big_endian = false) -> std::array<u8, 1024> {
     using Segment = typename Traits::Segment;
     using Section = typename Traits::Section;
     constexpr usize ALIGNMENT = sizeof(typename Traits::Addr);
-    constexpr usize PROPERTY_ONE_SIZE = 4;
-    constexpr usize PROPERTY_TWO_SIZE = 1;
+    constexpr u32 PROPERTY_ONE_SIZE = 4;
+    constexpr u32 PROPERTY_TWO_SIZE = 1;
     constexpr usize PROPERTY_ONE_TOTAL = align_up(2 * sizeof(u32) + PROPERTY_ONE_SIZE, ALIGNMENT);
     constexpr usize PROPERTY_TWO_TOTAL = align_up(2 * sizeof(u32) + PROPERTY_TWO_SIZE, ALIGNMENT);
     constexpr usize DESCRIPTOR_SIZE = PROPERTY_ONE_TOTAL + PROPERTY_TWO_TOTAL;
-    constexpr usize DESCRIPTOR_OFFSET = NOTE_OFFSET + 2 * sizeof(u32) + 4;
+    constexpr usize DESCRIPTOR_OFFSET = NOTE_OFFSET + NOTE_PREFIX_SIZE;
 
     std::array<u8, 1024> image{};
     Header header{};
@@ -116,7 +118,7 @@ auto make_gnu_property_image(bool big_endian = false) -> std::array<u8, 1024> {
     Section note{};
     note.sh_type = static_cast<u32>(eftl::elf::SectionType::Note);
     note.sh_offset = NOTE_OFFSET;
-    note.sh_size = 2 * sizeof(u32) + 4 + DESCRIPTOR_SIZE;
+    note.sh_size = NOTE_PREFIX_SIZE + DESCRIPTOR_SIZE;
     note.sh_addralign = ALIGNMENT;
     put_section(image, SECTION_TABLE_OFFSET + sizeof(Section), note, big_endian);
 
@@ -174,9 +176,11 @@ auto test_observes_gnu_properties(bool big_endian = false) -> int {
         }
         return ustl::NONE;
     }();
+    // The data keeps the order of the file, so the 5 is the last of its four bytes in big endian.
+    auto const five_at = big_endian ? usize{3} : usize{0};
     if (properties.is_some() && segment_properties.is_some() && segment_properties->size() == 2 &&
         properties->size() == 2 && first.is_some() && first->m_type == PROPERTY_TYPE_ONE &&
-        first->m_data.size() == 4 && first->m_data.data()[0] == 5 && second.is_some() &&
+        first->m_data.size() == 4 && first->m_data.data()[five_at] == 5 && second.is_some() &&
         second->m_type == PROPERTY_TYPE_TWO && second->m_data.size() == 1 &&
         second->m_data.data()[0] == 0xaa && properties->property_at(2).is_none()) {
         return 0;
@@ -190,7 +194,7 @@ auto test_rejects_malformed_gnu_properties() -> int {
     using Segment = typename Traits::Segment;
     constexpr usize ALIGNMENT = sizeof(typename Traits::Addr);
     constexpr usize PROPERTY_ONE_TOTAL = align_up(3 * sizeof(u32), ALIGNMENT);
-    constexpr usize DESCRIPTOR_OFFSET = NOTE_OFFSET + 2 * sizeof(u32) + 4;
+    constexpr usize DESCRIPTOR_OFFSET = NOTE_OFFSET + NOTE_PREFIX_SIZE;
     auto unsorted = make_gnu_property_image<Traits>();
     put_scalar(unsorted, DESCRIPTOR_OFFSET + PROPERTY_ONE_TOTAL, PROPERTY_TYPE_ONE, false);
     if (File::from_raw(unsorted.data(), unsorted.size()).is_ok()) {

@@ -3,7 +3,6 @@
 #include <ours/task/auto_preempt_disabler.hpp>
 
 #include <kernel/kernel/irq/line.hpp>
-#include <ustl/util/noncopyable.hpp>
 
 namespace ours::irq {
 Line::Line(HIrqNum const source, VIrqNum const id)
@@ -262,7 +261,8 @@ namespace {
         EoiGuard(ControllerSource const &data, Eoi const eoi)
             : m_source(data), m_eoi(eoi) {}
 
-        USTL_NO_MOVEABLE_AND_COPYABLE(EoiGuard);
+        EoiGuard(EoiGuard const &) = delete ("an interrupt is ended once");
+        auto operator=(EoiGuard const &) -> EoiGuard & = delete ("an interrupt is ended once");
 
         ~EoiGuard() {
             if (m_eoi == Eoi::Skip) {

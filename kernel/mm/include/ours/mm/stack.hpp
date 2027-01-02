@@ -7,7 +7,6 @@
 #include <ours/mm/types.hpp>
 #include <ours/mm/vm_area.hpp>
 
-#include <ustl/util/noncopyable.hpp>
 
 namespace ours::mm {
 // Every byte a thread is made of has a name: a gap is a padding member, sized to be renamed into
@@ -66,7 +65,8 @@ class Stack final {
     }
 
   private:
-    USTL_NO_MOVEABLE_AND_COPYABLE(Stack);
+    Stack(Stack const &) = delete ("a thread runs on it");
+    auto operator=(Stack const &) -> Stack & = delete ("a thread runs on it");
 
     /// The guard and, above it, the one mapping. Both are given back with it. None for the boot stack.
     ustl::Arc<VmArea> m_area;

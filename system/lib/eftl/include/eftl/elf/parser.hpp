@@ -62,11 +62,11 @@ class Parser final {
         if (file_result.is_err()) {
             return ustl::err(std::move(file_result).unwrap_err());
         }
-        auto const image = BasicImage<Traits>::from(file_result.value());
+        auto image = BasicImage<Traits>::from(file_result.value());
         if (image.is_none()) {
             return ustl::err(ParseError::NotLoadable);
         }
-        return ustl::ok(Binary{Binary::FileVariant{std::move(file_result).unwrap()}});
+        return ustl::ok(Binary{Binary::ImageVariant{std::move(image).value()}});
     }
 };
 } // namespace eftl::elf
