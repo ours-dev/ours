@@ -219,7 +219,7 @@ namespace {
             return Status::OutOfMem;
         }
         auto held = ustl::Arc<mm::PageProvider>::adopt(provider);
-        if (auto const status = PageSource::create(ustl::move(held), &rig->source);
+        if (auto const status = PageSource::create(std::move(held), &rig->source);
             Status::Ok != status) {
             return status;
         }

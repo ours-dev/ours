@@ -250,7 +250,7 @@ namespace {
         }
         auto scratch =
             root->map_vmo(VirtAddr::Anywhere, 3 * PAGE_SIZE, 0, flags, mm::VmaFlags::PermMask,
-                          ustl::move(scratch_vmo), mm::MapOptions::Lazy, "usercopy buffers");
+                          std::move(scratch_vmo), mm::MapOptions::Lazy, "usercopy buffers");
         if (scratch.is_err()) {
             log::error("usercopy: could not map the VMO test buffers: {}",
                        static_cast<int>(scratch.unwrap_err()));
@@ -452,7 +452,7 @@ namespace {
         }
         auto mapping =
             root->map_vmo(VirtAddr::Anywhere, 3 * PAGE_SIZE, 0, flags, mm::VmaFlags::PermMask,
-                          ustl::move(scratch_vmo), mm::MapOptions::Lazy, "usercopy");
+                          std::move(scratch_vmo), mm::MapOptions::Lazy, "usercopy");
         if (mapping.is_err()) {
             log::error("usercopy: could not map the scratch pages: {}",
                        static_cast<int>(mapping.unwrap_err()));

@@ -495,7 +495,7 @@ auto Mutex::release_slowpath(Thread *current_thread, State old_mutex_state) -> v
         }
 
         auto const woken_onto =
-            m_waiters.wake_threads_locked(ustl::move(*threads), default_hook, option);
+            m_waiters.wake_threads_locked(std::move(*threads), default_hook, option);
         // Known only from the wake, which picks the CPU. A contender on that
         // CPU would otherwise spin in the way of the holder it waits for; and
         // the releaser itself may be that contender, before the new holder has

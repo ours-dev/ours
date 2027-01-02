@@ -12,7 +12,7 @@
 
 namespace ours::object {
 BtiDispatcher::BtiDispatcher(ustl::Arc<IommuDispatcher> iommu, u64 const bti_id)
-    : Base(), m_iommu(ustl::move(iommu)), m_bti_id(bti_id) {}
+    : Base(), m_iommu(std::move(iommu)), m_bti_id(bti_id) {}
 
 BtiDispatcher::~BtiDispatcher() {
     // A pin in the active list has a token that points at it, and a token
@@ -38,13 +38,13 @@ auto BtiDispatcher::create(ustl::Arc<IommuDispatcher> iommu, u64 const bti_id,
         return Status::InvArgs;
     }
 
-    auto self = ustl::Arc<Self>::adopt(new (mm::ALLOC_KERNEL) Self(ustl::move(iommu), bti_id));
+    auto self = ustl::Arc<Self>::adopt(new (mm::ALLOC_KERNEL) Self(std::move(iommu), bti_id));
     if (!self) {
         return Status::NoMemory;
     }
 
     rights_out = default_right();
-    handle_out = adopt_new(ustl::move(self));
+    handle_out = adopt_new(std::move(self));
     return Status::Ok;
 }
 
@@ -169,7 +169,7 @@ auto BtiDispatcher::pin(ustl::Arc<mm::VmObjectPaged> vmo, u64 const offset, u64 
     }
     token->attach(*raw_record);
 
-    pmt_out = adopt_new(ustl::move(token));
+    pmt_out = adopt_new(std::move(token));
     rights_out = PmtDispatcher::default_right();
     return Status::Ok;
 }

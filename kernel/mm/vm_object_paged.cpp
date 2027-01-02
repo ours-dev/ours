@@ -28,7 +28,7 @@ static ObjectCache<VmObjectPaged> VMO_PAGED_CACHE;
 VmObjectPaged::VmObjectPaged(VmoFlags vmof, ustl::Arc<VmCowPages> cowpages, usize const cow_offset,
                              usize const size)
     : Base(gktl::magic<Self>(), Type::Paged, CachePolicy::Cached, size)
-    , m_cow_pages(ustl::move(cowpages))
+    , m_cow_pages(std::move(cowpages))
     , m_cow_offset(cow_offset)
     , m_resizable(!!(vmof & VmoFlags::Resizable)) {
     Guard guard{lock(), lock_order()};
@@ -148,7 +148,7 @@ auto VmObjectPaged::create(Gaf alloc_flags, usize size, VmoFlags vmof,
         return status;
     }
 
-    auto vmo = VMO_PAGED_CACHE.get(ALLOC_KERNEL, vmof, ustl::move(cow_pages), 0, size);
+    auto vmo = VMO_PAGED_CACHE.get(ALLOC_KERNEL, vmof, std::move(cow_pages), 0, size);
     if (!vmo) {
         return Status::OutOfMem;
     }
@@ -166,7 +166,7 @@ auto VmObjectPaged::create(Gaf alloc_flags, usize size, VmoFlags vmof,
             return commit_status;
         }
     }
-    *out = ustl::move(vmo_ref);
+    *out = std::move(vmo_ref);
 
     return Status::Ok;
 }
@@ -193,7 +193,7 @@ auto VmObjectPaged::with_source(ustl::Arc<PageSource> source, Gaf const alloc_fl
         return status;
     }
 
-    auto *const vmo = VMO_PAGED_CACHE.get(ALLOC_KERNEL, vmof, ustl::move(cow_pages), 0, size);
+    auto *const vmo = VMO_PAGED_CACHE.get(ALLOC_KERNEL, vmof, std::move(cow_pages), 0, size);
     if (!vmo) {
         return Status::OutOfMem;
     }
@@ -277,7 +277,7 @@ auto VmObjectPaged::create_contiguous(Gaf const alloc_flags, usize const size, u
     // Constructed after the lock is released: the constructor takes the same
     // mutex to attach, and it is not recursive.
     auto *const vmo = VMO_PAGED_CACHE.get(ALLOC_KERNEL, vmof | VmoFlags::Pinned,
-                                          ustl::move(cow_pages), 0, rounded);
+                                          std::move(cow_pages), 0, rounded);
     if (!vmo) {
         return Status::OutOfMem;
     }
@@ -318,7 +318,7 @@ auto VmObjectPaged::create_from_wired_pages(Gaf const alloc_flags, PhysAddr cons
 
     // Constructed after the lock is released: the constructor takes the same
     // mutex to attach, and it is not recursive.
-    auto *const vmo = VMO_PAGED_CACHE.get(ALLOC_KERNEL, VmoFlags{}, ustl::move(cow_pages), 0, size);
+    auto *const vmo = VMO_PAGED_CACHE.get(ALLOC_KERNEL, VmoFlags{}, std::move(cow_pages), 0, size);
     if (!vmo) {
         return Status::OutOfMem;
     }
@@ -393,7 +393,7 @@ auto VmObjectPaged::create_clone(usize const offset, usize const size,
     // The object is made outside the lock: its constructor registers it with the
     // pages, under that lock. Clones are non-resizable and inherit no parent
     // storage flags (their VmCowPages starts with Flags::None).
-    auto child = VMO_PAGED_CACHE.get(ALLOC_KERNEL, VmoFlags{}, ustl::move(pages), 0, size);
+    auto child = VMO_PAGED_CACHE.get(ALLOC_KERNEL, VmoFlags{}, std::move(pages), 0, size);
     if (!child) {
         return Status::OutOfMem;
     }

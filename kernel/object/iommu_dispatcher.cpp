@@ -25,7 +25,7 @@ auto IommuDispatcher::create(IommuType const type, usize const desc_size,
     }
 
     rights_out = default_right();
-    handle_out = adopt_new(ustl::move(self));
+    handle_out = adopt_new(std::move(self));
     return Status::Ok;
 }
 } // namespace ours::object

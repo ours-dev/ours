@@ -87,8 +87,8 @@ namespace {
                 switches = SchedulerTestAccess::snapshot(there).switches - before;
                 arch::spin_hint();
             }
-            spinner[1]->get_pi_lock().lock().release();
-            spinner[0]->get_pi_lock().lock().release();
+            spinner[1]->get_pi_lock().release();
+            spinner[0]->get_pi_lock().release();
         }
         // Twice, so that each spinner has been switched out with its lock held.
         EXPECT_TRUE(switches >= 2, "the CPU switches from one to the other and back");

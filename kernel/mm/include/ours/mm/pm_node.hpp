@@ -19,6 +19,8 @@
 
 #include <array>
 #include <atomic>
+#include <concepts>
+#include <type_traits>
 #include <utility>
 
 #include <gktl/canary.hpp>
@@ -31,8 +33,6 @@
 #include <ustl/mem/address_of.hpp>
 #include <ustl/option.hpp>
 #include <ustl/result.hpp>
-#include <ustl/traits/is_invocable.hpp>
-#include <ustl/traits/is_same.hpp>
 #include <ustl/util/pair.hpp>
 #include <ustl/views/span.hpp>
 
@@ -70,7 +70,7 @@ class ZoneList {
 
     /// This node's own zones in type order, skipping the types it has none of.
     template <typename F>
-        requires ustl::traits::Invocable<F, PmZone &>
+        requires std::invocable<F, PmZone &>
     auto for_each_local_zone(F &&f) const -> void {
         for (auto *const zone: PmZone::row(m_nid)) {
             if (zone) {
@@ -85,8 +85,8 @@ class ZoneList {
     /// first zone that can spare it" and not only a traversal. Defined in the header because it is
     /// a template.
     template <typename F>
-    auto for_each_zone(F &&f) const -> ustl::traits::InvokeResultT<F, PmZone &> {
-        using Result = ustl::traits::InvokeResultT<F, PmZone &>;
+    auto for_each_zone(F &&f) const -> std::invoke_result_t<F, PmZone &> {
+        using Result = std::invoke_result_t<F, PmZone &>;
         if constexpr (std::is_void_v<Result>) {
             for (auto *const zone: m_fallback) {
                 f(*zone);

@@ -136,9 +136,9 @@ namespace {
             if (!ring) {
                 return ring.unwrap_err();
             }
-            m_ring = ustl::move(ring->ring);
+            m_ring = std::move(ring->ring);
             m_timer = made.dispatcher();
-            m_handle = Handle::make(ustl::move(made), rights, Handle::Charge::Nobody);
+            m_handle = Handle::make(std::move(made), rights, Handle::Charge::Nobody);
             return m_handle ? Status::Ok : Status::NoResource;
         }
 
@@ -147,7 +147,7 @@ namespace {
             auto slot = EventRingDispatcher::reserve(m_ring.dispatcher(), 1,
                                                      EventRingDispatcher::For::Answer);
             return m_timer->arm_ring(time::Deadline::at(time::SteadyClock::now() + EXPIRES_IN),
-                                     ustl::move(slot), 1);
+                                     std::move(slot), 1);
         }
 
         /// Spins, so that it can be called with preemption off or a lock held.

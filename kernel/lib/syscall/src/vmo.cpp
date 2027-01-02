@@ -27,7 +27,7 @@ auto vmo_create(u64 const size, VmoOptions const options,
         return status;
     }
 
-    return publish(ustl::move(vmo), rights, out);
+    return publish(std::move(vmo), rights, out);
 }
 
 /// A window onto physical memory.
@@ -52,7 +52,7 @@ auto vmo_create_physical(ours::Uandle const resource, PhysAddr const paddr, usiz
         return status;
     }
 
-    return publish(ustl::move(vmo), rights, out);
+    return publish(std::move(vmo), rights, out);
 }
 
 /// The handle, then the VMO. Resolving the handle first puts BadHandle > BadType > AccessDenied
@@ -106,7 +106,7 @@ auto vmo_create_child(ours::Uandle const vmo, VmoChildOptions const options, u64
         rights |= Rights::Write;
     }
 
-    return publish(ustl::move(child), rights, out);
+    return publish(std::move(child), rights, out);
 }
 
 /// A new handle to |vmo|'s VMO with Execute and without Write, in place of |vmo|, which this

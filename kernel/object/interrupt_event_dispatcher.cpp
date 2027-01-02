@@ -105,7 +105,7 @@ auto InterruptEventDispatcher::create(KernelHandle<InterruptDispatcher> *const o
         return status;
     }
 
-    *out = adopt_new(ustl::move(self));
+    *out = adopt_new(std::move(self));
     *rights = default_right();
     return Status::Ok;
 }

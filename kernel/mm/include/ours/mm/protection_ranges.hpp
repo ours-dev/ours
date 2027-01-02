@@ -15,7 +15,6 @@
 #include <ustl/collections/btree.hpp>
 #include <ustl/collections/memory_resource.hpp>
 #include <ustl/result.hpp>
-#include <ustl/util/move.hpp>
 
 namespace ours::mm {
 /// Tracks which MMU protection flags govern each sub-range of one VmMapping.

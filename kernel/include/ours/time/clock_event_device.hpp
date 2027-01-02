@@ -12,6 +12,7 @@
 
 #include <atomic>
 #include <concepts>
+#include <utility>
 
 #include <gktl/canary.hpp>
 #include <gktl/vtable_packer.hpp>
@@ -22,7 +23,6 @@
 #include <ustl/mem/container_of.hpp>
 #include <ustl/traits/invoke_args.hpp>
 #include <ustl/util/enum_bits.hpp>
-#include <ustl/util/move.hpp>
 #include <ustl/util/type_list.hpp>
 
 namespace ours::time {
@@ -122,7 +122,7 @@ class ClockEventDevice {
 
     FORCE_INLINE
     auto set_event_handler(Handler handler) -> void {
-        m_event_handler = ustl::move(handler);
+        m_event_handler = std::move(handler);
     }
 
     /// Moves the handler out and leaves the device with none, so a straggling interrupt from a
@@ -130,7 +130,7 @@ class ClockEventDevice {
     /// cannot hold a move-only target.
     FORCE_INLINE
     auto take_event_handler() -> Handler {
-        return ustl::move(m_event_handler);
+        return std::move(m_event_handler);
     }
 
     /// Whether a handler is installed.

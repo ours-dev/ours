@@ -327,13 +327,13 @@ class KernelHandle final {
     /// Of an object whose count has this holder in it already.
     FORCE_INLINE
     explicit KernelHandle(ustl::Arc<T> counted)
-        : m_dispatcher(ustl::move(counted)) {}
+        : m_dispatcher(std::move(counted)) {}
 
     /// Gives up the object with its place in the count, which the caller takes over.
     [[nodiscard]]
     FORCE_INLINE
     auto take() -> ustl::Arc<T> {
-        return ustl::move(m_dispatcher);
+        return std::move(m_dispatcher);
     }
 
     ustl::Arc<T> m_dispatcher;
@@ -345,7 +345,7 @@ auto Dispatcher::adopt_new(ustl::Arc<T> fresh) -> KernelHandle<T> {
     if (fresh) {
         static_cast<Dispatcher &>(*fresh).take_first_holder();
     }
-    return KernelHandle<T>(ustl::move(fresh));
+    return KernelHandle<T>(std::move(fresh));
 }
 
 } // namespace ours::object

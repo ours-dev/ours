@@ -19,7 +19,7 @@ auto EndpointDispatcher::create(KernelHandle<EndpointDispatcher> *const out, Rig
         return Status::NoMemory;
     }
     *rights = default_right();
-    *out = adopt_new(ustl::move(self));
+    *out = adopt_new(std::move(self));
     return Status::Ok;
 }
 
@@ -32,14 +32,14 @@ auto EndpointDispatcher::attach(ustl::Arc<EventRingDispatcher> const &ring) -> b
     u32 num_closed = 0;
     bool is_attached = false;
     for (u32 i = 0; i < m_num_workers; ++i) {
-        auto worker = ustl::move(m_workers[i]);
+        auto worker = std::move(m_workers[i]);
         looked_at[i] = worker.lock();
         if (!looked_at[i] || !looked_at[i]->is_open()) {
-            closed[num_closed++] = ustl::move(worker);
+            closed[num_closed++] = std::move(worker);
             continue;
         }
         is_attached = is_attached || looked_at[i] == ring;
-        m_workers[num_kept++] = ustl::move(worker);
+        m_workers[num_kept++] = std::move(worker);
     }
     m_num_workers = num_kept;
     if (is_attached) {
@@ -61,9 +61,9 @@ auto EndpointDispatcher::detach(EventRingDispatcher const &ring) -> bool {
         if (looked_at[i].as_ptr() != &ring) {
             continue;
         }
-        detached = ustl::move(m_workers[i]);
+        detached = std::move(m_workers[i]);
         for (u32 next = i + 1; next < m_num_workers; ++next) {
-            m_workers[next - 1] = ustl::move(m_workers[next]);
+            m_workers[next - 1] = std::move(m_workers[next]);
         }
         m_num_workers -= 1;
         return true;
@@ -81,9 +81,9 @@ auto EndpointDispatcher::workers() -> Workers {
     for (u32 i = 0; i < m_num_workers; ++i) {
         auto ring = m_workers[i].lock();
         if (ring && ring->is_open()) {
-            auto _ = open.push_back(ustl::move(ring));
+            auto _ = open.push_back(std::move(ring));
         } else {
-            auto _ = closed.push_back(ustl::move(ring));
+            auto _ = closed.push_back(std::move(ring));
         }
     }
     return open;

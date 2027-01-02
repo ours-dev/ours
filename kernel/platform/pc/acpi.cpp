@@ -6,10 +6,11 @@
 #include <ours/mm/physmap.hpp>
 #include <ours/platform/acpi.hpp>
 
+#include <utility>
+
 #include <gktl/init_hook.hpp>
 #include <logz4/log.hpp>
 #include <ustl/lazy_init.hpp>
-#include <ustl/util/move.hpp>
 
 namespace ours {
 FORCE_USED
@@ -44,7 +45,7 @@ namespace {
     auto platform_init_acpi(PhysAddr rsdp) -> void {
         DEBUG_ASSERT(!ACPI_TABLES, "Duplicated calls");
         if (auto tables = acpi::TableSet::from_rsdp(MAPPER, rsdp)) {
-            ACPI_TABLES_STORAGE.init(ustl::move(tables.unwrap()));
+            ACPI_TABLES_STORAGE.init(std::move(tables.unwrap()));
             ACPI_TABLES = ACPI_TABLES_STORAGE.data();
         }
     }

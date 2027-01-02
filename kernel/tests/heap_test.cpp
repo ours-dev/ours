@@ -266,7 +266,7 @@ namespace {
             auto buffer = heap::vmalloc(PAGE_SIZE, mm::ALLOC_KERNEL);
             ASSERT_TRUE(buffer.is_some());
             std::ranges::fill(buffer->bytes(), static_cast<std::byte>(i));
-            ASSERT_FALSE(buffers.try_push_back(ustl::move(*buffer)).is_err());
+            ASSERT_FALSE(buffers.try_push_back(std::move(*buffer)).is_err());
         }
 
         // Each holds what was written to it, and each is followed by a page nothing maps.
@@ -289,7 +289,7 @@ namespace {
             ASSERT_TRUE(made.is_some());
             base = address_of(made->bytes().data());
 
-            auto owner = heap::VmBuffer{ustl::move(*made)};
+            auto owner = heap::VmBuffer{std::move(*made)};
             EXPECT_EQ(address_of(owner.bytes().data()), base);
             EXPECT_TRUE(made->bytes().empty());
             EXPECT_TRUE(is_mapped(base));
@@ -298,7 +298,7 @@ namespace {
             auto other = heap::vmalloc(PAGE_SIZE, mm::ALLOC_KERNEL);
             ASSERT_TRUE(other.is_some());
             auto const other_base = address_of(other->bytes().data());
-            owner = ustl::move(*other);
+            owner = std::move(*other);
             EXPECT_FALSE(is_mapped(base));
             EXPECT_TRUE(is_mapped(other_base));
             base = other_base;

@@ -331,18 +331,22 @@
 
 Kernel threads keep Zircon's shape: `Thread::spawn()` returns a raw
 `Thread *`, and exactly one party frees a thread -- the thread itself when
-Detached, through the Dpc it carries, or its one joiner (`Flags::Joined`). The
+Detached, through a Dpc on its stack, or its one joiner (`Flags::Joined`). The
 design is `.agents/tasks/thread-join/DESIGN.md`.
 
-An exiting thread hands nothing over itself: it is still on its stack. The
+An exiting thread does not tell its joiner itself: it is still on its stack. The
 switch away from it does (`Thread::let_go_after_exit()`), once `on_cpu()` is
-clear: it signals the joiner, or queues the thread's own Dpc (2026-12-31,
-`.agents/tasks/archive/2612/thread-exit-handoff/DESIGN.md`). So `join()` needs
-no Dpc worker, and the workers themselves are joined. A Dpc whose callback
-frees it or enqueues it again calls `DpcRunner::release()` first.
+clear (2026-12-31, `.agents/tasks/archive/2612/thread-exit-handoff/DESIGN.md`).
+So `join()` needs no Dpc worker, and the workers themselves are joined. A
+detached thread queues the Dpc that frees it from `exit()`, on the stack it
+frees: the worker is pinned to that CPU and preemption is off, so it runs after
+the switch (the user's decision, 2027-01-02). A Dpc whose callback frees it or
+enqueues it again calls `DpcRunner::release()` first.
 
-A thread never started is ended by `kill()`, which lets go of it itself; a
-`suspend()` ahead of the start parks it before its entry. An exit goes through
+Every thread ends in its own `exit()`. `kill()` starts one that was never
+started, and the trampoline meets the signal ahead of the entry (the user's
+decision, 2027-01-02); a `suspend()` ahead of the start does not start it, and
+parks it before its entry once it is. An exit goes through
 Dying, where no wait queue can be given to the thread any more, takes back
 those it owns, and only then is Dead (2026-12-31,
 `.agents/tasks/archive/2612/thread-life/DESIGN.md`).

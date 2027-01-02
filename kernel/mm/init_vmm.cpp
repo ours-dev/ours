@@ -19,7 +19,6 @@
 #include <logz4/log.hpp>
 #include <ustl/lazy_init.hpp>
 #include <ustl/limits.hpp>
-#include <ustl/traits/is_invocable.hpp>
 #include <ustl/views/span.hpp>
 
 namespace ours::mm {

@@ -5,7 +5,7 @@
 
 #include <arch/io/register_base.hpp>
 
-#include <ustl/traits/is_same.hpp>
+#include <type_traits>
 
 namespace arch {
 
@@ -22,13 +22,13 @@ namespace arch {
 template <typename Tag>
 struct SysRegIo {
     static auto read() -> usize {
-        static_assert(!ustl::traits::IsSameV<Tag, Tag>,
+        static_assert(!std::is_same_v<Tag, Tag>,
                       "missing ARCH_*_SYSREG(...) for this register tag");
         return {};
     }
 
     static auto write(usize) -> void {
-        static_assert(!ustl::traits::IsSameV<Tag, Tag>,
+        static_assert(!std::is_same_v<Tag, Tag>,
                       "missing ARCH_*_SYSREG(...) for this register tag");
     }
 };

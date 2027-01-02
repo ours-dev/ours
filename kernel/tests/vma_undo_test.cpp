@@ -61,7 +61,7 @@ namespace {
         auto probe = region.map(READ | VmOptions::Specific, addr - region.vma()->base(), vmo, 0,
                                 PAGE_SIZE, "vmaundo.test probe");
         if (probe.is_ok()) {
-            auto _ = region.undo_map(ustl::move(probe).unwrap());
+            auto _ = region.undo_map(std::move(probe).unwrap());
             return false;
         }
         return probe.unwrap_err() == Status::AlreadyExists;
@@ -84,12 +84,12 @@ namespace {
                     "and maps its own, which the kernel places at the same address");
 
         // The first call's undo, which used to be an unmap() of its range.
-        EXPECT_TRUE(region.undo_map(ustl::move(first).unwrap()) == Status::BadState,
+        EXPECT_TRUE(region.undo_map(std::move(first).unwrap()) == Status::BadState,
                     "the first call's undo_map() finds its mapping gone");
         EXPECT_TRUE(taken(region, vmo, at), "and leaves the other mapping in place");
 
         if (second.is_ok()) {
-            EXPECT_TRUE(region.undo_map(ustl::move(second).unwrap()) == Status::Ok,
+            EXPECT_TRUE(region.undo_map(std::move(second).unwrap()) == Status::Ok,
                         "undo_map() of a mapping still there takes it down");
             EXPECT_TRUE(!taken(region, vmo, at), "and frees its range");
         }
@@ -138,7 +138,7 @@ namespace {
         auto const at = sealed->base();
         EXPECT_TRUE(region.unmap(at, PAGE_SIZE, UnmapScope::Mapping) == Status::AccessDenied,
                     "which unmap() refuses");
-        EXPECT_TRUE(region.undo_map(ustl::move(sealed).unwrap()) == Status::Ok,
+        EXPECT_TRUE(region.undo_map(std::move(sealed).unwrap()) == Status::Ok,
                     "and undo_map() takes it down, nobody having been told of it");
         EXPECT_TRUE(!taken(region, vmo, at), "and frees its range");
     }

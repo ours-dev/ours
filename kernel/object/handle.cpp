@@ -196,9 +196,9 @@ auto HandleAccount::refund() -> void {
 Handle::Handle(ustl::Arc<Dispatcher> dispatcher, Rights const rights, u32 const base_value,
                ustl::Arc<HandleAccount> account, ustl::Arc<Badge> badge)
     : m_table_koid(0)
-    , m_dispatcher(ustl::move(dispatcher))
-    , m_account(ustl::move(account))
-    , m_badge(ustl::move(badge))
+    , m_dispatcher(std::move(dispatcher))
+    , m_account(std::move(account))
+    , m_badge(std::move(badge))
     , m_rights(rights)
     , m_base_value(base_value) {}
 
@@ -243,7 +243,7 @@ class Handle::Reservation final {
             if (!account->try_charge()) {
                 return;
             }
-            m_account = ustl::move(account);
+            m_account = std::move(account);
         }
         m_slot = HANDLE_ARENA.reserve();
         if (!m_slot) {
@@ -279,8 +279,8 @@ class Handle::Reservation final {
         m_slot = ustl::NONE;
         // Placement new rather than std::construct_at: the constructor is
         // private, so only a member of Handle may name it.
-        auto *const handle = ::new (HANDLE_ARENA.slot(base_value)) Handle(
-            ustl::move(counted), rights, base_value, ustl::move(m_account), ustl::move(badge));
+        auto *const handle = ::new (HANDLE_ARENA.slot(base_value))
+            Handle(std::move(counted), rights, base_value, std::move(m_account), std::move(badge));
         HANDLE_ARENA.publish(base_value);
         return ustl::Box<Handle>::from_raw(handle);
     }
@@ -304,7 +304,7 @@ auto Handle::make(KernelHandle<Dispatcher> kernel_handle, Rights const rights, C
 
 auto Handle::make_from_existing(ustl::Arc<Dispatcher> dispatcher, Rights const rights,
                                 Charge const charge) -> ustl::Box<Self> {
-    return make_counted(ustl::move(dispatcher), rights, charge, {});
+    return make_counted(std::move(dispatcher), rights, charge, {});
 }
 
 auto Handle::clone(Self const &source, Rights const rights) -> ustl::Box<Self> {
@@ -315,7 +315,7 @@ auto Handle::clone(Self const &source, Rights const rights) -> ustl::Box<Self> {
 auto Handle::mint(Self const &source, ustl::Arc<Dispatcher> target, Rights const rights,
                   ustl::Arc<Badge> badge) -> ustl::Box<Self> {
     DEBUG_ASSERT(source.has_rights(rights), "a mint may not widen its source's rights");
-    return make_counted(ustl::move(target), rights, Charge::CurrentProcess, ustl::move(badge));
+    return make_counted(std::move(target), rights, Charge::CurrentProcess, std::move(badge));
 }
 
 auto Handle::replace(Self const &source, Rights const rights) -> ustl::Box<Self> {
@@ -329,7 +329,7 @@ auto Handle::make_counted(ustl::Arc<Dispatcher> dispatcher, Rights const rights,
     if (!reservation || !dispatcher->add_holder()) {
         return {};
     }
-    return reservation.build(ustl::move(dispatcher), rights, ustl::move(badge));
+    return reservation.build(std::move(dispatcher), rights, std::move(badge));
 }
 
 auto Handle::narrow(Rights const rights) -> void {

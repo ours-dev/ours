@@ -234,19 +234,19 @@ auto object_get_child(ours::Uandle const handle, KoId const koid, Rights const r
         if (!process) {
             return Status::NotFound;
         }
-        child = ustl::Arc<object::Dispatcher>(ustl::move(process));
+        child = ustl::Arc<object::Dispatcher>(std::move(process));
     } else if (auto *const process = parent->as_mut<object::ProcessDispatcher>();
                process != nullptr) {
         auto thread = process->lookup_thread(koid);
         if (!thread) {
             return Status::NotFound;
         }
-        child = ustl::Arc<object::Dispatcher>(ustl::move(thread));
+        child = ustl::Arc<object::Dispatcher>(std::move(thread));
     } else {
         return Status::BadType;
     }
 
-    return publish(object::Handle::make_from_existing(ustl::move(child), granted), out);
+    return publish(object::Handle::make_from_existing(std::move(child), granted), out);
 }
 
 /// The property decides the object type, so it is looked at first, as in

@@ -19,11 +19,11 @@ namespace {
 PagerProxy::PagerProxy(ustl::Arc<PortDispatcher> port, u64 const key, u64 const owner_id,
                        Overtime const overtime,
                        ustl::Weak<PagerDispatcher, ustl::sync::ThreadSafePolicy> pager)
-    : m_port(ustl::move(port))
+    : m_port(std::move(port))
     , m_key(key)
     , m_owner_id(owner_id)
     , m_overtime(overtime)
-    , m_pager(ustl::move(pager)) {
+    , m_pager(std::move(pager)) {
     m_packet.origin = QueuedPacket::Origin::Kernel;
     m_packet.owner = this;
     NR_ALIVE.fetch_add(1, std::memory_order_relaxed);
@@ -37,7 +37,7 @@ auto PagerProxy::create(ustl::Arc<PortDispatcher> port, u64 const key, u64 const
                         ustl::Arc<PagerProxy> *const proxy_out,
                         ustl::Arc<mm::PageSource> *const source_out) -> Status {
     auto proxy = ustl::Arc<Self>::adopt(
-        new (mm::ALLOC_KERNEL) Self(ustl::move(port), key, owner_id, overtime, ustl::move(pager)));
+        new (mm::ALLOC_KERNEL) Self(std::move(port), key, owner_id, overtime, std::move(pager)));
     if (!proxy) {
         return Status::NoMemory;
     }
@@ -50,8 +50,8 @@ auto PagerProxy::create(ustl::Arc<PortDispatcher> port, u64 const key, u64 const
     // called under: no other thread can reach the proxy until the source is
     // handed out, so there is nothing to exclude.
     [&]() TA_NO_THREAD_SAFETY_ANALYSIS { proxy->m_source = source; }();
-    *proxy_out = ustl::move(proxy);
-    *source_out = ustl::move(source);
+    *proxy_out = std::move(proxy);
+    *source_out = std::move(source);
     return Status::Ok;
 }
 
@@ -311,7 +311,7 @@ auto PagerProxy::cut_if_done_locked() -> Cut {
         return {};
     }
     Cut cut;
-    cut.source = ustl::move(m_source);
+    cut.source = std::move(m_source);
     // Empty when the pager has gone, which took this proxy off its list first.
     cut.pager = m_pager.lock();
     if (cut.pager) {

@@ -13,7 +13,7 @@ using ours::HIrqNum;
 using ours::PhysAddr;
 using ours::VIrqNum;
 using ours::VirtAddr;
-typedef usize PteVal;
+using PteVal = usize;
 
 } // namespace arch
 

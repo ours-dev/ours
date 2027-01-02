@@ -22,7 +22,7 @@ auto port_create(PortCreateOptions const options, user_copy::UserOutPtr<ours::Ua
     if (auto const status = PortDispatcher::create(options, &port, &rights); status != Status::Ok) {
         return status;
     }
-    return publish(ustl::move(port), rights, out);
+    return publish(std::move(port), rights, out);
 }
 
 /// The handle first, then the packet: a bad handle outranks a bad pointer

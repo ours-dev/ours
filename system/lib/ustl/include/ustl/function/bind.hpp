@@ -3,8 +3,6 @@
 #ifndef USTL_FUNCTION_BIND_HPP
 #define USTL_FUNCTION_BIND_HPP 1
 
-#include <ustl/util/move.hpp>
-
 #include <functional>
 
 namespace ustl::function {

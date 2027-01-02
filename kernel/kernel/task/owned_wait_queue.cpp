@@ -18,8 +18,6 @@ using ours::sync::ChainGuard;
 using ours::task::BaseProfile;
 using ours::task::InheritedProfile;
 
-using ustl::traits::IsSameV;
-
 namespace ours::task {
 namespace {
     using Transaction = kconcurrent::ChainLockTransaction;
@@ -61,7 +59,7 @@ namespace {
         // pointers between them from changing.
         Thread *next_thread = nullptr;
         WaitQueueBase *next_queue = nullptr;
-        if constexpr (IsSameV<Applicant, Thread>) {
+        if constexpr (std::is_same_v<Applicant, Thread>) {
             next_queue = next_in_pi_chain(*start);
         } else {
             next_thread = next_in_pi_chain(*start);
@@ -96,7 +94,7 @@ namespace {
 
         Thread *next_thread = nullptr;
         WaitQueueBase *next_queue = nullptr;
-        if constexpr (IsSameV<Applicant, Thread>) {
+        if constexpr (std::is_same_v<Applicant, Thread>) {
             next_queue = next_in_pi_chain(*start);
         } else {
             next_thread = next_in_pi_chain(*start);
@@ -301,7 +299,7 @@ OwnedWaitQueue::lock_for_wake_operation_locked(usize const max_wake, INotifyRequ
         threads.push_back(*thread);
         ++taken;
     }
-    return ustl::some(ustl::move(threads));
+    return ustl::some(std::move(threads));
 }
 
 /// The owner goes before any thread is taken off: the weight each one takes
@@ -379,7 +377,7 @@ auto OwnedWaitQueue::wake_threads(usize const max_wake, INotifyRequeueHook &hook
             Transaction::finalize();
 
             auto const woken = threads->size();
-            wake_threads_locked(ustl::move(*threads), hook, option);
+            wake_threads_locked(std::move(*threads), hook, option);
             return woken;
         });
 }
@@ -1123,7 +1121,7 @@ TA_NO_THREAD_SAFETY_ANALYSIS auto OwnedWaitQueue::lock_pi_chain_common(Applicant
     Thread *next_thread = nullptr;
     WaitQueueBase *next_queue = nullptr;
     Thread *waiter = nullptr;
-    if constexpr (IsSameV<Applicant, Thread>) {
+    if constexpr (std::is_same_v<Applicant, Thread>) {
         next_queue = next_in_pi_chain(*start);
         waiter = start;
     } else {

@@ -60,7 +60,7 @@ auto interrupt_create(ours::Uandle const resource, u32 const line, InterruptOpti
             return status;
         }
     }
-    return publish(ustl::move(interrupt), rights, out);
+    return publish(std::move(interrupt), rights, out);
 }
 
 /// Resolves the line's number: the kernel's own number (its virq) for the line made for hardware
@@ -177,7 +177,7 @@ auto interrupt_bind(ours::Uandle const handle, ours::Uandle const port_handle, u
         return Status::InvArgs;
     }
     if (options == InterruptBindOptions::Bind) {
-        return interrupt->bind(ustl::move(port), key);
+        return interrupt->bind(std::move(port), key);
     }
     return interrupt->unbind(port);
 }

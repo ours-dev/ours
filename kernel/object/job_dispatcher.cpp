@@ -105,8 +105,7 @@ auto JobDispatcher::bind_debugger(KernelHandle<ChannelDispatcher> channel,
     if (!debugger) {
         return Status::NoMemory;
     }
-    if (auto const bound =
-            debugger->set_channel(ustl::move(channel), thread_rights, process_rights);
+    if (auto const bound = debugger->set_channel(std::move(channel), thread_rights, process_rights);
         bound != Status::Ok) {
         return bound;
     }
@@ -117,7 +116,7 @@ auto JobDispatcher::bind_debugger(KernelHandle<ChannelDispatcher> channel,
     if (kept == MAX_JOB_DEBUGGER_CHANNELS) {
         return Status::AlreadyBound;
     }
-    m_debuggers[kept] = ustl::move(debugger);
+    m_debuggers[kept] = std::move(debugger);
     m_debugger_count = kept + 1;
     return Status::Ok;
 }
@@ -151,9 +150,9 @@ auto JobDispatcher::prune_debuggers_locked(
     usize kept = 0;
     for (usize i = 0; i < m_debugger_count; ++i) {
         if (!m_debuggers[i]->has_valid_channel()) {
-            gone[i] = ustl::move(m_debuggers[i]);
+            gone[i] = std::move(m_debuggers[i]);
         } else if (kept != i) {
-            m_debuggers[kept++] = ustl::move(m_debuggers[i]);
+            m_debuggers[kept++] = std::move(m_debuggers[i]);
         } else {
             ++kept;
         }

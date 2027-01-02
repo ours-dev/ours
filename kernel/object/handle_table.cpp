@@ -77,7 +77,7 @@ auto HandleTable::add(ustl::Box<Handle> handle) -> ours::Uandle {
     DEBUG_ASSERT(handle);
     auto const value = value_of(*handle);
     Guard guard{m_lock};
-    link_locked(ustl::move(handle));
+    link_locked(std::move(handle));
     return value;
 }
 
@@ -259,13 +259,13 @@ auto HandleTable::mint(ours::Uandle const value, Rights const mask, u64 const ba
         target = source->dispatcher();
     }
     if (badge == 0u) {
-        *out = Handle::mint(*source, ustl::move(target), rights, source->badge());
+        *out = Handle::mint(*source, std::move(target), rights, source->badge());
     } else {
         auto made = ustl::Arc<Badge>::adopt(new (mm::ALLOC_KERNEL) Badge(badge));
         if (!made) {
             return Status::NoMemory;
         }
-        *out = Handle::mint(*source, ustl::move(target), rights & ~Rights::Mint, ustl::move(made));
+        *out = Handle::mint(*source, std::move(target), rights & ~Rights::Mint, std::move(made));
     }
     if (!*out) {
         return Status::NoResource;
@@ -346,7 +346,7 @@ auto HandleTable::attach_port_observer(ours::Uandle const value, ours::Uandle co
     auto &object = handle->dispatcher();
     auto &port_ref = *port.as_ptr_mut();
     auto *const observer =
-        new (mm::ALLOC_KERNEL) PortObserver(ustl::move(port), object.as_ptr_mut(), key, signals);
+        new (mm::ALLOC_KERNEL) PortObserver(std::move(port), object.as_ptr_mut(), key, signals);
     if (observer == nullptr) {
         return Status::NoMemory;
     }
@@ -400,12 +400,12 @@ auto HandleTable::Exchange::move(HandleTable &from, Handle &handle, HandleTable 
     to.m_lock.assert_held();
     auto taken = from.unlink_locked(&handle);
     taken->narrow(rights);
-    to.link_locked(ustl::move(taken));
+    to.link_locked(std::move(taken));
 }
 
 auto HandleTable::Exchange::give(HandleTable &to, ustl::Box<Handle> handle) -> void {
     to.m_lock.assert_held();
-    to.link_locked(ustl::move(handle));
+    to.link_locked(std::move(handle));
 }
 
 auto HandleTable::lookup_locked(ours::Uandle const value) const -> Handle * {

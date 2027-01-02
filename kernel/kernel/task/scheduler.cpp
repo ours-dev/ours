@@ -767,7 +767,7 @@ auto Scheduler::switch_context(Thread *curr, Thread *next) -> void {
         mm::VmAspace::switch_aspace(prev_aspace, next_aspace);
     }
 
-    get_lock().lock().release();
+    get_lock().release();
     Thread::switch_thread(curr, next);
 
     Self::complete_context_switch();

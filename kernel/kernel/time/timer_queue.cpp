@@ -302,7 +302,7 @@ auto TimerQueue::activate_timer(Timer &timer, Deadline deadline, Timer::Handler 
         }
 
         timer.m_deadline = deadline;
-        timer.m_on_expired = ustl::move(on_expired);
+        timer.m_on_expired = std::move(on_expired);
         timer.m_cancelled.store(false, std::memory_order_relaxed);
         // m_active_cpu is left alone: run_expired_timers() owns it.
         timer.m_queue.store(&self, std::memory_order_release);

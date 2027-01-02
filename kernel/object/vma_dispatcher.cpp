@@ -16,7 +16,7 @@ GKTL_COUNTER(DISPATCHER_VMA_CREATE_COUNT, "dispatcher.vma.create");
 GKTL_COUNTER(DISPATCHER_VMA_DESTROY_COUNT, "dispatcher.vma.destroy");
 
 namespace ours::object {
-VmaDispatcher::VmaDispatcher(ustl::Arc<mm::VmArea> vma) : Base(), m_vma(ustl::move(vma)) {
+VmaDispatcher::VmaDispatcher(ustl::Arc<mm::VmArea> vma) : Base(), m_vma(std::move(vma)) {
     DISPATCHER_VMA_CREATE_COUNT.add(1);
 }
 
@@ -28,7 +28,7 @@ VmaDispatcher::~VmaDispatcher() {
 // ustl::Arc<mm::VmMapping>, which needs the mapping's definition (included
 // above). Defaulted otherwise: a MapResult is the two values it carries.
 VmaDispatcher::MapResult::MapResult(ustl::Arc<mm::VmMapping> mapping, VirtAddr const base)
-    : m_mapping(ustl::move(mapping)), m_base(base) {}
+    : m_mapping(std::move(mapping)), m_base(base) {}
 VmaDispatcher::MapResult::MapResult(MapResult &&other) noexcept = default;
 auto VmaDispatcher::MapResult::operator=(MapResult &&other) noexcept -> MapResult & = default;
 VmaDispatcher::MapResult::~MapResult() = default;
@@ -42,7 +42,7 @@ auto VmaDispatcher::create(ustl::Arc<mm::VmArea> vma, KernelHandle<Self> &handle
     // ALLOC_USER, not ALLOC_KERNEL: a dispatcher's lifetime is driven by how many
     // handles userspace holds, so its memory is charged to the same pool as
     // everything else userspace can cause the kernel to allocate.
-    auto self = ustl::Arc<Self>::adopt(new (mm::ALLOC_USER) Self(ustl::move(vma)));
+    auto self = ustl::Arc<Self>::adopt(new (mm::ALLOC_USER) Self(std::move(vma)));
     if (!self) {
         return Status::OutOfMem;
     }
@@ -63,7 +63,7 @@ auto VmaDispatcher::create(ustl::Arc<mm::VmArea> vma, KernelHandle<Self> &handle
         rights |= Rights::Execute;
     }
     rights_out = rights;
-    handle_out = adopt_new(ustl::move(self));
+    handle_out = adopt_new(std::move(self));
     return Status::Ok;
 }
 
@@ -248,14 +248,14 @@ auto VmaDispatcher::map(VmOptions const options, usize const vma_offset, VmoDisp
         }
         return ktl::err(mapping.unwrap_err());
     }
-    auto made = ustl::move(mapping).unwrap();
+    auto made = std::move(mapping).unwrap();
     auto const base = made->base();
     // A copy: the registration keeps the mapping, and so does the result,
     // for undo_map().
     if (registers_vdso) {
         m_vma->aspace()->set_vdso(made);
     }
-    return ktl::ok(MapResult{ustl::move(made), base});
+    return ktl::ok(MapResult{std::move(made), base});
 }
 
 auto VmaDispatcher::undo_map(MapResult made) -> Status {

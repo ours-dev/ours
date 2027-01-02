@@ -44,10 +44,10 @@ ProcessDispatcher::ProcessDispatcher(ustl::Arc<JobDispatcher> job, char const *c
     , m_retcode(0)
     , m_start_time(0)
     , m_name(name)
-    , m_job(ustl::move(job))
-    , m_aspace(ustl::move(aspace))
-    , m_handle_table(ustl::move(handle_table))
-    , m_handle_account(ustl::move(handle_account))
+    , m_job(std::move(job))
+    , m_aspace(std::move(aspace))
+    , m_handle_table(std::move(handle_table))
+    , m_handle_account(std::move(handle_account))
     , m_exceptionate() {}
 
 /// The last reference is gone. Counted and logged because nothing else
@@ -89,7 +89,7 @@ auto ProcessDispatcher::create(ustl::Arc<JobDispatcher> &job, char const *const 
         return Status::InternalError;
     }
 
-    status = VmaDispatcher::create(ustl::move(root_vma), root_vma_out, root_vma_rights);
+    status = VmaDispatcher::create(std::move(root_vma), root_vma_out, root_vma_rights);
     if (Status::Ok != status) {
         return status;
     }
@@ -111,7 +111,7 @@ auto ProcessDispatcher::create(ustl::Arc<JobDispatcher> &job, char const *const 
     }
 
     auto self = ustl::Arc<Self>::adopt(new (mm::ALLOC_USER) Self(
-        job, name, ustl::move(aspace), ustl::move(handle_table), ustl::move(handle_account)));
+        job, name, std::move(aspace), std::move(handle_table), std::move(handle_account)));
     if (!self) {
         return Status::OutOfMem;
     }
@@ -119,7 +119,7 @@ auto ProcessDispatcher::create(ustl::Arc<JobDispatcher> &job, char const *const 
     // Listed once whole, and with its creator as its first holder: a debugger that finds it from
     // here on gets a handle beside that one, and whichever goes last ends the process.
     process_rights = default_right();
-    process_out = adopt_new(ustl::move(self));
+    process_out = adopt_new(std::move(self));
     job->add_process(*process_out.dispatcher());
 
     DISPATCHER_PROCESS_CREATE_COUNT.add(1);
@@ -171,7 +171,7 @@ auto ProcessDispatcher::start(ThreadDispatcher &thread, VirtAddr const entry, Vi
 
     auto arg1_value = ours::Uandle::Invalid;
     if (arg1) {
-        arg1_value = m_handle_table->add(ustl::move(arg1));
+        arg1_value = m_handle_table->add(std::move(arg1));
     }
 
     // The handle goes out as a number in the first argument register: the

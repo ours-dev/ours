@@ -46,12 +46,12 @@ auto thread_create(ours::Uandle const process, user_copy::UserInPtr<char const> 
     }
 
     object::KernelHandle<object::ThreadDispatcher> thread;
-    if (auto const status = object::ThreadDispatcher::create(ustl::move(owner), text, &thread);
+    if (auto const status = object::ThreadDispatcher::create(std::move(owner), text, &thread);
         status != Status::Ok) {
         return status;
     }
 
-    return publish(ustl::move(thread), object::RIGHTS_DEFAULT_THREAD, out);
+    return publish(std::move(thread), object::RIGHTS_DEFAULT_THREAD, out);
 }
 
 /// Starts |thread|, a later thread of a running process, at |entry| with
@@ -106,12 +106,12 @@ auto task_suspend(ours::Uandle const task, user_copy::UserOutPtr<ours::Uandle> c
     }
 
     object::KernelHandle<object::SuspendTokenDispatcher> held;
-    if (auto const status = object::SuspendTokenDispatcher::create(ustl::move(thread), &held);
+    if (auto const status = object::SuspendTokenDispatcher::create(std::move(thread), &held);
         status != Status::Ok) {
         return status;
     }
 
-    return publish(ustl::move(held), object::RIGHTS_DEFAULT_SUSPEND_TOKEN, token);
+    return publish(std::move(held), object::RIGHTS_DEFAULT_SUSPEND_TOKEN, token);
 }
 
 /// Ends the process |task| names, with TASK_RETCODE_SYSCALL_KILL.

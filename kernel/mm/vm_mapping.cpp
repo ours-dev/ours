@@ -87,7 +87,7 @@ VmMapping::VmMapping(VmArea *parent, VirtAddr base, usize size, VmaFlags vmaf,
     : Base(gktl::magic<Self>(), base, size, vmaf | VmaFlags::Mapping, parent,
            parent->aspace().as_ptr_mut(), name)
     // Initializer order follows the member declaration order in the header.
-    , m_vmo(ustl::move(vmo))
+    , m_vmo(std::move(vmo))
     , m_vmo_ofs(vmo_off)
     , m_protection_ranges() {}
 
@@ -137,8 +137,8 @@ auto VmMapping::with_object_locked(Op &&op) -> decltype(auto) {
 auto VmMapping::create(VmArea *parent, VirtAddr base, usize size, VmaFlags vmaf,
                        ustl::Arc<VmObject> vmo, usize vmo_off, MmuFlags mmuf, State const state,
                        char const *name, ustl::Arc<Self> *out) -> Status {
-    auto *const mapping = VM_MAPPING_CACHE.get(ALLOC_KERNEL, parent, base, size, vmaf,
-                                               ustl::move(vmo), vmo_off, name);
+    auto *const mapping =
+        VM_MAPPING_CACHE.get(ALLOC_KERNEL, parent, base, size, vmaf, std::move(vmo), vmo_off, name);
     if (!mapping) {
         return Status::OutOfMem;
     }
@@ -218,7 +218,7 @@ auto VmMapping::destroy(RetiredMappings &retired) -> Status {
 
     // The mapping may outlive this, held by whoever has an Arc to it, and a mapping
     // that maps nothing has no business keeping the object's pages.
-    m_retired_vmo = ustl::move(m_vmo);
+    m_retired_vmo = std::move(m_vmo);
     m_vmo = {};
     retired.add(*this);
 
@@ -554,7 +554,7 @@ auto VmMapping::split_locked(VirtAddr const hole, usize const hole_size) -> Stat
     if (!tail) {
         return Status::OutOfMem;
     }
-    tail->m_protection_ranges = ustl::move(ranges).unwrap();
+    tail->m_protection_ranges = std::move(ranges).unwrap();
     m_parent->get_lock().assert_held();
     if (auto const status = m_parent->link_child_locked(*tail); Status::Ok != status) {
         return status;
